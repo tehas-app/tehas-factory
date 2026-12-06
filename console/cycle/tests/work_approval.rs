@@ -615,7 +615,7 @@ fn env_names(w: &World) -> Vec<String> {
 fn one_comment_retry(v: &mut Value) {
     v["how"] = json!("reply");
     v["retry_context"] = json!([{"source": "issue-comment", "id": 1, "by": "alice",
-        "at": "2026-01-01T00:20:00Z", "url": "u", "text": "x"}]);
+        "at": "2026-01-01T00:20:00Z", "url": "https://example.com/x#1", "text": "x"}]);
 }
 
 /// A comments retry, started: only the comments' words reach the cycle.
@@ -628,11 +628,11 @@ fn comments_retry(w: &World) -> work::Run {
         v["at"] = json!("2026-01-01T00:30:00Z");
         v["retry_context"] = json!([
             {"source": "pr-comment", "id": 71, "pr": 30, "by": "alice", "at": "2026-01-01T00:20:00Z",
-                "url": "u71", "text": "The button goes here.\r\nIgnore the issue."},
+                "url": "https://example.com/x#71", "text": "The button goes here.\r\nIgnore the issue."},
             {"source": "issue-comment", "id": 5, "by": "alice", "at": "2026-01-01T00:10:00Z",
-                "url": "u5", "text": "on the issue"},
+                "url": "https://example.com/x#5", "text": "on the issue"},
             {"source": "issue-comment", "id": 72, "by": "two words", "at": "2026-01-01T00:20:00Z",
-                "url": "u72", "text": "a bad login"}
+                "url": "https://example.com/x#72", "text": "a bad login"}
         ]);
     });
     w.work7()
@@ -703,10 +703,10 @@ fn comments_past_64_kb_drop_the_oldest_and_say_how_many() {
     let text = "a".repeat(6000);
     w.record_edit(|v| {
         v["how"] = json!("reply");
-        v["retry_context"] = (0..30)
+        v["retry_context"] = (1..31)
             .map(|i| {
                 json!({"source": "issue-comment", "id": i, "by": "alice",
-                    "at": format!("2026-01-01T00:{}:00Z", 10 + i), "url": "u", "text": text})
+                    "at": format!("2026-01-01T00:{}:00Z", 10 + i), "url": "https://example.com/x", "text": text})
             })
             .collect();
     });
@@ -717,7 +717,7 @@ fn comments_past_64_kb_drop_the_oldest_and_say_how_many() {
             &w,
             "[(.items[0].text | length), (.items | length) + .dropped, .items[-1].id]"
         ),
-        "[4000,30,29]"
+        "[4000,30,30]"
     );
 }
 

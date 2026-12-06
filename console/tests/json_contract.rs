@@ -567,6 +567,62 @@ const SURFACES: &[Surface] = &[
         ],
         bounds: &[b("to", r#".to = "/a""#, r#".to = "a""#, "does not match")],
     },
+    // The tail of one issue's console file, read from the live tree by the
+    // one rule `tehas top` takes its screen's section from (src/snapshot.rs).
+    // The two samples are the two readings of running.json: `sample` is a
+    // cycle of issue 7 running now, `ended` the last one, of issue 9, which
+    // has ended. A file that is not there is no answer at all: the command
+    // exits 1, so no sample prints it. The surface prints no state of its
+    // own.
+    Surface {
+        name: "console",
+        samples: &["sample", "ended"],
+        states: &[],
+        state_path: "state",
+        owner: None,
+        first: None,
+        required: r#"["api","ended","issue","lines","name"]"#,
+        checks: &[
+            c(
+                r#"del(.lines) | .zz = 1 | .name = 5"#,
+                ".: lines is missing",
+            ),
+            c(
+                r#"del(.lines) | .zz = 1 | .name = 5"#,
+                ".zz: not in the schema",
+            ),
+            c(
+                r#"del(.lines) | .zz = 1 | .name = 5"#,
+                ".name: integer, not string",
+            ),
+        ],
+        bounds: &[
+            b(
+                "issue",
+                r#".issue = "1""#,
+                r#".issue = "0""#,
+                "does not match",
+            ),
+            b(
+                "issue",
+                r#".issue = "1""#,
+                r#".issue = "07""#,
+                "does not match",
+            ),
+            b(
+                "name",
+                r#".name = "a""#,
+                r#".name = "a/b""#,
+                "does not match",
+            ),
+            b(
+                "lines[0]",
+                r#".lines[0] = "a""#,
+                r#".lines[0] = """#,
+                "shorter than 1",
+            ),
+        ],
+    },
 ];
 
 /// The objects whose samples their own command's test holds to what it
@@ -582,6 +638,8 @@ const PINNED: &[(&str, &str, &str)] = &[
     ("host-messages", "console/tests/host_message.rs", ""),
     ("wake", "console/src/wake.rs", ""),
     ("blockers", "console/src/blockers.rs", ""),
+    ("preview", "console/src/preview/list.rs", ""),
+    ("epics", "console/src/epics.rs", ""),
     ("settings-rules", "console/tests/settings_rules.rs", "own"),
     ("host-bridge", "console/tests/host_bridge.rs", "open"),
     ("answer", "console/tests/answer.rs", ""),
@@ -625,6 +683,9 @@ const KEYWORDS: &[&str] = &[
     "maxItems",
     "minProperties",
     "format",
+    "allOf",
+    "if",
+    "then",
 ];
 
 fn api(name: &str) -> PathBuf {
@@ -1029,6 +1090,20 @@ fn the_samples_of_each_pinned_schema_fit_it() {
             assert_eq!(errors, "", "{}", file.display());
         }
     }
+}
+
+/// The conditional required of the preview schema: of the ok state the
+/// four keys of the list are required, and the check finds their lack.
+#[test]
+fn the_check_finds_the_list_missing_of_the_ok_preview_state() {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&read(&api("preview.sample.json"))).unwrap();
+    doc.as_object_mut().unwrap().remove("previews");
+    assert_eq!(
+        schema_errors("preview", &serde_json::to_string(&doc).unwrap()),
+        ".: previews is missing",
+        "the if/then that requires the list of the ok state"
+    );
 }
 
 /// A pinned object whose own test walks its fields, or a file left open, is
@@ -1463,6 +1538,45 @@ fn history_run(w: &World, name: &str) -> String {
     jq_checked(&["."], &r.out)
 }
 
+/// The live tree the console samples are readings of: one running row of
+/// issue 7 naming its file, the last row of the ended 9 naming its file, and
+/// the two files. One world answers both samples: the command reads the row
+/// of the issue it is given, as src/snapshot.rs reads it for the screen.
+fn console_world(w: &World) {
+    fs::create_dir_all(&w.live).unwrap();
+    fs::write(
+        w.live_file("running.json"),
+        r#"{"cycles":[{"issue":7,"running":true,"console":"console-7.txt","status":"working","step":"build"}],"last":{"issue":9,"running":false,"console":"console-9.txt"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        w.live_file("console-7.txt"),
+        "cycle for issue 7 begins\nreading the issue and its linked files\nbuild: 3 of 5 checks pass\n",
+    )
+    .unwrap();
+    fs::write(
+        w.live_file("console-9.txt"),
+        "cycle for issue 9 begins\nreview: the driver asks for one change\ncycle ended: pull request open\n",
+    )
+    .unwrap();
+}
+
+/// <name>: the reading a console sample holds: `sample` is issue 7 of the
+/// running row, `ended` issue 9 of the last one. Run as a host runs it,
+/// through bin/tehas: the verb loads no settings, as the screen's does.
+fn console_run(w: &World, name: &str) -> String {
+    console_world(w);
+    let issue = match name {
+        "sample" => "7",
+        "ended" => "9",
+        _ => panic!("no world for the console sample {name}"),
+    };
+    let r = w.tehas("console", &[issue, "--json"]);
+    assert_eq!(r.rc, 0, "console exited {}: {}", r.rc, r.out);
+    assert!(!r.out.trim().is_empty(), "console printed nothing");
+    jq_checked(&["."], &r.out)
+}
+
 /// <name>: the reading an export sample holds. The history world of the same
 /// name: the four ends of the history samples, or a store with none. The
 /// cursor is a second before the first. The console is run as itself, so the
@@ -1611,6 +1725,7 @@ fn printed(w: &World, surface: &str, name: &str) -> String {
         ("start", _) => start_run(w, name),
         ("state-check", _) => state_check_run(w, name),
         ("export", _) => export_run(w, name),
+        ("console", _) => console_run(w, name),
         _ => panic!("no reading for {surface} {name}"),
     };
     assert!(

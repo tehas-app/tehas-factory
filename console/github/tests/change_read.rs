@@ -221,12 +221,15 @@ impl Site {
             node["updatedAt"] = self.pull["updated_at"].clone();
             data["repository"]["pullRequest"] = node;
         }
-        if let Some(ids) = q.split("nodes(ids: [").nth(1) {
-            let ids = &ids[..ids.find(']').ok_or("no ids")?];
+        if q.contains("nodes(ids: $ids)") {
+            let ids: Vec<&str> = args
+                .windows(2)
+                .filter(|w| w[0] == "-f")
+                .filter_map(|w| w[1].strip_prefix("ids[]="))
+                .collect();
             let nodes: Vec<Value> = ids
-                .split(", ")
+                .into_iter()
                 .map(|id| {
-                    let id = id.trim_matches('"');
                     let mut e = edit_of(id);
                     e["__typename"] = "IssueComment".into();
                     e["id"] = id.into();
@@ -367,12 +370,21 @@ fn asked(calls: &Calls) -> Vec<String> {
 // The read, its requests and its digest.
 
 #[test]
-fn the_cheapest_read_is_three_requests_and_gives_the_whole_digest() {
+fn the_cheapest_read_is_six_requests_and_gives_the_whole_digest() {
+    // One page of each list is read even when the pull request counts it
+    // none: GitHub's counters can drift from its lists.
     let (mut gh, _, calls) = adapter(Site::default());
     let c = gh.change(nine(), bound(100)).unwrap();
     assert_eq!(
         asked(&calls),
-        [PULL.to_string(), page("reviews", 1), "graphql".into()]
+        [
+            PULL.to_string(),
+            page("comments", 1),
+            page("files", 1),
+            page("reviews", 1),
+            page("notes", 1),
+            "graphql".into()
+        ]
     );
     let d = &c.digest;
     assert_eq!(d.no, nine());
@@ -622,19 +634,35 @@ fn one_comment_is_one_page_and_one_question() {
         [
             PULL.to_string(),
             page("comments", 1),
+            page("files", 1),
             page("reviews", 1),
+            page("notes", 1),
             "graphql".into()
         ]
     );
 }
 
 #[test]
-fn a_hundred_comments_are_one_page_with_no_read_again() {
+fn a_hundred_comments_are_two_pages_and_a_read_again() {
+    // A full page reads the next, which is empty and ends the list: the
+    // count of the pull request says nothing about where a list ends.
     let (mut gh, _, calls) = adapter(Site::default().with("comments", 100));
     let c = gh.change(nine(), bound(100)).unwrap();
     assert_eq!(c.comments.len(), 100);
     assert_eq!(c.comments[99].body, "Comment 99.");
-    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(
+        asked(&calls),
+        [
+            PULL.to_string(),
+            page("comments", 1),
+            page("comments", 2),
+            page("files", 1),
+            page("reviews", 1),
+            page("notes", 1),
+            PULL.to_string(),
+            "graphql".into()
+        ]
+    );
 }
 
 #[test]
@@ -649,7 +677,9 @@ fn a_hundred_and_one_comments_are_two_pages_and_a_read_again() {
             PULL.to_string(),
             page("comments", 1),
             page("comments", 2),
+            page("files", 1),
             page("reviews", 1),
+            page("notes", 1),
             PULL.to_string(),
             "graphql".into()
         ]
@@ -666,7 +696,7 @@ fn two_hundred_and_one_comments_are_three_pages() {
     let calls = asked(&calls);
     assert!(calls.contains(&page("comments", 3)));
     assert!(!calls.contains(&page("comments", 4)));
-    assert_eq!(calls.len(), 7);
+    assert_eq!(calls.len(), 9);
 }
 
 #[test]
@@ -680,27 +710,94 @@ fn more_comments_than_the_bound_are_cut_with_no_page_read() {
 }
 
 #[test]
-fn a_page_short_of_its_count_or_past_it_is_inconsistent_after_one_more_read() {
-    // Counted 100 and holding 99; counted 50 and holding 51.
-    for held in [99, 51] {
-        let mut site = Site::default().with("comments", held);
-        site.pull["comments"] = if held == 99 { 100 } else { 50 }.into();
-        let (mut gh, _, calls) = adapter(site);
-        assert_eq!(
-            gh.change(nine(), bound(200)).map(|_| ()),
-            Err(Outcome::Unread(Unread::Inconsistent)),
-            "{held}"
-        );
-        assert_eq!(
-            asked(&calls),
-            [
-                PULL.to_string(),
-                page("comments", 1),
-                PULL.to_string(),
-                page("comments", 1)
-            ]
-        );
+fn the_comments_are_read_whole_when_the_counter_says_fewer() {
+    // The counter says 9 and the list holds 20, as GitHub's REST counter
+    // can drift from its list: the read is the list's.
+    let mut site = Site::default().with("comments", 20);
+    site.pull["comments"] = 9.into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(100)).unwrap();
+    assert_eq!(c.comments.len(), 20);
+    assert_eq!(c.comments[19].body, "Comment 19.");
+    assert_eq!(
+        asked(&calls),
+        [
+            PULL.to_string(),
+            page("comments", 1),
+            page("files", 1),
+            page("reviews", 1),
+            page("notes", 1),
+            "graphql".into()
+        ]
+    );
+}
+
+#[test]
+fn the_comments_are_read_as_they_are_when_the_counter_says_more() {
+    // Counted 4 and holding 3: the list wins the other way too, and no
+    // second page is asked for a third comment the counter promises.
+    let mut site = Site::default().with("comments", 3);
+    site.pull["comments"] = 4.into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(100)).unwrap();
+    assert_eq!(c.comments.len(), 3);
+    assert_eq!(
+        asked(&calls),
+        [
+            PULL.to_string(),
+            page("comments", 1),
+            page("files", 1),
+            page("reviews", 1),
+            page("notes", 1),
+            "graphql".into()
+        ]
+    );
+}
+
+#[test]
+fn the_comments_are_read_when_the_counter_says_none() {
+    // A drifted counter can leave a whole account's comments out, so 0
+    // is no proof of none: where comments are read, page 1 is read.
+    let mut site = Site::default().with("comments", 3);
+    site.pull["comments"] = 0.into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(100)).unwrap();
+    assert_eq!(c.comments.len(), 3);
+    assert!(asked(&calls).contains(&page("comments", 1)));
+}
+
+#[test]
+fn the_comments_are_followed_past_the_page_the_counter_ends_on() {
+    // The counter says 150 and the list holds 230: pages are read until
+    // one is short, and the pull request once more after them.
+    let mut site = Site::default().with("comments", 230);
+    site.pull["comments"] = 150.into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(300)).unwrap();
+    assert_eq!(c.comments.len(), 230);
+    let calls = asked(&calls);
+    for p in 1..=3 {
+        assert!(calls.contains(&page("comments", p)), "page {p}");
     }
+    assert!(!calls.contains(&page("comments", 4)));
+    assert_eq!(calls.iter().filter(|c| **c == PULL).count(), 2);
+    // More than the bound, found only on reading, is cut.
+    let mut site = Site::default().with("comments", 230);
+    site.pull["comments"] = 150.into();
+    let (mut gh, _, calls) = adapter(site);
+    assert_eq!(
+        gh.change(nine(), bound(200)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    assert_eq!(
+        asked(&calls),
+        [
+            PULL.to_string(),
+            page("comments", 1),
+            page("comments", 2),
+            page("comments", 3),
+        ]
+    );
 }
 
 #[test]
@@ -826,7 +923,7 @@ fn an_edited_comment_by_another_account_carries_that_editor() {
     assert_eq!(asked(&calls).iter().filter(|c| *c == "graphql").count(), 1);
     let q = calls.lock().unwrap().last().unwrap().clone();
     assert!(
-        q.contains("\"IC_kwDOAbCdEf6Vt0000\", \"IC_kwDOAbCdEf6Vt0001\""),
+        q.contains(" -f ids[]=IC_kwDOAbCdEf6Vt0000 -f ids[]=IC_kwDOAbCdEf6Vt0001 "),
         "{q}"
     );
 }
@@ -876,7 +973,7 @@ fn a_later_page_with_an_edited_comment_asks_its_own_question() {
 // The files, the reviews and their notes.
 
 #[test]
-fn files_are_read_by_their_count_and_past_the_bound_cut() {
+fn files_are_read_to_the_first_short_page_and_past_the_bound_cut() {
     let (mut gh, _, calls) = adapter(Site::default().with("files", 101));
     let c = gh.change(nine(), bound(200)).unwrap();
     assert_eq!(c.files.len(), 101);
@@ -884,6 +981,7 @@ fn files_are_read_by_their_count_and_past_the_bound_cut() {
     assert_eq!((c.files[0].added, c.files[0].deleted), (4, 1));
     let calls = asked(&calls);
     assert!(calls.contains(&page("files", 2)));
+    assert!(!calls.contains(&page("files", 3)));
     // More than one page: read again, before the last question.
     assert_eq!(
         calls[calls.len() - 2..],
@@ -895,6 +993,63 @@ fn files_are_read_by_their_count_and_past_the_bound_cut() {
         Err(Outcome::Unread(Unread::Cut))
     );
     assert_eq!(asked(&calls), [PULL]);
+}
+
+#[test]
+fn the_files_are_read_whole_when_the_counter_disagrees() {
+    // Counted 2 and holding 20; counted 0 and holding 2: the list wins
+    // over the counter, and a counter of 0 is no proof of none.
+    let mut site = Site::default().with("files", 20);
+    site.pull["changed_files"] = 2.into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(100)).unwrap();
+    assert_eq!(c.files.len(), 20);
+    assert_eq!(c.files[19].path.as_str(), "src/part_19.rs");
+    assert!(!asked(&calls).contains(&page("files", 2)));
+    let mut site = Site::default().with("files", 2);
+    site.pull["changed_files"] = 0.into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(100)).unwrap();
+    assert_eq!(c.files.len(), 2);
+    assert!(asked(&calls).contains(&page("files", 1)));
+    // More than the bound on reading is cut, after the pages that found
+    // it out.
+    let mut site = Site::default().with("files", 151);
+    site.pull["changed_files"] = 2.into();
+    let (mut gh, _, calls) = adapter(site);
+    assert_eq!(
+        gh.change(nine(), bound(100)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    assert_eq!(
+        asked(&calls),
+        [
+            PULL.to_string(),
+            page("comments", 1),
+            page("files", 1),
+            page("files", 2)
+        ]
+    );
+}
+
+#[test]
+fn a_files_list_held_at_the_cap_is_cut_with_no_page_after() {
+    // GitHub lists at most 3000 files, so a full page that brings the
+    // list there may hide the rest of it: the read cuts at that page,
+    // asks for no page after it, and never answers such a list as the
+    // whole one. The counter sits under the cap, so the upfront check
+    // gives nothing away, and the bound is wide enough for the list to
+    // be what cuts it.
+    let mut site = Site::default().with("files", 3000);
+    site.pull["changed_files"] = 2_000.into();
+    let (mut gh, _, calls) = adapter(site);
+    assert_eq!(
+        gh.change(nine(), bound(3000)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    let calls = asked(&calls);
+    assert!(calls.contains(&page("files", 30)));
+    assert!(!calls.contains(&page("files", 31)));
 }
 
 #[test]
@@ -944,11 +1099,60 @@ fn reviews_carry_their_text_and_their_notes_and_a_pending_one_is_left_out() {
         asked(&calls),
         [
             PULL.to_string(),
+            page("comments", 1),
+            page("files", 1),
             page("reviews", 1),
             page("notes", 1),
             "graphql".into()
         ]
     );
+}
+
+#[test]
+fn the_review_comments_are_read_whole_when_the_counter_disagrees() {
+    // Counted 9 and holding 20 notes of one review; counted 0 and
+    // holding 2: the pages are read to their end, not to the counter.
+    let mut site = Site::default().with("reviews", 1).with("notes", 20);
+    site.pull["review_comments"] = 9.into();
+    site.lists.get_mut("reviews").unwrap()[0]["body"] = "".into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(100)).unwrap();
+    assert_eq!(c.reviews[0].notes.len(), 20);
+    assert_eq!(c.reviews[0].notes[19].body, "Note 19.");
+    assert!(!asked(&calls).contains(&page("notes", 2)));
+    let mut site = Site::default().with("reviews", 1).with("notes", 2);
+    site.pull["review_comments"] = 0.into();
+    site.lists.get_mut("reviews").unwrap()[0]["body"] = "".into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh.change(nine(), bound(100)).unwrap();
+    assert_eq!(c.reviews[0].notes.len(), 2);
+    assert!(asked(&calls).contains(&page("notes", 1)));
+}
+
+#[test]
+fn review_comment_pages_past_the_law_are_cut() {
+    // The count past the page law is cut with no page read; a longer
+    // list under a short count is cut when reading finds it.
+    let mut site = Site::default();
+    site.pull["review_comments"] = 3001.into();
+    let (mut gh, _, calls) = adapter(site);
+    assert_eq!(
+        gh.change(nine(), bound(100)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    let calls = asked(&calls);
+    assert!(calls.contains(&page("reviews", 1)));
+    assert!(!calls.contains(&page("notes", 1)), "no page read");
+    let mut site = Site::default().with("notes", 3050);
+    site.pull["review_comments"] = 0.into();
+    let (mut gh, _, calls) = adapter(site);
+    assert_eq!(
+        gh.change(nine(), bound(100)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    let calls = asked(&calls);
+    assert!(calls.contains(&page("notes", 30)));
+    assert!(!calls.contains(&page("notes", 31)));
 }
 
 #[test]
@@ -1225,7 +1429,8 @@ fn updated_is_at_or_after_every_time_of_the_change() {
 
 #[test]
 fn page_arithmetic_at_the_boundaries() {
-    for (held, pages) in [(99, 1), (100, 1), (101, 2), (199, 2), (200, 2), (201, 3)] {
+    // A full page reads the next, which ends the list when it is empty.
+    for (held, pages) in [(99, 1), (100, 2), (101, 2), (199, 2), (200, 3), (201, 3)] {
         let (mut gh, _, calls) = adapter(Site::default().with("comments", held));
         assert_eq!(gh.change(nine(), bound(300)).unwrap().comments.len(), held);
         let calls = asked(&calls);
@@ -1271,10 +1476,16 @@ fn a_body_edited_before_the_question_is_read_once_more() {
         asked(&calls),
         [
             PULL.to_string(),
+            page("comments", 1),
+            page("files", 1),
             page("reviews", 1),
+            page("notes", 1),
             "graphql".into(),
             PULL.to_string(),
+            page("comments", 1),
+            page("files", 1),
             page("reviews", 1),
+            page("notes", 1),
             "graphql".into()
         ]
     );

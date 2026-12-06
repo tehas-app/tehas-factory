@@ -174,6 +174,12 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
         if from.exists() {
             fs::copy(from, to).unwrap();
         }
+        let to = w.live_file("status.json");
+        let _ = fs::remove_file(&to);
+        let from = fixtures().join(format!("{name}.status.json"));
+        if from.exists() {
+            fs::copy(from, to).unwrap();
+        }
         let r = w.summary(&["--json"]);
         // The health file is days old: stale, so the exit status is 3.
         assert_eq!(r.rc, 3, "{name}: {}", r.out);
@@ -183,6 +189,63 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file() {
+    // The queue's own file beside the health file is read and parsed by one
+    // fallible step (#4029): an unreadable file, one that is not valid JSON
+    // and one that is not there all leave the lists, their links and the
+    // resources word out, with no word said and the same answer as before.
+    let w = World::new("contract-queue-file");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("busy.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    let previews = fixtures().join("busy.previews.json");
+    if previews.exists() {
+        fs::copy(previews, w.live_file("previews.json")).unwrap();
+    }
+    let queue = w.live_file("status.json");
+    let _ = fs::remove_file(&queue);
+    let none = w.summary(&["--json"]);
+    fs::write(&queue, "{ this is not json").unwrap();
+    let corrupt = w.summary(&["--json"]);
+    fs::write(&queue, "").unwrap();
+    let empty = w.summary(&["--json"]);
+    assert_eq!(corrupt.rc, none.rc, "{}", corrupt.out);
+    assert_eq!(empty.rc, none.rc, "{}", empty.out);
+    // The clock may tick between the runs; the object is otherwise the same.
+    let clockless = "del(.age, .stale, .demand.oldestWait?)";
+    assert_eq!(jq(clockless, &corrupt.out), jq(clockless, &none.out));
+    assert_eq!(jq(clockless, &empty.out), jq(clockless, &none.out));
+    let names = [
+        "queued",
+        "awaiting",
+        "stopped",
+        "completed",
+        "links",
+        "noResources",
+    ];
+    let fields = format!("[{}]", names.map(|n| format!("has(\"{n}\")")).join(","));
+    let absent = "[false,false,false,false,false,false]";
+    assert_eq!(
+        jq(&fields, &corrupt.out),
+        absent,
+        "the corrupt file gave fields"
+    );
+    assert_eq!(
+        jq(&fields, &none.out),
+        absent,
+        "busy without a queue file gave fields"
+    );
+    // With the fixture file the fields are there, so the runs above answer
+    // for a file that cannot be read, not for a fixture that holds nothing.
+    fs::copy(fixtures().join("busy.status.json"), &queue).unwrap();
+    let full = w.summary(&["--json"]);
+    assert_eq!(jq(&fields, &full.out), "[true,true,true,true,true,true]");
 }
 
 #[test]
@@ -230,10 +293,15 @@ fn the_manual_names_every_field_of_the_schema() {
     let mut unnamed = String::new();
     for path in schema_paths() {
         // paused has a row for each of its fields and none of its own; limit,
-        // order, running and planning have one row that names their fields.
+        // order, running, planning, last and starts have one row that names
+        // their fields.
         let word = match path.split_once('.') {
             _ if path == "paused" => continue,
-            Some((head, _)) if ["limit", "order", "running", "planning"].contains(&head) => head,
+            Some((head, _))
+                if ["limit", "order", "running", "planning", "last", "starts"].contains(&head) =>
+            {
+                head
+            }
             _ => path.as_str(),
         };
         if !manual.contains(&format!("| `{word}` |")) {
@@ -242,6 +310,39 @@ fn the_manual_names_every_field_of_the_schema() {
         }
     }
     assert_eq!(unnamed, "");
+}
+
+#[test]
+fn the_manual_names_every_hold_why_word() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|line| line.starts_with("| `hold.why` |"))
+        .expect("api.md has no hold.why row");
+    let mut missing = String::new();
+    for why in tehas_core::hold::Why::ALL {
+        let word = format!("`{}`", why.as_str());
+        if !row.contains(&word) {
+            missing.push(' ');
+            missing.push_str(why.as_str());
+        }
+    }
+    assert_eq!(missing, "");
+}
+
+#[test]
+fn the_manual_names_every_word_a_start_how_carries() {
+    let manual = read(&root().join("host/docs/api.md"));
+    let row = manual
+        .lines()
+        .find(|l| l.starts_with("| `starts` |"))
+        .expect("api.md has a starts row");
+    for how in tehas_core::read_only::HOWS {
+        assert!(
+            row.contains(&format!("`{how}`")),
+            "the starts row omits {how}"
+        );
+    }
 }
 
 #[test]
@@ -297,6 +398,72 @@ fn a_null_where_the_schema_allows_none_is_refused_and_allowed_where_it_does() {
     let out = check(&bad("busy", ".limit = null | .hold = null"));
     has(&out, ".limit: null, not object");
     lacks(&out, ".hold");
+    // The answer leaves out a last that is no row the contract allows,
+    // so null is not a value this field can have (#4080).
+    has(
+        &check(&bad("busy", ".last = null")),
+        ".last: null, not object",
+    );
+}
+
+/// The longest change body the answer can hold: tehas cuts it there when
+/// the start left it (console/core/src/read_only.rs), and the schema now
+/// says so (#4080).
+#[test]
+fn a_change_body_of_four_thousand_characters_is_the_longest_one() {
+    let body = |n| {
+        jq(
+            &format!(".starts[0].change.body = \"{}\"", "x".repeat(n)),
+            &sample_file("readonly"),
+        )
+    };
+    assert_eq!(check(&body(4000)), "");
+    has(
+        &check(&body(4001)),
+        ".starts[0].change.body: longer than 4000",
+    );
+}
+
+#[test]
+fn the_starts_follow_the_read_only_word_of_the_health_record() {
+    // #4080: readOnly says what health says, and the table follows it
+    // rather than the queue file's own word. The queue file alone brings
+    // no starts, and a missing or malformed one holds no table even on a
+    // read-only instance.
+    let w = World::new("contract-readonly-pair");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("readonly.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    let queue = w.live_file("status.json");
+    // A read-only instance with its queue file: the two fields are there.
+    fs::copy(fixtures().join("readonly.status.json"), &queue).unwrap();
+    let both = w.summary(&["--json"]);
+    assert_eq!(jq(".readOnly", &both.out), "true");
+    assert_eq!(jq("has(\"starts\")", &both.out), "true");
+    // A queue file that is not there, and one that cannot be parsed,
+    // give the same answer: the word without a table.
+    fs::remove_file(&queue).unwrap();
+    let none = w.summary(&["--json"]);
+    fs::write(&queue, "{ this is not json").unwrap();
+    let corrupt = w.summary(&["--json"]);
+    let clockless = "del(.age, .stale)";
+    assert_eq!(jq(clockless, &corrupt.out), jq(clockless, &none.out));
+    assert_eq!(jq("has(\"starts\")", &none.out), "false");
+    // The queue file's own word asks for nothing the health record
+    // refuses: an ordinary instance with the read-only instance's queue
+    // file left beside it says neither.
+    fs::copy(
+        fixtures().join("quiet.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    fs::copy(fixtures().join("readonly.status.json"), &queue).unwrap();
+    let stale = w.summary(&["--json"]);
+    assert_eq!(jq("has(\"readOnly\")", &stale.out), "false");
+    assert_eq!(jq("has(\"starts\")", &stale.out), "false");
 }
 
 #[test]

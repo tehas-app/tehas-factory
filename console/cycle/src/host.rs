@@ -51,6 +51,8 @@ use crate::runner;
 ///                 `tree-not-ours` or `scratch-unmade <path>`, then for
 ///                 `caps-lacking` one line for each
 ///                 thing the image lacks (src/prepare.rs).
+///   plugin-files-changed  tehas work's 4 was for a plugin's filed files
+///                 that are not the ones its record pins (src/gives.rs).
 ///   refresh-conflict  tehas work's 78 was for a refresh whose pull request
 ///                 conflicts, on an image that cannot finish one: JSON naming
 ///                 the pull request, the branch and the files (src/conflict.rs).
@@ -64,7 +66,7 @@ use crate::runner;
 ///   disk          `cap <held> <max>` or `floor <held> <free> <floor>`, in
 ///                 bytes, then the step in flight: tehas work stopped the
 ///                 cycle for its scratch's disk (src/scratch.rs).
-pub const FILES: [&str; 17] = [
+pub const FILES: [&str; 18] = [
     "result.json",
     "progress.json",
     "runner_exit",
@@ -72,6 +74,7 @@ pub const FILES: [&str; 17] = [
     "nostart",
     "lean-refused",
     "refused",
+    "plugin-files-changed",
     "refresh-conflict",
     "comments",
     "oom",

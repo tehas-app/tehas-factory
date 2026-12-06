@@ -527,6 +527,23 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     } else {
         which.console.as_text()
     };
+    tail(live, &issue, name, ended, lines, true)
+}
+
+/// The tail of one file of the live tree, by the one rule: only a plain
+/// name is opened, the bytes are read from the end as the core reads them
+/// (a console only grows), sanitized, and the last `lines` non-empty whole
+/// lines are kept. A first line the read cut is left out, so every kept
+/// line is whole. With `mask` the read is masked whole before the cut, so
+/// a key opened above the cut keeps its state into the kept lines (#4019).
+fn tail(
+    live: &Path,
+    issue: &str,
+    name: String,
+    ended: bool,
+    lines: usize,
+    mask: bool,
+) -> Option<ConsoleSection> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains("..")
@@ -536,25 +553,107 @@ fn console(live: &Path, section: Option<&Cycle>, lines: usize) -> Option<Console
     if !plain {
         return None;
     }
-    let Ok(bytes) = fs::read(live.join(&name)) else {
-        return None;
-    };
-    if bytes.is_empty() {
-        return None;
-    }
+    let (bytes, whole) = tail_bytes(&live.join(&name), lines)?;
     let text = sanitized(&bytes);
-    let all: Vec<&str> = text.split_inclusive('\n').collect();
-    let tail: Vec<String> = all[all.len().saturating_sub(lines)..]
-        .iter()
+    // A first line the read cut is left out when another line follows it,
+    // so every kept line is whole: as the MCP's masked_tail leaves it out.
+    let text = match text.split_once('\n') {
+        Some((_, rest)) if !whole => rest,
+        _ => text.as_str(),
+    };
+    let mut all: Vec<String> = text
+        .split_inclusive('\n')
         .map(|l| l.trim_end_matches('\n').to_string())
+        .collect();
+    if mask {
+        all = tehas_core::mask::mask_lines(&all).0;
+    }
+    let kept: Vec<String> = all
+        .into_iter()
         .filter(|l| !l.is_empty())
+        .rev()
+        .take(lines)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect();
     Some(ConsoleSection {
         ended,
-        issue,
-        lines: tail,
+        issue: issue.to_string(),
+        lines: kept,
         name,
     })
+}
+
+// The first window of a bounded tail read, and the step it grows by when
+// it does not yet hold enough whole lines. A kept line is whole only when
+// the window reaches past its start, so the read grows backward until the
+// lines after its cut first line fill the bound, or the window is the file.
+const TAIL_FIRST_BYTES: u64 = 16 * 1024;
+const TAIL_GROW: u64 = 4;
+
+/// The bytes of a tail answer: only the end of the file, grown backward
+/// until it holds `lines` whole non-empty lines past its possibly cut first
+/// line, or until it is the whole file. None when the file cannot be read
+/// or holds no bytes at all: the answer is then nothing, as the whole read
+/// found nothing to keep.
+fn tail_bytes(path: &Path, lines: usize) -> Option<(Vec<u8>, bool)> {
+    let mut want = TAIL_FIRST_BYTES.max(lines as u64 * 128);
+    loop {
+        let (bytes, whole) = tehas_core::tail::read_tail(path, want)?;
+        if bytes.is_empty() {
+            return None;
+        }
+        if whole || whole_lines_after_the_cut_first(&sanitized(&bytes), lines) {
+            return Some((bytes, whole));
+        }
+        want = want.saturating_mul(TAIL_GROW);
+    }
+}
+
+/// Whether a window holds `lines` whole non-empty lines past its first line.
+/// Those lines fix the last `lines` non-empty lines of the file: nothing
+/// read before them can displace them, so the grow may stop.
+fn whole_lines_after_the_cut_first(text: &str, lines: usize) -> bool {
+    text.split_inclusive('\n')
+        .skip(1)
+        .map(|l| l.trim_end_matches('\n'))
+        .filter(|l| !l.is_empty())
+        .count()
+        >= lines
+}
+
+/// The console of one issue, as `tehas console` answers it: the file the
+/// cycle's row names, or `console-<issue>.txt` when no running row carries
+/// it, read by the same tail rule `tehas top` takes its section from. Each
+/// kept line is masked as a log is, with the one mask of the core that the
+/// MCP's factory_console uses too. The object as the command prints it,
+/// without the leading `api` field, which the command puts first. None when
+/// no file of that name can be read.
+pub fn console_of(live: &Path, issue: &str, lines: usize) -> Option<String> {
+    let section = cycle(&live.join("running.json"));
+    let running = section
+        .as_ref()
+        .and_then(|s| s.cycles.iter().rev().find(|b| b.issue.as_text() == issue));
+    let last = running.is_none().then(|| {
+        section
+            .as_ref()
+            .and_then(|s| s.last.as_ref())
+            .filter(|b| b.issue.as_text() == issue)
+    });
+    let (row, ended) = match (running, last) {
+        (Some(row), _) => (Some(row), false),
+        (None, Some(Some(row))) => (Some(row), true),
+        // No row of the issue: the fallback file answers, ended, whether
+        // the last row named another issue or there was no last at all.
+        (None, _) => (None, true),
+    };
+    let name = match row {
+        Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
+        _ => format!("console-{issue}.txt"),
+    };
+    let section = tail(live, issue, name, ended, lines, true)?;
+    Some(serde_json::to_string(&section).expect("the answer prints"))
 }
 
 /// The seconds one `systemctl --user` of the units section is given. A bus
@@ -1188,5 +1287,243 @@ mod tests {
             began.elapsed() < std::time::Duration::from_secs(4),
             "the call ended at its bound, not when the sleep did"
         );
+    }
+
+    /// The answer of `tehas console`: the row of the issue named, the last
+    /// one, or the fallback file, by the one tail rule of the screen. The
+    /// object prints without `api`, which the command puts first.
+    #[test]
+    fn console_of_answers_the_row_the_last_or_the_fallback() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of");
+        let live = d.path();
+        fs::write(live.join("running.json"), r#"{"cycles":[{"issue":7,"running":true,"console":"the-log.txt"}],"last":{"issue":9,"running":false}}"#)
+            .expect("write running.json");
+        fs::write(live.join("the-log.txt"), "one\ntwo\n").expect("write");
+        fs::write(live.join("console-9.txt"), "nine\n").expect("write");
+        fs::write(live.join("console-5.txt"), "five one\nfive two\n").expect("write");
+        // A running row: the name it carries, ended false.
+        assert_eq!(
+            console_of(live, "7", 10),
+            Some(
+                r#"{"ended":false,"issue":"7","lines":["one","two"],"name":"the-log.txt"}"#
+                    .to_string()
+            )
+        );
+        // No row of its own, the last one: ended true, the fallback name.
+        assert_eq!(
+            console_of(live, "9", 10),
+            Some(
+                r#"{"ended":true,"issue":"9","lines":["nine"],"name":"console-9.txt"}"#.to_string()
+            )
+        );
+        // No row at all: the fallback file, ended true. The last row of 9
+        // has no file of its name, so only the fallback of 5 answers.
+        assert_eq!(
+            console_of(live, "5", 10),
+            Some(
+                r#"{"ended":true,"issue":"5","lines":["five one","five two"],"name":"console-5.txt"}"#
+                    .to_string()
+            )
+        );
+        // No file of any name: no answer.
+        assert_eq!(console_of(live, "3", 10), None);
+    }
+
+    /// The console section of the top view masks its kept lines as the
+    /// console verb does, with the one mask of the core (#4014).
+    #[test]
+    fn the_top_console_section_masks_the_kept_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-top-mask");
+        let live = d.path();
+        fs::write(
+            live.join("console-7.txt"),
+            "first\nexport DB_PASSWORD=zyxwvutsrq0123456789abcdef\nlast line\n",
+        )
+        .expect("write");
+        let section = Cycle {
+            cycles: vec![Brief {
+                console: Echo::default(),
+                issue: Echo::of("7".to_string()),
+                running: Echo::of("false".to_string()),
+                status: Echo::default(),
+                step: Echo::default(),
+                started_at: None,
+                time: None,
+            }],
+            last: None,
+        };
+        let c = console(live, Some(&section), 10).expect("the console section");
+        assert_eq!(c.lines, ["first", "export DB_PASSWORD=***", "last line"]);
+    }
+
+    /// The tail bound keeps the last lines, and a name that is not a plain
+    /// file name is no answer, whatever the row says.
+    #[test]
+    fn console_of_keeps_the_last_lines_and_refuses_a_tricky_name() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-bounds");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "a\nb\nc\nd\n").expect("write");
+        let body = console_of(live, "7", 2).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["c","d"],"name":"console-7.txt"}"#
+        );
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"console":"../escape"}]}"#,
+        )
+        .expect("write");
+        assert_eq!(console_of(live, "7", 10), None, "a name that climbs");
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"console":"sub/dir.txt"}]}"#,
+        )
+        .expect("write");
+        assert_eq!(console_of(live, "7", 10), None, "a name with a path");
+    }
+
+    /// The kept lines are masked as a log is, with the one mask of the core:
+    /// a name that marks a secret masks the value beside it.
+    #[test]
+    fn console_of_masks_the_kept_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-mask");
+        let live = d.path();
+        fs::write(
+            live.join("console-7.txt"),
+            "first\nexport DB_PASSWORD=zyxwvutsrq0123456789abcdef\nlast line\n",
+        )
+        .expect("write");
+        let body = console_of(live, "7", 10).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["first","export DB_PASSWORD=***","last line"],"name":"console-7.txt"}"#
+        );
+    }
+
+    /// The bound counts non-empty lines: blanks between and after them
+    /// take no room of the last 200.
+    #[test]
+    fn console_of_keeps_the_last_non_empty_lines() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-blanks");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "a\n\nb\n\n\n").expect("write");
+        let body = console_of(live, "7", 2).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["a","b"],"name":"console-7.txt"}"#
+        );
+    }
+
+    /// A last line without a final newline is whole and kept; a file with no
+    /// bytes at all is no answer, bounded read as it is.
+    #[test]
+    fn console_of_keeps_the_last_line_without_a_newline_and_refuses_the_empty_file() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-newline");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "a\n\nb\n\n\nc").expect("write");
+        let body = console_of(live, "7", 2).expect("the tail");
+        assert_eq!(
+            body,
+            r#"{"ended":true,"issue":"7","lines":["b","c"],"name":"console-7.txt"}"#
+        );
+        fs::write(live.join("console-7.txt"), "").expect("write empty");
+        assert_eq!(
+            console_of(live, "7", 10),
+            None,
+            "an empty file keeps nothing"
+        );
+    }
+
+    /// The bounded read answers exactly as the whole read did, on a file big
+    /// enough that the kept lines need more than one backward grow: the same
+    /// last 200 non-empty lines, the blanks and the stripped control bytes
+    /// filtered alike, the cut first line left out, and every kept line
+    /// masked whole. The reference here is the old whole-file rule itself:
+    /// it says what must not change.
+    #[test]
+    fn console_of_of_a_big_file_answers_the_same_as_the_whole_read() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-bounded");
+        let live = d.path();
+        let mut text = String::new();
+        // Filler ahead: the whole file stays bigger than the grown windows
+        // reach before the keep count is met.
+        for i in 0..4000 {
+            text.push_str(&format!(
+                "filler {i} takes a line of its own and words on\n"
+            ));
+            if i % 40 == 39 {
+                text.push_str("export DB_PASSWORD=zyxwvutsrq0123456789abcdef\n");
+            }
+        }
+        // The kept block: 200 whole non-empty lines of 400 bytes each, plus
+        // blanks, control bytes and a multi-byte character, and no final
+        // newline. It alone is bigger than one grown window.
+        for i in 0..300 {
+            if i % 3 == 0 {
+                text.push('\n');
+            }
+            let mut line = format!("row {i} ");
+            line.push_str(&"y".repeat(390 - (i % 7)));
+            if i % 11 == 5 {
+                line.push_str("\u{1}\u{8}");
+            }
+            if i % 13 == 7 {
+                line.push('é');
+            }
+            if i == 150 {
+                line.push_str(" export DB_PASSWORD=zyxwvutsrq0123456789abcdef");
+            }
+            text.push_str(&line);
+            text.push('\n');
+        }
+        text.push_str(&"z".repeat(400));
+        fs::write(live.join("console-7.txt"), &text).expect("write");
+        let expected: Vec<String> = sanitized(text.as_bytes())
+            .split_inclusive('\n')
+            .map(|l| l.trim_end_matches('\n').to_string())
+            .filter(|l| !l.is_empty())
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|l| tehas_core::mask::mask(&l))
+            .collect();
+        assert_eq!(expected.len(), 200, "the block has enough non-empty lines");
+        let body = console_of(live, "7", 200).expect("the tail");
+        let value: Value = serde_json::from_str(&body).expect("the answer prints");
+        let kept: Vec<String> = value["lines"]
+            .as_array()
+            .expect("the lines are an array")
+            .iter()
+            .map(|l| l.as_str().expect("a line of text").to_string())
+            .collect();
+        assert_eq!(
+            kept, expected,
+            "the bounded read keeps what the whole read kept"
+        );
+        assert!(
+            kept.iter().all(|l| !l.contains("zyxwvutsrq")),
+            "a kept line is masked whole, never cut and missed"
+        );
+    }
+
+    /// One line bigger than any window is kept only once the read has it
+    /// whole, and is then masked whole.
+    #[test]
+    fn console_of_keeps_one_giant_line_whole_and_masked() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-of-giant");
+        let live = d.path();
+        let line = format!(
+            "{} export DB_PASSWORD=zyxwvutsrq0123456789abcdef {}",
+            "a".repeat(150_000),
+            "b".repeat(150_000)
+        );
+        fs::write(live.join("console-7.txt"), &line).expect("write");
+        let body = console_of(live, "7", 1).expect("the tail");
+        let value: Value = serde_json::from_str(&body).expect("the answer prints");
+        let kept = value["lines"][0].as_str().expect("one line");
+        assert_eq!(kept, tehas_core::mask::mask(&line));
+        assert!(!kept.contains("zyxwvutsrq"));
     }
 }

@@ -33,6 +33,7 @@ use serde::Deserialize;
 use super::super::blueprint_writes::text_revision;
 use super::super::blueprints::Edited;
 use super::{pull_fields, Counted, Pull};
+use crate::corpus::Vars;
 use crate::graphql::{Error, Step};
 use crate::ticket::{
     self, order, Event, Named, Node, Page, Pages, Who, ACTOR, CUT, CUT_TEXT, INCONSISTENT,
@@ -73,8 +74,9 @@ const PAGE_KINDS: [HappenedKind; 3] = [
 const MARKS: [HappenedKind; 2] = [HappenedKind::Marked, HappenedKind::Unmarked];
 
 /// The question of one page of open issues: with the newest hundred events
-/// of `kinds` when any, and each issue's closing changes when `changes`.
-fn work_query(kinds: &[HappenedKind], changes: bool) -> String {
+/// of the item types `$types` holds when `events`, and each issue's closing
+/// changes when `changes`.
+fn work_query(events: bool, changes: bool) -> String {
     let mut node = format!(
         "{} lastEditedAt editor {{ {ACTOR} }} comments {{ totalCount }} assignees(first: {ASSIGNEES_MAX}) {{ totalCount nodes {{ __typename login databaseId }} }} {} {} {}",
         ticket::digest_fields(),
@@ -82,11 +84,9 @@ fn work_query(kinds: &[HappenedKind], changes: bool) -> String {
         ticket::parts(false),
         ticket::mentions(false),
     );
-    if !kinds.is_empty() {
-        if let Some(events) = ticket::timeline(Some(kinds), Window::Last(NonZeroU32::MIN), false) {
-            node.push(' ');
-            node.push_str(&events);
-        }
+    if events {
+        node.push(' ');
+        node.push_str(&ticket::timeline(Window::Last(NonZeroU32::MIN), false));
     }
     if changes {
         node.push_str(&format!(
@@ -94,7 +94,28 @@ fn work_query(kinds: &[HappenedKind], changes: bool) -> String {
             pull_fields()
         ));
     }
-    format!("query($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ databaseId issues(states: [OPEN], first: {ISSUE_PAGE}, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {node} }} }} }} }}")
+    let (name, types) = match (events, changes) {
+        (false, false) => ("OpenWork", ""),
+        (false, true) => ("OpenWorkChanges", ""),
+        (true, false) => ("OpenWorkEvents", ticket::TYPES_VAR),
+        (true, true) => ("OpenWorkEventsChanges", ticket::TYPES_VAR),
+    };
+    format!("query {name}($owner: String!, $name: String!, $cursor: String{types}) {{ repository(owner: $owner, name: $name) {{ databaseId issues(states: [OPEN], first: {ISSUE_PAGE}, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {node} }} }} }} }}")
+}
+
+/// The question of a page and its fields for the kinds of history asked:
+/// `$types` their item types when any has events on GitHub.
+fn work_ask(kinds: &[HappenedKind], changes: bool) -> (String, Vars) {
+    let types = ticket::item_types(Some(kinds));
+    let vars = ticket::types_of(Some(kinds));
+    (work_query(!types.is_empty(), changes), vars)
+}
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    [(false, false), (false, true), (true, false), (true, true)]
+        .map(|(events, changes)| work_query(events, changes))
+        .to_vec()
 }
 
 /// The ask's windows of history per kind, each kind once by its first, if
@@ -294,10 +315,10 @@ impl GitHub {
         let Some(kinds) = answered(ask) else {
             return super::super::unsupported();
         };
-        let question = work_query(&page_kinds(&kinds), ask.changes.is_some());
-        let raw = match self.issue_pages(&question, bound)? {
+        let asked = work_ask(&page_kinds(&kinds), ask.changes.is_some());
+        let raw = match self.issue_pages(&asked, bound)? {
             Some(raw) => raw,
-            None => self.issue_pages(&question, bound)?.ok_or(INCONSISTENT)?,
+            None => self.issue_pages(&asked, bound)?.ok_or(INCONSISTENT)?,
         };
         let mut items: Vec<(Option<i64>, u64, TicketKey, Got<WorkItem>)> = Vec::new();
         for Raw { no, filed, node } in raw {
@@ -321,14 +342,14 @@ impl GitHub {
     /// Every page of open issues, each node kept apart: None when GitHub's
     /// count moved between two pages. More than `bound` is `Unread(Cut)`
     /// on the first page that says so.
-    fn issue_pages(&mut self, question: &str, bound: Bound) -> Got<Option<Vec<Raw>>> {
+    fn issue_pages(&mut self, asked: &(String, Vars), bound: Bound) -> Got<Option<Vec<Raw>>> {
         let mut raw = Vec::new();
         let mut seen = HashSet::new();
         let mut pages = Pages::default();
         let mut total = None;
         let mut cursor: Option<String> = None;
         loop {
-            let (page, mut failed) = self.issue_page(question, cursor.as_deref())?;
+            let (page, mut failed) = self.issue_page(asked, cursor.as_deref())?;
             if *total.get_or_insert(page.total_count) != page.total_count {
                 return Ok(None);
             }
@@ -376,10 +397,10 @@ impl GitHub {
     /// Any other error fails the read with the call's outcome.
     fn issue_page(
         &mut self,
-        question: &str,
+        (question, vars): &(String, Vars),
         cursor: Option<&str>,
     ) -> Got<(Issues, HashMap<usize, Outcome>)> {
-        let (out, failed) = match self.ask_answer("the open work", question, cursor) {
+        let (out, failed) = match self.ask_answer("the open work", question, vars, cursor) {
             Ok(out) => (out, None),
             Err((e, Some(out))) => (out, Some(self.outcome_queue_read(&e))),
             Err((e, None)) => return Err(self.outcome_queue_read(&e)),
@@ -430,8 +451,11 @@ impl GitHub {
         let issue = no.get();
         // The marks the ask reads no events of stand aside: the page
         // vouches for the ticket without them, and they are not read
-        // again apart. The control ticket is asked about whatever it
-        // carries, as its own read is.
+        // again apart. Only an ask that names a control ticket keeps it
+        // asked about whatever it carries, and the poll names none: a
+        // control issue on the page falls under the stand-aside like
+        // any other. The control issue is never started and the pause
+        // guard asks its labels apart, so it stays even.
         let is_control = ask.control.as_ref() == Some(key);
         let mut carried: Vec<String> = Vec::new();
         for l in node.labels.nodes.iter().flatten() {
@@ -442,7 +466,7 @@ impl GitHub {
         }
         let title = node.title.clone();
         let body = node.body.clone();
-        let digest = self.digest_from(node)?;
+        let digest = self.digest_from_board(node)?;
 
         let blockers = self.blockers_from(blocked_by)?;
         if assignees.total_count.ok_or(INCONSISTENT)? != assignees.nodes.len() as u64 {
@@ -656,7 +680,7 @@ mod tests {
     fn the_page_asks_each_variable_it_declares_and_no_cursor_of_its_own() {
         for kinds in [vec![], PAGE_KINDS.to_vec(), vec![HappenedKind::Retitled]] {
             for changes in [false, true] {
-                let q = work_query(&kinds, changes);
+                let (q, vars) = work_ask(&kinds, changes);
                 assert_eq!(q.matches("$cursor").count(), 2, "{q}");
                 assert!(q.contains("first: 25, after: $cursor"), "{q}");
                 assert_eq!(
@@ -664,14 +688,27 @@ mod tests {
                     changes
                 );
                 assert_eq!(q.contains("events: timelineItems"), !kinds.is_empty());
+                assert_eq!(q.contains("$types"), !kinds.is_empty());
+                assert_eq!(vars.words().count() > 0, !kinds.is_empty());
+                assert!(corpus().contains(&q), "{q}");
             }
         }
-        let q = work_query(&[HappenedKind::Marked, HappenedKind::Unmarked], false);
-        assert!(
-            q.contains("itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100)"),
-            "{q}"
+        let (q, vars) = work_ask(&[HappenedKind::Marked, HappenedKind::Unmarked], false);
+        assert!(q.contains("itemTypes: $types, last: 100)"), "{q}");
+        assert_eq!(
+            vars.words().collect::<Vec<_>>(),
+            [
+                "-f",
+                "types[]=LABELED_EVENT",
+                "-f",
+                "types[]=UNLABELED_EVENT"
+            ]
         );
         assert_eq!(q.matches(" id label { id name }").count(), 2, "{q}");
+        // A kind GitHub keeps no event of asks the page without events.
+        let (q, vars) = work_ask(&[HappenedKind::Priority], false);
+        assert!(!q.contains("$types"), "{q}");
+        assert_eq!(vars.words().count(), 0);
     }
 
     #[test]

@@ -117,7 +117,7 @@ approval of the issue's latest start counts, and with none the run is by hand.
 `tehas work` reads the issue once, whatever the instance gives the cycle, and
 holds its body to the approval's `body_sha256`.
 That one read is also the one its images are fetched from, so a
-start asks GitHub for the issue once. It reads the issue through the tickets
+start asks GitHub for the issue itself once. It reads the issue through the tickets
 and blueprints ports, as the rest of the host does. When the issue has changed
 since it was opened, which a label, a comment or an edit does, so in practice
 every issue, the read asks GitHub a second question, for who last edited its
@@ -431,7 +431,10 @@ no link, at most 16 files and 4 MB together, and listed in
 `plugin-files/manifest.json` with each file's size and sha256. A line no such
 record matches gives nothing. Files that are not the ones the record pins,
 by the sha256 of their `sha256sum` lines, stop the start with
-`plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files. A
+`plugin-files-changed` (exit 4) and the note
+`state/cycles/<issue>.plugin-files-changed`, and the comment on the issue asks a person to file them again from the plugin, since a retry would meet the same files.
+`tehasbot cycle` reads the note and parks the issue on the reason
+`plugin-files-changed`, not on the reason of any other exit 4. A
 `state/account-ids` that is there but cannot be read stops the start before
 GitHub is asked, as above, so no cycle starts without the files a person
 filed. A file that is not there records no id, and its lines give nothing.

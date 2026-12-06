@@ -25,7 +25,9 @@ What this means for you now:
 - There is nothing to turn on. Leave every `TEHAS_PLUGIN*` line out of
   `instance.env`.
 - A plugin's author can check a folder on any machine with
-  `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)).
+  `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
+  its manifest, and its `dist/` by the rules that vet the code before it
+  runs.
 - You can try the reference plugin's driver by hand, outside tehas:
   [The reference plugin](#the-reference-plugin-floorplan).
 - The GitHub App and edge changes in [Before you turn it
@@ -59,24 +61,26 @@ each setting.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), the Dockerfile's base images, whether
-   the model runs on this host or another, what changed since the pin and the
-   grants line to write. It writes nothing but the fetched objects and the
+   the model runs on this host or another, the hash of `dist/` with what its
+   rules refuse, what changed since the pin and the grants line to write. It writes nothing but the fetched objects and the
    base images it pulls.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. On a public
-   repository every GitHub account has `read`, so the gate lets no one in
-   with `read` or `triage` while the repository is public.
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. A custom
+   role counts as `read` at most, whatever it allows, as it does for the
+   dispatcher. On a public repository every GitHub account has `read`, so
+   the gate lets no one in with `read` or `triage` while the repository is
+   public.
 5. **Bound it.** `TEHAS_PLUGIN_LIMITS` is the most one run may have, by
    default `memory=2 cpus=2 disk=4` (GiB, cpus, GiB). `model:<tokens>` is
    the most one run may spend, and `TEHAS_PLUGIN_MODEL_DAY` the most all
    plugins spend in a day, by default 5000000.
 6. **Build it.** `tehas update` fetches the pin, checks the manifest, the
-   skills and the Dockerfile, pulls the base images by digest and builds the
-   image. A plugin that breaks a rule is refused and left off; the rest of the
+   skills, the Dockerfile and `dist/` ([the rules](/tools-control#tehas-plugin)),
+   pulls the base images by digest and builds the image. A plugin that breaks a rule is refused and left off; the rest of the
    update goes on, and it exits 1 at the end. `tehas plugin` shows each
    plugin's state: `unbuilt`, `building`, `ready`, or `refused` with why.
 
@@ -166,6 +170,61 @@ What to weigh:
 - **`hook:after:change.offered`.** The status's summary, 140 characters, is public to
   every reader of the repository. The findings stay behind the sign-in.
 
+### A skill's file
+
+A skill is a Markdown file under `skills/`, at most 8192 bytes. It opens
+with a frontmatter that says the line a chat shows for it and the chats it
+shows in:
+
+```
+---
+description: Interview the person, one question at a time
+chats: [obeya, wizard]
+---
+```
+
+- Each line is `key: value`, with a space after the colon. `key:value`
+  is not read as a key.
+- `description` is one line of at most 120 characters, not blank. Quote it
+  with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
+  as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
+  A quoted value holds no backslash and no inner quote of its own kind.
+  Quote a value YAML reads as a null, a bool or a number, such as `~`,
+  `null`, `yes`, `off` or `123`: plain, it is refused.
+- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
+  with no empty item. A skill with no `chats` shows in no chat; the plugin
+  is not refused. An empty list, `chats: []`, is refused.
+- `description` holds no HTML, by the same rule as the text below: a
+  `<` with a letter, `/`, `!` or `?` right after it is refused.
+- Any other key, a missing `description`, or an unknown chat refuses the
+  plugin at `tehas update`, and the reason names the field.
+
+A chat gets only the text after the frontmatter, and the chats hold at
+most 8192 bytes of skills in all. That text holds no HTML: a `<` with a
+letter, `/`, `!` or `?` right after it is refused anywhere, in code too,
+so `<name>`, `<b>`, `</p>`, `<!--` and `<https://example.com>` are
+refused. Write `&lt;` outside code, and a placeholder in braces, such
+as `{name}`. A `<` before a space, a digit or `=` is kept. One skill
+that breaks a rule refuses its whole plugin, its other skills too.
+
+tehas reads the rest of the text as CommonMark does. A chat's own
+sections are `#` and `##` headings, so a skill's headings move down when
+the chat gets it: the shallowest heading becomes `###`, and each other
+one moves down as many levels, at most to `######`. A heading in a list
+item or a blockquote, such as `- # Steps` or `> ## Note`, moves down
+too, at any depth. Code is kept as written. A skill whose headings start
+at `###` or deeper is kept as written. After the move the text is still
+at most 8192 bytes. A heading underlined with `===` or `---` is refused,
+in a list item or a blockquote too: write it with `#`. A link reference
+definition is refused too, wherever it is: it renders as nothing, so its
+label, its address and its title are text a model reads and a person
+never sees. Write the link out, such as `[text](address)`.
+
+Two shapes that readers of Markdown read in different ways are refused
+too: a list item with nothing in it after a marker on a line of its
+own, and a `---` or `===` line right under a link reference definition.
+The reason names the rule.
+
 ### The build
 
 The image is built at `tehas update` from the pinned commit and nothing
@@ -191,21 +250,78 @@ else:
 ### The view and the sign-in
 
 A view is served only by the gate, `tehas-plugin-gate`, at
-`plugin-<name>.<domain>`, and only to a person who signed in with GitHub
-and has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes
-through the factory's GitHub App at `plugins.<domain>`. The gate checks the
-person's permission again every 10 minutes and on every press, by user id,
-and keeps no GitHub token. A session ends after 2 hours unused or 12 in all,
-and a restart of the gate signs everyone out. The gate reads its settings
-when it starts, so `tehas update` restarts a running gate: a changed
-`TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in signs in
-again.
+`plugin-<name>.<domain>`, and only to a person who signed in with GitHub and
+has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes through
+the factory's GitHub App at `plugins.<domain>`. The gate checks the person's
+permission again every 10 minutes and on every press, by user id, and keeps
+no GitHub token. A session ends after 2 hours unused or 12 hours after the
+GitHub sign-in. Signing in on a second plugin name from the same sign-in
+does not start the 12 hours again, and a sign-in code taken after them opens
+nothing. A restart of the gate signs everyone out. The gate reads its
+settings when it starts, so `tehas update` restarts a running gate: a
+changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
+signs in again.
 
 Every page gets a policy that lets it load only the view's own files and the
-inline blocks tehas saw when the view was swapped in. A page that names
-another site loads nothing from it. No address carries a secret: the one
-value in an address is the sign-in's code, which lives 60 seconds and works
-once. A request from a preview or another site cannot press an action.
+inline blocks tehas saw when the view was swapped in. A refresh works the
+policy of each page out once, when it swaps its view in, and keeps it in
+the view's `_tehas/policy/`, named by the sha256 of the page's bytes; what
+the run left in `_tehas/` is removed first. It reads a page of at most
+512 KiB, and a larger page is not read and the gate answers 404 for it;
+it reads at most 16 MiB of pages in all, in the order of their names,
+each file once, and once the next page would pass that, it and the rest
+are not read and are marked in `_tehas/past/` by their place in the view,
+and the gate serves an error page in place of each, unless its bytes are
+those of a page kept, which keeps that page's policy. On a request the gate takes the
+sha256 of the bytes it serves and looks the policy up, and reads no page: a test
+counts the reads on the thread that answers and holds them at none. A page
+with no kept policy and no such mark, one written into the view after its
+swap or a view swapped in by an earlier tehas, gets the strictest
+policy, with no inline script or style, nothing from another site and
+`sandbox` with no token, under which a browser runs no script, the page's
+own files among them, and follows no meta refresh, and no import map, and
+the gate logs a line for it. That policy still names the view's own style
+sheets, images, fonts and frames, `data:` images and fonts, and
+`connect-src 'self'` and `form-action 'self'`, which the sandbox leaves
+nothing to use: no script to connect and no form to send. The next
+refresh keeps the policy of a page within the caps. tehas reads a page as
+a browser builds it (html5ever's tokenizer and tree builder), so a comment
+inside a `textarea`, a character reference in an attribute or a `title`
+inside an `<svg>` hides no event handler and no refresh from it, every page
+tehas reads that the earlier reader refused stays refused, a test holds
+that a page with an event handler and a meta refresh gets the error page
+at 1 KiB, 404 at 600 KiB and the error page past the 16 MiB, and a block's hash is of its text
+with each line end as a line feed and, inside an `<svg>`, its references
+decoded, the text a browser takes the hash of. A page whose elements nest
+deeper than 512, past what a browser builds, gets an error page in its
+place, and so does a page that builds more than 65,536 elements, gives
+them more than 262,144 attributes or more than 4 MiB of attribute names
+and values (the formatting elements a browser opens again for each
+paragraph, each with a copy of its attributes, and the attributes the tree
+builder compares, counted) and a page with an element of more than 256
+attributes. A read keeps the first 16 errors of the tokenizer and counts
+the rest. In the tests, in a release build, the policies of a view of
+one page of 512 KiB, of each shape found so far, are kept in under 1 s,
+a page of 8 MiB is not read, and a view of 16 MiB of the slowest of those
+pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
+(`view:<id>`) gets the kit's import map as its first script, at the place
+kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
+Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
+compiled by its builder runs on the kit. The gate serves the kit to a plugin
+with a 2.x view granted, and to a v1 plugin that asks for it. Every answer of the
+gate, a page, a file, an error or a redirect, denies the camera, the
+microphone, geolocation, USB, payment and reading the clipboard. A page that
+names another site loads nothing from it. No address carries a secret: the
+one value in an address is the sign-in's code, which lives 60 seconds and
+works once. A request from a preview or another site cannot press an action.
+
+The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
+and at most 4 trips to GitHub for one sign-in. When that many are open, a
+new one gets "Too many sign-ins under way" (503) and the ones already under
+way still finish, so a flood of requests cannot end a person's sign-in. A
+flood can hold off new sign-ins, though: about 1024 requests fill the gate
+for 10 minutes, and until they age out only people who already have a
+session get in.
 
 ### The model
 
@@ -336,6 +452,32 @@ check its manifest and Dockerfile against tehas's rules:
 git clone https://github.com/tehas-app/tehas-plugin-floorplan
 tehas plugin check tehas-plugin-floorplan
 ```
+
+The check reads the schedule and live-state asks of a version 2 manifest
+by their grammar, and names the ask it refuses:
+
+- `live:<name>` is one of `status`, `running`, `analytics` and `plugins`.
+- `every:<n>m` or `every:<n>h` runs from 1m to 720h, written in its largest
+  whole unit: `every:1h`, not `every:60m`. With a `model:<tokens>` ask the
+  floor is 1h.
+- `clock:<days>@<times>` takes `daily` or a comma list of `mon` to `sun`
+  and forward ranges such as `mon-fri`, then a comma list of `HH:MM` from
+  00:00 to 23:59. At most 4 `clock:` words and 24 times a day.
+- A plugin asks `every:` or `clock:`, not both.
+
+It reads the version fields of a version 2 manifest too, each optional:
+
+- `version` is the plugin's own version, `<major>.<minor>.<patch>`, its
+  release tag without the `v`: `0.3.1`, not `v0.3.1` or `0.3.1-rc.1`.
+- `requires` names what the plugin needs, each part at a
+  `<major>.<minor>`: `{"tehas": "2.1", "industry": "2.1", "obeya": "1.1"}`.
+  A part tehas does not know, a range such as `>=2.1` and an empty
+  `requires` are refused. Nothing checks a need against a running version
+  yet.
+- A view's `area` (`top` or `bottom`), `group` and `order` place it in
+  industry's navigation, with the plugin's own `groups`, each
+  `{id, title, area, order}` and an optional parent `group`. A group named
+  must be one of the manifest's, and a menu is two levels at most.
 
 The driver has made a first map with the factory's model, run by hand on
 2026-11-21, not in a plugin's container. That run is where the cost above

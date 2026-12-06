@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{count_lines, has, issue_answer, lacks, World};
+use common::{count_having, count_lines, has, issue_answer, lacks, World};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::path::Path;
@@ -225,6 +225,185 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     assert_eq!(asks(&start), 4);
     assert_eq!(work_calls(&w), "7");
     lacks(&r.out, "refuse #7");
+}
+
+/// How many times the body editor of #7 was asked of the site, among the
+/// calls the start made before tehas work ran.
+fn editor_asks(w: &World, before: usize) -> usize {
+    let gh = w.gh();
+    let start = gh.lines().take(before).collect::<Vec<_>>().join("\n");
+    count_having(&start, "lastEditedAt")
+}
+
+/// How many times the beside question of the labels read was asked.
+fn beside_asks(w: &World) -> usize {
+    count_having(&w.gh(), "subIssues(first: 100")
+}
+
+#[test]
+fn the_body_editor_of_a_touched_issue_is_asked_once_and_of_an_untouched_never() {
+    // An issue touched by a label or a comment, its body never edited: the
+    // start asks who edited the body, once, before it reads its labels.
+    for (name, touched) in [("start-untouched", false), ("start-touched", true)] {
+        let w = World::new(name);
+        if touched {
+            w.fx(
+                "issue-7.json",
+                &issue_answer(7, r#"{"updated_at":"2026-01-02T00:00:00Z"}"#),
+            );
+        }
+        // The calls of the start, before the report reads.
+        w.work(r#"wc -l <"$T/calls/gh" >"$T/calls/gh-before-work""#);
+        let r = w.run7();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        let before: usize = w.calls("gh-before-work").trim().parse().unwrap();
+        assert_eq!(editor_asks(&w, before), usize::from(touched), "{name}");
+        if touched {
+            let gh = w.gh();
+            let start = gh.lines().take(before).collect::<Vec<_>>();
+            let asked = start.iter().position(|l| l.contains("lastEditedAt"));
+            let read = start
+                .iter()
+                .position(|l| l.contains("subIssues(first: 100"));
+            assert!(
+                matches!((asked, read), (Some(a), Some(r)) if a < r),
+                "{name}: the ask of the editor must come before the read of the labels"
+            );
+        }
+        // The report asks the body editor no second time, touched or not:
+        // only the adapter's blueprint read asks it, of an issue changed
+        // since it was opened, and the report's one blueprint read is the
+        // develop timeout's for the last attempt. This cycle is no develop
+        // timeout; what its report reads of the issue goes through the
+        // ticket and the comments, whose fields name no editor.
+        let text = w.gh();
+        let rest: Vec<&str> = text.lines().skip(before).collect();
+        assert_eq!(
+            count_having(&rest.join("\n"), "lastEditedAt"),
+            0,
+            "{name}: the report asks the body editor"
+        );
+        assert_eq!(work_calls(&w), "7");
+        lacks(&r.out, "refuse #7");
+    }
+}
+
+#[test]
+fn labels_the_site_cannot_be_asked_about_refuse_the_start_after_three_tries() {
+    let w = World::new("start-labels-unasked");
+    w.touch("ticket-fails");
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: GitHub could not be asked for its labels (3 tries, the last: the site failed; it may have been sent)",
+    );
+    lacks(&r.out, "could not be read");
+    // The read of the number came through; only the labels ask failed,
+    // three times, and nothing ran.
+    assert_eq!(beside_asks(&w), 3);
+    assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
+    assert_eq!(attempt_ended(&w, "7"), json!([1, true]));
+}
+
+#[test]
+fn an_unreadable_answer_of_the_labels_read_is_a_refusal_not_a_guess() {
+    for answer in [
+        "",
+        "not json",
+        "null",
+        "[]",
+        r#"{"data":{"repository":{"issue":{}}}}"#,
+    ] {
+        let w = World::new("start-labels-unread");
+        w.fx("ticket-answer.json", answer);
+        let r = w.run7();
+        assert_eq!(r.rc, 65, "{answer}");
+        has(
+            &r.out,
+            "refuse #7: GitHub's answer for its labels could not be read",
+        );
+        // An answer that is no answer asks no second time.
+        assert_eq!(beside_asks(&w), 1, "{answer}");
+        assert_eq!(work_calls(&w), "");
+        lacks(&w.gh(), "issue edit");
+    }
+}
+
+#[test]
+fn a_number_that_is_no_issue_is_asked_what_it_is_and_is_taken_on_the_answer() {
+    // The read says #7 is no issue, a pull request among them: the number
+    // is then asked what it is, as GitHub answers for it, and that answer
+    // decides. It is an answer, not a failure: the read is not tried again.
+    let w = World::new("start-no-issue");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: it is a pull request, not an issue the factory works on",
+    );
+    has(&w.gh(), "-F n0=7 -F use0=true ");
+    assert_eq!(
+        w.gh()
+            .lines()
+            .filter(|l| *l == "api repos/acme/widget/issues/7")
+            .count(),
+        1
+    );
+    assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
+
+    // When that ask answers nothing at all, the start refuses as an
+    // unreadable answer: the number is not taken as a pull request on a
+    // guess, and it is not taken as an issue either.
+    let w = World::new("start-no-issue-ask");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
+    w.touch("what-is-fails");
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: GitHub's answer for it could not be read",
+    );
+    lacks(&r.out, "it is a pull request");
+    has(&w.gh(), "-F n0=7 -F use0=true ");
+    assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
+    assert_eq!(attempt_ended(&w, "7"), json!([1, true]));
+}
+
+#[test]
+fn a_number_that_names_nothing_is_refused_on_its_null_answer() {
+    // The ask of what the number is answers as GitHub does for a number
+    // that names nothing: the alias null with its NOT_FOUND, and gh exited
+    // 1. That is an answer, not a failure: the start takes the number
+    // neither as a pull request nor as an issue, and the adapter asks it
+    // once and not three times over.
+    let w = World::new("start-no-issue-null");
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"pull_request":{"url":"u"}}"#),
+    );
+    w.touch("what-is-null");
+    let r = w.run7();
+    assert_eq!(r.rc, 65);
+    has(
+        &r.out,
+        "refuse #7: GitHub's answer for it could not be read",
+    );
+    lacks(&r.out, "it is a pull request");
+    has(&w.gh(), "-F n0=7 -F use0=true ");
+    assert_eq!(count_having(&w.gh(), "-F n0=7 -F use0=true "), 1);
+    assert_eq!(work_calls(&w), "");
+    lacks(&w.gh(), "issue edit");
 }
 
 #[test]

@@ -11,12 +11,14 @@
 //! ids (`Tickets::list`, `Tickets::marks`).
 
 use super::github::{Open, Queue, CREATED, TIMELINE};
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
-    AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got, Happened,
-    Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketKey, Unread, Whole, WorkItem,
+    Account, AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got,
+    Happened, Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, Unread,
+    Whole, WorkItem,
 };
 
 /// How the site spells what today's shapes name by text.
@@ -147,28 +149,7 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         .map(|m| Some((words.mark)(m)).filter(|l| !l.is_empty()))
         .collect::<Option<Vec<String>>>()
         .ok_or(UNSUPPORTED)?;
-    // An event of a mark with no label authorises nothing and is left out.
-    let events: Vec<_> = (t.history.items.iter())
-        .filter_map(|e| {
-            let (kind, mark) = match &e.what {
-                Happened::Marked(m) => ("LabeledEvent", Some(m)),
-                Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
-                Happened::Retitled { .. } => ("RenamedTitleEvent", None),
-                _ => return None,
-            };
-            let mut node = json!({"__typename": kind, CREATED: e.at.map(stamp),
-                "actor": account!(&e.by)});
-            if let Some(m) = mark {
-                let name = (words.mark)(m);
-                if name.is_empty() {
-                    return None;
-                }
-                let id = e.mark_id.as_ref().map(|i| i.as_str());
-                node["label"] = json!({"id": id, "name": name});
-            }
-            Some(node)
-        })
-        .collect();
+    let events = event_nodes(&t.history.items, &|m| (words.mark)(m));
     let parts = t.parts.len();
     let done = t.parts.iter().filter(|p| !p.open).count();
     let blocked_by = (t.blockers.iter())
@@ -215,6 +196,93 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         labels,
         node,
     })
+}
+
+/// The page's timeline nodes of one issue: the board's page and the
+/// snapshot's answer of a cut issue write the same array with it.
+pub(crate) struct TimelineNodes(Vec<TimelineNode>);
+
+impl Serialize for TimelineNodes {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+/// One timeline event as the page writes it.
+struct TimelineNode {
+    kind: &'static str,
+    created: Option<String>,
+    by: Option<Account>,
+    label: Option<TimelineLabel>,
+}
+
+/// The label a timeline event carries: the site's id when the read gave
+/// one, and the name.
+struct TimelineLabel {
+    id: Option<String>,
+    name: String,
+}
+
+impl Serialize for TimelineNode {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("__typename", &self.kind)?;
+        m.serialize_entry(CREATED, &self.created)?;
+        m.serialize_entry("actor", &account!(&self.by))?;
+        if let Some(l) = &self.label {
+            m.serialize_entry("label", l)?;
+        }
+        m.end()
+    }
+}
+
+impl Serialize for TimelineLabel {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(Some(2))?;
+        m.serialize_entry("id", &self.id)?;
+        m.serialize_entry("name", &self.name)?;
+        m.end()
+    }
+}
+
+/// The typed events as the page's timeline nodes: labeled, unlabeled and
+/// renamed, each with its label, actor and stamp. An event of a mark with
+/// no label authorises nothing and is left out. The board's page and the
+/// snapshot's answer of a cut issue are written with it, the one owner of
+/// the mapping.
+pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String) -> TimelineNodes {
+    TimelineNodes(
+        events
+            .iter()
+            .filter_map(|e| {
+                let (kind, m) = match &e.what {
+                    Happened::Marked(m) => ("LabeledEvent", Some(m)),
+                    Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
+                    Happened::Retitled { .. } => ("RenamedTitleEvent", None),
+                    _ => return None,
+                };
+                let label = match m {
+                    None => None,
+                    Some(m) => {
+                        let name = mark(m);
+                        if name.is_empty() {
+                            return None;
+                        }
+                        Some(TimelineLabel {
+                            id: e.mark_id.as_ref().map(|i| i.as_str().to_string()),
+                            name,
+                        })
+                    }
+                };
+                Some(TimelineNode {
+                    kind,
+                    created: e.at.map(stamp),
+                    by: e.by.clone(),
+                    label,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// A time as the page writes it.
@@ -289,7 +357,7 @@ pub(crate) mod fake {
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
-        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, HappenedKind, Mark,
+        Actor, BoardAsk, Bound, Caller, ChangeDigest, ChangeStates, Depth, Got, HappenedKind, Mark,
         OpenWork, Scope, Site, Window, ALL_MAX,
     };
 
@@ -323,6 +391,13 @@ pub(crate) mod fake {
 
     /// The open work of `world` as the queue asks the board for it.
     pub(crate) fn work(world: &World) -> OpenWork {
+        try_open_work(world).expect("the queue read answers the test world")
+    }
+
+    /// `work` with its own answer: the page carries items the board read
+    /// refused for their own keys, and Err is what stopped the read
+    /// whole, so a test can see either instead of unwrapping it (#4050).
+    pub(crate) fn try_open_work(world: &World) -> Got<OpenWork> {
         let site = FakeSite::new(world);
         let mut board = site
             .board(&Actor::Ours(Scope::Full), Caller::new("test"))
@@ -337,7 +412,7 @@ pub(crate) mod fake {
             ChangeStates::All,
             Window::Last(NonZeroU32::new(20).unwrap()),
         ));
-        board.open_work(&ask, Bound::new(100).unwrap()).unwrap()
+        board.open_work(&ask, Bound::new(100).unwrap())
     }
 
     /// The board's answer and the open changes mapped, each mark spelt by the
@@ -498,7 +573,7 @@ mod tests {
         );
         assert_eq!(
             i["events"],
-            json!([{"event": "labeled", "label": {"id": "mark-1", "name": "act:block"},
+            json!([{"event": "labeled", "label": {"id": "LA_act:block", "name": "act:block"},
                 "actor": {"login": "alice"}, "created_at": at}])
         );
         assert_eq!(i["prs"], json!([]));

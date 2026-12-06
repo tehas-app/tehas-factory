@@ -1,9 +1,9 @@
 ---
-title: tehas status, api, disk, top and analytics
-description: "What the factory is doing, what it speaks to a program, how full the host is, and its runs."
+title: tehas status, api, disk, preview, top and analytics
+description: "What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs."
 ---
 
-# tehas status, api, disk, top and analytics
+# tehas status, api, disk, preview, top and analytics
 
 ## tehas status
 
@@ -201,6 +201,23 @@ could not be written, which leaves the last answer where it was; 64 on an
 argument it does not know; 78 when the settings are missing or malformed or no
 console stands beside the command, before any `df`, `docker` or walk.
 
+## tehas preview
+
+```
+tehas preview              # one line a preview
+tehas preview --json       # the list as one object
+```
+
+The previews of the open pull requests and of the default branch, as the
+preview supervisor last wrote them to `live/previews.json`: each one's
+state, commit and reason, and the figures of the disk. Nothing is asked of
+GitHub or Docker, nothing is written, and no instance settings are loaded.
+Before the previews have written their first list it exits 3, and prints
+`{"api":1,"state":"none"}` with `--json`. See
+[`tehas preview`](/api#tehas-preview) for every field of `--json`, and
+[`tehasbot preview`](/tools-clean#tehasbot-preview) for the supervisor
+that writes the list.
+
 ## tehas top
 
 ```
@@ -268,6 +285,29 @@ a `fail` or a stale health file is shown here, not returned - that is what
 `tehas status` is for. Exit 1 when there is no `~/tehas/live/` directory at all.
 Exit 64 on an unknown argument, or on a `--every` that is not a whole number
 from 1 to 64.
+
+## tehas console
+
+```
+tehas console 7              # the tail of issue 7's console file
+tehas console 7 --json       # the same tail as one object
+```
+
+The tail of the console file of one issue: the same file the screen above
+shows one tail of, and by the same rule. The cycle rows of
+`~/tehas/live/running.json` name the file of the issue; with no row of its
+own the issue falls back to `console-<issue>.txt`. The bytes are sanitized,
+each kept line is masked as a log is (`DB_PASSWORD=***`), and the last 200
+non-empty lines are kept. Without `--json` the lines print
+one per line. The object, its fields and the samples stand in
+[`api/console.schema.json`](/api#tehas-console) and
+[api.md](/api#tehas-console); the command loads no settings, as `tehas top`
+does not. No GitHub call, no model call, no Docker call, and nothing is
+written.
+
+Exit 0 when the lines printed; 1 when there is no console file of that
+issue; 64 on a bad argument, or when neither `TEHAS_HOME` nor `HOME` is
+set.
 
 ## tehas analytics
 

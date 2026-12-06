@@ -1,0 +1,31 @@
+# tehas-plugin-api, the host side of the plugins' world, `tehas:plugin` in
+# ../../api/wit (docs/specs/2026-11-25-plugins-2.0.0-operator.md, part 5):
+# the bindings, one port per interface, and the grant and path rules the
+# operator and the fakes share. A library member of the workspace in
+# ../Cargo.toml.
+[package]
+name = "tehas-plugin-api"
+version = "0.1.0"
+edition = "2021"
+# wasmtime 51's own floor.
+rust-version = "1.97"
+publish = false
+
+[dependencies]
+# The component bindings of api/wit (src/bindings.rs). Only what bindgen!
+# needs: no compiler, no cache, no WASI. The operator turns on the rest.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"] }
+
+[dev-dependencies]
+# Compiles the WAT components the fakes are tested through
+# (tests/fake_laws.rs): the same wasmtime, with a compiler and the text
+# format, for the tests only.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }
+# Reads api/plugin-manifest.schema.json's major (tests/wit_laws.rs).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# What the vetting of a plugin's dist/ says a call needs, which
+# tests/dist_fit.rs holds to the grants of a run.
+tehas-core = { path = "../core", features = ["mask"] }
+# Parses and resolves api/wit as the bindings will.
+wit-parser = { version = "0.263", default-features = false, features = ["std"] }

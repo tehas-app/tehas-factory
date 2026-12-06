@@ -15,10 +15,13 @@
 //! name that is not the file that was locked proves nothing either way.
 //!
 //! [`try_lock`] is the other side: a holder that takes a lock now or not at
-//! all, and creates its file to do so. What it holds is a [`Held`], which
-//! gives the lock back by name when it drops.
+//! all, and creates its file to do so, leaving the contents of one that is
+//! there alone: what a lock carries is the flock, and a holder may stamp a
+//! word into its lock file (the analytics turn does) that its waiters read
+//! while it works. What it holds is a [`Held`], which gives the lock back by
+//! name when it drops.
 
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -31,11 +34,14 @@ use std::time::Duration;
 /// exec closes it. Closing the file alone can then leave the lock held for a
 /// moment after the drop, which the next taker reads as a lock still held.
 /// So the drop unlocks first, which frees the lock for every copy at once.
-/// Two locks are handed down to children on purpose and must never be a
-/// `Held`, whose drop would free them under the children that still run:
-/// a cycle's lock and the code index's (`tehas-cycle`'s `lock::take` and
-/// `lock::hand_down`), and the update's lock (`tehas-ops`'s `update::lock`,
-/// `Held::inherit`).
+/// A lock that is handed down to children on purpose must never be a
+/// `Held`, whose drop would free it under the children that still run:
+/// a cycle's own lock and the code index's (`tehas-cycle`'s `lock::take`
+/// and `lock::hand_down`), and the update's lock (`tehas-ops`'s
+/// `update::lock`, `Held::inherit`). A holder that opens a lock file only
+/// to take it and give it back is no hand-down and holds it as a `Held`:
+/// the poll's reap and sweep of a cycle's lock file, the dispatcher's poll
+/// lock, publish's lock, and the store's sweep-locks removal.
 #[derive(Debug)]
 pub struct Held(File);
 
@@ -68,9 +74,17 @@ impl Drop for Held {
     }
 }
 
-/// A lock taken now, or None when another holds it.
+/// A lock taken now, or None when another holds it. The file is made when
+/// there is none and left as it is when there is: a holder stamps its word
+/// into its lock file for its waiters to read, and an attempt at the lock
+/// that emptied the file would wipe a stamp another process still waits on.
 pub fn try_lock(path: &Path) -> Result<Option<Held>, String> {
-    let mut f = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     // A lock just given back by another process can still be held a moment
     // by a child it forked while it was taken, until that child's exec
     // closes it.
@@ -217,6 +231,30 @@ mod tests {
         assert!(try_lock(&missing)
             .unwrap_err()
             .starts_with(&missing.display().to_string()));
+    }
+
+    #[test]
+    fn a_taken_lock_leaves_the_contents_of_an_existing_file_as_they_are() {
+        let d = TestDir::new("contents");
+        let p = d.join("15.lock");
+        // A holder stamps its word into the lock file and its waiters read
+        // that word while it works (the analytics turn). A taker that
+        // emptied the file would wipe a stamp another process waits on.
+        fs::write(&p, b"123 7").unwrap();
+        let held = try_lock(&p)
+            .unwrap()
+            .expect("a free lock with a word in it is taken");
+        assert_eq!(
+            fs::read(&p).unwrap(),
+            b"123 7",
+            "taking the lock emptied the file"
+        );
+        drop(held);
+        assert_eq!(
+            fs::read(&p).unwrap(),
+            b"123 7",
+            "giving the lock back emptied the file"
+        );
     }
 
     #[test]

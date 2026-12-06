@@ -89,6 +89,10 @@ the poll takes it off, as it does an outsider's.
 
 ## What is frozen and how
 
+The dashboard and the host bridge, `/host/bridge.json`, are legacy in 2.x:
+they take no new features, and their removal is planned for 3.0. The
+surfaces stay as they are through 2.x and no name is removed.
+
 | Surface | Frozen | What holds it |
 | --- | --- | --- |
 | Settings | Each row of `api/settings-rules.json`: its name, its meaning, and what a missing or malformed value does (exit 78) | `console/tests/settings_rules.rs` |
@@ -119,8 +123,10 @@ out: `api/frozen-2.x.txt` holds those names, each with its why and when.
 the surface gains a name the list does not have yet. What a building feature
 adds is not in it.
 
-In `tehas status --json` the fields of `running[].progress` describe one
-driver's steps and may change.
+In `tehas status --json` the fields of `running[].progress` and of
+`last.progress` describe one driver's steps and may change. The `last` field
+holds the factory's last start in a running cycle's row shape: the same
+fields, so one reader reads both.
 
 `testFeatures` in `tehas status --json`, with `read`, `features` and `lab`,
 reports a lab build, and that a release reads no `TEHAS_TEST_FEATURES`, so a
@@ -443,6 +449,29 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **`running[].since` is null when the start cannot be read (the schema
+  now says so).** #4035, 2026-12-02.
+  `tehas status --json` printed `running[].since` as null when the health
+  file held no start or a null one; a word or a number in its place was
+  copied through, which its own schema forbade. It now prints null there
+  too. The field stays required, as the rules for 2.x keep an existing
+  field, and its type becomes a date-time string or null, the widening
+  matching what 2.0 already wrote. A running cycle never disappears and
+  the field is never left out. `last.since`, in the same row shape, says
+  null the same way.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: a reader of the field should accept null.
+- **The status answer reaches what the dashboard shows of the queue.**
+  #3897.
+  `tehas status --json` now also answers from the queue's own file beside
+  the health file: `queued`, `awaiting`, `stopped` and `completed` with
+  their rows (`number`, `title`, `url`, `updatedAt`, and `closedAt` for a
+  closed one), the five `links`, and the `noResources` word; and `versions`
+  carries `manager` (`name`, `version`) and the name of the image the
+  sandbox runs as `rukas.image`. A host with no queue file leaves the lists
+  out, as it leaves `previews` out.
+  Readers: the industry UI layer, the consumer that runs many factories.
+  Adopter action: none.
 - **`tehas answer`, a question answered for a person.**
   #2794, #2808, #2813.
   `tehas answer <issue> <choice> --by <login> [--json]`, or
@@ -1554,17 +1583,19 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: if the log says there are no label pins, or that a
   label has no pin, run `tehas labels`.
-- **An idle poll makes 6 GitHub calls by default.** #3449.
+- **An idle poll makes 5 GitHub calls by default.** #3449, #3821.
   The poll reads the issue queue through the ports, as smaller reads in
-  place of one large page. An idle poll makes 6 GitHub calls by default,
-  7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both,
-  where 1.x made 1. `TEHAS_POLL_BUDGET` counts time and writes, not
+  place of one large page. An idle poll makes 5 GitHub calls by default,
+  6 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both,
+  where 1.x made 1. The credit judge asks the repository's labels again
+  only when it read an issue's history, so an idle poll asks them once.
+  `TEHAS_POLL_BUDGET` counts time and writes, not
   reads.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories.
   Adopter action: a host that shares its GitHub rate limit with other
-  tools plans for 6 calls for each idle poll by default, 7 with
-  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both.
+  tools plans for 5 calls for each idle poll by default, 6 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both.
   `TEHAS_POLL_BUDGET` needs no change.
 - **A failed write that names a rate limit is read before it is sent
   again.** #3583.
@@ -1698,6 +1729,10 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
   feature and are not contract until it ships.
+- `tehasbot github-token --access`, the gate's token, belongs to the
+  feature and is not contract until it ships. Like every token the host
+  makes from the app, it names one repository and only what its caller
+  needs: `TEHAS_REPO` with Metadata read, kept in `state/github-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 
@@ -1751,7 +1786,6 @@ The rest is library code that nothing in core calls yet:
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
 | Fetch, limits, sniff, zip unpack and manifest; zip by address | `console/attach` | the lab and `given` plugins |
 | The describe prompt and its quoting | `console/describe` | the `given` plugin |
-| The review's renderer | `console/review-render` | the `review` plugin |
 | The wiki's collector, check and render | `console/wiki-collect`, `console/wiki-render` | the `wiki` plugin |
 | The mesh read | `console/mesh-feed` | the `energy` plugin |
 | The cut of `tehas top`'s snapshot | `console/host-feed` | the `hoststats` plugin (`feed:host`) |
@@ -1830,6 +1864,14 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 0 | Ended by `q` or a signal, or one frame or one snapshot printed |
 | 1 | There is no live directory at all |
 | 64 | An unknown argument, or a `--every` that is not a number from 1 to 64 |
+
+### tehas console
+
+| Status | When |
+| --- | --- |
+| 0 | The lines of the issue's console file printed |
+| 1 | There is no console file of that issue |
+| 64 | A bad argument, or neither `TEHAS_HOME` nor `HOME` is set. It loads no settings, so there is no 78 |
 
 ### tehas history
 
@@ -2018,6 +2060,26 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 64 | An argument other than `--json`; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
 
+### tehas preview
+
+| Status | When |
+| --- | --- |
+| 0 | Shown |
+| 1 | Neither `TEHAS_HOME` nor `HOME` is set, or `live/previews.json` cannot be read or parsed |
+| 3 | The previews have not written the list yet |
+| 64 | An argument other than `--json` |
+
+The command reads a file of the home and loads no settings, so it has no 78.
+
+### tehas epics
+
+| Status | When |
+| --- | --- |
+| 0 | The epics are printed |
+| 1 | GitHub gave no whole answer |
+| 64 | An argument other than `--json`; nothing is printed |
+| 78 | The settings are missing or malformed; nothing is printed |
+
 ### tehas work
 
 `tehas work` passes on the runner's own status when the runner ran and wrote
@@ -2050,9 +2112,11 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | any | The session's own, as Docker reports it |
+| 1 | `--disposable`: the branch could not be fetched from the product's remote, or with `--login` GitHub could not be asked whose the token is; nothing made, no container |
 | 4 | With `--issue`: an image or file the issue links could not be fetched; no container |
-| 64 | A bad argument, no bot token or no git identity; no container |
-| 78 | The settings are invalid or the host cannot run the session; no container |
+| 64 | A bad argument, no bot token or no git identity; with `--login`: no `--disposable`, no token given for the login in time, or a token GitHub does not take as the login's; no container |
+| 74 | `--disposable`: the session ended and what it leaves could not all be removed |
+| 78 | The settings are invalid, the host cannot run the session, `--disposable` names a kept clone, a session without it names what a disposable one left, `<name>.disposable` is not a regular file, or with `--login` a session that acts as the login is open; no container |
 
 ### tehas index
 

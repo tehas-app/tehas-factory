@@ -7,10 +7,12 @@
 #                              of test/, shellcheck,
 #                              every shell test, the tests of the cargo
 #                              workspace, its format and lints (rustfmt,
-#                              clippy) and, where node is installed, the
-#                              tests of the front page
+#                              clippy), the build of tehas-core without the
+#                              mask feature and, where node is installed,
+#                              the tests of the front page
 #   scripts/verify.sh --full   the above, and the front page's tests even
-#                              where node is missing
+#                              where node is missing, and a missing rustfmt
+#                              or clippy a failure rather than a skip
 #   scripts/verify.sh --changed  only what the change since the merge base with
 #                              the branch the work targets can affect,
 #                              uncommitted and untracked
@@ -162,10 +164,27 @@ report_skip() { # kind output-file
   return 0
 }
 
+# A failing front page run names its tests on the ✖ lines and repeats them
+# under the ✖ failing tests: section (the spec reporter a non-tty node
+# prints), or on the not ok lines (the tap reporter). On a big file the tail
+# alone cuts the names off, which is how a front page failure crossed two
+# majors without ever getting a name (#2532). A failing node step therefore
+# prints its name lines and its failing section before report's tail, as the
+# workspace's tests already do; 40 plus 160 lines is the same 200-line cap
+# the cargo step prints under.
+node_blocks() { # output-file
+  grep -E '^(✖ |not ok |ℹ (tests|suites|pass|fail|cancelled|skipped|todo) |# (tests|suites|pass|fail|cancelled|skipped|todo) )' \
+    "$1" | head -n 40 | sed 's/^/      /'
+  sed -n '/failing tests:/,$p' "$1" | head -n 160 | sed 's/^/      /'
+}
+
 report() { # name rc output-file [why]
   { echo "== $1: exit $2" && cat "$3" && echo; } >>"$tmp/log" 2>/dev/null
   if [ "$2" != 0 ]; then
     echo "FAIL  $1"
+    case $1 in
+      "the front page's tests"*) node_blocks "$3" ;;
+    esac
     tail -n 40 "$3" | sed 's/^/      /'
     failed=1
     return
@@ -329,6 +348,14 @@ elif [ "$strict" = 1 ]; then
   failed=1
 else
   echo "skip  the workspace's lints (clippy is not installed)"
+fi
+if has cargo; then
+  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
+  failed=1
+else
+  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
 fi
 logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
 log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log

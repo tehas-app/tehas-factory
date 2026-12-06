@@ -3,18 +3,20 @@
 # of the workspace, so the gate's cargo commands on this manifest cover the
 # analytics program in analytics/, the store in store/, the MCP server in
 # mcp/, the attachment checker in attach/, the library they share in core/,
-# the dispatcher's decisions in dispatch/, the GitHub adapter in github/, the words of an image's
-# description in describe/, a cycle's report in cycle/, the files of an item
-# and their page in items/, the operations modules in ops/, the cut of the
-# 2.1 `feed:host` in host-feed/, the mesh read of the 2.1 `feed:mesh` in
-# mesh-feed/, the plugins' program in plugin/, the plugins' gate in
-# plugin-gate/, the ports' types in ports/, the review's renderer in
-# review-render/, the product wiki's kept rules in wiki-render/ and its
-# collector in wiki-collect/, and the development tasks behind scripts/ in
-# xtask/ as well.
+# the dispatcher's decisions in dispatch/, the GitHub adapter in github/,
+# the words of an image's description in describe/, a cycle's report in
+# cycle/, the files of an item and their page in items/, the operations
+# modules in ops/, the cut of the 2.1 `feed:host` in host-feed/, the mesh
+# read of the 2.1 `feed:mesh` in mesh-feed/, the plugins' program in
+# plugin/, the plugins' world in plugin-api/, the adapters' world in
+# adapter-api/, the plugins' operator in
+# operator/, the plugins' gate in plugin-gate/, the ports' types in ports/,
+# the product wiki's kept rules in wiki-render/ and its collector in
+# wiki-collect/, and the development tasks behind scripts/ in xtask/ as
+# well.
 [workspace]
-members = ["analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "ops", "plugin", "plugin-gate", "ports", "review-render", "store", "wiki-collect", "wiki-render", "xtask"]
-default-members = [".", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "ops", "plugin", "plugin-gate", "ports", "review-render", "store", "wiki-collect", "wiki-render", "xtask"]
+members = ["adapter-api", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
+default-members = [".", "adapter-api", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
 
 [workspace.package]
 # The toolchain floor for the workspace: the version host/versions.env
@@ -52,6 +54,8 @@ tehas-ops = { path = "ops" }
 tehas-ports = { path = "ports" }
 
 [dev-dependencies]
+# The core's test hook (core/src/testing.rs), for the tests of this crate too.
+tehas-core = { path = "core", features = ["testing"] }
 regex = "1"
 # The store's test hook, which the history tests plant answers in.
 tehas-ops = { path = "ops", features = ["testing"] }

@@ -118,7 +118,13 @@ fn a_stop_that_arrives_while_the_report_is_made_does_not_cut_the_report_short() 
 fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_and_no_status_refresh(
 ) {
     let mut w = World::new("st-hangs");
-    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "1");
+    // Five seconds, not one. The bound of a call after the stop runs from
+    // its spawn and the group is killed with no grace, so a call has to
+    // start bash, match its case and write its line before the bound is
+    // spent. #3828 measured about 3 s of overhead per call on a loaded
+    // runner, and a one second bound killed calls before they were logged,
+    // which made the counts below red on a head with no fault.
+    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "5");
     w.ended("running", "develop", "feature/x", "");
     // GitHub stops answering once the cycle runs.
     w.work(&format!(
@@ -131,27 +137,35 @@ wait "$s""#
     ));
     let (r, took) = signalled(&w, "work.ready", "TERM");
     assert_eq!(r.rc, 0, "{}", r.out);
-    // The count of the four gh call kinds below proves one try a call. The
-    // 60 s ceiling only guards against a hung test. It does not catch a call
-    // that was not cut, or one at the default bound: either still ends inside
-    // it.
+    // The exact counts below prove one try a call. The five calls this case
+    // cuts take about 25 s at the 5 s bound. The 60 s ceiling still catches
+    // a bound that was never applied (five calls at the 20 s default is
+    // 100 s) and a call that was not cut at all (five hangs of 30 s is
+    // 150 s).
     assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
-    // A call cut at its bound is a write that failed, or one GitHub may have
-    // taken that no read could settle (the read hangs too): under load either.
-    let maybe = r.out.contains("WARN: a write on #7 may have been posted");
+    // A call cut at its bound is a write that GitHub may have taken and no
+    // read could settle: the read that would tell hangs too. The label
+    // taken off is exactly that write, so the WARN names it.
     assert!(
-        maybe || r.out.contains("WARN: label change on #7 failed"),
+        r.out.contains("WARN: a write on #7 may have been posted"),
         "{}",
         r.out
     );
     // One try of each call after a stop, by count: apply.rs,
     // `after_a_stop_each_write_is_one_try`. Before the runner the start
     // reads the issue twice, the second time with the ticket's question.
-    // The stop's four calls are the list of pull requests, then the
-    // repository's name, the label taken off (one that may have been posted
-    // was started) and at most three issue reads. Every call is counted.
-    // Under load a call whose second is up before gh starts is not made.
+    // The stub writes the line of a call before it hangs, and the wait
+    // above leaves every call time to start and log before its bound kills
+    // it even under the load #3828 measured, so the log holds every call
+    // the report made and the counts below are exact, not bounds. The list
+    // of pull requests, then the repository's name once
+    // before the writes, the label taken off once (the write that may have
+    // been posted was started), and one issue read for each of the three
+    // state writes the stop makes whose answer was cut short: the mark
+    // taken off, the mark of a person's attention and the question's mark.
+    // Their notes settle by reads of the comment thread, which answer no
+    // such line. No other call is made.
     let gh = w.gh();
     let calls: Vec<&str> = gh.lines().collect();
     let issue = "api repos/acme/widget/issues/7";
@@ -168,9 +182,10 @@ wait "$s""#
     let unlabel = n("api -X DELETE repos/acme/widget/issues/7/labels/");
     let read = stop.iter().filter(|l| **l == issue).count();
     assert_eq!(n(ticket), 0, "{gh}");
-    assert!((usize::from(maybe)..=1).contains(&unlabel), "{gh}");
-    assert!(name <= 1 && read <= 3, "{gh}");
-    assert_eq!(stop.len(), name + unlabel + read, "{gh}");
+    assert_eq!(name, 1, "{gh}");
+    assert_eq!(unlabel, 1, "{gh}");
+    assert_eq!(read, 3, "{gh}");
+    assert_eq!(stop.len(), 5, "{gh}");
 }
 
 #[test]
@@ -257,7 +272,10 @@ fn a_stop_at_commit_pr_with_its_draft_pull_request_open_names_it_as_a_draft() {
     let gh = w.gh();
     has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
     has(&gh, "viewer { databaseId }");
-    has(&gh, "states: [OPEN, CLOSED, MERGED]");
+    has(
+        &gh,
+        " -f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED ",
+    );
     has(&said, "Tehas cycle stopped with pull request #67 open (draft): status `running`, last step `commit-pr`");
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
     lacks(&said, "without a pull request");

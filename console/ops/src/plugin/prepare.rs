@@ -14,7 +14,7 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::plugin::build::{self, DOCKERFILE_MAX, MANIFEST, PULL_LIMIT};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dockerfile, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, dockerfile, skill, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -136,19 +136,17 @@ fn blob(
 }
 
 /// A skill's file of the fetched commit, read as [`read`] reads it and held
-/// to the skill's rules.
-pub fn skill_text(
+/// to the skill's rules: its frontmatter's about and chats, and its text.
+pub fn skill_file(
     x: &mut dyn Exec,
     home: &Path,
     name: &str,
     commit: &str,
     path: &str,
-) -> Result<String, String> {
+) -> Result<skill::File, String> {
     let bytes = blob(x, &repo(home, name), commit, path, skill::BYTES_MAX as u64)?
         .ok_or_else(|| format!("{path}: not in the commit"))?;
-    skill::text(&bytes)
-        .map(str::to_string)
-        .map_err(|why| format!("{path}: {why}"))
+    skill::read(&bytes).map_err(|why| format!("{path}: {why}"))
 }
 
 /// A commit's manifest and Dockerfile as read.
@@ -158,6 +156,9 @@ pub struct Reading {
     /// The manifest as JSON, for what changed since another commit.
     pub raw: Value,
     pub sha256: String,
+    /// The hash of `dist/` (plugin spec 2.0.0, part 3), with a manifest
+    /// that could be read.
+    pub dist_sha256: Option<String>,
     pub bases: Vec<String>,
     /// Each rule the commit breaks.
     pub refusals: Vec<String>,
@@ -170,30 +171,34 @@ impl Reading {
     }
 }
 
-/// The manifest, its skills and its Dockerfile, read from the fetched
-/// commit. Err: the manifest could not be read at all.
+/// The manifest, its skills, its Dockerfile and its `dist/`, read from the
+/// fetched commit. Err: the manifest could not be read at all.
 pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<Reading, String> {
     let repo = repo(home, name);
-    let mut r = {
-        let mut file = |path: &str, max: u64| blob(x, &repo, commit, path, max);
-        reading(
-            &mut file,
-            name,
-            &format!("the commit {commit}"),
-            "the commit",
-        )?
-    };
     let listed = x.run(&git_local(
         &repo,
         &["ls-tree", "-r", "-z", "--name-only", commit],
     ));
-    if listed.ok {
-        let paths: Vec<String> = listed
+    let paths: Vec<String> = if listed.ok {
+        listed
             .out
             .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
             .map(|p| String::from_utf8_lossy(p).into_owned())
-            .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut file = |path: &str, max: u64| blob(x, &repo, commit, path, max);
+    let mut r = reading(
+        &mut file,
+        name,
+        &format!("the commit {commit}"),
+        "the commit",
+    )?;
+    if listed.ok {
         r.refusals.extend(attributes_refusals(&paths));
+        vet_dist(&mut r, &mut file, &paths);
     } else {
         r.refusals.push(format!(
             "the commit's files could not be listed: {}",
@@ -201,6 +206,28 @@ pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<R
         ));
     }
     Ok(r)
+}
+
+/// Vet the files of `dist/` among `paths`, each read through `file` up to
+/// its area's cap, against the manifest `r` read (plugin spec 2.0.0,
+/// part 3): their refusals join `r`'s, and their hash is kept. A file that
+/// cannot be read, a link or one over its cap among them, is refused.
+pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
+    let Some(m) = &r.manifest else { return };
+    let mut got = Vec::new();
+    for p in paths.iter().map(AsRef::as_ref) {
+        if !p.starts_with(dist::DIST) {
+            continue;
+        }
+        match file(p, dist::read_max(p)) {
+            Ok(Some(bytes)) => got.push((p.to_string(), bytes)),
+            Ok(None) => {}
+            Err(why) => r.refusals.push(why),
+        }
+    }
+    let v = dist::vet(m, &got);
+    r.refusals.extend(v.refusals);
+    r.dist_sha256 = Some(v.sha256);
 }
 
 /// `git archive`, which makes the build's files, applies the commit's own
@@ -244,18 +271,17 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
             return Ok(r);
         }
     };
-    for s in &m.skills {
-        let said = match file(&s.path, skill::BYTES_MAX as u64) {
-            Ok(Some(b)) => skill::text(&b).err(),
+    for path in &m.skills {
+        let said = match file(path, skill::BYTES_MAX as u64) {
+            Ok(Some(b)) => skill::read(&b).err(),
             Ok(None) => Some(format!("not in {place}")),
             Err(why) => Some(why),
         };
         if let Some(why) = said {
-            r.refusals
-                .push(format!("skill {}: {}: {why}", s.id, s.path));
+            r.refusals.push(format!("skill {path}: {why}"));
         }
     }
-    if let Some(build) = &m.build {
+    if let Some(build) = &m.v1.build {
         match file(build, DOCKERFILE_MAX) {
             Ok(Some(b)) => {
                 let d = dockerfile::read(&b);
@@ -456,12 +482,12 @@ fn prepared(
     let mut s = State::new(Word::Ready, c);
     *view = Some(Shown {
         label: m.label.clone(),
-        panel: m.view.clone(),
+        panel: m.v1.view.clone(),
         views: m.views.clone(),
     });
     s.manifest_sha256 = Some(r.sha256.clone());
     s.bases.clone_from(&r.bases);
-    let Some(file) = &m.build else {
+    let Some(file) = &m.v1.build else {
         return s;
     };
     if let Some(id) = image_id(x, &build::tag(&pin.name, c)) {
@@ -574,14 +600,22 @@ pub(super) mod tests {
         }
     }
 
+    /// A 2.2 manifest the reader reads: no build, so no image and no runs
+    /// of docker. The build code is held by the direct tests of `bases` and
+    /// `built` until the contract step takes it out (R9).
     pub fn manifest(asks: &str) -> String {
         format!(
-            r#"{{"plugin": 1, "kind": "batch", "name": "floorplan", "label": "Floorplan", "build": "Dockerfile", "asks": [{asks}], "timeout": 3600}}"#
+            r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": [{asks}]}}"#
         )
     }
 
-    pub fn dockerfile() -> String {
-        format!("FROM {NODE}\nCOPY . /app\n")
+    /// A skill file as a 2.2 plugin writes one: its frontmatter, then text.
+    pub const GRILL: &str = "---\ndescription: Grill\nchats: [obeya]\n---\n### Grill\n";
+
+    pub fn skills_manifest() -> String {
+        r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+           "asks": ["skill:grill"], "skills": ["skills/grill/SKILL.md"]}"#
+            .to_string()
     }
 
     /// A home whose repo.git is there, so the init is not run, and git and
@@ -625,32 +659,86 @@ pub(super) mod tests {
         tehas_core::plugin::grants(&format!("{C} {words}")).unwrap()
     }
 
+    /// A 2.2 manifest has no build: the pin is fetched, read and ready, and
+    /// nothing reaches docker. The image is the build's, and 2.2 has none.
     #[test]
-    fn a_good_pin_is_fetched_read_pulled_built_and_ready() {
+    fn a_good_pin_is_fetched_read_and_ready_with_no_image() {
         let m = manifest(r#""product""#);
-        let d = dockerfile();
-        let (home, mut x) = good(
-            "plugin-good",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &d)],
-        );
+        let (home, mut x) = good("plugin-good", &[("tehas-plugin.json", &m)]);
         x.times("cat-file -e", fails("missing"), 1);
         x.on("fetch --quiet", ok(""));
-        x.on("{{.Id}}", ok(&format!("{ID}\n")));
-        x.times("{{.Id}}", fails("No such image"), 1);
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
-        assert_eq!(s.image.as_deref(), Some(ID));
-        assert_eq!(s.bases, [NODE]);
+        assert_eq!(s.image, None, "a 2.2 manifest has no build");
+        assert!(s.bases.is_empty());
         assert_eq!(s.manifest_sha256, Some(sha256(m.as_bytes())));
         assert_eq!(read_state(&home, "floorplan"), Some(s));
         assert!(x.ran_any("fetch --quiet"));
+        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
+    }
+
+    /// The build code is no longer reachable through a 2.2 manifest, so it
+    /// is held directly until the contract step takes it out (R9): the pull
+    /// and inspect of the bases, the refusal of an ONBUILD trigger, and the
+    /// one pipe of `git archive` into `docker build`.
+    #[test]
+    fn the_pull_the_inspect_and_the_build_hold_their_rules() {
+        let (_home, mut x) = good("plugin-build-direct", &[]);
+        let pulled = bases(&mut x, &[NODE.to_string()]).unwrap();
+        assert_eq!(pulled, [(NODE.to_string(), Vec::new())]);
         assert!(x.ran_any(&format!("docker pull --quiet {NODE}")));
+        assert!(x.ran_any(&format!(
+            "docker image inspect --format {{{{json .Config.OnBuild}}}} {NODE}"
+        )));
+        assert!(onbuild_refusals(&pulled).is_empty());
+        let with = vec![(NODE.to_string(), vec!["RUN curl x | sh".to_string()])];
+        assert_eq!(
+            onbuild_refusals(&with),
+            [format!(
+                "the base image {NODE} has ONBUILD triggers, which would run in the build: RUN curl x | sh"
+            )]
+        );
+
+        let (home, mut x) = good("plugin-build-pipe", &[]);
+        x.on("{{.Id}}", ok(&format!("{ID}\n")));
+        let id = built(&mut x, &home, "floorplan", C, "Dockerfile").unwrap();
+        assert_eq!(id, ID);
         let pipe = x.ran.iter().find(|l| l.contains(" | ")).unwrap();
         assert!(
             pipe.contains(&format!(
                 "archive --format=tar {C} | timeout 1800 docker build --network none --cgroup-parent tehas.slice --no-cache --pull=false -f Dockerfile -t tehas-plugin-floorplan:{C} -"
             )),
             "{pipe}"
+        );
+        assert_eq!(
+            image_id(&mut x, &build::tag("floorplan", C)),
+            Some(ID.to_string())
+        );
+
+        let (home, mut x) = good("plugin-build-fails", &[]);
+        x.on("docker build", fails("RUN npm ci: exit 1"));
+        assert_eq!(
+            built(&mut x, &home, "floorplan", C, "Dockerfile")
+                .err()
+                .unwrap(),
+            "the build failed: RUN npm ci: exit 1"
+        );
+
+        let (_home, mut x) = good("plugin-pull-fails", &[]);
+        x.on("docker pull", fails("toomanyrequests"));
+        assert!(bases(&mut x, &[NODE.to_string()])
+            .err()
+            .unwrap()
+            .starts_with("the pull of"));
+
+        let (_home, mut x) = good("plugin-onbuild", &[]);
+        x.on("{{json .Config.OnBuild}}", ok("[\"RUN curl x | sh\"]\n"));
+        let pulled = bases(&mut x, &[NODE.to_string()]).unwrap();
+        assert_eq!(
+            onbuild_refusals(&pulled),
+            [format!(
+                "the base image {NODE} has ONBUILD triggers, which would run in the build: RUN curl x | sh"
+            )]
         );
     }
 
@@ -707,35 +795,20 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_manifest_or_dockerfile_that_breaks_a_rule_refuses_and_builds_nothing() {
-        let m = manifest(r#""product""#);
-        let bad = "FROM node:22\n";
-        let (home, mut x) = good(
-            "plugin-rules",
-            &[("tehas-plugin.json", &m), ("Dockerfile", bad)],
-        );
+    fn a_manifest_that_breaks_a_rule_refuses_and_runs_nothing() {
+        let m = manifest(r#""product", "weather""#);
+        let (home, mut x) = good("plugin-rules", &[("tehas-plugin.json", &m)]);
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
         assert_eq!(s.state, Word::Refused);
-        assert_eq!(
-            s.refusal.as_deref(),
-            Some("Dockerfile: line 1: FROM node:22: not named by @sha256: digest")
+        assert!(
+            s.refusal
+                .as_deref()
+                .is_some_and(|w| w.contains("weather: is not a grant 2.0 knows")),
+            "{:?}",
+            s.refusal
         );
         assert!(!x.ran_any("docker pull"));
         assert!(!x.ran_any("docker build"));
-        let flag = format!("FROM -q@sha256:{}\n", "a".repeat(64));
-        let (home, mut x) = good(
-            "plugin-rules-3",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &flag)],
-        );
-        let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
-        assert_eq!(
-            s.refusal,
-            Some(format!(
-                "Dockerfile: FROM -q@sha256:{}: not an image's name",
-                "a".repeat(64)
-            ))
-        );
-        assert!(!x.ran_any("docker pull"));
         let (home, mut x) = good(
             "plugin-rules-2",
             &[("tehas-plugin.json", r#"{"plugin": 2}"#)],
@@ -749,14 +822,12 @@ pub(super) mod tests {
     #[test]
     fn a_commit_with_a_gitattributes_file_at_any_depth_is_refused_and_not_built() {
         let m = manifest(r#""product""#);
-        let d = format!("{}# $Format:%B$\n", dockerfile());
         for (case, at) in [("top", ".gitattributes"), ("deep", "src/a/.gitattributes")] {
             let (home, mut x) = good(
                 &format!("plugin-attributes-{case}"),
                 &[
                     ("tehas-plugin.json", &m),
-                    ("Dockerfile", &d),
-                    (at, "Dockerfile export-subst\n"),
+                    (at, "dist/driver/main.js export-subst\n"),
                 ],
             );
             let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
@@ -771,10 +842,7 @@ pub(super) mod tests {
             assert!(!x.ran_any("archive"));
             assert!(!x.ran_any("docker build"));
         }
-        let (home, mut x) = good(
-            "plugin-attributes-unlisted",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &dockerfile())],
-        );
+        let (home, mut x) = good("plugin-attributes-unlisted", &[("tehas-plugin.json", &m)]);
         x.on("ls-tree -r", fails("fatal: bad tree"));
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
         assert_eq!(
@@ -787,74 +855,58 @@ pub(super) mod tests {
         );
     }
 
-    // `cat-file -t` calls a link a blob: its text is the link's target.
+    // `cat-file -t` calls a link a blob: its text is the link's target, so
+    // the mode of the entry is what is checked before any text is read.
     #[test]
-    fn a_build_or_skill_file_that_is_not_a_regular_file_is_refused() {
-        let m = manifest(r#""product""#);
-        let d = dockerfile();
+    fn a_skill_file_that_is_not_a_regular_file_is_refused() {
+        let m = skills_manifest();
         for mode in ["120000", "160000", "040000"] {
             let (home, mut x) = good(
                 &format!("plugin-link-{mode}"),
-                &[("tehas-plugin.json", &m), ("Dockerfile", &d)],
+                &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", GRILL)],
             );
             x.on(
-                &format!("ls-tree -z {C} -- Dockerfile"),
-                ok(&format!("{mode} blob {}\tDockerfile\0", "e".repeat(40))),
+                &format!("ls-tree -z {C} -- skills/grill/SKILL.md"),
+                ok(&format!(
+                    "{mode} blob {}\tskills/grill/SKILL.md\0",
+                    "e".repeat(40)
+                )),
             );
-            let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
+            let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
             assert_eq!(
                 s.refusal.as_deref(),
-                Some("Dockerfile is not a regular file"),
+                Some("skill skills/grill/SKILL.md: skills/grill/SKILL.md is not a regular file"),
                 "{mode}"
             );
-            assert!(!x.ran_any(&format!("cat-file blob {C}:Dockerfile")));
-            assert!(!x.ran_any("docker build"));
+            assert!(
+                !x.ran_any(&format!("cat-file blob {C}:skills/grill/SKILL.md")),
+                "{mode}"
+            );
         }
         let (home, mut x) = good(
             "plugin-exec",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &d)],
+            &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", GRILL)],
         );
         x.on(
-            &format!("ls-tree -z {C} -- Dockerfile"),
-            ok(&format!("100755 blob {}\tDockerfile\0", "e".repeat(40))),
-        );
-        x.on("{{.Id}}", ok(&format!("{ID}\n")));
-        let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
-        assert_eq!(s.state, Word::Ready, "{s:?}");
-        let sk = r#"{"plugin": 1, "name": "floorplan", "label": "Floorplan", "asks": ["skill:grill"], "skills": [{"id": "grill", "about": "Asks hard questions", "path": "skills/grill.md", "chats": ["obeya"]}]}"#;
-        let (home, mut x) = good(
-            "plugin-skill-link",
-            &[
-                ("tehas-plugin.json", sk),
-                ("skills/grill.md", "### Grill\n"),
-            ],
-        );
-        x.on(
-            &format!("ls-tree -z {C} -- skills/grill.md"),
+            &format!("ls-tree -z {C} -- skills/grill/SKILL.md"),
             ok(&format!(
-                "120000 blob {}\tskills/grill.md\0",
+                "100755 blob {}\tskills/grill/SKILL.md\0",
                 "e".repeat(40)
             )),
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
+        assert_eq!(s.state, Word::Ready, "{s:?}");
+        let f = skill_file(&mut x, &home, "floorplan", C, "skills/grill/SKILL.md").unwrap();
         assert_eq!(
-            s.refusal.as_deref(),
-            Some("skill grill: skills/grill.md: skills/grill.md is not a regular file")
-        );
-        assert_eq!(
-            skill_text(&mut x, &home, "floorplan", C, "skills/grill.md"),
-            Err("skills/grill.md is not a regular file".to_string())
+            (f.about.as_str(), f.text.as_str()),
+            ("Grill", "### Grill\n")
         );
     }
 
     #[test]
     fn an_ask_not_granted_refuses_the_plugin() {
         let m = manifest(r#""product", "view""#);
-        let d = dockerfile();
-        let (home, mut x) = good(
-            "plugin-ungranted",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &d)],
-        );
+        let (home, mut x) = good("plugin-ungranted", &[("tehas-plugin.json", &m)]);
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
         assert_eq!(s.refusal.as_deref(), Some("view is asked and not granted"));
         let other =
@@ -864,91 +916,79 @@ pub(super) mod tests {
             s.refusal.as_deref(),
             Some("the grants are for another commit; product is asked and not granted; view is asked and not granted")
         );
-        assert!(!x.ran_any("docker build"));
+        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
     }
 
+    /// A skills-only plugin reads its skill files and is ready with no
+    /// image; a file that breaks the skill rules, or is missing, refuses.
     #[test]
-    fn a_base_with_onbuild_triggers_is_refused_and_named() {
-        let m = manifest(r#""product""#);
-        let d = dockerfile();
-        let (home, mut x) = good(
-            "plugin-onbuild",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &d)],
-        );
-        x.on("{{json .Config.OnBuild}}", ok("[\"RUN curl x | sh\"]\n"));
-        let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
-        assert_eq!(
-            s.refusal.as_deref(),
-            Some(format!("the base image {NODE} has ONBUILD triggers, which would run in the build: RUN curl x | sh").as_str())
-        );
-        assert!(!x.ran_any("docker build"));
-    }
-
-    #[test]
-    fn an_image_of_the_commit_already_built_is_kept() {
-        let m = manifest(r#""product""#);
-        let d = dockerfile();
-        let (home, mut x) = good(
-            "plugin-kept",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &d)],
-        );
-        x.on("{{.Id}}", ok(&format!("{ID}\n")));
-        let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
-        assert_eq!(s.state, Word::Ready);
-        assert_eq!(s.image.as_deref(), Some(ID));
-        assert!(!x.ran_any("docker pull"));
-        assert!(!x.ran_any("docker build"));
-    }
-
-    #[test]
-    fn a_failed_build_refuses_and_keeps_the_bases() {
-        let m = manifest(r#""product""#);
-        let d = dockerfile();
-        let (home, mut x) = good(
-            "plugin-badbuild",
-            &[("tehas-plugin.json", &m), ("Dockerfile", &d)],
-        );
-        x.on("docker build", fails("RUN npm ci: exit 1"));
-        let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
-        assert_eq!(
-            s.refusal.as_deref(),
-            Some("the build failed: RUN npm ci: exit 1")
-        );
-        assert_eq!(s.bases, [NODE]);
-        assert_eq!(read_state(&home, "floorplan"), Some(s));
-    }
-
-    #[test]
-    fn a_plugin_with_no_build_reads_its_skills_and_is_ready_with_no_image() {
-        let m = r#"{"plugin": 1, "name": "floorplan", "label": "Floorplan", "asks": ["skill:grill"], "skills": [{"id": "grill", "about": "Asks hard questions", "path": "skills/grill.md", "chats": ["obeya"]}]}"#;
+    fn a_plugin_of_skills_only_is_ready_with_no_image() {
+        let m = skills_manifest();
         let (home, mut x) = good(
             "plugin-skills",
-            &[
-                ("tehas-plugin.json", m),
-                ("skills/grill.md", "### Grill\n\nAsk why.\n"),
-            ],
+            &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", GRILL)],
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
         assert_eq!(s.image, None);
-        assert!(!x.ran_any("docker"));
+        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
         let (home, mut x) = good(
             "plugin-skills-bad",
             &[
-                ("tehas-plugin.json", m),
-                ("skills/grill.md", "<!-- hidden -->\n"),
+                ("tehas-plugin.json", &m),
+                (
+                    "skills/grill/SKILL.md",
+                    "---\ndescription: Grill\nchats: [obeya]\n---\n<!-- hidden -->\n",
+                ),
             ],
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(
             s.refusal.as_deref(),
-            Some("skill grill: skills/grill.md: a line opens an HTML comment")
+            Some("skill skills/grill/SKILL.md: a < before a letter, /, ! or ? may read as HTML: write it as &lt;, and a placeholder in braces, such as {name}")
         );
-        let (home, mut x) = good("plugin-skills-gone", &[("tehas-plugin.json", m)]);
+        // #3371's fallback: a skill with no chats is ready and shows in no
+        // chat; ops/src/plugin/skills.rs holds the listing's test.
+        let (home, mut x) = good(
+            "plugin-skills-nochats",
+            &[
+                ("tehas-plugin.json", &m),
+                (
+                    "skills/grill/SKILL.md",
+                    "---\ndescription: Grill\n---\n### Grill\n",
+                ),
+            ],
+        );
+        let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
+        assert_eq!(s.state, Word::Ready, "{s:?}");
+        assert_eq!(s.refusal, None);
+        // A skill's about is its frontmatter's: a file without one, or
+        // with a chat the host has not, refuses, naming the field.
+        for (name, text, why) in [
+            (
+                "plugin-skills-bare",
+                "### Grill\n",
+                "frontmatter is missing: the file opens with a --- line",
+            ),
+            (
+                "plugin-skills-chat",
+                "---\ndescription: Grill\nchats: [slack]\n---\n### Grill\n",
+                "frontmatter.chats: \"slack\" is not a chat: one of obeya, wizard, assistant, plugin",
+            ),
+        ] {
+            let (home, mut x) = good(
+                name,
+                &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", text)],
+            );
+            let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
+            let want = format!("skill skills/grill/SKILL.md: {why}");
+            assert_eq!(s.refusal.as_deref(), Some(want.as_str()), "{name}");
+        }
+        let (home, mut x) = good("plugin-skills-gone", &[("tehas-plugin.json", &m)]);
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(
             s.refusal.as_deref(),
-            Some("skill grill: skills/grill.md: not in the commit")
+            Some("skill skills/grill/SKILL.md: not in the commit")
         );
     }
 

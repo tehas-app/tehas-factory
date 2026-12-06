@@ -211,11 +211,11 @@ fn an_issue_that_was_awaiting_a_merge_and_is_closed_not_yet_completed_is_not_rec
         e.issue(6, "needs-human-attention"),
     ]);
     e.w.status();
-    // 6 is awaiting and stopped at once, as a handoff with a pull request can be.
+    // 6 is awaiting and stopped at once, as a handoff with a pull request
+    // can be: one issue is one node, with both marks on it.
     e.open(&[
         e.issue(5, "tehas:awaiting-merge"),
-        e.issue(6, "needs-human-attention"),
-        e.issue(6, "tehas:awaiting-merge"),
+        e.issue(6, "needs-human-attention,tehas:awaiting-merge"),
     ]);
     e.again();
     e.done(&[

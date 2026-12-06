@@ -1,7 +1,10 @@
 # AGENTS.md
 
-This repository follows tehas-standard v2 (`tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/2026-11-26/v2
+This repository follows tehas-standard v3 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/v3/v3
+
+Following the line is not conformance: what each rule holds to here, and
+every departure, are written in `docs/architecture.md`.
 
 Rules for agents working in this repository. Read `README.md` for the map of
 the repository and `host/docs/` for how tehas is operated.
@@ -120,10 +123,12 @@ when a person pulls and runs `install.sh` there.
 
 ## Coding standard
 
-This repository follows standard v2, named in `tehas.toml`'s `[standard]`
-(`url` and `version`). Its rules are in `docs/architecture-rubric.md`. v2 is
+This repository follows standard v3, named in `.tehas/tehas.toml`'s
+`[standard]` (`url` and `version`). Its rules are in
+`docs/architecture-rubric.md` and in the standard's v3 pages. v3 is
 about where knowledge lives, not the code style, which stays as "Style"
-says. The rules in short:
+says; R11 to R16 add the rules for the code shipped to a browser, and
+R15 and R16 are SHOULDs. The rules in short:
 
 - R1 one owner for each piece of knowledge: a supplier's paths, fields and
   documents, a file's layout, a set of state words;
@@ -136,22 +141,36 @@ says. The rules in short:
 - R7 tests at the interface, on the ports' fakes;
 - R8 dependencies point inward;
 - R9 expand, then contract;
-- R10 small steps that keep behaviour.
+- R10 small steps that keep behaviour;
+- R11 pages and views draw on the kit and on verified vendor libraries
+  only;
+- R12 one pinned strict checker per language, escape hatches counted and
+  ratcheted;
+- R13 models and plugin cores pure, their effects at the edge;
+- R14 a plugin uses the host's surfaces, never its own copy;
+- R15 a SHOULD: the prototype is the oracle, its scenarios run on the
+  prototype and the build;
+- R16 a SHOULD: front ends search the repository and the kit for the
+  code first, take the browser's native features over a script or a
+  library, and change with the Modern Web Guidance 1.x guides for the
+  features they touch read (the front-end clean-up keeps the factory's
+  pages at it, #4237).
 
 The rules bind the bash as much as the Rust: a name owned by one module
 is owned there for both.
 
 The architecture test, `python3 -I scripts/architecture.py`, holds the
-counts in `architecture.toml`, with its own tests in
-`scripts/architecture_test.py`. The script is the same file in every
-tehas repository: a change to it is made in all of them together, never in
-this copy alone. A count may not rise, the pull request that lowers one
-lowers its `max`, and a `max` above 0 says `why`. On a pull request run it
-with `--base` and the branch it goes into, such as
-`--base origin/refactor/coding-standard-v2`. The map of who knows what,
-the contract and the grades are in `docs/architecture.md`. Review every
-pull request against the questions in `docs/architecture-review.md`, and
-answer them in the pull request.
+counts in `.tehas/architecture.toml`, merged by id with the standard's
+check libraries: the repository keeps the scope and the counts, the
+library keeps the definitions. A run resolves the line's latest stamp
+and fetches the public standard once. The script is the same file in
+every tehas repository: a change to it is made in all of them together,
+never in this copy alone. A count may not rise, the pull request that
+lowers one lowers its `max`, and a `max` above 0 says `why`. On a pull
+request the CI job runs it with `--base` and the branch it goes into.
+The map of who knows what, the contract and the grades are in
+`docs/architecture.md`. Review every pull request against the questions
+in `docs/architecture-review.md`, and answer them in the pull request.
 
 ## Verify
 

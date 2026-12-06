@@ -569,9 +569,12 @@ fn run_in(
         Ok(w) => w,
         Err(why) => return Came::Failed(why),
     };
+    // The 2.2 table gives a hook no seconds of its own, so a hook run keeps
+    // the manifest's. A plugin with a hook and no driver has no timeout to
+    // give, which is what the message below says.
     let timeout = match st.kind {
         Kind::Refresh => p.manifest.timeout,
-        Kind::Hook => p.manifest.hook,
+        Kind::Hook => p.manifest.timeout,
         Kind::Call => None,
     };
     let Some(timeout) = timeout else {
@@ -626,6 +629,23 @@ fn keep_view(h: &mut dyn Host, s: &Setup, p: &Plugin, container: &str, id: u64) 
     if let Err(why) = h.copy(&format!("{container}:/out"), &new, "out", limits) {
         let _ = fs::remove_dir_all(&new);
         return Came::Failed(format!("/out was refused, the last good view stays: {why}"));
+    }
+    // `_tehas/` is tehas's: what the run left there goes, and the policy
+    // of each page is worked out here, once, and kept in it, so the gate
+    // reads no page on a request: pages of at most 512 KiB, to 16 MiB in
+    // all; a larger page gets none, and the pages past 16 MiB are marked
+    // in `_tehas/past/`.
+    let own = new.join("_tehas");
+    let kept = match fs::symlink_metadata(&own) {
+        Ok(_) => fs::remove_dir_all(&own),
+        Err(_) => Ok(()),
+    }
+    .and_then(|()| crate::gate::csp::keep(&new, crate::gate::KIT_MAP));
+    if let Err(e) = kept {
+        let _ = fs::remove_dir_all(&new);
+        return Came::Failed(format!(
+            "the view's pages could not be read for their policy: {e}"
+        ));
     }
     // The commit goes in with the view's rename, so the gate serves a view
     // only at the pin it was made at.

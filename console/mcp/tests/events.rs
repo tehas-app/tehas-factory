@@ -383,6 +383,117 @@ fn a_block_opened_before_the_cursor_stays_masked() {
 }
 
 #[test]
+fn the_line_after_a_footer_is_answered() {
+    // The footer closes the block: the lines after it are events again, in
+    // the same read and in a later poll. #4110.
+    let env = Env::new("block-closes");
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n{}\n",
+            line(T0, "key -----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            body,
+            line(T0 + 1, "-----END PGP PRIVATE KEY BLOCK-----"),
+            line(T0 + 2, "wait #7: the next line stands"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    assert!(!a.raw.to_string().contains("aB3kQ7rT"));
+    assert!(texts(&a.events)
+        .iter()
+        .any(|t| t.contains("the next line stands")));
+    let mut after = a.next;
+    env.append("dispatch.log", &line(T0 + 3, "wait #8: a later poll"));
+    let seen = drain(&env.dirs, &mut after, None);
+    assert!(texts(&seen).iter().any(|t| t.contains("a later poll")));
+}
+
+#[test]
+fn a_mismatched_footer_keeps_the_block_masked() {
+    // #4056 through the events read: an EC header closed by an RSA footer
+    // is no closing. The footer line and the key line after it stay under
+    // the mask, never in the clear, as the core's rules answer. These two
+    // tests pin the type check of fold: closing on any footer prints them.
+    let env = Env::new("block-mismatch");
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    let key = format!("mQEMA1{}", "zR9tK2pL".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n{}\n{}\n",
+            line(T0, "key -----BEGIN EC PRIVATE KEY-----"),
+            body,
+            line(T0 + 1, "-----END RSA PRIVATE KEY-----"),
+            key,
+            line(T0 + 2, "wait #9: the plain line"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    let t = texts(&a.events);
+    assert_eq!(t.len(), 1, "only the header is answered: {}", a.raw);
+    assert!(t[0].contains("BEGIN EC PRIVATE KEY"));
+    assert!(t[0].ends_with("***"));
+    let raw = a.raw.to_string();
+    assert!(!raw.contains("END RSA PRIVATE KEY"), "{raw}");
+    assert!(!raw.contains("aB3kQ7rT"), "{raw}");
+    assert!(!raw.contains("zR9tK2pL"), "{raw}");
+    assert!(!raw.contains("the plain line"), "{raw}");
+}
+
+#[test]
+fn a_matching_footer_closes_the_block() {
+    // The pair of one type, as before the type check: the footer closes the
+    // block and the line after it is an answer.
+    let env = Env::new("block-matched");
+    let body = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n{}\n",
+            line(T0, "key -----BEGIN EC PRIVATE KEY-----"),
+            body,
+            line(T0 + 1, "-----END EC PRIVATE KEY-----"),
+            line(T0 + 2, "wait #9: the next line stands"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    assert!(!a.raw.to_string().contains("aB3kQ7rT"));
+    assert!(texts(&a.events)
+        .iter()
+        .any(|t| t.contains("the next line stands")));
+}
+
+#[test]
+fn a_closing_line_with_a_header_opens_the_new_block() {
+    // A line that closes one block and holds another header: the new block
+    // stands open where the fold left it, so its body lines and the lines
+    // after them stay masked, as mask_lines answers the line. #4261 r1.
+    let env = Env::new("block-reopen");
+    let ec = format!("mQEMA1{}", "zR9tK2pL".repeat(8));
+    let rsa = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n=z9kL\n{}\n{}\n{}\n",
+            line(T0, "key -----BEGIN EC PRIVATE KEY-----"),
+            ec,
+            line(
+                T0 + 1,
+                "-----END EC PRIVATE KEY----- -----BEGIN RSA PRIVATE KEY-----"
+            ),
+            rsa,
+            line(T0 + 2, "wait #9: after both blocks"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    let raw = a.raw.to_string();
+    assert!(!raw.contains("zR9tK2pL"), "{raw}");
+    assert!(!raw.contains("aB3kQ7rT"), "{raw}");
+    assert!(!raw.contains("after both blocks"), "{raw}");
+}
+
+#[test]
 fn a_public_key_block_stands() {
     // The armor's label says PUBLIC: its lines are no secret and no block is
     // opened by them. The events answer leaves every line as it came, as the

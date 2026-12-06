@@ -1,0 +1,27 @@
+# How this repository is kept, for the tehas system. Each table has one
+# owner; [standard] and [platform] are scripts/architecture.py's for now.
+[standard]
+url = "https://github.com/tehas-app/tehas-standard"
+version = "v3"
+# The release line pins the stamp it was checked at, so the gate runs the
+# architecture test with no network and no run follows a new stamp on its
+# own. A stamp update comes by pull request, with the vendored libraries
+# and their checksums taken from the new stamp in the same pull request.
+stamp = "2026-12-05.6"
+
+# The toolchains this repository builds or checks with, at the majors the
+# standard allows. List only the ones the repository uses.
+[platform]
+rust = "1.x"
+typescript = "7.x"
+
+[checks]
+# What this repository vendors from the standard at this version, and
+# each file's sha256 (coding standard v2.1 section 4.3). Written by
+# tehas-standard's tools/dot_tehas.py; never edited by hand.
+profiles = ["rust"]
+
+[sha256]
+".tehas/checks/rust.toml" = "72ffebef4465d3e9dd836779a0444f8b776b92a4ec23316250c22260a493c057"
+"scripts/architecture.py" = "bca0c4dbc89caa4b644c348b8ba5a80fd1a2599349fc7ccc4f97b4a055f53a87"
+"scripts/architecture_test.py" = "370bf6ab5df6d18e26998d8768b7d85c5936f4de63e2fed334ca4d50956424db"

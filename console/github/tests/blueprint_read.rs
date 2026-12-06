@@ -130,12 +130,15 @@ impl Site {
                 .cloned()
                 .unwrap_or(serde_json::json!({"lastEditedAt": null, "editor": null}))
         };
-        if let Some(ids) = q.split("nodes(ids: [").nth(1) {
-            let ids = &ids[..ids.find(']').ok_or("no ids")?];
+        if q.contains("nodes(ids: $ids)") {
+            let ids: Vec<&str> = args
+                .windows(2)
+                .filter(|w| w[0] == "-f")
+                .filter_map(|w| w[1].strip_prefix("ids[]="))
+                .collect();
             let nodes: Vec<Value> = ids
-                .split(", ")
+                .into_iter()
                 .map(|id| {
-                    let id = id.trim_matches('"');
                     let mut e = edit_of(id);
                     e["__typename"] = "IssueComment".into();
                     e["id"] = id.into();
@@ -349,13 +352,14 @@ fn page(n: u64, p: usize) -> String {
 
 /// The GraphQL question of issue `n`'s last body edit, as the runner sees it.
 fn body_edit(n: u64) -> String {
-    format!("api graphql -F owner=acme -F name=widget -F number={n} -f query=query($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ issue(number: $number) {{ lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}")
+    format!("api graphql -F owner=acme -F name=widget -F number={n} -f query=query BodyEdit($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ issue(number: $number) {{ lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}")
 }
 
-/// The GraphQL question of the last edits of the comments `ids`.
+/// The GraphQL question of the last edits of the comments `ids`, each id
+/// a variable of the list `$ids`.
 fn comment_edits(ids: &[&str]) -> String {
-    let ids: Vec<String> = ids.iter().map(|i| format!("\"{i}\"")).collect();
-    format!("api graphql -F owner=acme -F name=widget -f query=query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ id }} nodes(ids: [{}]) {{ __typename ...on IssueComment {{ id lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}", ids.join(", "))
+    let ids: Vec<String> = ids.iter().map(|i| format!("-f ids[]={i} ")).collect();
+    format!("api graphql -F owner=acme -F name=widget {}-f query=query CommentEdits($owner: String!, $name: String!, $ids: [ID!]!) {{ repository(owner: $owner, name: $name) {{ id }} nodes(ids: $ids) {{ __typename ...on IssueComment {{ id lastEditedAt editor {{ __typename login ...on User {{ databaseId }} ...on Bot {{ databaseId }} }} }} }} }}", ids.concat())
 }
 
 /// The node id of the sample's third comment, the one whose `updated_at`

@@ -57,7 +57,9 @@ const PINS: [Pin; 4] = [
 ];
 
 /// The kit's Solid API: the names a page may import from `solid.js`
-/// (host/docs/frontend.md). The bundle must export exactly these.
+/// (host/docs/frontend.md). The bundle must export exactly these. Of
+/// `@solidjs/web`, all but `render` are the helpers Solid 2's compiler
+/// imports for a plugin view's JSX; the kit's own pages use `html`.
 const EXPORTS: [(&str, &[&str]); 3] = [
     (
         "solid-js",
@@ -89,7 +91,26 @@ const EXPORTS: [(&str, &[&str]); 3] = [
             "untrack",
         ],
     ),
-    ("@solidjs/web", &["render"]),
+    (
+        "@solidjs/web",
+        &[
+            "className",
+            "createComponent",
+            "delegateEvents",
+            "effect",
+            "heldRead",
+            "insert",
+            "memo",
+            "mergeProps",
+            "readShallow",
+            "ref",
+            "render",
+            "setAttribute",
+            "setStyleProperty",
+            "spread",
+            "template",
+        ],
+    ),
     ("@solidjs/html", &["default as html"]),
 ];
 

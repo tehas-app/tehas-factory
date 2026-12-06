@@ -29,9 +29,9 @@ pub trait Ask {
     /// Whether the issue carries needs-human-attention now; None when its
     /// labels could not be read.
     fn attention(&mut self) -> Option<bool>;
-    /// The issue's text as the site holds it, under "body" (null for
-    /// none); None when it could not be read.
-    fn issue(&mut self) -> Option<Value>;
+    /// The issue's body as the site holds it; None when it could not be
+    /// read.
+    fn issue(&mut self) -> Option<last_attempt::IssueBody>;
 }
 
 /// GitHub's answers as facts hold them under "github": "prs", the list (null
@@ -70,8 +70,13 @@ impl Ask for Given {
         }
     }
 
-    fn issue(&mut self) -> Option<Value> {
-        self.0.get("issue").filter(|v| !v.is_null()).cloned()
+    fn issue(&mut self) -> Option<last_attempt::IssueBody> {
+        self.0.get("issue").filter(|v| !v.is_null()).map(|v| {
+            serde_json::from_value::<Node<last_attempt::IssueBody>>(v.clone())
+                .ok()
+                .and_then(Node::into_object)
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -333,10 +338,6 @@ impl Park {
             return;
         };
         let result = f.file("result.json").text();
-        let issue = serde_json::from_value::<Node<last_attempt::IssueBody>>(issue)
-            .ok()
-            .and_then(Node::into_object)
-            .unwrap_or_default();
         match last_attempt::of_issue(f.issue, &issue, result, f.work_state.as_ref()) {
             Some(last_attempt::Action::Repeat) => {
                 self.no_retry = true;
@@ -1566,12 +1567,13 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     };
     let mut rc = f.rc;
     // The word the end of a start that never ran carries. The park's reason and
-    // the summary keep the status below: the dispatcher's hold reads a non-run
-    // by the park's reason, which stays the word it is today.
+    // the summary keep the status below, unless tehas has its own word for the
+    // refusal, which wins: lean-refused, or plugin-files-changed for an exit 4.
     let mut end_status = String::new();
     // tehas work refused the start: with 4, or with 78 and its note on lean.
     let lean_refused = rc == 78 && matches!(f.file("lean-refused"), File::Text(_));
     let never_started = rc == 4 || lean_refused;
+    let files_changed = rc == 4 && matches!(f.file(crate::gives::FILES_CHANGED), File::Text(_));
     // tehas work's 78 for a refresh whose pull request conflicts.
     let conflicted = match f.file(crate::conflict::NOTE) {
         File::Text(t) if rc == 78 && !never_started => crate::conflict::said(t),
@@ -1587,6 +1589,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         let why = match (&refused, &conflicted) {
             (Some(r), _) => r.short.as_str(),
             (None, Some(_)) => "the pull request it refreshes conflicts",
+            _ if files_changed => "the files a plugin filed are not the ones its record pins",
             // Exit 4 has many causes, and tehas work's comment alone names
             // which.
             _ if rc == 4 => "the comment tehas work posted on the issue says why",
@@ -1831,7 +1834,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             // stopped with nothing to say for it. It goes to the end, the line
             // of history and analytics, so each names
             // the same thing. The park's reason and the comment's summary keep
-            // the status below: the poll holds a non-run by its reason.
+            // the status below, unless tehas has its own word for the refusal,
+            // which wins. The poll holds a non-run by its reason.
             end_status = "refused".into();
             let (mut by, mut epoch) = (f.start_by.clone(), f.approval_at.clone());
             match f.start_how.as_str() {
@@ -1880,6 +1884,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 parked = format!("Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit {runner_rc}). It does not run classic in its place, and nothing of it ran. {lacks} To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, {how}, then retry; {log_where}.");
                 park_why = tehas_core::question::LEAN_REFUSED;
                 lead = format!("To run it on classic instead, {step} this issue, then reply with one of the choices.");
+            } else if files_changed {
+                park_why = crate::gives::FILES_CHANGED;
             }
         } else if let Some(said) = &conflicted {
             r.arm = "refresh-conflict";
@@ -2279,6 +2285,11 @@ mod tests {
     /// A start that ran nothing: exit 4 from the runner, with no result and no
     /// workspace. `lean` is the start's driver on its approval.
     fn never_started(rc: i64, lean: bool) -> Report {
+        never_started_with(rc, lean, &[])
+    }
+
+    /// As [`never_started`], with the empty notes `notes` beside it.
+    fn never_started_with(rc: i64, lean: bool, notes: &[&str]) -> Report {
         let mut files = serde_json::Map::new();
         files.insert(
             "progress.json".into(),
@@ -2286,6 +2297,9 @@ mod tests {
         );
         if lean {
             files.insert("lean-refused".into(), json!(""));
+        }
+        for n in notes {
+            files.insert((*n).into(), json!(""));
         }
         let facts = json!({
             "issue": 7,
@@ -2367,6 +2381,41 @@ mod tests {
             !end_words(&r).iter().any(|a| a == "--never-ran"),
             "{:?}",
             r.end
+        );
+    }
+
+    /// A start refused for changed plugin files parks on that word, not on
+    /// the generic one of an exit 4, and its line names why.
+    #[test]
+    fn a_start_refused_for_changed_plugin_files_parks_on_plugin_files_changed() {
+        let park_reason = |r: &Report| {
+            r.actions
+                .iter()
+                .find_map(|a| match a {
+                    Action::Park(p) => Some(super::call_words(p.call.as_ref())),
+                    _ => None,
+                })
+                .and_then(|a| {
+                    a.windows(2)
+                        .find(|w| w[0] == "--reason")
+                        .map(|w| w[1].clone())
+                })
+                .unwrap_or_default()
+        };
+        let r = never_started_with(4, false, &["plugin-files-changed"]);
+        assert_eq!(r.arm, "never-ran");
+        assert_eq!(park_reason(&r), "plugin-files-changed", "{:?}", r.actions);
+        assert_eq!(
+            r.refused_why,
+            "the files a plugin filed are not the ones its record pins"
+        );
+        // The note says nothing of a start that ended with another status.
+        let r = never_started_with(78, false, &["plugin-files-changed"]);
+        assert_ne!(park_reason(&r), "plugin-files-changed", "{:?}", r.actions);
+        // Without the note an exit 4 keeps its reason.
+        assert_ne!(
+            park_reason(&never_started(4, false)),
+            "plugin-files-changed"
         );
     }
 

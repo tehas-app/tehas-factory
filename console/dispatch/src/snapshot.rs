@@ -73,6 +73,9 @@ pub struct Issue {
     /// state/refresh/<n>.json; and what <n>.said holds.
     pub request: Option<RefreshRequest>,
     pub refresh_said: Option<String>,
+    /// state/approval/<n>.said: the key of the comment-approval reply that
+    /// stands told on the issue; None when the poll did not read it.
+    pub approval_said: Option<String>,
     /// state/plan-start/<n>.json: what lets the bot's tehas:ready start this
     /// one issue.
     pub plan_start: Option<PlanStart>,
@@ -1784,6 +1787,10 @@ fn issue(v: &Value) -> Issue {
         }),
         refresh_said: v
             .get("refresh_said")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        approval_said: v
+            .get("approval_said")
             .and_then(Value::as_str)
             .map(str::to_string),
         plan_start: v.get("plan_start").map(|p| match p {

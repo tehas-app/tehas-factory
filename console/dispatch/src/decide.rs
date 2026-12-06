@@ -114,6 +114,8 @@ pub(crate) fn refusal_words(why: Refused) -> &'static str {
         Refused::LabelGone => "the label is not among the repository's labels",
         Refused::LabelNotPinned => "the label is not the one pinned in state/labels",
         Refused::PinChangedBetweenReads => "the label changed while the poll read it",
+        Refused::PinChangedAtBoard => "the label changed while the board read it",
+        Refused::BoardMarksEmpty => "the board's answer named none of its labels",
         Refused::HistoryUnread => "its label history could not be read",
         Refused::HistoryCut => "its label history was cut",
         Refused::NoId => "its label event carries no id",
@@ -1795,6 +1797,7 @@ impl<'a> Poll<'a> {
                     | Refused::LabelGone
                     | Refused::LabelNotPinned
                     | Refused::PinChangedBetweenReads
+                    | Refused::PinChangedAtBoard
                     | Refused::OtherLabel
             )
         )
@@ -2123,9 +2126,11 @@ impl<'a> Poll<'a> {
     /// One line of the log for a comment that does not approve, none for a
     /// label refusal the label's own line says, and, where
     /// a person's next step answers it, a comment written once for the
-    /// issue and the state. It ends on the one line a new comment must
-    /// hold, `Start #<n> on <sum>` with the issue's own sum filled in: the
-    /// author's account is what gates the start, not the sum.
+    /// issue and the refusal: the reply state/approval/<n>.said says was
+    /// told is told no again while that refusal stands. It ends on the one
+    /// line a new comment must hold, `Start #<n> on <sum>` with the issue's
+    /// own sum filled in: the author's account is what gates the start, not
+    /// the sum. A dry run says the reply in its log and posts nothing.
     fn comment_said(&mut self, n: u64, why: Refused) {
         let (key, ask) = match why {
             Refused::CommentEdited => (
@@ -2154,13 +2159,22 @@ impl<'a> Poll<'a> {
         let Some(sum) = text::approval_sum(&self.text(n)) else {
             return;
         };
-        if !self.dry {
-            self.act(Action::SayOnce {
-                issue: n,
-                key: format!("approval-comment-{key}"),
-                say: ask.replace("{line}", &format!("Start #{n} on {sum}")),
-            });
+        let key = format!("approval-comment-{key}");
+        let say = ask.replace("{line}", &format!("Start #{n} on {sum}"));
+        // The record says the reply of this refusal was told already: the
+        // poll does not say it again.
+        let Some(told) = self.s.issues.get(&n).and_then(|i| i.approval_said.clone()) else {
+            self.need("approval_said");
+            return;
+        };
+        if told == key {
+            return;
         }
+        if self.dry {
+            self.log(format!("would say on #{n}: {say}"));
+            return;
+        }
+        self.act(Action::ApprovalSaid { issue: n, key, say });
     }
 
     /// approval: who applied the label, and whether it approves the issue.

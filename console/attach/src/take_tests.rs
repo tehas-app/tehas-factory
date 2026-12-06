@@ -1063,7 +1063,7 @@ fn a_comments_retry_gets_its_blob_beside_the_images_and_in_the_manifest() {
         &record,
         json!({"at": "2026-11-04T10:12:00Z", "by": "alice", "how": "reply", "links": [],
             "retry_context": [{"source": "issue-comment", "id": 1, "by": "alice",
-                "at": "2026-11-04T10:00:00Z", "url": "u1", "text": "Use the other API."}]})
+                "at": "2026-11-04T10:00:00Z", "url": "https://example.com/x#1", "text": "Use the other API."}]})
         .to_string(),
     )
     .unwrap();
@@ -1099,6 +1099,35 @@ fn a_comments_retry_gets_its_blob_beside_the_images_and_in_the_manifest() {
     assert_eq!(listing(&dir), ["manifest.json"]);
 }
 
+/// A record whose own `at` cannot serve as the blob's `until` gives no file
+/// at all: the whole blob goes, not a file the runner would drop as a whole.
+#[test]
+fn a_record_at_of_no_iso_gives_no_comments_file() {
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    fs::create_dir_all(&dir).unwrap();
+    let record = format!("{base}/record.json");
+    fs::write(
+        &record,
+        json!({"at": "yesterday", "by": "alice", "how": "reply", "links": [],
+            "retry_context": [{"source": "issue-comment", "id": 1, "by": "alice",
+                "at": "2026-11-04T10:00:00Z", "url": "https://example.com/x#1", "text": "x"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let run = CommentsRun {
+        issue: "7",
+        dir: &dir,
+        record: &record,
+        repo: "acme/widget",
+    };
+    assert_eq!(comments_only(&run), Ok((0, 0)));
+    assert_eq!(listing(&dir), ["manifest.json"]);
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    assert!(m.get("comments").is_none());
+}
+
 #[test]
 fn with_no_images_and_no_files_the_directory_holds_the_manifest_and_the_blob() {
     let (_scratch, base) = scratch();
@@ -1111,7 +1140,7 @@ fn with_no_images_and_no_files_the_directory_holds_the_manifest_and_the_blob() {
         json!({"at": "2026-11-04T10:12:00Z", "by": "alice", "how": "reply",
             "links": ["https://github.com/user-attachments/assets/1"],
             "retry_context": [{"source": "issue-comment", "id": 1, "by": "alice",
-                "at": "2026-11-04T10:00:00Z", "url": "u1", "text": "x"}]})
+                "at": "2026-11-04T10:00:00Z", "url": "https://example.com/x#1", "text": "x"}]})
         .to_string(),
     )
     .unwrap();

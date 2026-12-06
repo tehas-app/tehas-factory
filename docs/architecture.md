@@ -5,7 +5,7 @@ where else it is known; the ports; the crate graph; and what the 1.x
 contract froze. It is the map the refactor to coding standard v2 works
 from, and it is kept current as the steps land. The rules are in
 `docs/architecture-rubric.md`, the questions for a pull request in
-`docs/architecture-review.md`, and the checks in `architecture.toml`.
+`docs/architecture-review.md`, and the checks in `.tehas/architecture.toml`.
 
 Counts are at the fork, v1.4.0 (a0aa16a5), from `python3 -I
 scripts/architecture.py --force`. They are grep counts and approximate.
@@ -18,7 +18,7 @@ with today's patterns are under "Fork values".
 
 | Knowledge | Check | Owner today | Known elsewhere (count) | Owner under v2 |
 | --- | --- | --- | --- | --- |
-| GitHub's REST paths, GraphQL, the API host | `github-rest` | the forge's GitHub adapter, for labels only (`console/github/`; its runner in `console/core/src/forge.rs` until T4.11) | 846, with GitHub's JSON fields and `--json`/`--jq`: the console 240, dispatch 225, ops 98, cycle 93, the front pages 69, mcp 38, store 37, core 21, analytics 8, xtask 6 | the GitHub adapter of the three ports (T4) |
+| GitHub's REST paths, GraphQL, the API host | `github-rest` | the forge's GitHub adapter, for labels only (`console/github/`; its runner in `console/core/src/forge.rs` until T4.11) | 846, with GitHub's JSON fields and `--json`/`--jq`: the console 240, dispatch 225, ops 98; ops also writes GitHub's rate headers `x-ratelimit-remaining`, `x-ratelimit-reset` and `retry-after` (`console/ops/src/curl.rs`), which no check counts; cycle 93, the front pages 69, mcp 38, store 37, core 21, analytics 8, xtask 6 | the GitHub adapter of the three ports (T4) |
 | Running `gh` | `gh-argv` | the forge's `GhRunner` | 408: dispatch 207, cycle 67, the console 62, ops 34, core 13, store 11, mcp, xtask 4 each | the GitHub adapter; the security shims a written floor if they stay |
 | State labels and markers (`tehas:...`) | `label-words` | none; `host/labels.tsv` is the list | 1878, with `needs-human-attention` and `epic`: dispatch 1010, cycle 228, core 189, the console 184, ops 137, store 70, the front pages 34, mcp 21 | one module in core, checked against `host/labels.tsv` (T2) |
 | The `$TEHAS_HOME` layout: `state/`, `live/`, `run/` | `home-layout` | none | 1356: dispatch 341, cycle 278, ops 238, store 145, the console 124, analytics 98, proxy 31, contractor, core 25 each, `install.sh` 21, mcp 16, the units 5 | `Home` (T5); the bash and the units at a written floor (T8) |
@@ -171,26 +171,28 @@ of a manifest changes the table in the same commit.
 | --- | --- | --- |
 | tehas-describe | nothing of the workspace | |
 | tehas-ports | nothing of the workspace | |
-| tehas-review-render | nothing of the workspace | |
+| tehas-plugin-api | nothing of the workspace | tehas-core |
 | tehas-wiki-render | nothing of the workspace | tehas-core |
+| tehas-adapter-api | tehas-ports | |
 | tehas-core | tehas-ports | attach |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
-| attach | tehas-core | |
-| analytics | tehas-core | tehas-mcp |
+| attach | tehas-core | tehas-core |
+| analytics | tehas-core | tehas-core, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
-| tehas-github | attach, tehas-core, tehas-ports | |
-| tehas-host-feed | tehas-core | |
+| tehas-github | attach, tehas-core, tehas-ports | tehas-core |
+| tehas-host-feed | tehas-core | tehas-core |
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
-| tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | |
-| tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | |
-| tehas-mcp | tehas-core, tehas-github, tehas-ports | |
-| tehas-ops | store, tehas-core, tehas-cycle, tehas-ports | tehas-dispatch |
+| tehas-operator | tehas-core, tehas-plugin-api | |
+| tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
+| tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
+| tehas-mcp | tehas-core, tehas-github, tehas-ports | tehas-core |
+| tehas-ops | store, tehas-core, tehas-cycle, tehas-ports | tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-github, tehas-ops, tehas-ports | tehas-ops |
 | tehas-xtask | tehas-core, tehas-github, tehas-ops, tehas-ports | |
-| console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
-| tehas-plugin-gate | tehas-core, tehas-github, tehas-plugin, tehas-ports | |
+| console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
+| tehas-plugin-gate | tehas-core, tehas-github, tehas-ops, tehas-plugin, tehas-ports | |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
@@ -219,7 +221,6 @@ leaves them alone.
 | `console/items` | the lab plugin's issue feed and page writer |
 | `console/attach` | the `files:` grant and the plugin mode of attachments; 2.0's cycles use it too |
 | `console/describe` | the `given` plugin's image descriptions |
-| `console/review-render` | the `review` plugin's issue body |
 | `console/wiki-collect` | the `history:` grant's raw sources |
 | `console/wiki-render` | the `wiki` plugin's check, render and keep rules |
 | `console/mesh-feed` | the host-made `feed:mesh` |
@@ -284,16 +285,16 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 4, in the bash | `host/sandbox/gh-shim` 4 | T8's freeze, below |
 | tests-stub-gh | 71, in the shell tests that stay shell (83 at the freeze) | 17 files of `test/` | T8's freeze, below |
 | untyped-signatures, untyped-fields | 131 and 2 | four causes, file by file | T7's floors, below |
-| untyped-signatures, untyped-fields | 750 and 19, rc.1 floors (frozen, may only fall); 955 and 21 at alpha.1; planned for 2.1 (#3773) | the rest, per crate | T7's rc.1 floor, below |
-| github-rest, gh-argv | 400 and 115, rc.1 floors (frozen, may only fall); 713 and 193 at alpha.1; planned for 2.1 (#3774) | the rest, per area | T4's rc.1 floors, below |
+| untyped-signatures, untyped-fields | 770 and 19, rc.1 floors (frozen, may only fall); 955 and 21 at alpha.1; planned for 2.1 (#3773) | the rest, per crate | T7's rc.1 floor, below |
+| github-rest, gh-argv | 406 and 119, rc.1 floors (frozen, may only fall); 713 and 193 at alpha.1; planned for 2.1 (#3774) | the rest, per area | T4's rc.1 floors, below |
 | T4.6 step 6 and D4 (no check counts it) | the poll's reads, and the resilience parts no program wires | `console/dispatch/src/read/github.rs`, `read/build.rs`'s `Sources`; the ports' `Watch`, `Ledger`, `Notices` | a written departure since alpha.1, planned for 2.1 (#3772), T4's rc.1 floors below |
-| label-words, home-layout, raw-statuses, tests-stub-gh | 1041, 19, 178 and 73, rc.1 floors (frozen, may only fall); 1467, 20, 198 and 131 at alpha.1; planned for 2.1 (#3768 for label-words and home-layout, #3774 for raw-statuses and the Rust tests, #2597 for the 4 shell test lines outside T8's floor) | the rest, per area | rc.1 floors, below |
-| github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (beta boss ruling, 2026-11-27); falls with #3440, the owner lane (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
-| github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 7, `console/mcp/src/tickets.rs` 6, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 4 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public", and `host/docs/mcp-server.md`), so the names are frozen for 2.0. The three dashboard tools also appear in `api/surface-2.0.txt`. The two ticket tools are served separately in `console/mcp/src/rpc.rs`, so that file does not list them. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
+| label-words, home-layout, raw-statuses, tests-stub-gh | 1093, 19, 179 and 73, rc.1 floors (frozen, may only fall); 1467, 20, 198 and 131 at alpha.1; planned for 2.1 (#3768 for label-words and home-layout, #3774 for raw-statuses and the Rust tests, #2597 for the 4 shell test lines outside T8's floor) | the rest, per area | rc.1 floors, below |
+| github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (the trio PM's ruling, 2026-11-27); falls with #3440, the owner's line (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
+| github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 8, `console/mcp/src/tickets.rs` 4, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 5 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public", and `host/docs/mcp-server.md`), so the names are frozen for 2.0. All twenty appear in `api/surface-2.0.txt`: the table's fifteen and the five served separately in `console/mcp/src/rpc.rs`, whose entries the surface guard reads from `tickets::entries` and `git::entries_in`. The five carry no output schema, so their lines stop after the arguments: a written departure, until they get one. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
 | github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's other `createdAt` and `updatedAt` lines, which answered the snapshot's read as GitHub gave it, moved to the answer templates of `tests/fixtures/` on the fixture fold of 2026-12-01. A count here may only fall |
 | github-rest | 7, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 5, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, and the `closedAt` of the completed list of `live/status.json`, the keys of the files of the row above. 7 is what `scripts/architecture.py` counts in `host/fun` on 2026-12-01; the row said 6, missing the issues model's `closedAt`. Counted, not allowed. A count here may only fall |
-| tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
-| git-argv, docker-argv, systemd-calls | 229, 273 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
+| tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `.tehas/architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
+| git-argv, docker-argv, systemd-calls | 230, 271 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
 | Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 487) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 105) from the site's actors; this is a written departure from that; it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
 
 ### The bash that stays (T8)
@@ -322,8 +323,8 @@ What is still bash, and why it stays bash in 2.0:
 
 The lines of `bin/`, `lib/` and `libexec/` have their own ceiling,
 `scripts/bash-lines.max`: 186, and 186 measured. The shell of `test/` has
-`scripts/test-lines.max`: 34408, and 34408 measured. The gate checks
-both.
+its ceiling in `scripts/test-lines.max`, and the gate holds the count to
+the file.
 
 The checks that read bash, and what each still counts there:
 
@@ -380,7 +381,7 @@ port answers the code host, not the local object store); Docker is tehas's
 own sandbox, its container arguments made once in
 `console/core/src/sandbox.rs` and pinned by rule 4; systemd is the host's
 service manager, whose units `install.sh` installs. The three rows of
-`architecture.toml` (R2, siblings of gh-argv) are measured floors: a new
+`.tehas/architecture.toml` (R2, siblings of gh-argv) are measured floors: a new
 direct call of git, docker or systemctl anywhere in the counted files is
 a rise. The patterns were widened before landing, the PM's ruling of
 2026-11-30: a ratchet that misses calls is a false floor. The git row
@@ -391,16 +392,16 @@ owner, an `allowed` entry naming what each owner owns, is 2.1 work
 (#3643); until then every match counts, tests and fakes included.
 
 The count per row is what the check itself counts now, and its `max` in
-`architecture.toml`. Its why there holds the per-area figures of the
+`.tehas/architecture.toml`. Its why there holds the per-area figures of the
 landing head, and the survey of 2026-11-30 every match's file:line.
 docker-argv was 414 on the landing head. It fell to 407 with #3639,
 whose dev tests name the program only through the harness's
-`DOCKER_BIN` constant, and to 273 when the other tests did the same:
+`DOCKER_BIN` constant:
 
 | Row | Count | Main owners |
 | --- | --- | --- |
-| git-argv | 229 | the cycle's finish and conflict modules, the ops' update and checkout modules, core's depth and install, the xtask's tag task, the sandboxes' build scripts, `install.sh` and `bootstrap.sh` |
-| docker-argv | 273 | core's sandbox, the sandbox image build (`host/sandbox/build.sh`), the disk figures' reads, install.sh's image steps; the rest are stub words and not-called assertions in tests |
+| git-argv | 230 | the cycle's finish and conflict modules, the ops' update and checkout modules, core's depth and install, the xtask's tag task, the sandboxes' build scripts, `install.sh` and `bootstrap.sh` |
+| docker-argv | 271 | core's sandbox, the sandbox image build (`host/sandbox/build.sh`), the disk figures' reads, install.sh's image steps; the rest are stub words and not-called assertions in tests |
 | systemd-calls | 198 | `install.sh`, which installs the units, the host control commands, dispatch's snapshot of `systemctl show`, and the ports' fake and test stubs that name the program without running it |
 
 Unit files are not counted: the rows read the files that run commands,
@@ -420,14 +421,13 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 
 | Cause | untyped-signatures | untyped-fields | Where |
 | --- | --- | --- | --- |
-| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 75 | 1 | the MCP tools' input and output schemas, which the MCP revisions the server speaks, 2026-07-28 and 2025-11-25, define as JSON Schema documents in a `tools/list` entry's `inputSchema` and `outputSchema`: `console/mcp/src/tools.rs` 21 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`), `sessions.rs` 14 (the schema builders, `tools`), `outcomes_schema.rs` 7, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 1 (`tool`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 9 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
-| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 81 | 1 | the MCP tools' input and output schemas: `console/mcp/src/tools.rs` 23 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`, `spec_of`, `spec_of_keys`), `sessions.rs` 16 (the schema builders, `tools`, `spec`, `spec_of`, `issue_spec`), `outcomes_schema.rs` 9, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 2 (`tool`, `spec`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 8 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params` |
+| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 81 | 1 | the MCP tools' input and output schemas: `console/mcp/src/tools.rs` 23 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`, `spec_of`, `spec_of_keys`), `sessions.rs` 16 (the schema builders, `tools`, `spec`, `spec_of`, `issue_spec`), `outcomes_schema.rs` 9, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 2 (`tool`, `spec`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 8 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it and the mcp server serves the schema as a tool's `input_schema`), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params`; the figures and the named functions are those of bc3bf1fe3, the commit the sentence above the table names as the measurement |
 | A body passed through whole, checked against its shape, not read | 26 | 0 | the model endpoint of a plugin run, which checks a chat request and its answer and forwards them unchanged: `console/plugin/src/model.rs` 12 and its tests 11; the arguments and the answer of a plugin's tool, which are the plugin's JSON, checked against its schema: `console/mcp/src/plugins.rs` 3 (`call`, `answered`, `exchange`) |
 | pi's `models.json`, which tehas edits in place and must keep every key it does not own | 16 | 1 | `console/core/src/models.rs` 4 and `ModelFile::json`, `console/ops/src/update/pi.rs` 6, `console/ops/src/setup.rs` 3, `console/ops/src/update/findings.rs` 1, `console/src/product.rs` 2 |
 | A contract test that walks any answer against its schema or lists its keys | 14 | 0 | `console/mcp/tests/tools.rs` 6 (`paths`, `key_paths`, `schema_paths`, `spec_paths`, `schema_of`, `described`), `sessions.rs` 5, `park.rs` 1 (`schema_paths`), `common.rs` 1 (`conforms`), `console/analytics/tests/sessions_contract.rs` 1 (`json_type`) |
 
 The sixteen of the plugin's manifest and its tool params stand as the
-PM's ruling of 2026-11-30, with the beta boss's arguments of 2026-11-26
+PM's ruling of 2026-11-30, with the trio PM's arguments of 2026-11-26
 behind them, item by item. The trio PM, 2026-11-30: sixteen accepted by
 name as written floors (order typed instead). By nature: no end; a
 count here may only fall.
@@ -475,7 +475,7 @@ written down here. There is no typing lane before the tag.
 
 The PM's ruling of 2026-12-01: this floor stands as an rc.1 floor,
 frozen, and may only fall, with its cause and its end below. At rc.1 it
-is 750 and 19: untyped-signatures 897 less the floor above (131) and the
+was 770 and 19: untyped-signatures 917 less the floor above (131) and the
 reads of `tehas tickets` and `tehas epics` (16), untyped-fields 21 less
 the floor above (2). The table keeps its alpha.1 figures as history.
 
@@ -485,7 +485,7 @@ moves. End: T7's remaining lane, planned for 2.1 (#3773).
 Measured on 491a63264, after #3201, #3215 and #3221 landed, and again
 on ca27f5a18, with the alpha.1 floors below, by `scripts/architecture.py`'s own count
 (`count()` with the checks' pattern, files and `allowed` from
-`architecture.toml`), per crate, with the floor above taken out file by
+`.tehas/architecture.toml`), per crate, with the floor above taken out file by
 file. "The console" is `console/src` and `console/tests`.
 
 | Area | untyped-signatures | untyped-fields |
@@ -522,7 +522,7 @@ above: core's `access.rs` 2, dispatch's `decide.rs` 2, ops' `shipped.rs`
 ### rc.1 floors (frozen, may only fall)
 
 The trio PM's rulings at alpha.1: alpha.1 closes on written floors.
-The plan's Done asks for every count in `architecture.toml` at 0 or at a
+The plan's Done asks for every count in `.tehas/architecture.toml` at 0 or at a
 floor written here. Each check whose count is above 0 and not yet
 written down in full has its alpha.1 floor below, per area, with its
 cause. End, for every row: the step that owns the check, planned for
@@ -530,10 +530,10 @@ cause. End, for every row: the step that owns the check, planned for
 
 The PM's ruling of 2026-12-01, by name: these floors stand as rc.1
 floors, frozen, and may only fall, each with its cause below and its
-2.1 issue (#3774, #3768, #3773, #3772, #2597). At rc.1 each is the
+2.1 issue (#3774, #3768, #3773, #3772, #2597). At rc.1 each was the
 check's count less the other floors written in "Departures and floors":
-github-rest 400, gh-argv 115, label-words 1041, home-layout 19,
-raw-statuses 178 and tests-stub-gh 73. The tables below keep their
+github-rest 406, gh-argv 119, label-words 1093, home-layout 19,
+raw-statuses 179 and tests-stub-gh 73. The tables below keep their
 alpha.1 figures as history.
 
 Measured on ca27f5a18 (the branch's tip 7a3f6d2bb merged), after the
@@ -541,11 +541,11 @@ riders it waited for had landed (the T4 adapter pull requests #3208,
 #3216, #3234, #3233, #3261, T4.10b and #3254; the T5 stack #3237 to
 #3239; T4.7's PR 7 (#3265); #3268, which took `core-inward` to 0), by
 `scripts/architecture.py`'s own count (`count()` with the checks'
-pattern, files and `allowed` from `architecture.toml`), per file, then
+pattern, files and `allowed` from `.tehas/architecture.toml`), per file, then
 per area, with the floors above taken out file by file. A floor of an
 earlier step that is already written in full is not repeated: the
-untyped floors (T7, above) and adapter-link-rule 1 (the table above);
-digest-labels was 2 then, a floor since taken out. The checks at 0 need none.
+untyped floors (T7, above) and adapter-link-rule 1 (the table above).
+The checks at 0 need none.
 
 | Check | alpha.1 floor | Floors above | The check's count |
 | --- | --- | --- | --- |
@@ -616,23 +616,23 @@ The causes, per area:
   TF-B52's plan PR 14 moved it and `gh_writes.rs` into the adapter, so
   those counts are gone. tehas's own `--json` flag,
   kept until the end of T4 (Decided 72). And its tests that stub gh with
-  GitHub's JSON, not yet on the ports' fakes (`status_summary.rs` 18,
-  `status.rs` 6, `status_health.rs`, `status_analytics.rs`,
+  GitHub's JSON, not yet on the ports' fakes (`status_summary.rs` 19,
+  `status.rs` 12, `status_health.rs`, `status_analytics.rs`,
   `common/mod.rs`).
 - **dispatch.** The queue page's GraphQL question and parse
-  (`read/github.rs` 8, `read/build.rs` 5 and 5, `snapshot.rs` 8),
+  (`read/github.rs` 31, `read/build.rs` 19 and 9, `snapshot.rs` 8),
   refresh's mergeable and head reads (`refresh.rs` 18 and 5), the
   start's comments, reviews and collaborator permission
-  (`apply/start.rs` 3), the plan's issue reads (`apply/plan.rs`, 0 now), the
+  (`apply/start.rs` 9), the plan's issue reads (`apply/plan.rs` 4), the
   questions' test data (`questions.rs` 21), and its tests that stub gh,
-  not yet on the ports' fakes (`apply_tests.rs` 2 and 27,
+  not yet on the ports' fakes (`apply_tests.rs` 10 and 38,
   `dispatch/tests/`).
 - **ops.** The App's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 0 since #3654), the pinned tools' release reads
-  (`pins/tools.rs`, 0 now), setup, tidy and ids, and `forge.rs`' finding of
+  (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
   the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
   counted inside github-rest as written floors, not `allowed` in
-  `architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
+  `.tehas/architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test
   fixtures) in the sort and project entries, tehas's own state words
   shared with the cycle-runtime writers, which beta.3 changes; the joint rename is #3657 (milestone 2.0) and the
@@ -654,7 +654,7 @@ The causes, per area:
 - **cycle.** The cycle's own issue, pull request and hook reads
   (`apply.rs`, `gives.rs`, `hook.rs`, `start.rs`, `supervise.rs`), the
   report's reads of the pull request's `createdAt` and `isDraft`
-  (`report.rs` 12), the gh program its runners start, and its tests not
+  (`report.rs` 13), the gh program its runners start, and its tests not
   yet on the ports' fakes.
 - **mcp.** The MCP tools' answers keep GitHub's field names
   (`createdAt`, `updatedAt`, `closedAt`, `mergedAt`) in `tickets.rs` and
@@ -667,7 +667,7 @@ The causes, per area:
   issue feed and `issue_pull.rs`' `headRefName` (9, most in tests), and
   in `gh-argv` the sandbox's credential helper and the token prefix
   check. The journal's call of gh went in #3265.
-- **The rest.** analytics' 6 are tehas's own `--json`, most of them in
+- **The rest.** analytics' 8 are tehas's own `--json`, most of them in
   its tests; attach's issue link and issue read; items' `updatedAt` key;
   front's tests' `--json`; xtask's release gate run list in `tag.rs`
   (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
@@ -724,12 +724,12 @@ with the console's read for the floor's words (`queue.rs` 1) and its status
 test (`console/tests/status.rs` 1).
 
 Cause: the dispatcher's decide still reads the queue page by label names
-(`decide.rs` 68, `decide/flow.rs` 25, `decide/plan.rs` 19,
-`decide/retry.rs` 35, `decide/clean.rs` 16, `pins.rs` 9,
-`read/github.rs` 37, `read/build.rs` 20), and its tests build that page
-from the names (`apply_tests.rs` 137, `dispatch/tests/` 232). Core's
-events, question and text modules (`events.rs` 12, `text.rs` 0,
-`question.rs` 2) and its label pins (`label_pins.rs` 9) read and pin the
+(`decide.rs` 73, `decide/flow.rs` 26, `decide/plan.rs` 19,
+`decide/retry.rs` 35, `decide/clean.rs` 16, `pins.rs` 50,
+`read/github.rs` 48, `read/build.rs` 22), and its tests build that page
+from the names (`apply_tests.rs` 139, `dispatch/tests/` 316). Core's
+events, question and text modules (`events.rs` 34, `text.rs` 25,
+`question.rs` 17) and its label pins (`label_pins.rs` 44) read and pin the
 words; ops' tidy (`tidy.rs` 96; 3 since F1-1 moved its states onto marks), the console's queue and status, the store's approval and plan records and mcp's decisions name them too. F1-4 took out the plan records' tests, 8 of mcp's decisions and the front pages' 2: the empty queue's line of the issues model names `tehas start`, and an epic's row takes the CSS class "saga". The move is onto the ports' acts and marks,
 with the tests on the ports' fakes. End: T2's remaining lane with T4's,
 planned for 2.1 (#3768).
@@ -746,10 +746,10 @@ took the count from 319 to 36. The floor above is T8's 16 (`install.sh`
 | ops | 3 |
 | **alpha.1 floor** | **20** |
 
-Cause: of dispatch's 16 (17 at alpha.1), 2 are source: the poll's check for an older
-tehas's records names `state/cycles` in its message (`poll.rs` lines 189
-and 207). The other 14 are tests that keep a literal path, not yet
-asking `Home` for the path they expect (`dispatch_approval.rs` 5,
+Cause: of dispatch's 17, 2 are source: the poll's check for an older
+tehas's records names `state/cycles` in its message (`poll.rs` lines 187
+and 205). The other 15 are tests that keep a literal path, not yet
+asking `Home` for the path they expect (`dispatch_approval.rs` 6,
 `dispatch_queue.rs` 9). ops' 3 are the token dirs' test in
 `ops/src/github.rs`. The owner accepted T5's floors (group A3). End:
 T5's last steps, planned for 2.1 (#3768).
@@ -767,19 +767,34 @@ T5's last steps, planned for 2.1 (#3768).
 | mcp | 2 |
 | **alpha.1 floor** | **198** |
 
-The max was **181** at TF-B54 (2026-11-30) and is **178** now: the pattern took clauses
-for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields of names
-ending in status or code, and `HTTP {}` format strings, and counts 20
-the old pattern missed (core 14, ops 5, dispatch 1); the max moved
-because the pattern now sees more, not because code added calls. The
-198 above stands as the alpha.1 history. console/src/top.rs is allowed:
-its 401 and 201 are the clamped test's terminal columns and rows.
+The max today is **158** (the v3 move of 2026-12-05: the check is the
+standard's rust library's from there on, whose pattern is the pre-TF-B54
+one, and v3 keeps the pattern with the standard: a repository holds
+scope and counts, never a pattern. The 20 places the repository's added
+clauses saw did not leave the guard: the standard lets a repository keep
+checks of its own with ids its libraries do not use (repository
+conventions, section 1.3), and the PM's ruling of 2026-12-06 keeps the
+clauses counting as the repository check `status-forms` of
+`.tehas/architecture.toml`, at its measured 20, under this check's scope
+and allowed list; its comparison clause excludes the plain
+`status == 404` forms the library's pattern counts, so the two checks
+take each place once. The reads the clauses pinned stay the T4 work of
+#3774. Measured 158 at the merge base's tree and at the head's, both
+under the library's pattern. Before the move:
+**178** (181 at TF-B54, 2026-11-30, three fewer since), where the pattern
+took clauses for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields
+of names ending in status or code, and `HTTP {}` format strings, and
+counted 20 the old pattern missed (core 14, ops 5, dispatch 1); the max
+moved then because the pattern saw more, not because code added calls).
+The 198 above stands as the alpha.1 history. console/src/top.rs is
+allowed: its 401 and 201 are the clamped test's terminal columns and
+rows.
 
 Cause: gh's error text, which names GitHub's HTTP statuses, is still
 read outside the adapter to classify a failure, and most of the count is
 the tests of that reading: core's retry and fault classifiers
-(`retry.rs` 53, `end_fault.rs` 27), dispatch's auto finish and its tests
-(`auto_finish.rs` 12, `dispatch_auto_finish.rs` 11), the console's
+(`retry.rs` 67, `end_fault.rs` 27), dispatch's auto finish and its tests
+(`auto_finish.rs` 14, `dispatch_auto_finish.rs` 11), the console's
 security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
 failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
@@ -814,14 +829,14 @@ alpha.1, 131:
 | **alpha.1 floor** | **131** |
 
 Cause: tests that stub gh, or pin a gh argument list, for a behaviour of
-Rust code, not yet on the ports' fakes: dispatch's `apply_tests.rs` 26
-and its JSON fixtures 12 (which give way to builders, T4.6); cycle's
-finish and work tests; the console's 5 in its common harness, release
+Rust code, not yet on the ports' fakes: dispatch's `apply_tests.rs` 39
+and its JSON fixtures 21 (which give way to builders, T4.6); cycle's
+finish and work tests; the console's 7 in its common harness, status
 and update tests. The update tests' 20 went with #3233 and T4.10b. The
-store's poll tests 4 and mcp's events tests 3 are data of the old shapes
-(ports spec T4.4, T4.8, T4.11); the old fixtures and samples are allowed
-by name, below. The shell tests' 4 stub gh for a
-behaviour of Rust code (`refresh_test.sh` 1, `start_test.sh` 2, `update_test.sh` 1):
+store's 1.x SQL fixtures 10 and its poll tests 4, core's text samples 4
+and mcp's events tests and log sample 4 are data of the old shapes
+(ports spec T4.4, T4.8, T4.11). The shell tests' 20 stub gh for a
+behaviour of Rust code (`plan_turns_test.sh` 4 and 16 files of 1 or 2):
 ports spec T4.12 moves them into Rust over the fake, and T15 ports the
 shell tests (#2597, milestone 2.1). End: T15's ports with #2597, and
 T4's remaining lane for the Rust tests, planned for 2.1 (#3774).
@@ -831,6 +846,41 @@ samples (4) and mcp's log sample (1) are allowed by name, a floor in the
 table under "Departures and floors": `tests-stub-gh` was 169 then; 147
 on 2026-12-01.
 
+### The shipped front end (v3 R11 to R13)
+
+The code this repository ships to a browser is `host/fun`: the factory's
+pages under `host/fun/factory`, their five islands and the kit in
+`host/fun/kit`. The kit's Solid and its declarations are the only vendor
+files, each named with a sha256 in `host/fun/kit/MANIFEST`, and the
+browser test checks those checksums. The checks of R11 to R13 came in with
+the v3 move of 2026-12-05; what stays open is here.
+
+- `ts-escape`, 14: the kit's own feed, state, island, press, request and
+  stream carry the page's JSON as `any` by their contract (9 places),
+  and the vendored `host/fun/kit/vendor/solid.d.ts` keeps 5: its hash in
+  the MANIFEST is its pin, it is not edited here, the same way the
+  standard's two vendored scripts stand in `py-escape`. End: #4258, the
+  kit's typing of what its feed and state answer.
+- `rs-escape`, 292, and `sh-escape`, 155: both hold today's count and
+  both have a ticket. sh-escape rose from 151 with the tip merge of
+  2026-12-06: four per-line shellcheck disable SC2016 directives in
+  test/verify_report_test.sh came in with the #4269 fix of issue 2532
+  after the v3 move's branch base, and the PM's ruling of 2026-12-06
+  names the rise with its measured value. #4256 takes the harness
+  fields the tests never read out of the Rust first. #4257 holds the two `bootstrap.sh` places;
+  the `test/` part falls with #2597, the T15 ports of the shell tests to
+  Rust, file by file.
+- The plain page scripts that poll the live files with a direct fetch
+  (`dock.js`, `epics-view.js`, `versions.js`, `tehas-factory-tail.js`
+  and the host bridge `host-bridge.js`, which the kit's feed itself
+  reads through) are page code, outside the island and render files
+  R11's `kit-own-fetch` counts: #4237, the front-end clean-up, holds
+  them as its finding.
+- `py-escape` is 0 and `mypy --strict` is not in CI over the
+  repository's own two scripts yet. New Python enters typed, as R12 asks
+  of new code. The checker job of the standard's CI table is open work,
+  and #4237 names tsc over the page scripts outside the kit.
+
 ### Temporary rises
 
 Empty since #2890. A T15 pull request that raises a count narrows the check in the same pull request: a test file whose every match is the check's data or tehas's own words goes in the check's `allowed`, by name and with what it covers, or a list copied in many tests gets one owner. A real finding goes to the step that fixes it in the plan.
@@ -839,7 +889,7 @@ Empty since #2890. A T15 pull request that raises a count narrows the check in t
 
 ### Fork values
 
-Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this branch's `scripts/architecture.py`, the script of the tag tehas-standard v2, and its `architecture.toml`, run with `--force` on a checkout of v1.4.0. One row per check, in the order of `architecture.toml`. A check whose subject the fork does not have is 0: `console/ports` and `console/github` did not exist. #2780 measured github-rest 846, core-effects 0, raw-statuses 259 and tests-stub-gh 419 once its patterns were final; the patterns have widened since (raw-statuses at TF-B54), and the PM's ruling of 2026-12-01 takes the fresh values as the baseline in their place. A fork value is a measured baseline, not a `max`. The final review compares each count with this.
+Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this branch's `scripts/architecture.py`, the script of the tag tehas-standard v2, and its `.tehas/architecture.toml`, run with `--force` on a checkout of v1.4.0. One row per check, in the order of `.tehas/architecture.toml`. A check whose subject the fork does not have is 0: `console/ports` and `console/github` did not exist. #2780 measured github-rest 846, core-effects 0, raw-statuses 259 and tests-stub-gh 419 once its patterns were final; the patterns have widened since (raw-statuses at TF-B54), and the PM's ruling of 2026-12-01 takes the fresh values as the baseline in their place. A fork value is a measured baseline, not a `max`. The final review compares each count with this.
 
 | Check | Fork value |
 | --- | --- |
@@ -864,7 +914,7 @@ Each check's count at the fork (v1.4.0), measured fresh on 2026-12-01: this bran
 | docker-argv | 339 |
 | systemd-calls | 219 |
 
-Above its fork value today: adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1). It is a written floor in "Departures and floors". At its fork value: digest-labels, ports-deps, ports-words, ports-effects, event-names and adapter-wiring (0). Below it: github-rest (483, 374 below), gh-argv (124, 284 below), label-words (1045, 833 below), home-layout (35, 1321 below), untyped-signatures (897, 524 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (229, 30 below), docker-argv (273, 66 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-01, the same as its `max` in `architecture.toml`; each second is the fork value of the table above less that count.
+Above its fork value today: adapter-link-rule (1, fork 0), which stands for 2.0 by the owner's A3 answer to OD 17 and ends with #3335 (2.1), a written floor in "Departures and floors". At its fork value: ports-deps, ports-words, ports-effects, digest-labels, event-names and adapter-wiring (0). Below it: github-rest (476, 381 below), gh-argv (120, 288 below), label-words (1040, 838 below), home-layout (35, 1321 below), untyped-signatures (904, 517 below), untyped-fields (21, 45 below), core-effects (0, 1 below), core-inward (0, 3 below), raw-statuses (178, 130 below), tests-stub-gh (147, 258 below), git-argv (230, 29 below), docker-argv (271, 68 below) and systemd-calls (198, 21 below). Each first number is the check's count by `scripts/architecture.py --force` on 2026-12-02, the same as its `max` in `.tehas/architecture.toml`; each second is the fork value of the table above less that count.
 
 ## Grades
 

@@ -285,7 +285,7 @@ of its lock, and removes the container `tehas-work-12` when it is still there.
 Then it removes what says a cycle runs, owes something, or is parked:
 `~/tehas/state/cycles/12.lock` with `.cid`, `.done`, `.stalled`,
 `.timed`, `.signal`, `.oom`, `.forks`, `.disk`, `.nostart`, `.lean-refused`,
-`.refused`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
+`.refused`, `.plugin-files-changed`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
 workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
@@ -379,7 +379,7 @@ is granted at the pin, its state: `unbuilt`, `building`, `ready` or
 model tokens its runs used today, from the state store, and why its hook's
 last commit status could not be written, when it could not. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
-checks its manifest, skills and Dockerfile, pulls its base images by digest
+checks its manifest, skills, Dockerfile and `dist/`, pulls its base images by digest
 and builds its image with no network, then prunes the repository to the pin's
 commit. A plugin that breaks a rule is refused and left off, and the update
 exits 1 at the end. A plugin taken out of `TEHAS_PLUGINS` loses its images
@@ -388,8 +388,8 @@ and its directory.
 `review` fetches a commit, the pin by default, and prints what it asks, what
 each ask lets it do and whether it is granted, the base images and their
 ONBUILD triggers, where the model runs (the provider of
-`PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), what changed since
-the pin and the lines to write. It writes nothing but the fetched objects and
+`PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), the hash of
+`dist/` (below), what changed since the pin and the lines to write. It writes nothing but the fetched objects and
 the base images.
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
 
@@ -517,6 +517,119 @@ link. The bases' ONBUILD triggers need a pull, so `check` leaves them to
 `review` and `tehas update` and says so. Exit 0 the folder keeps the rules;
 3 refused, with why, a folder with no manifest among them; 64.
 
+`check`, `review` and `tehas update` also vet the plugin's `dist/`, the code
+that runs, before anything runs it. Vetting is an aid to the person who
+approves a plugin, not the fence: the gate's content security policy on
+every view, the sandbox of the frame a view runs in, and the grant check on
+every call of a run are the boundary. It refuses what it cannot read for
+certain:
+
+- Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
+  `view_wasm` lists, and the files its `vendor` lists with their sha256.
+  The files the manifest names (`driver`, each view's and hook's entry,
+  each module) must be there. Nothing may sit in `dist/view/_kit/`, where
+  the gate serves the kit. A file's name holds only ASCII letters, digits
+  and `.`, `_`, `-` and `/`, with no empty, `.` or `..` part, so a `%`, a
+  backslash or a space cannot make a browser read it as another name.
+- The caps: 512 KiB for `dist/view/` without its `wasm/`, 16 MiB for
+  `dist/view/wasm/`, 8 MiB for `dist/vendor/`, 32 MiB for `dist/wasm/` and
+  8 MiB for each module. A file of any other part is read up to 8 MiB.
+- The plugin's own code, every JavaScript file but a listed library's: no
+  line over 1,000 characters. Each file is parsed as a module by oxc, a
+  parser of JavaScript, with the early errors of strict code (a legacy
+  octal, a parameter named twice, `delete` of a name), and a file with any
+  error the parser reports is refused. In the parsed code vetting refuses `eval`, `Function` and
+  `constructor` as any name, property or string (the name of a class's own
+  constructor is allowed), a `with` statement, an `import()` of anything
+  but a plain string, `<!--` and `-->` outside strings, comments and
+  regular expressions, and a source map. Names and strings are read as the
+  parser decodes them, so an escape or a space beyond ASCII does not change
+  what vetting sees. A parse cannot see every way to run a string as code
+  (a property computed at run time, a string given to a timer): those are
+  left to the checks at run time.
+- A driver imports only files of `dist/` and `tehas`. A view imports only
+  files of `dist/view/`, the files `vendor` lists, the kit at
+  `_kit/island.js` and `_kit/kit.css`, `solid-js` and `@solidjs/web`. A
+  listed library's JavaScript that the plugin's code or pages reach, by
+  an import or a load, is read too, as a module or else as a classic
+  script: its imports as written are only the files `vendor` lists,
+  `solid-js` and `@solidjs/web`, never `tehas`, a `node:` module or a URL,
+  with no `import()` of a computed name, and it holds no `eval`, `Function`
+  or `constructor` as a name, a property or a string, as the plugin's own
+  code does not, for code built from a string can import what no import
+  shows; it keeps no other rule of the plugin's own code. One library is
+  reviewed by hand and let through with `Function` and `constructor`, by
+  the sha256 of its file: elkjs 0.11.0's and 0.9.3's `lib/elk.bundled.js`
+  as npm publishes them, generated output whose `Function` a view's
+  policy still blocks and a driver runs under its grants. Each is held to
+  its imports and `eval` as any library, and a file of any other sha256 is
+  not let through.
+  A listed file nothing of the plugin's reaches, such as a library's own
+  tools, runs in no driver and no view and is held to its sha256 alone.
+  Each address is resolved by the URL parser of the URL standard, as a
+  browser resolves it. One with a scheme (`https:`, `x:` and the rest; a
+  `data:` address is below) is refused whatever it names, and one holding
+  a backslash or an ASCII control character is refused outright, as a
+  browser reads it as another address.
+- A page or a sheet loads nothing from outside through the attributes and
+  rules listed here: no address that resolves to another origin, nor to a
+  file out of `dist/view/` but a listed library's. A page is read by html5ever, the
+  tokenizer and the tree builder of the HTML standard, so its tags,
+  comments, character references, the text of its raw text elements and
+  what `<svg>` and `<math>` hold are what a browser builds; a sheet is read
+  by cssparser, the tokenizer of the CSS standard. A page's addresses are read from
+  `src`, `href`, `xlink:href`, `srcset`, `imagesrcset`, `data`, `action`,
+  `formaction`, `poster`, `background`, `manifest`, `ping`, a refresh's
+  `content`, its `style` attributes and tags, the page in a `srcdoc` (four
+  levels of `srcdoc` deep; a fifth is refused, not read), and
+  each other attribute of an SVG or MathML element that holds a `(`, read
+  as CSS (`fill`, `stroke`, `mask`, `clip-path`, `filter`, `cursor` and
+  the markers take a `url()`);
+  a sheet's from `@import`, `url()`, `image-set()` and `src()`, read
+  through its escapes and comments as a browser reads them, and a string a
+  line's end cuts is refused. A `data:` address is kept only for an image or a
+  medium. A page holds no script of its own: no `<script>` body and no
+  event handler such as `onload`, and every `<script>` is `type=module`.
+  The gate's policy names every inline block of a page by its hash, so for
+  a script written into a page this refusal is the only check. Refused,
+  not guessed at: markup a browser reads only by recovering from an error
+  (a `<` that starts no tag, a character reference with no `;`, an
+  attribute given twice), an HTML comment or what a browser reads as one
+  (`<?`, `<!x`, `</ `), a `<` in the text of a `textarea`, `title`,
+  `noscript`, `xmp`, `noembed`, `noframes` or `iframe`, markup in a style
+  tag, a `<plaintext>`, a `<base>`, an SVG `<animate>` or
+  `<set>`, `attributionsrc`, and elements nested deeper than 512, past
+  what a browser builds.
+- The work of reading pages is bounded. The plugin's pages, with the pages
+  in their `srcdoc`s, build no more than 65,536 elements and give them no
+  more than 262,144 attributes and 4 MiB of attribute names and values in
+  all, one budget for all of a plugin's pages, counting the formatting
+  elements (`<b>`, `<i>`, `<a>` and the like) a browser opens again for
+  each paragraph, each with a copy of its attributes, and the attributes
+  the tree builder compares when a new one opens: a plugin past it is
+  refused at the page where it ran out. An element with more than 256
+  attributes is refused; every `<` is counted as the start of a tag for
+  it, so a `<` and a letter followed by more than 256 words before a `>`,
+  in text, a script, a comment or an attribute's value, is refused too. A
+  page's first 16 errors of the tokenizer are each refused, and the rest
+  are counted in one more line. In the tests, a plugin of each shape found
+  so far at the view's cap (512 KiB) is vetted in under 1 s and 256 MiB in
+  a release build.
+- Each function of `tehas` the code uses is one of `tehas:plugin@2.0.0`'s
+  (`api/wit/functions.txt`), and the manifest asks what it needs: `git.*`
+  `product` or `history`, `model.chat` `model:<tokens>`, and `wasm.load` a
+  module of `wasm`. The `fs` calls need no ask here, as a run always reads
+  and writes its own `/out`; at run time each path is held to its grant.
+  A namespace passed on whole, or an `import()` of `tehas`, needs them all.
+  A test holds this table to the grants a run is given.
+
+Each answer gives the hash of `dist/`, the sha256 of what
+`find dist -type f | LC_ALL=C sort | xargs sha256sum` prints, and `review`
+says when it changed since the pin. Both name what they do not check yet:
+that the engine parses the code and the plugin's tests pass, each library
+against its upstream, the audit of each module, and each import of
+`solid-js` and `@solidjs/web` against the kit's exports.
+
 Plugins are still being built in this release, so every subcommand but
 `check` exits 78. [Plugins](/plugins) says how to set one up and run it. See the
 `TEHAS_PLUGIN` rows of
@@ -542,6 +655,16 @@ signed in signs in again. A restart that fails is said, and the update goes
 on.
 The edge router sends the two names to it: see
 [Plugins' views](/edge#plugins-views) for the address the router reaches.
+
+The gate serves 64 connections at once and answers one more with 503. It
+reads a request's body only on a press and a sign-out, the routes that take
+one: at most 16 KiB, with the rest of the request, within 10 seconds of the
+connection, or it answers 408. At most 16 connections read a body at once; a
+press or a sign-out past that is 503, so slow bodies cannot take the
+connections the views need. The edge router passes a body on as it comes, so
+these limits are the gate's own. After an answer the gate waits up to a
+second for the rest of a request it did not read, so closing does not reset
+the connection and lose the answer.
 
 The gate serves a view only when its `_tehas/commit` is the pin, so a view
 made at another commit, under that commit's grants, is 404, and so is one

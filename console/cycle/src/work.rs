@@ -77,8 +77,10 @@
 //!                record. Where the instance gives a cycle the issue's
 //!                images: one could not be fetched, the issue could not
 //!                be read for them, or a file is not the one first fetched for
-//!                that approval. In both cases the issue is told which, with no
-//!                host path in what it is told.
+//!                that approval. Where an issue links a plugin's filed files:
+//!                they are not the ones their record pins, which leaves
+//!                state/cycles/<issue>.plugin-files-changed. In every case the
+//!                issue is told which, with no host path in what it is told.
 //!              5 a cycle for this issue is running already; nothing was
 //!                touched.
 //!
@@ -367,6 +369,15 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
+/// What a start does with a caps wait it cannot read: refuse with 78,
+/// naming the setting and the shape. The value itself belongs to the core.
+fn caps_wait_or_refuse() -> Result<u64, i32> {
+    sandbox::caps_wait().map_err(|shape| {
+        eprintln!("tehas work: TEHAS_CAPS_WAIT must be {shape}, not starting a cycle");
+        78
+    })
+}
+
 /// A wait a test may set, one to four digits and not 0, else the default.
 fn short_wait(name: &str, default: u64) -> u64 {
     let v = env(name);
@@ -593,6 +604,14 @@ fn refused_comment(why: &str) -> String {
     }
 }
 
+/// A start refused for changed plugin files leaves
+/// `state/cycles/<issue>.plugin-files-changed`, which the report parks on.
+fn note_refusal(home: &Path, issue: u64, why: &str) {
+    if why.starts_with(gives::FILES_CHANGED) {
+        let _ = fs::write(Home::new(home).cycle_note(issue, gives::FILES_CHANGED), "");
+    }
+}
+
 /// The comment of a retry that could not get the issue's comments.
 fn comments_refused(why: &str) -> String {
     format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply {READY}.", disarm(why))
@@ -702,6 +721,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
     if let Err(why) = ok {
         let _ = fs::remove_dir_all(f.dir);
         eprintln!("tehas work: {why}, not starting a cycle");
+        note_refusal(f.home, n, &why);
         comment(n, f.text_wait, &refused_comment(&why));
         return Err(i32::from(NOT_STARTED));
     }
@@ -806,6 +826,12 @@ fn git_email() -> String {
 
 /// One cycle of tehas work. Its exit status.
 pub fn run(home: &Path, g: &Given) -> i32 {
+    // The start's caps probe waits by the setting, so one it cannot read
+    // starts nothing, before the store, the settings and any call.
+    let caps_wait = match caps_wait_or_refuse() {
+        Ok(s) => s,
+        Err(rc) => return rc,
+    };
     let stop = Stop::default();
     for sig in [
         signal_hook::consts::SIGTERM,
@@ -862,7 +888,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The manifest of the last fetch, kept.
     let kept = Home::new(home).cycle_note(n, Note::Manifest);
     let number = |name: &str, default: u64| env(name).parse().unwrap_or(default);
-    let caps_wait = short_wait("TEHAS_CAPS_WAIT", 120);
     let text_wait = short_wait("TEHAS_TEXT_WAIT", 60);
     let stop_wait = number("TEHAS_STOP_WAIT", 60);
     let grace = env("TEHAS_WORK_GRACE")
@@ -968,7 +993,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         log: log.clone(),
         wait: text_wait,
     };
-    let answer = match start::text(home, &text, g.handles) {
+    let answer = match start::text(home, &text, g.handles, None) {
         Ok(Some(f)) => {
             left.0.push(f.clone());
             let read = fs::read(&f).unwrap_or_default();
@@ -1095,6 +1120,18 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     if stop.came() {
         return STOPPED;
     }
+    let models = format!("{}/.pi/agent/models.json", env("HOME"));
+    let email = git_email();
+    // The relay masks what it posts with the names the console masks. A
+    // mask that cannot be built would post what it was told to hide: the
+    // cycle does not start, before the renewer is born and before its start
+    // is marked, so the workspace the start moved aside comes back and
+    // nothing runs on without the mask.
+    if let Err(line) = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email))
+    {
+        eprintln!("{line}");
+        return 78;
+    }
     // The container is given the cycle token; the app's token, which the host
     // side acts with after the run, is kept fresh by the renewer, which ends
     // with the container, or with the watch.
@@ -1110,10 +1147,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The runner is the container's command, so a docker stop reaches it: it
     // ends the cycle as interrupted and still writes its result.
     let relay_dir = PathBuf::from(format!("{work_dir}-{n}.state/relay"));
-    let models = format!("{}/.pi/agent/models.json", env("HOME"));
-    let email = git_email();
-    // The relay masks what it posts with the names the console masks.
-    let _ = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email));
     let relay = start_relay(
         &relay_dir,
         &env("TEHAS_REPO"),
@@ -1182,6 +1215,21 @@ mod tests {
             other.contains("This instance gives a cycle the images"),
             "{other}"
         );
+    }
+
+    #[test]
+    fn a_start_refused_for_changed_plugin_files_leaves_its_note_and_no_other_does() {
+        let d = tehas_core::testdir::TestDir::new("files-changed-note");
+        let note = Home::new(d.path()).cycle_note(7, gives::FILES_CHANGED);
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        note_refusal(d.path(), 7, "the link could not be read");
+        assert!(!note.exists());
+        let why = format!(
+            "{}: the files of pageticket/p-1 are not the ones filed",
+            gives::FILES_CHANGED
+        );
+        note_refusal(d.path(), 7, &why);
+        assert!(note.is_file());
     }
 
     fn words(line: &str) -> Vec<String> {
@@ -1283,13 +1331,15 @@ mod tests {
         );
         tehas_core::testing::write_exe(d.join("bin/gh"), script).unwrap();
         let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/shim/gh");
-        let gh = d.join("gh");
-        let script = format!(
-            "#!/bin/sh\nTEHAS_HOME='{}' exec '{}' \"$@\"\n",
-            d.display(),
-            shim.display()
-        );
-        tehas_core::testing::write_exe(&gh, script).unwrap();
+        let gh = tehas_core::testing::stub_gh(
+            &d,
+            format!(
+                "TEHAS_HOME='{}' exec '{}' \"$@\"",
+                d.display(),
+                shim.display()
+            ),
+        )
+        .unwrap();
         let asked = || fs::read_to_string(d.join("asked")).unwrap_or_default();
         // The first token, as the start has it.
         let first = Command::new(&bot).arg("github-token").output().unwrap();
@@ -1360,8 +1410,7 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("work-relay-held");
         let token = d.join("token");
         tehas_core::testing::write_exe(&token, "#!/bin/sh\nsleep 6\necho ghs_late\n").unwrap();
-        let gh = d.join("gh");
-        tehas_core::testing::write_exe(&gh, "#!/bin/sh\necho posted\n").unwrap();
+        let gh = tehas_core::testing::stub_gh(&d, "echo posted").unwrap();
         let dir = d.join("relay");
         fs::create_dir(&dir).unwrap();
         let relay = start_relay(
@@ -1417,5 +1466,18 @@ mod tests {
         assert_eq!(short_wait("TEHAS_TEST_SHORT_WAIT", 60), 7);
         std::env::remove_var("TEHAS_TEST_SHORT_WAIT");
         assert_eq!(short_wait("TEHAS_TEST_SHORT_WAIT", 60), 60);
+    }
+
+    /// A caps wait the start cannot read stops it with 78, before the
+    /// store, the settings and any call: a valid value gives its seconds,
+    /// an unset one the default.
+    #[test]
+    fn an_unreadable_caps_wait_refuses_the_start_before_any_call() {
+        std::env::set_var("TEHAS_CAPS_WAIT", "0");
+        assert_eq!(caps_wait_or_refuse(), Err(78), "zero is no wait");
+        std::env::set_var("TEHAS_CAPS_WAIT", "5");
+        assert_eq!(caps_wait_or_refuse(), Ok(5));
+        std::env::remove_var("TEHAS_CAPS_WAIT");
+        assert_eq!(caps_wait_or_refuse(), Ok(120), "unset waits the default");
     }
 }

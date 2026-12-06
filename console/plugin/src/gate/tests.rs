@@ -28,8 +28,8 @@ const T0: u64 = 1_000_000;
 
 #[derive(Default)]
 struct Hub {
-    // The level GitHub answers, None for 404; Err for an error.
-    level: Option<Got<Option<Level>>>,
+    // The standing GitHub answers, None for 404; Err for an error.
+    level: Option<Got<Option<Standing>>>,
     public: bool,
     // The id the permission answer is about, when not the person's.
     other_id: Option<&'static str>,
@@ -62,10 +62,10 @@ impl GitHub for Stub {
         let mut h = lock(&self.0);
         h.permission_calls += 1;
         let id = AccountId::new(h.other_id.unwrap_or("7"));
-        match h.level.clone().unwrap_or(Ok(Some(Level::Write))) {
+        match h.level.clone().unwrap_or(Ok(Some(Standing::Write))) {
             Err(e) => Err(e),
             Ok(None) => Ok(Permission::None),
-            Ok(Some(l)) => Ok(Permission::Of(id, Some(l), "write".into())),
+            Ok(Some(l)) => Ok(Permission::Of(id, l, "write".into())),
         }
     }
     fn public(&self) -> Got<bool> {
@@ -236,12 +236,25 @@ fn fixture_of(
         catalog,
         Box::new(runner.clone()),
     );
-    Fix {
+    let f = Fix {
         gate,
         hub,
         runner,
         dir,
-    }
+    };
+    swap(&f);
+    f
+}
+
+/// The policy of `doc`, worked out as a refresh works it out.
+fn of(doc: &[u8], dashboard: &str) -> Result<String, csp::Refused> {
+    csp::blocks(doc).map(|b| csp::policy(&b, dashboard))
+}
+
+/// The policies of the fixture's view kept, as a refresh keeps them when
+/// it swaps the view in.
+fn swap(f: &Fix) {
+    csp::keep(&f.dir.join("plugins/floorplan/view"), KIT_MAP).unwrap();
 }
 
 fn fixture() -> Fix {
@@ -353,6 +366,12 @@ fn sign_in_full(f: &Fix, host: &str, now: u64) -> (String, String) {
     )
 }
 
+/// The list the web part names; every answer carries it, a page or not.
+/// Written out, not `csp::PERMISSIONS`, so the constant cannot drift from
+/// the spec unnoticed.
+const PERMISSIONS: &str =
+    "camera=(), microphone=(), geolocation=(), usb=(), payment=(), clipboard-read=()";
+
 const BASE: [(&str, &str); 5] = [
     ("Cache-Control", "private, no-store"),
     ("Vary", "Cookie"),
@@ -365,10 +384,10 @@ fn assert_base(r: &Response, what: &str) {
     for (k, v) in BASE {
         assert_eq!(r.header(k), Some(v), "{k} on {what}");
     }
-    let pp = r.header("Permissions-Policy").unwrap_or("");
-    assert!(
-        pp.starts_with(csp::PERMISSIONS),
-        "Permissions-Policy on {what}: {pp}"
+    assert_eq!(
+        r.header("Permissions-Policy"),
+        Some(PERMISSIONS),
+        "Permissions-Policy on {what}"
     );
     assert!(
         r.header("Content-Security-Policy").is_some(),
@@ -391,6 +410,7 @@ fn every_answer_carries_the_gates_headers_errors_included() {
         "<a onclick=x()>",
     )
     .unwrap();
+    swap(&f);
     let mut dup = fetch(P, "/", &c);
     dup.headers.push(("Host".into(), P.into()));
     let mut other = fetch(P, "/", "");
@@ -455,11 +475,11 @@ fn every_answer_carries_the_gates_headers_errors_included() {
 }
 
 #[test]
-fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
+fn a_page_carries_the_browsers_policy_and_the_same_permissions_as_a_file() {
     let f = fixture();
     let c = sign_in(&f, P, T0);
     let r = f.gate.answer(&nav(P, "/", &c), T0);
-    assert_eq!(r.header("Permissions-Policy"), Some(csp::PAGE_PERMISSIONS));
+    assert_eq!(r.header("Permissions-Policy"), Some(PERMISSIONS));
     assert_eq!(
         r.header("Cross-Origin-Opener-Policy"),
         Some("same-origin-allow-popups")
@@ -474,7 +494,19 @@ fn a_page_carries_the_browsers_policy_and_the_longer_permissions() {
         js.header("Content-Type"),
         Some("text/javascript; charset=utf-8")
     );
-    assert_eq!(js.header("Permissions-Policy"), Some(csp::PERMISSIONS));
+    assert_eq!(
+        js.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
+    let kept = f.dir.join("plugins/floorplan/keep/p-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("v2.html"), "<p>v2</p>").unwrap();
+    let framed = f.gate.answer(&fetch(P, "/_frame/p-1/v2.html", &c), T0);
+    assert_eq!(framed.status, 200);
+    assert_eq!(
+        framed.header("Permissions-Policy"),
+        r.header("Permissions-Policy")
+    );
 }
 
 #[test]
@@ -826,6 +858,65 @@ fn a_session_ends_after_two_hours_unused_or_twelve_in_all() {
     assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
 }
 
+/// A hand-off to another name keeps the GitHub sign-in's start: the new
+/// session ends 12 hours after that sign-in, not 12 hours after the hand-off.
+#[test]
+fn a_hand_off_keeps_the_first_sign_ins_start() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 3600;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late,
+    );
+    assert_eq!(took.status, 303);
+    let d = format!("{}={}", auth::SESSION, set(&took, auth::SESSION).unwrap());
+    let ok = |t| f.gate.answer(&fetch(Q, "/_session", &d), t).status;
+    assert_eq!(ok(T0 + auth::TOTAL), 200);
+    assert_eq!(ok(T0 + auth::TOTAL + 1), 401);
+}
+
+/// A code made in the last seconds of the 12 hours and taken after them
+/// opens no session.
+#[test]
+fn a_hand_off_taken_after_the_twelve_hours_is_refused() {
+    let f = fixture();
+    let (_, s) = sign_in_full(&f, P, T0);
+    let late = T0 + auth::TOTAL - 10;
+    let mut t = T0;
+    while t + 3600 <= late {
+        t += 3600;
+        assert_eq!(f.gate.answer(&fetch(S, "/_session", &s), t).status, 200);
+    }
+    let ask = f.gate.answer(&nav(Q, "/_auth/ask", ""), late);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), &s), late);
+    assert_eq!(pass.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            Q,
+            &target(&location(&pass)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        late + 30,
+    );
+    assert_eq!(took.status, 403);
+    assert!(set(&took, auth::SESSION).is_none());
+}
+
 #[test]
 fn access_is_checked_again_every_ten_minutes_by_user_id() {
     let f = fixture();
@@ -935,7 +1026,7 @@ fn an_account_without_an_id_is_nobody_to_the_session_book() {
     let mut book = auth::Memory::default();
     let mut alice = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
     alice.id = Some(AccountId::new("7"));
-    let id = book.open(Site::SignIn, alice.clone(), T0, T0).unwrap();
+    let id = book.open(Site::SignIn, alice.clone(), T0, T0, T0).unwrap();
     let nobody = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
     book.checked(&nobody, T0 + 60);
     book.end(&nobody);
@@ -1139,7 +1230,7 @@ fn the_persons_token_comes_from_the_flows_code() {
     assert!(set(&cb, auth::SESSION).is_none());
 }
 
-fn level_lets_in(access: Level, has: Got<Option<Level>>, public: bool) -> u16 {
+fn level_lets_in(access: Level, has: Got<Option<Standing>>, public: bool) -> u16 {
     let f = fixture_with(access, DOMAIN, false);
     f.hub.set(|h| {
         h.level = Some(has);
@@ -1164,18 +1255,22 @@ fn level_lets_in(access: Level, has: Got<Option<Level>>, public: bool) -> u16 {
 #[test]
 fn a_person_gets_in_with_at_least_the_access_asked() {
     use Level::*;
-    assert_eq!(level_lets_in(Write, Ok(Some(Read)), false), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Triage)), false), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Write)), false), 303);
-    assert_eq!(level_lets_in(Write, Ok(Some(Admin)), false), 303);
-    assert_eq!(level_lets_in(Admin, Ok(Some(Maintain)), false), 403);
-    assert_eq!(level_lets_in(Read, Ok(Some(Read)), false), 303);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Read)), false), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Triage)), false), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Write)), false), 303);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Admin)), false), 303);
+    assert_eq!(
+        level_lets_in(Admin, Ok(Some(Standing::Maintain)), false),
+        403
+    );
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::Read)), false), 303);
     assert_eq!(level_lets_in(Write, Ok(None), false), 403);
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::None)), false), 403);
     assert_eq!(level_lets_in(Write, Err(down()), false), 503);
     // A public repository gives every account read.
-    assert_eq!(level_lets_in(Read, Ok(Some(Admin)), true), 403);
-    assert_eq!(level_lets_in(Triage, Ok(Some(Admin)), true), 403);
-    assert_eq!(level_lets_in(Write, Ok(Some(Write)), true), 303);
+    assert_eq!(level_lets_in(Read, Ok(Some(Standing::Admin)), true), 403);
+    assert_eq!(level_lets_in(Triage, Ok(Some(Standing::Admin)), true), 403);
+    assert_eq!(level_lets_in(Write, Ok(Some(Standing::Write)), true), 303);
 }
 
 #[test]
@@ -1200,12 +1295,134 @@ fn a_pages_policy_names_the_hashes_of_its_own_blocks() {
         )
     );
     assert_eq!(
-        csp::of(b"<p>plain</p>", "https://e")
+        of(b"<p>plain</p>", "https://e")
             .unwrap()
             .matches("sha256")
             .count(),
         0
     );
+}
+
+/// The page is read by the tokenizer browsers follow: in a raw text
+/// element a `<!--` is text, a `<` and a digit starts no tag, and an
+/// attribute's character references are decoded, so none of these hides a
+/// handler or a refresh from the policy.
+#[test]
+fn a_page_is_read_as_a_browser_tokenizes_it() {
+    for doc in [
+        "<textarea><!--</textarea><img src=x onerror=go()><!-- --></textarea>",
+        "<noscript><!--</noscript><img src=x onerror=go()>--></noscript>",
+        "<p>a</p><1 title=\"><textarea><!--</textarea><img src=x onerror='go()'><!-- --></textarea> \">",
+    ] {
+        assert!(
+            matches!(csp::blocks(doc.as_bytes()), Err(csp::Refused::Handler(_))),
+            "{doc}"
+        );
+    }
+    for doc in [
+        "<title><!--</title><meta http-equiv=refresh content=0><!-- --></title>",
+        "<!doctype html><body><p>a</p><1 title=\"><textarea><!--</textarea><meta http-equiv=refresh content='0;url=http://127.0.0.1:8766/outside.html'><!-- --></textarea> \">\n</body>",
+        "<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.test\">",
+    ] {
+        assert_eq!(
+            csp::blocks(doc.as_bytes()),
+            Err(csp::Refused::Refresh),
+            "{doc}"
+        );
+    }
+    // A script's text is what the browser hashes: line ends as one line
+    // feed, and an escaped `<script>` inside it held to the real end tag.
+    let b =
+        csp::blocks(b"<script>a\r\nb</script><script><!--<script>x</script>--></script >").unwrap();
+    assert_eq!(
+        b.scripts,
+        vec![csp::hash(b"a\nb"), csp::hash(b"<!--<script>x</script>-->")]
+    );
+}
+
+/// Inside `<svg>` and `<math>` a browser reads the text of a `title`,
+/// `textarea`, `noscript`, `xmp` or `style` as markup, and a `meta` or an
+/// `img` there breaks out into the page: none hides a refresh or a handler.
+#[test]
+fn markup_in_svg_and_math_is_read_as_a_browser_builds_it() {
+    let refresh = "<meta http-equiv=refresh content=\"0;url=http://127.0.0.1:8792/landed.html\">";
+    for (outer, inner) in [
+        ("svg", "title"),
+        ("svg", "textarea"),
+        ("svg", "noscript"),
+        ("svg", "xmp"),
+        ("svg", "style"),
+        ("svg", "iframe"),
+        ("svg", "noembed"),
+        ("svg", "noframes"),
+        ("math", "title"),
+        ("math", "noscript"),
+        ("math", "style"),
+    ] {
+        let doc = format!("<!doctype html><{outer}><{inner}>{refresh}</{inner}></{outer}>");
+        assert_eq!(
+            csp::blocks(doc.as_bytes()),
+            Err(csp::Refused::Refresh),
+            "{doc}"
+        );
+        let doc = format!(
+            "<!doctype html><{outer}><{inner}><img src=x onerror=go()></{inner}></{outer}>"
+        );
+        assert!(
+            matches!(csp::blocks(doc.as_bytes()), Err(csp::Refused::Handler(_))),
+            "{doc}"
+        );
+    }
+    // A script inside `<svg>` runs, and its hash is of its text as the tree
+    // holds it, character references decoded.
+    let b = csp::blocks(b"<svg><script>a&amp;&amp;b()</script></svg>").unwrap();
+    assert_eq!(b.scripts, vec![csp::hash(b"a&&b()")]);
+}
+
+/// Every page the reader before this one refused stays refused: a handler
+/// or a refresh in the text of an element a browser reads as raw text, in
+/// what a browser reads as a comment, in a tag the page ends inside, and
+/// with scripting on or off.
+#[test]
+fn every_refusal_of_the_earlier_reader_holds() {
+    let handler = "<img src=x onerror=go()>";
+    let refresh = "<meta http-equiv=refresh content=0>";
+    let mut docs = Vec::new();
+    for inner in [
+        "textarea",
+        "title",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+        "noscript",
+        "plaintext",
+    ] {
+        docs.push((format!("<{inner}>{handler}</{inner}>"), true));
+        docs.push((format!("<{inner}>{refresh}</{inner}>"), false));
+    }
+    for wrap in ["<?", "</ ", "<!x ", "<!doctype "] {
+        docs.push((format!("<p>a</p>{wrap}{handler}"), true));
+        docs.push((format!("<p>a</p>{wrap}{refresh}"), false));
+    }
+    docs.push(("<p>a</p><img src=x onerror=go()".to_string(), true));
+    docs.push((
+        "<p>a</p><meta http-equiv=refresh content=0".to_string(),
+        false,
+    ));
+    docs.push(("<p>a</p><head onload=go()>".to_string(), true));
+    docs.push(("<p>a</p><frameset onload=go()>".to_string(), true));
+    for (doc, handler) in docs {
+        let got = csp::blocks(doc.as_bytes());
+        if handler {
+            assert!(
+                matches!(got, Err(csp::Refused::Handler(_))),
+                "{doc}: {got:?}"
+            );
+        } else {
+            assert_eq!(got, Err(csp::Refused::Refresh), "{doc}");
+        }
+    }
 }
 
 #[test]
@@ -1259,6 +1476,7 @@ fn a_page_with_an_inline_handler_or_a_meta_refresh_is_refused() {
         "<p onclick=x()>leak</p>",
     )
     .unwrap();
+    swap(&f);
     let mut r = f.gate.answer(&nav(P, "/bad.html", &c), T0);
     assert_eq!(r.status, 500);
     let text = String::from_utf8(r.bytes()).unwrap();
@@ -1369,7 +1587,7 @@ fn a_press_asks_for_a_refresh_and_answers_by_the_spec() {
     );
     // No access on the press: 403, and signed out.
     let d = sign_in(&f, Q, T0);
-    f.hub.set(|h| h.level = Some(Ok(Some(Level::Read))));
+    f.hub.set(|h| h.level = Some(Ok(Some(Standing::Read))));
     assert_eq!(
         f.gate.answer(&post(Q, "/_actions/refresh", &d), T0).status,
         403
@@ -1512,7 +1730,7 @@ fn the_listener_writes_the_answer_and_closes() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let gate = Arc::new(f.gate);
-    std::thread::spawn(move || serve(listener, gate, 4));
+    std::thread::spawn(move || serve(listener, gate, 4, 1));
     let ask = |raw: &str| {
         let mut s = std::net::TcpStream::connect(addr).unwrap();
         s.write_all(raw.as_bytes()).unwrap();
@@ -1549,7 +1767,7 @@ fn a_whole_head_past_the_limit_is_431() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let gate = Arc::new(f.gate);
-    std::thread::spawn(move || serve(listener, gate, 4));
+    std::thread::spawn(move || serve(listener, gate, 4, 1));
     let pad = "a".repeat(super::http::MAX_HEAD);
     let raw = format!(
         "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\nX-Pad: {pad}\r\n\r\n"
@@ -1626,7 +1844,7 @@ fn plugin_repo(home: &std::path::Path, labels: &[&str]) -> Vec<String> {
     let mut commits = Vec::new();
     for label in labels {
         let m = format!(
-            r#"{{"plugin": 1, "kind": "batch", "name": "floorplan", "label": "{label}", "build": "Dockerfile", "asks": ["view"], "timeout": 600, "view": {{"label": "Map"}}}}"#
+            r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "{label}", "asks": ["view:map"], "views": [{{"id": "map", "entry": "dist/view/map.js", "open": "dock"}}]}}"#
         );
         std::fs::write(work.join("tehas-plugin.json"), m).unwrap();
         git(&work, &["add", "tehas-plugin.json"]);
@@ -1663,22 +1881,31 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
     let mut grants = HashMap::new();
     grants.insert(
         "floorplan".to_string(),
-        tehas_core::plugin::grants(&format!("{d} view")).unwrap(),
+        tehas_core::plugin::grants(&format!("{d} view:map")).unwrap(),
     );
     let f = fixture_of(Level::Write, DOMAIN, false, dir, |home| {
         Box::new(catalog::Installed::new(home.to_path_buf(), pins, grants))
     });
+    // The 2.x view's folder, as a refresh's /out swap leaves it.
+    let map = f.dir.join("plugins/floorplan/view/map");
+    std::fs::create_dir_all(&map).unwrap();
+    std::fs::write(map.join("index.html"), "<!doctype html><p>map</p>").unwrap();
+    std::fs::write(map.join("app.js"), "console.log(1)").unwrap();
+    swap(&f);
     let c_cookie = sign_in(&f, P, T0);
     let stamp = tehas_ops::plugin::runs::view_commit(&f.dir.join("plugins/floorplan/view"));
     // A view from before the record says no commit.
-    assert_eq!(f.gate.answer(&nav(P, "/", &c_cookie), T0).status, 404);
+    assert_eq!(f.gate.answer(&nav(P, "/map/", &c_cookie), T0).status, 404);
     std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
     std::fs::write(&stamp, format!("{c}\n")).unwrap();
-    assert_eq!(f.gate.answer(&nav(P, "/", &c_cookie), T0).status, 404);
-    assert_eq!(f.gate.answer(&nav(P, "/app.js", &c_cookie), T0).status, 404);
+    assert_eq!(f.gate.answer(&nav(P, "/map/", &c_cookie), T0).status, 404);
+    assert_eq!(
+        f.gate.answer(&nav(P, "/map/app.js", &c_cookie), T0).status,
+        404
+    );
     // A refresh at D swaps its view in; state.json is as it was.
     std::fs::write(&stamp, format!("{d}\n")).unwrap();
-    assert_eq!(f.gate.answer(&nav(P, "/", &c_cookie), T0).status, 200);
+    assert_eq!(f.gate.answer(&nav(P, "/map/", &c_cookie), T0).status, 200);
     // The record itself is the gate's path, never served.
     assert_eq!(
         f.gate
@@ -1686,4 +1913,768 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
             .status,
         404
     );
+}
+
+/// A gate listening on the loopback, `most` connections and `bodies` of them
+/// reading a body.
+fn listening(most: usize, bodies: usize) -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gate = Arc::new(fixture().gate);
+    std::thread::spawn(move || serve(listener, gate, most, bodies));
+    addr
+}
+
+/// Sends `raw` and reads the answer, given at most 5 seconds.
+fn exchange(addr: std::net::SocketAddr, raw: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    out
+}
+
+#[test]
+fn a_route_that_takes_no_body_is_answered_without_reading_one() {
+    let f = fixture();
+    let with = |method: &str, host: &str, target: &str| {
+        let mut r = post(host, target, "");
+        r.method = method.into();
+        f.gate.takes_body(&r)
+    };
+    assert!(with("POST", P, "/_actions/refresh"));
+    assert!(with("POST", P, "/_signout"));
+    assert!(with("POST", S, "/_signout"));
+    assert!(!with("GET", P, "/_actions/refresh"));
+    assert!(!with("HEAD", P, "/"));
+    assert!(!with("POST", P, "/"));
+    assert!(!with("POST", P, "/_session"));
+    assert!(!with("POST", P, "/_auth/take"));
+    assert!(!with("POST", S, "/_actions/refresh"));
+    assert!(!with("POST", "plugin-other.example.org", "/_signout"));
+    assert!(!with("PUT", P, "/_signout"));
+
+    // A body announced and never sent: the answer comes at once, not at the
+    // request's deadline.
+    let addr = listening(4, 1);
+    let started = std::time::Instant::now();
+    let out = exchange(
+        addr,
+        "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\nContent-Length: 16384\r\n\r\n",
+    );
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn a_body_is_read_under_one_total_deadline_and_refused_past_it() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // A byte every 50 ms: no single read waits long, so only a deadline for
+    // the whole body stops it.
+    std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(
+            b"POST /_signout HTTP/1.1\r\nHost: plugins.example.org\r\nContent-Length: 64\r\n\r\n",
+        )
+        .unwrap();
+        for _ in 0..64 {
+            std::thread::sleep(Duration::from_millis(50));
+            if s.write_all(b"x").is_err() {
+                return;
+            }
+        }
+    });
+    let (mut stream, _) = listener.accept().unwrap();
+    let head = http::read_head(&mut stream, Instant::now() + Duration::from_secs(5)).unwrap();
+    assert_eq!(head.length, 64);
+    let started = Instant::now();
+    let read = http::read_body(&mut stream, head, started + Duration::from_millis(400));
+    assert_eq!(read.err(), Some(408));
+    assert!(started.elapsed() < Duration::from_millis(1500));
+
+    // A body sent in time is read, and the route answers.
+    let addr = listening(4, 1);
+    let out = exchange(
+        addr,
+        "POST /_signout HTTP/1.1\r\nHost: plugins.example.org\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nOrigin: https://plugins.example.org\r\nContent-Length: 5\r\n\r\nhello",
+    );
+    assert!(out.starts_with("HTTP/1.1 401 "), "{out}");
+}
+
+#[test]
+fn slow_bodies_do_not_stop_the_gate_answering_other_routes() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let addr = listening(8, 2);
+    // Fewer slow presses than the gate has connections, so every 503 comes
+    // from the body limit. Each announces a body and sends none of it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut held = Vec::new();
+    for _ in 0..6 {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(b"POST /_actions/refresh HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n")
+            .unwrap();
+        let mut reader = s.try_clone().unwrap();
+        held.push(s);
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = reader.read_to_string(&mut out);
+            let _ = tx.send(out);
+        });
+    }
+    // Two read their bodies; every other is refused at once.
+    for _ in 0..4 {
+        let out = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    let out = exchange(
+        addr,
+        "HEAD / HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nSec-Fetch-Mode: navigate\r\n\r\n",
+    );
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    drop(held);
+}
+
+#[test]
+fn an_answer_reaches_the_client_before_a_body_the_gate_did_not_read() {
+    use std::io::{Read, Write};
+    // A route that takes no body, and a press refused at the body limit:
+    // part of the body is sent with the head and never read. Closing on
+    // unread bytes would reset the connection and lose the answer.
+    let cases = [
+        ("/_session", listening(4, 1), "HTTP/1.1 "),
+        ("/_actions/refresh", listening(4, 0), "HTTP/1.1 503 "),
+    ];
+    for (target, addr, want) in cases {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut raw = format!(
+            "POST {target} HTTP/1.1\r\nHost: plugin-floorplan.example.org\r\nContent-Length: 16384\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend(std::iter::repeat_n(b'x', 8192));
+        s.write_all(&raw).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut out = String::new();
+        let read = s.read_to_string(&mut out);
+        assert!(read.is_ok(), "{target}: {read:?}");
+        assert!(out.starts_with(want), "{target}: {out}");
+    }
+}
+
+/// `n` asks on `host`, each from a new browser: the state each sends on.
+fn asks(f: &Fix, host: &str, n: usize, now: u64) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            let r = f.gate.answer(&nav(host, "/_auth/ask?back=/", ""), now);
+            assert_eq!(r.status, 303);
+            q(&location(&r), "state")
+        })
+        .collect()
+}
+
+/// `n` passes for the ask `state` with no session: GitHub's state of each.
+fn flows(f: &Fix, state: &str, n: usize, now: u64) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            let r = f.gate.answer(
+                &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+                now,
+            );
+            assert_eq!(r.status, 303);
+            q(&location(&r), "state")
+        })
+        .collect()
+}
+
+/// `n` flows from fresh asks on `Q`, [`auth::PER_ASK`] for each ask.
+fn flood(f: &Fix, n: usize, now: u64) {
+    let states = asks(f, Q, n.div_ceil(auth::PER_ASK), now);
+    for (i, state) in states.iter().enumerate() {
+        flows(f, state, auth::PER_ASK.min(n - i * auth::PER_ASK), now);
+    }
+}
+
+#[test]
+fn an_ask_gets_a_few_flows_and_keeps_them() {
+    let f = fixture();
+    let state = asks(&f, P, 1, T0).remove(0);
+    let kept = flows(&f, &state, auth::PER_ASK, T0);
+    let r = f.gate.answer(
+        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+        T0,
+    );
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::SIGNIN).is_none());
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.flows.len(), auth::PER_ASK);
+    assert!(kept.iter().all(|s| m.flows.contains_key(s)));
+    drop(m);
+    // Another ask still gets its flows.
+    let other = asks(&f, P, 1, T0).remove(0);
+    assert_eq!(flows(&f, &other, 1, T0).len(), 1);
+}
+
+#[test]
+fn a_full_ask_table_refuses_a_new_ask_and_keeps_every_ask() {
+    let f = fixture();
+    let kept = asks(&f, P, auth::MOST, T0);
+    let r = f.gate.answer(&nav(P, "/_auth/ask?back=/", ""), T0 + 1);
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::ASK).is_none());
+    assert_base(&r, "a refused ask");
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.asks.len(), auth::MOST);
+    assert!(kept.iter().all(|s| m.asked(s, T0 + 1).is_some()));
+    drop(m);
+    // Room again once the old asks are too old.
+    let r = f
+        .gate
+        .answer(&nav(P, "/_auth/ask?back=/", ""), T0 + auth::FLOW + 1);
+    assert_eq!(r.status, 303);
+}
+
+#[test]
+fn a_full_flow_table_refuses_a_new_flow_and_keeps_every_flow() {
+    let f = fixture();
+    flood(&f, auth::MOST, T0);
+    let kept: Vec<String> = lock(&f.gate.memory).flows.keys().cloned().collect();
+    let state = asks(&f, P, 1, T0 + 1).remove(0);
+    let r = f.gate.answer(
+        &nav(S, &format!("/_auth/pass?state={state}&back=/"), ""),
+        T0 + 1,
+    );
+    assert_eq!(r.status, 503);
+    assert!(set(&r, auth::SIGNIN).is_none());
+    assert_base(&r, "a refused pass");
+    let m = lock(&f.gate.memory);
+    assert_eq!(m.flows.len(), auth::MOST);
+    assert!(kept.iter().all(|s| m.flows.contains_key(s)));
+    drop(m);
+    // Room again once the flood's flows are too old.
+    assert_eq!(flows(&f, &state, 1, T0 + auth::FLOW + 1).len(), 1);
+}
+
+#[test]
+fn a_sign_in_begun_before_the_tables_filled_still_completes() {
+    let f = fixture();
+    let ask = f.gate.answer(&nav(P, "/_auth/ask?back=/sub/", ""), T0);
+    let nonce = set(&ask, auth::ASK).unwrap();
+    let pass = f.gate.answer(&nav(S, &target(&location(&ask)), ""), T0);
+    let signin = set(&pass, auth::SIGNIN).unwrap();
+    let github_state = q(&location(&pass), "state");
+
+    // Someone fills both tables while the person is on GitHub's page.
+    flood(&f, auth::MOST - 1, T0 + 1);
+    let open = lock(&f.gate.memory).asks.len();
+    asks(&f, Q, auth::MOST - open, T0 + 1);
+    assert_eq!(lock(&f.gate.memory).flows.len(), auth::MOST);
+    assert_eq!(
+        f.gate
+            .answer(&nav(Q, "/_auth/ask?back=/", ""), T0 + 1)
+            .status,
+        503
+    );
+
+    let cb = f.gate.answer(
+        &nav(
+            S,
+            &format!("/_auth/callback?code=good&state={github_state}"),
+            &format!("{}={signin}", auth::SIGNIN),
+        ),
+        T0 + 2,
+    );
+    assert_eq!(cb.status, 303);
+    let took = f.gate.answer(
+        &nav(
+            P,
+            &target(&location(&cb)),
+            &format!("{}={nonce}", auth::ASK),
+        ),
+        T0 + 2,
+    );
+    assert_eq!(took.status, 303);
+    assert_eq!(location(&took), format!("https://{P}/sub/"));
+    assert!(set(&took, auth::SESSION).is_some());
+}
+
+/// A gate whose `floorplan` has one 2.x view at `/sub/`, granted or not,
+/// and asks for no kit of its own.
+fn fixture_2(granted: bool) -> Fix {
+    let mut books = HashMap::new();
+    let mut f = facts(false);
+    f.paths = vec![("/sub/".to_string(), granted)];
+    f.view = granted;
+    books.insert("floorplan".to_string(), f);
+    books.insert("specs".to_string(), facts(false));
+    fixture_of(Level::Write, DOMAIN, false, TestDir::new("gate-2"), |_| {
+        Box::new(Books(books))
+    })
+}
+
+/// The kit's import map as the gate writes it into a page.
+fn map_block() -> String {
+    format!("<script type=\"importmap\">{KIT_MAP}</script>")
+}
+
+#[test]
+fn the_import_map_goes_first_in_the_head_and_before_any_other_tag() {
+    let m = map_block();
+    for (doc, want) in [
+        ("<p>x</p>", format!("{m}<p>x</p>")),
+        ("", m.clone()),
+        (
+            "<!doctype html><p>x</p>",
+            format!("<!doctype html>{m}<p>x</p>"),
+        ),
+        (
+            "<!DOCTYPE html>\n<html lang=en>\n<head>\n<meta charset=utf-8><script type=module src=a.js></script>",
+            format!("<!DOCTYPE html>\n<html lang=en>\n<head>{m}\n<meta charset=utf-8><script type=module src=a.js></script>"),
+        ),
+        (
+            "<html><body><script type=module src=a.js></script>",
+            format!("<html>{m}<body><script type=module src=a.js></script>"),
+        ),
+        (
+            "<!-- <head> --><HEAD><title>t</title>",
+            format!("<!-- <head> --><HEAD>{m}<title>t</title>"),
+        ),
+        (
+            "<header>h</header><head>",
+            format!("{m}<header>h</header><head>"),
+        ),
+        ("<!-- x --><p>", format!("{m}<!-- x --><p>")),
+        ("<head><html>", format!("<head>{m}<html>")),
+        ("<!doctype html", format!("<!doctype html{m}")),
+        (
+            "<script type=importmap>{\"imports\":{}}</script>",
+            format!("{m}<script type=importmap>{{\"imports\":{{}}}}</script>"),
+        ),
+    ] {
+        let got = csp::with_import_map(doc.as_bytes(), KIT_MAP);
+        assert_eq!(String::from_utf8(got).unwrap(), want, "{doc:?}");
+    }
+}
+
+#[test]
+fn the_import_map_sends_both_solid_names_to_the_kit_s_one_library() {
+    let map: serde_json::Value = serde_json::from_str(KIT_MAP).unwrap();
+    let imports = map["imports"].as_object().unwrap();
+    assert_eq!(imports.len(), 2);
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/fun/kit/MANIFEST"),
+    )
+    .unwrap();
+    let files = catalog::kit_files(&manifest).unwrap();
+    for name in ["@solidjs/web", "solid-js"] {
+        let to = imports[name].as_str().unwrap();
+        let p = path::normalise(to).unwrap();
+        let Route::Kit(file) = path::route(&p) else {
+            panic!("{name} goes to {to}, not the kit");
+        };
+        assert_eq!(file, "vendor/solid.js");
+        assert!(files.contains(&file), "{file}");
+    }
+}
+
+#[test]
+fn a_page_of_a_2_x_view_gets_the_kit_s_import_map_named_in_its_policy() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let mut r = f.gate.answer(&nav(P, "/sub/", &c), T0);
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap().to_string();
+    assert_eq!(
+        String::from_utf8(r.bytes()).unwrap(),
+        format!("{}<p>sub</p>", map_block())
+    );
+    assert!(policy.contains(&csp::hash(KIT_MAP.as_bytes())), "{policy}");
+    // The kit is served to a 2.x view, which has no `ui` to ask for it.
+    let mut kit = f.gate.answer(&fetch(P, "/_kit/vendor/solid.js", &c), T0);
+    assert_eq!(kit.status, 200);
+    assert_eq!(kit.bytes(), b"s()".to_vec());
+    // A page of the kit is the kit's, and gets no map.
+    std::fs::write(f.dir.join("fun/kit/x.html"), "<p>kit</p>").unwrap();
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile bb 3 vendor/solid.js\nfile dd 10 x.html\n",
+    )
+    .unwrap();
+    let mut page = f.gate.answer(&fetch(P, "/_kit/x.html", &c), T0);
+    assert_eq!(page.bytes(), b"<p>kit</p>".to_vec());
+    // A file that is not a page is served as it is.
+    std::fs::write(f.dir.join("plugins/floorplan/view/sub/a.js"), "go()").unwrap();
+    let mut js = f.gate.answer(&fetch(P, "/sub/a.js", &c), T0);
+    assert_eq!(js.bytes(), b"go()".to_vec());
+}
+
+#[test]
+fn a_2_x_view_not_granted_gets_no_page_and_no_kit() {
+    let f = fixture_2(false);
+    let c = sign_in(&f, P, T0);
+    assert_eq!(f.gate.answer(&nav(P, "/sub/", &c), T0).status, 404);
+    assert_eq!(
+        f.gate
+            .answer(&fetch(P, "/_kit/vendor/solid.js", &c), T0)
+            .status,
+        404
+    );
+}
+
+#[test]
+fn a_1_x_view_s_page_is_served_without_the_import_map() {
+    let f = fixture();
+    let c = sign_in(&f, P, T0);
+    let mut r = f.gate.answer(&nav(P, "/", &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.bytes(), b"<!doctype html><p>map</p>".to_vec());
+    assert!(!catalog::spec_2(&facts(true).paths, &[]));
+    let two = vec![("/".to_string(), true), ("/map/".to_string(), true)];
+    assert!(catalog::spec_2(&two, &["map".to_string()]));
+    assert!(catalog::spec_2(
+        &two,
+        &["map".to_string(), "a.html".to_string()]
+    ));
+    assert!(!catalog::spec_2(&two, &["mapx.html".to_string()]));
+}
+
+/// A page nested past the 512 levels a browser builds gets no policy, a
+/// page of 32,000 foster-parented tables (375 KiB, under the 65,536
+/// elements a read builds) gets one, and neither
+/// overflows a thread of the default 2 MiB stack, as the gate's own
+/// threads are, or takes more than bounded time.
+#[test]
+fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
+    let deep = format!("<!doctype html><title>x</title>{}", "<div>".repeat(20_000));
+    let fine = format!("<!doctype html><title>x</title>{}", "<div>".repeat(500));
+    let wide = format!(
+        "<!doctype html><title>x</title>{}",
+        "<table>a<br>".repeat(32_000)
+    );
+    let (deep, fine, wide, took) = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            let deep = of(deep.as_bytes(), "https://tehas.test");
+            let fine = of(fine.as_bytes(), "https://tehas.test");
+            let wide = of(wide.as_bytes(), "https://tehas.test");
+            (deep, fine, wide, start.elapsed())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(
+        deep.as_ref()
+            .is_err_and(|r| r.why() == "it nests elements deeper than 512"),
+        "{deep:?}"
+    );
+    assert!(fine.is_ok(), "{fine:?}");
+    assert!(wide.is_ok(), "{wide:?}");
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
+/// The sixth review: a page that builds more than 65,536 elements, those
+/// the tree builder rebuilds for reconstructed formatting among them, gets
+/// no policy, and neither does a tag with more than 256 attributes.
+#[test]
+fn a_page_past_the_work_a_read_does_gets_no_policy() {
+    let mut fmt = String::from("<!doctype html><title>x</title><p>");
+    for i in 0..505 {
+        fmt.push_str(&format!("<b c{i}>"));
+    }
+    fmt.push_str("</p>");
+    fmt.push_str(&"<p>x</p>".repeat(200));
+    let names: Vec<String> = (0..257).map(|i| format!("a{i}")).collect();
+    let wide = format!("<!doctype html><title>x</title><div {}>", names.join(" "));
+    let fine = format!(
+        "<!doctype html><title>x</title><div {}>",
+        names[..256].join(" ")
+    );
+    let why = |doc: &str| of(doc.as_bytes(), "https://tehas.test").map_err(|r| r.why());
+    assert_eq!(
+        why(&fmt),
+        Err("it builds or compares more than 65536 elements, 262144 attributes or 4194304 bytes of attributes".to_string())
+    );
+    assert_eq!(
+        why(&wide),
+        Err("it has an element with more than 256 attributes".to_string())
+    );
+    assert!(why(&fine).is_ok(), "{:?}", why(&fine));
+}
+
+/// The gate reads no page on a request: every answer below, a view's page
+/// with a kept policy, one without, one refused, a 2.x page with the
+/// import map, the kit's page and the gate's own pages, is made with no
+/// read of a page counted on the thread that answers. Keeping the
+/// policies, as a refresh does when it swaps the view in, is counted, so
+/// the count sees a read where there is one.
+#[test]
+fn the_gate_reads_no_page_on_a_request() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let view = f.dir.join("plugins/floorplan/view");
+    std::fs::write(view.join("sub/bad.html"), "<p onclick=x()>leak</p>").unwrap();
+    std::fs::write(view.join("sub/new.html"), "<script>late()</script>").unwrap();
+    let before = csp::reads();
+    swap(&f);
+    assert!(
+        csp::reads() > before,
+        "keeping the policies reads the pages"
+    );
+    // Written after the swap: no policy is kept for it.
+    std::fs::write(view.join("sub/later.html"), "<script>later()</script>").unwrap();
+    std::fs::write(f.dir.join("fun/kit/x.html"), "<p>kit</p>").unwrap();
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile bb 3 vendor/solid.js\nfile dd 10 x.html\n",
+    )
+    .unwrap();
+    let before = csp::reads();
+    for (target, status) in [
+        ("/sub/", 200),
+        ("/sub/new.html", 200),
+        ("/sub/bad.html", 500),
+        ("/sub/later.html", 200),
+        ("/_kit/x.html", 200),
+        ("/nope.html", 404),
+    ] {
+        let r = f.gate.answer(&nav(P, target, &c), T0);
+        assert_eq!(r.status, status, "{target}");
+    }
+    assert_eq!(f.gate.answer(&nav(P, "/sub/", ""), T0).status, 200);
+    assert_eq!(csp::reads(), before, "a request read a page");
+}
+
+/// A page is served with the policy its view kept for its bytes: the
+/// policy names its blocks, a 2.x page gets the import map where the
+/// record says, a page kept as refused gets the error page, and a page
+/// with no record, or one whose bytes changed after the swap, gets the
+/// strictest policy and its bytes as they are.
+#[test]
+fn a_page_is_served_with_the_policy_kept_for_its_bytes() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let view = f.dir.join("plugins/floorplan/view");
+    let page = "<!doctype html><head><style>p{}</style><script>go()</script>";
+    std::fs::write(view.join("sub/a.html"), page).unwrap();
+    swap(&f);
+    let mut r = f.gate.answer(&nav(P, "/sub/a.html", &c), T0);
+    let policy = r.header("Content-Security-Policy").unwrap().to_string();
+    for block in [&b"p{}"[..], b"go()", KIT_MAP.as_bytes()] {
+        assert!(policy.contains(&csp::hash(block)), "{policy}");
+    }
+    assert_eq!(
+        String::from_utf8(r.bytes()).unwrap(),
+        format!(
+            "<!doctype html><head>{}<style>p{{}}</style><script>go()</script>",
+            map_block()
+        )
+    );
+    // The bytes change after the swap: no record is of them.
+    std::fs::write(view.join("sub/a.html"), format!("{page} ")).unwrap();
+    let mut r = f.gate.answer(&nav(P, "/sub/a.html", &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.header("Content-Security-Policy"),
+        Some(csp::strictest(&f.gate.dashboard()).as_str())
+    );
+    assert_eq!(String::from_utf8(r.bytes()).unwrap(), format!("{page} "));
+    assert!(!csp::strictest("https://e").contains("sha256"));
+    assert!(!csp::strictest("https://e").contains("unsafe"));
+    assert!(csp::strictest("https://e").contains("style-src-attr 'none';"));
+    // Sandboxed, with no token: the page runs no script, not even its
+    // own files, and follows no meta refresh.
+    assert!(csp::strictest("https://e").ends_with("; sandbox"));
+    // A record says why a page is refused.
+    std::fs::write(view.join("sub/b.html"), "<p onclick=x()>leak</p>").unwrap();
+    swap(&f);
+    let mut r = f.gate.answer(&nav(P, "/sub/b.html", &c), T0);
+    assert_eq!(r.status, 500);
+    let text = String::from_utf8(r.bytes()).unwrap();
+    assert!(text.contains("inline event handler (onclick)"), "{text}");
+    assert!(!text.contains("leak"), "{text}");
+}
+
+/// A refresh keeps the policy of a page of at most 512 KiB and reads a
+/// larger one not at all, and reads at most 16 MiB of pages in all, each
+/// file once and the same bytes worked once: past that, the rest get no
+/// record. Here with caps of 100 bytes a page and 250 in all.
+#[test]
+fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
+    assert_eq!(csp::PAGE_KEPT, 512 << 10);
+    assert_eq!(csp::VIEW_KEPT, 16 << 20);
+    let page = |c: char, n: usize| format!("<p>{}</p>", c.to_string().repeat(n - 7));
+    let dir = TestDir::new("gate-keep-caps");
+    let one = dir.join("one");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::write(one.join("a.html"), page('a', 100)).unwrap();
+    let before = csp::reads();
+    assert_eq!(csp::keep_within(&one, KIT_MAP, 100, 250).unwrap(), 1);
+    let per = csp::reads() - before;
+    assert!(per > 0);
+
+    let view = dir.join("v");
+    std::fs::create_dir_all(view.join("d")).unwrap();
+    for (name, c, n) in [
+        ("a.html", 'a', 100),
+        ("b.html", 'b', 101),
+        ("c.html", 'a', 100),
+        ("d/e.html", 'e', 51),
+        ("d/f.html", 'f', 1),
+    ] {
+        std::fs::write(view.join(name), page(c, n.max(7))).unwrap();
+    }
+    std::fs::write(view.join("big.js"), "x".repeat(1000)).unwrap();
+    let before = csp::reads();
+    assert_eq!(csp::keep_within(&view, KIT_MAP, 100, 250).unwrap(), 1);
+    // a.html is worked; b.html, past 100 bytes, is not read; c.html, of
+    // a.html's bytes, is read and not worked again; d/e.html would pass
+    // 250 bytes, so it and d/f.html get no record.
+    assert_eq!(csp::reads() - before, per);
+    let has = |c: char, n: usize| csp::kept(&view, page(c, n.max(7)).as_bytes()).is_some();
+    assert!(has('a', 100));
+    assert!(!has('b', 101));
+    assert!(!has('e', 51));
+    assert!(!has('f', 1));
+    // The pages past 250 bytes are marked by their place, unread; the one
+    // over 100 bytes is not, as the gate does not serve it.
+    let past = |name: &str| csp::past(&view, std::path::Path::new(name));
+    assert!(past("d/e.html") && past("d/f.html"));
+    assert!(!past("a.html") && !past("b.html") && !past("c.html"));
+    let records = std::fs::read_dir(view.join(csp::KEPT)).unwrap().count();
+    assert_eq!(records, 1);
+}
+
+/// A page with an event handler and a meta refresh: of 1000 bytes more it
+/// is read and gets the error page; of 600 KiB more, past the 512 KiB a
+/// refresh reads, the gate answers 404, and past the 16 MiB of pages a
+/// refresh reads in all, the error page. No page tehas reads: a page
+/// written after the view went in, or a view put in place by an earlier
+/// tehas, is served under the strictest policy, sandboxed, until the next
+/// refresh, and none of the three bodies holds the page.
+#[test]
+fn a_page_past_the_caps_is_not_served() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let view = f.dir.join("plugins/floorplan/view");
+    let bad = |more: usize| {
+        format!(
+            "<p onclick=x()>leak</p><meta http-equiv=refresh content=\"0;url=https://e.test\"><p>{}</p>",
+            "x".repeat(more)
+        )
+    };
+    std::fs::write(view.join("sub/aa-small.html"), bad(1000)).unwrap();
+    std::fs::write(view.join("sub/big.html"), bad(600 << 10)).unwrap();
+    // 32 copies of one page of 512 KiB, after the view's other pages, pass
+    // the 16 MiB, each read once and worked once; zz.html comes after them
+    // by name.
+    let fill = format!("<p>{}</p>", "y".repeat((512 << 10) - 7));
+    assert_eq!(fill.len() as u64, csp::PAGE_KEPT);
+    for i in 0..32 {
+        std::fs::write(view.join(format!("sub/fill{i:02}.html")), &fill).unwrap();
+    }
+    // Of other bytes than aa-small.html's, so no record is of them.
+    std::fs::write(view.join("sub/zz.html"), bad(1001)).unwrap();
+    swap(&f);
+    assert_eq!(csp::kept(&view, bad(1001).as_bytes()), None);
+    assert!(csp::kept(&view, fill.as_bytes()).is_some());
+    assert_eq!(
+        csp::kept(&view, bad(1000).as_bytes()).map(|k| k.plain.is_err()),
+        Some(true)
+    );
+    assert_eq!(csp::kept(&view, bad(600 << 10).as_bytes()), None);
+    let before = csp::reads();
+    for (target, status) in [
+        ("/sub/aa-small.html", 500),
+        ("/sub/big.html", 404),
+        ("/sub/zz.html", 500),
+        ("/sub/fill00.html", 200),
+    ] {
+        let mut r = f.gate.answer(&nav(P, target, &c), T0);
+        assert_eq!(r.status, status, "{target}");
+        let text = String::from_utf8(r.bytes()).unwrap();
+        assert!(!text.contains("leak"), "{target}: {text}");
+        if target == "/sub/zz.html" {
+            assert!(text.contains("past the 16 MiB"), "{text}");
+        }
+    }
+    assert_eq!(csp::reads(), before, "a request read a page");
+    // A page past the 16 MiB whose bytes are a kept page's is served with
+    // that page's policy: the record is of its bytes.
+    std::fs::write(view.join("sub/zz.html"), &fill).unwrap();
+    assert_eq!(f.gate.answer(&nav(P, "/sub/zz.html", &c), T0).status, 200);
+}
+
+/// A page of the kit is held to the gate's 8 MiB, not to the 512 KiB a
+/// refresh reads of a view's page: it gets the strictest.
+#[test]
+fn a_kit_page_over_512_kib_gets_the_strictest() {
+    let f = fixture_2(true);
+    let c = sign_in(&f, P, T0);
+    let big = format!("<p>{}</p>", "x".repeat(600 << 10));
+    std::fs::write(f.dir.join("fun/kit/x.html"), &big).unwrap();
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile bb 3 vendor/solid.js\nfile dd 10 x.html\n",
+    )
+    .unwrap();
+    let r = f.gate.answer(&nav(P, "/_kit/x.html", &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.header("Content-Security-Policy"),
+        Some(csp::strictest(&f.gate.dashboard()).as_str())
+    );
+}
+
+/// The gate's own pages carry the policy of the gate's own blocks, its
+/// style and its poll of the sign-in, and nothing else.
+#[test]
+fn the_gate_s_own_pages_carry_the_policy_of_its_own_blocks() {
+    let f = fixture();
+    let r = f.gate.answer(&nav(P, "/", ""), T0);
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap();
+    assert_eq!(policy, csp::policy(&page::blocks(), &f.gate.dashboard()));
+    let mut r = f.gate.answer(&nav(P, "/", ""), T0);
+    let doc = r.bytes();
+    let b = csp::blocks(&doc).unwrap();
+    for h in b.scripts.iter().chain(&b.styles) {
+        assert!(policy.contains(h.as_str()), "{h}");
+    }
+}
+
+/// A record is read only in the shape a swap writes, and one of another
+/// shape is no record.
+#[test]
+fn a_kept_record_of_another_shape_is_no_record() {
+    let dir = TestDir::new("gate-kept");
+    let doc = b"<p>x</p>";
+    let at = dir.join(csp::KEPT);
+    std::fs::create_dir_all(&at).unwrap();
+    let file = at.join(tehas_core::sum::sha256_hex(doc));
+    std::fs::write(&file, csp::record(doc, KIT_MAP)).unwrap();
+    let kept = csp::kept(&dir, doc).unwrap();
+    assert_eq!(kept.at, 0);
+    assert_eq!(
+        kept.plain,
+        Ok("script-src 'self'; style-src 'self'".to_string())
+    );
+    for bad in [
+        "",
+        "at x\nplain a\nmapped b\n",
+        "at 0\nmapped a\nplain b\n",
+        "at 0\nplain a\n",
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        assert_eq!(csp::kept(&dir, doc), None, "{bad:?}");
+    }
 }

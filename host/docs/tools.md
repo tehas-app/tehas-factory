@@ -30,6 +30,7 @@ tehas limit [set ...|clear]      # an outside cap on what this factory starts
 tehas config set <NAME=VALUE>    # change the counts of a running factory
 tehas order [set ...|clear]      # the order ready issues start in
 tehas blockers [--json]          # which issues hold which, as the last poll read them
+tehas epics [--json]             # the open epics, and what is labelled epic without links
 tehas start <issue> [--clear]    # approve an issue for a start, from the host
 tehas answer <issue> <choice> --by LOGIN  # answer a stop or a planning question, for a person
 tehas question <issue> [--json]  # the question an issue waits on, and its choices
@@ -181,6 +182,7 @@ feature's own settings.
 | `TEHAS_LEAN`                   | `off`                                    | `on` turns on the lean driver: `tehas:lean`, `TEHAS_DRIVER=lean` and `tehas work --driver lean`. Off, a start that would run lean starts nothing and says why, and classic does not run in its place. Anything but `on`, `off`, `1` or `0` stops every command with 78. Still being built in this release, so `on` stops every command with 78 too, naming `lean` |
 | `TEHAS_READ_ONLY`              | `off`                                    | `on` writes nothing to GitHub: every write of the host and of a cycle's container is refused and said, and the dispatcher keeps its starts on the host (see [read-only](/operating#read-only)). Anything but `on`, `off`, `1` or `0` stops every command with 78 |
 | `TEHAS_CODE_HOST`              | `github`                                 | The code host the factory works with. This release builds `github` alone. Missing or empty means `github`. Any other value stops every command with 78 |
+| `TEHAS_ISSUES`                 | `github`                                 | Where the factory's issues, the technical design a cycle works from, come from. This release builds `github` alone, the code host's own issues. Missing or empty means `github`. Any other value stops every command with 78 |
 | `TEHAS_TICKETS`                | `github`                                 | The ticket tracker the factory works with. This release builds `github` alone, the code host's own issues. Missing or empty means `github`. Any other value stops every command with 78 |
 | `TEHAS_REFRESH_MAX_PER_PR`            | `2`                                      | Refreshes of one pull request since the person's approval its cycle rests on. A positive whole number |
 | `TEHAS_REFRESH_SLOTS`          | `1`                                      | Refreshes side by side in a lane of their own, from 0 to 8. They do not count against `TEHAS_MAX_CYCLES`, and new cycles leave room in the slice for them (see [refreshes](/operating#refreshes)). 0 has refreshes share the cycles' slots |
@@ -343,15 +345,16 @@ from the root of a clone of the product. For the example product:
 
 ```
 scripts/verify.sh --changed  # developer's: the lint, then shellcheck and the tests of what the change touched
-scripts/verify.sh            # fast: the lint, shellcheck, the shell tests, the workspace's tests, the front page's tests where node is
-scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy); a missing node fails
+scripts/verify.sh            # fast: the lint, shellcheck, the shell tests, the workspace's tests, its format and lints (rustfmt, clippy), the build of tehas-core without the mask feature, and the front page's tests where node is
+scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
 
 `.pi/verify-cmd-fast` is `scripts/verify.sh --changed`. pi-rukas tells a
 cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
 runs it and then `.pi/verify-cmd` on every tree it gates: each worktree, the
 consolidated tree and the base commit. So the whole gate still runs before a
-pull request opens, and CI runs it again.
+pull request opens, and CI runs it again. CI runs the gate strict: there too
+a missing rustfmt or clippy is a failure and not a skip, as under `--full`.
 
 `.github/workflows/verify.yml` runs on every pull request into `main` or a
 `release/` branch and on every push to them ([Branches](/tools-releases#branches)).
@@ -680,7 +683,7 @@ hand)` and `## scripts/test.sh` stay here.
 | [tehas dev and tehas index](/tools-dev) | An interactive session on the host, and the code index the agents search. |
 | [tehas setup, labels, check-product and init-product](/tools-setup) | Writing this host's instance and starting the factory, and the checks of the product's contract. |
 | [The commands that hold work back](/tools-control) | An outside cap, a drain, the records of what ended, and stopping a cycle by hand. |
-| [tehas status, api, disk, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, and its runs. |
+| [tehas status, api, disk, preview, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs. |
 | [tehasbot and tehasbot cycle](/tools-tehasbot) | The command the units run, and one cycle for one issue with its report. |
 | [The console and health](/tools-health) | The files that feed the dashboard, and what watches the host's health and its models. |
 | [The GitHub commands](/tools-github) | Asking for refreshes, the App's tokens, and the writes of the last day. |

@@ -391,17 +391,23 @@ fn clear_attention(repo: &str, n: &str) -> Result<String, String> {
         "DELETE".to_string(),
         format!("repos/{repo}/issues/{n}/labels/{ATTENTION}"),
     ];
-    ask("gh", &args, ASK_BOUND, retry_wait(), Some("Not Found"))
+    ask(
+        "gh",
+        &args,
+        ASK_BOUND,
+        retry_wait(),
+        Some(tehas_core::forge::says_not_found),
+    )
 }
 
 /// Three tries of `program`, each under `bound`, `wait` between them. A
-/// failure whose error stream says `done_if` is taken as done.
+/// failure whose error stream `done_if` accepts is taken as done.
 fn ask(
     program: &str,
     args: &[String],
     bound: Duration,
     wait: Duration,
-    done_if: Option<&str>,
+    done_if: Option<fn(&str) -> bool>,
 ) -> Result<String, String> {
     let mut why = String::new();
     for attempt in 1..=3 {
@@ -409,7 +415,7 @@ fn ask(
         // A call stopped by a signal or killed at its bound proves nothing,
         // whatever its error stream holds (Q6 place 8).
         let exited = r.status.is_some_and(|c| (0..128).contains(&c));
-        if r.ok() || done_if.is_some_and(|w| exited && r.err.contains(w)) {
+        if r.ok() || done_if.is_some_and(|f| exited && f(&r.err)) {
             return Ok(r.out);
         }
         why = match r.status {
@@ -667,6 +673,10 @@ mod tests {
         vec!["-c".to_string(), script.to_string()]
     }
 
+    /// The words real gh writes when a label is not there; the tests below
+    /// answer with them, kept in one place.
+    const GH_NOT_FOUND_WORDS: &str = "gh: Not Found (HTTP 404)";
+
     #[test]
     fn a_call_that_never_answers_ends_at_its_bound() {
         let began = std::time::Instant::now();
@@ -706,7 +716,8 @@ mod tests {
     }
 
     /// Q6 place 8: a removal killed by a signal is no removal done, though
-    /// its error stream says "Not Found": each try is made, and it fails.
+    /// its error stream says what `says_not_found` accepts, in the words
+    /// real gh writes: each try is made, and it fails.
     #[test]
     fn a_killed_call_that_says_not_found_is_not_done() {
         for signal in ["KILL", "TERM"] {
@@ -715,12 +726,19 @@ mod tests {
             let script = stand_in(
                 &d,
                 &format!(
-                    "echo x >>'{}'\necho 'gh: Not Found' >&2\nkill -{signal} $$\n",
-                    calls.display()
+                    "echo x >>'{}'\necho '{words}' >&2\nkill -{signal} $$\n",
+                    calls.display(),
+                    words = GH_NOT_FOUND_WORDS
                 ),
             );
             let args = strings(&["sh", &script], &["api"]);
-            let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some("Not Found"));
+            let got = ask(
+                "sh",
+                &args,
+                ASK_BOUND,
+                Duration::ZERO,
+                Some(tehas_core::forge::says_not_found),
+            );
             assert!(got.is_err(), "{signal}: {got:?}");
             assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n", "{signal}");
         }
@@ -733,16 +751,49 @@ mod tests {
         let script = stand_in(
             &d,
             &format!(
-                "echo x >>'{}'\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
-                calls.display()
+                "echo x >>'{}'\necho '{words}' >&2\nexit 1\n",
+                calls.display(),
+                words = GH_NOT_FOUND_WORDS
             ),
         );
         let args = strings(&["sh", &script], &["api"]);
-        let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, Some("Not Found"));
+        let got = ask(
+            "sh",
+            &args,
+            ASK_BOUND,
+            Duration::ZERO,
+            Some(tehas_core::forge::says_not_found),
+        );
         assert!(got.is_ok(), "{got:?}");
         assert_eq!(fs::read_to_string(&calls).unwrap(), "x\n");
         let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, None);
         assert_eq!(got, Err("exit 1: HTTP 404".to_string()));
+    }
+
+    /// The words inside another reason are no 404: the label may still be
+    /// on, so the removal is not done and each try is made. The one reading
+    /// of a 404, `says_not_found`, decides, not the presence of the words.
+    #[test]
+    fn a_failure_that_mentions_not_found_in_a_sentence_is_not_done() {
+        let d = TestDir::new("supervise-ask-not-found-word");
+        let calls = d.join("calls");
+        let script = stand_in(
+            &d,
+            &format!(
+                "echo x >>'{}'\necho 'gh: could not reach the api; it said Not Found' >&2\nexit 1\n",
+                calls.display()
+            ),
+        );
+        let args = strings(&["sh", &script], &["api"]);
+        let got = ask(
+            "sh",
+            &args,
+            ASK_BOUND,
+            Duration::ZERO,
+            Some(tehas_core::forge::says_not_found),
+        );
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n");
     }
 
     /// The site of #7, open or closed, or #7 a pull request.

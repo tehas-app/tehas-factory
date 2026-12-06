@@ -80,7 +80,10 @@ fn the_factorys_account_and_the_operator_get_handles_of_each_port_built() {
     assert_eq!(asked.len(), 16);
     assert!(asked[..8].iter().all(|a| *a == Actor::Ours(Scope::Full)));
     assert!(asked[8..].iter().all(|a| *a == Actor::Operator));
-    assert_eq!(site.realms(), [Realm::CodeHost, Realm::Tickets]);
+    assert_eq!(
+        site.realms(),
+        [Realm::CodeHost, Realm::Issues, Realm::Tickets]
+    );
 }
 
 #[test]
@@ -161,7 +164,7 @@ fn every_mark_is_named_as_the_table_names_it_with_no_handle() {
     assert_eq!(site.mark_name(&Mark::Unknown), "");
     let setup = Setup::One(Arc::new(site));
     for m in factory_marks() {
-        for realm in [Realm::Tickets, Realm::CodeHost] {
+        for realm in [Realm::Tickets, Realm::Issues, Realm::CodeHost] {
             assert_eq!(setup.mark_name(realm, &m), table::mark_name(&m), "{m:?}");
         }
     }
@@ -178,8 +181,10 @@ fn a_setup_of_the_site_hands_out_its_handles_by_realm() {
     assert!(setup.ticket_writes(&by, CALLER).is_ok());
     assert!(setup.identity(Realm::CodeHost, &by, CALLER).is_ok());
     assert!(setup.identity(Realm::Tickets, &by, CALLER).is_ok());
+    assert!(setup.identity(Realm::Issues, &by, CALLER).is_ok());
+    assert!(setup.blueprints(&by, CALLER).is_ok());
     assert!(setup.board(&by, CALLER).is_ok());
-    assert_eq!(asked.lock().unwrap().len(), 5);
+    assert_eq!(asked.lock().unwrap().len(), 7);
 }
 
 #[test]
@@ -290,7 +295,7 @@ fn a_marker_is_written_as_the_table_writes_it_with_no_handle() {
         assert_eq!(site.marker_text(&m), "", "{m:?}");
     }
     let setup = Setup::One(Arc::new(site));
-    for realm in [Realm::Tickets, Realm::CodeHost] {
+    for realm in [Realm::Tickets, Realm::Issues, Realm::CodeHost] {
         assert_eq!(
             setup.marker_text(realm, &Marker::HoldCleared),
             "<!-- tehas:hold-cleared -->"

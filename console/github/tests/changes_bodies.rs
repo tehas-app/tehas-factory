@@ -169,12 +169,19 @@ struct Site {
 
 impl Site {
     fn list(&self, args: &[&str], q: &str) -> Result<String, String> {
-        let states = q.split("states: [").nth(1).ok_or("no states")?;
-        let states = &states[..states.find(']').ok_or("no states")?];
+        assert!(q.contains("states: $states"), "{q}");
+        let states: Vec<&str> = args
+            .windows(2)
+            .filter(|w| w[0] == "-f")
+            .filter_map(|w| w[1].strip_prefix("states[]="))
+            .collect();
+        if states.is_empty() {
+            return Err("no states".into());
+        }
         let taken: Vec<&Pr> = self
             .prs
             .iter()
-            .filter(|p| states.contains(p.state))
+            .filter(|p| states.contains(&p.state))
             .collect();
         let from: usize = args
             .iter()
@@ -228,13 +235,26 @@ impl Site {
                     .to_string(),
             );
         }
+        // A change read whole takes the first page of each of its lists
+        // even when its counters say none: these lists are all empty.
+        if let Some(q) = args
+            .get(1)
+            .and_then(|p| p.strip_prefix("repos/acme/widget/issues/"))
+        {
+            if q.ends_with("/comments?per_page=100&page=1") {
+                return Ok("[]".into());
+            }
+            return Err(format!("no answer to {args:?}"));
+        }
         let path = args
             .get(1)
             .and_then(|p| p.strip_prefix("repos/acme/widget/pulls/"))
             .ok_or_else(|| format!("no answer to {args:?}"))?;
         match path.split_once('/') {
             None => Ok(rest_pull!(self.find(path.parse().map_err(|_| "no number")?)?).to_string()),
-            Some((_, "reviews?per_page=100&page=1")) => Ok("[]".into()),
+            Some((_, "reviews?per_page=100&page=1"))
+            | Some((_, "comments?per_page=100&page=1"))
+            | Some((_, "files?per_page=100&page=1")) => Ok("[]".into()),
             _ => Err(format!("no answer to {args:?}")),
         }
     }

@@ -4,16 +4,22 @@
 //! caller's bound or `Unread(Cut)`.
 //!
 //! The requests, in order: the pull request's REST read; the pages of its
-//! issue comments, 100 a page, as many as its count of them says, with one
-//! GraphQL question for a page after the first that holds a comment whose
-//! `updated_at` moved; the pages of its files, as many as its count says
-//! (past GitHub's 3000, `Unread(Cut)` with no page read); the pages of its
-//! reviews, to the first short page; the pages of its review comments, as
-//! many as its count says; and last one GraphQL question for what REST
-//! does not give: what it closes, whether its head is a fork, whether it
-//! can merge, the last edit of its body and of each comment of the first
-//! page whose `updated_at` moved, and its head and `updatedAt` again. With
-//! no comment, no file and no review comment that is three requests.
+//! issue comments, 100 a page, until one is not full, with one GraphQL
+//! question for a page after the first that holds a comment whose
+//! `updated_at` moved; the pages of its files, the same way (the pull
+//! request's own count of them past the bound or past GitHub's 3000 is
+//! `Unread(Cut)` with no page read, and so is more found on reading); the
+//! pages of its reviews, to the first short page; the pages of its review
+//! comments, the same way (its count past `NOTE_PAGES_MAX` pages is
+//! `Unread(Cut)` with no page read, and so is a longer list found on
+//! reading); and last one GraphQL question for what REST does not give:
+//! what it closes, whether its head is a fork, whether it can merge, the
+//! last edit of its body and of each comment of the first page whose
+//! `updated_at` moved, and its head and `updatedAt` again. The pages are
+//! followed to their end rather than counted by the pull request's
+//! counters, which can drift from its lists; the first page of each of
+//! those three lists is read even at a count of none. With no comment, no
+//! file and no review comment that is six requests.
 //!
 //! One moment: the last question's head and `updatedAt` must be the first
 //! read's. GitHub moves a pull request's `updatedAt` on a comment, a
@@ -49,7 +55,9 @@ use tehas_ports::{
 pub(super) const PER_PAGE: usize = 100;
 
 /// The most files GitHub lists of a pull request: past them the list is
-/// not whole, `Unread(Cut)`, with no page read.
+/// not whole. A counter past it is `Unread(Cut)` with no page read, and
+/// so is a read whose list reaches it on a full page: GitHub gives no
+/// more, so that list cannot be known whole.
 const FILES_MAX: usize = 3000;
 
 /// The most pages of review comments one read takes: they have no bound of
@@ -78,8 +86,8 @@ impl GitHub {
             return Err(Outcome::Unread(Unread::Cut));
         }
         let mut spread = false;
-        let (mut comments, first) = self.change_comments(no, item, &stamp, &mut spread)?;
-        let files = self.change_files(no, &stamp, &mut spread)?;
+        let (mut comments, first) = self.change_comments(no, item, bound, &mut spread)?;
+        let files = self.change_files(no, bound, &mut spread)?;
         let mut reviews = self.reviews(no, item, bound, &mut spread)?;
         self.notes(no, item, &stamp, &mut reviews, &mut spread)?;
         if spread && self.pull(no)?.1 != stamp {
@@ -130,22 +138,25 @@ impl GitHub {
     /// Every issue comment of the pull request, oldest first, and those of
     /// the first page whose `updated_at` moved: their edits are asked in the
     /// read's last question. A later page with a moved comment asks its own
-    /// question at once. Each page holds exactly
-    /// what the count says, each comment once, on this pull request, its id
-    /// rising and its time never falling from the one before; else
+    /// question at once. Pages are read until one holds fewer than a full
+    /// page: the pull request's own count of comments can drift from its
+    /// list, so the list wins over the counter, and page 1 is read even at
+    /// a count of none. More than `bound` read is `Unread(Cut)`. Each
+    /// comment once, on this pull request, its id rising and its time never
+    /// falling from the one before, and no page over a full one; else
     /// `Unread(Inconsistent)`.
     fn change_comments(
         &mut self,
         no: ChangeNo,
         item: BlueprintNo,
-        stamp: &Stamp,
+        bound: usize,
         spread: &mut bool,
     ) -> Got<(Vec<Comment>, Vec<Touched>)> {
-        let count = stamp.comments;
-        let mut all: Vec<Comment> = Vec::with_capacity(count);
+        let mut all: Vec<Comment> = Vec::new();
         let mut first = Vec::new();
         let mut before: Option<(u64, At)> = None;
-        for page in 1..=count.div_ceil(PER_PAGE) {
+        let mut page = 1;
+        loop {
             *spread |= page > 1;
             let path = format!(
                 "repos/{}/issues/{}/comments?per_page={PER_PAGE}&page={page}",
@@ -155,14 +166,14 @@ impl GitHub {
             let out = self
                 .call("the pull request's comments", &["api", &path])
                 .map_err(|e| self.outcome(&e))?;
-            let held = (count - (page - 1) * PER_PAGE).min(PER_PAGE);
             let (mut comments, touched) = {
                 let bot = self.bot.clone();
                 self.as_here(|repo| read_comments(&out, repo, no, item, bot.as_ref()))?
             };
-            if comments.len() != held {
+            if comments.len() > PER_PAGE {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
+            let full = comments.len() == PER_PAGE;
             if page == 1 {
                 first = touched;
             } else if !touched.is_empty() {
@@ -181,6 +192,13 @@ impl GitHub {
                 before = Some((id, c.created));
                 all.push(c);
             }
+            if all.len() > bound {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            if !full {
+                break;
+            }
+            page += 1;
         }
         Ok((all, first))
     }
@@ -200,10 +218,18 @@ impl GitHub {
         ids: &[String],
         pull: bool,
     ) -> Got<(Option<Node>, Vec<Edit>)> {
-        let question = change_question(ids, pull);
+        let question = change_question(!ids.is_empty(), pull);
         let number = pull.then_some(no.get());
+        let mut vars = crate::corpus::Vars::default();
+        vars.list("ids", ids);
         let out = self
-            .ask("the pull request's question", &question, number, None)
+            .ask(
+                "the pull request's question",
+                &question,
+                &vars,
+                number,
+                None,
+            )
             .map_err(|e| priced(self.outcome(&e)))?;
         let answer: Answer = answer(&out, (self.now)())?;
         let repo = answer.repository.ok_or(MALFORMED)?;
@@ -229,25 +255,31 @@ impl GitHub {
         Ok((node, edits))
     }
 
-    /// Every file of the pull request, as many as its count says, each
-    /// once; else `Unread(Inconsistent)`.
+    /// Every file of the pull request, pages read until one holds fewer
+    /// than a full page: the pull request's own count of files can drift
+    /// from its list, so the list wins over the counter, and page 1 is
+    /// read even at a count of none. More than `bound` is `Unread(Cut)`,
+    /// and so is a full page that brings the list to `FILES_MAX`: GitHub
+    /// lists no more, so the read cannot tell a whole list from a cut
+    /// one. Each file once, and no page over a full one; else
+    /// `Unread(Inconsistent)`.
     fn change_files(
         &mut self,
         no: ChangeNo,
-        stamp: &Stamp,
+        bound: usize,
         spread: &mut bool,
     ) -> Got<Vec<ChangedFile>> {
-        let count = stamp.files;
-        let mut files = Vec::with_capacity(count);
+        let mut files = Vec::new();
         let mut seen = BTreeSet::new();
-        for page in 1..=count.div_ceil(PER_PAGE) {
+        let mut page = 1;
+        loop {
             *spread |= page > 1;
             let out = self.page(no, "files", page, "the pull request's files")?;
             let read: Vec<FileFields> = parse(&out)?;
-            let held = (count - (page - 1) * PER_PAGE).min(PER_PAGE);
-            if read.len() != held {
+            if read.len() > PER_PAGE {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
+            let full = read.len() == PER_PAGE;
             for f in read {
                 let name = f.filename.ok_or(MALFORMED)?;
                 if !seen.insert(name.clone()) {
@@ -258,6 +290,13 @@ impl GitHub {
                 file.deleted = small(f.deletions)?;
                 files.push(file);
             }
+            if files.len() > bound || files.len() >= FILES_MAX {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            if !full {
+                break;
+            }
+            page += 1;
         }
         Ok(files)
     }
@@ -319,11 +358,15 @@ impl GitHub {
         Ok(reviews)
     }
 
-    /// The review comments of the pull request, as many as its count says,
-    /// each a note of the review it belongs to, in the order of their ids.
-    /// One of a review not given (pending) is left out with it. Each page
-    /// holds what the count says, each comment once, on this pull request,
-    /// its id rising; else `Unread(Inconsistent)`.
+    /// The review comments of the pull request, pages read until one holds
+    /// fewer than a full page: the pull request's own count of them can
+    /// drift from its list, so the list wins over the counter, and page 1
+    /// is read even at a count of none. Its count past `NOTE_PAGES_MAX`
+    /// pages is `Unread(Cut)` with no page read, and so is a longer list
+    /// found on reading. Each note belongs to the review it names, in the
+    /// order of their ids. One of a review not given (pending) is left out
+    /// with it. Each comment once, on this pull request, its id rising,
+    /// and no page over a full one; else `Unread(Inconsistent)`.
     fn notes(
         &mut self,
         no: ChangeNo,
@@ -332,20 +375,22 @@ impl GitHub {
         reviews: &mut [(u64, Review)],
         spread: &mut bool,
     ) -> Got<()> {
-        let count = stamp.notes;
-        let last_page = count.div_ceil(PER_PAGE);
-        if last_page > NOTE_PAGES_MAX {
+        if stamp.notes.div_ceil(PER_PAGE) > NOTE_PAGES_MAX {
             return Err(Outcome::Unread(Unread::Cut));
         }
         let mut last = 0;
-        for page in 1..=last_page {
+        let mut page = 1;
+        loop {
+            if page > NOTE_PAGES_MAX {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
             *spread |= page > 1;
             let out = self.page(no, "comments", page, "the pull request's review comments")?;
             let read: Vec<NoteFields> = parse(&out)?;
-            let held = (count - (page - 1) * PER_PAGE).min(PER_PAGE);
-            if read.len() != held {
+            if read.len() > PER_PAGE {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
+            let full = read.len() == PER_PAGE;
             for n in read {
                 let id = n.id.ok_or(MALFORMED)?;
                 if id <= last {
@@ -369,6 +414,10 @@ impl GitHub {
                 note.body = markers::read(n.body.as_deref().unwrap_or_default(), Some(item)).text;
                 review.notes.push(note);
             }
+            if !full {
+                break;
+            }
+            page += 1;
         }
         Ok(())
     }
@@ -639,28 +688,39 @@ fn edited(comments: &mut [Comment], touched: &[Touched], edits: Vec<Edit>) -> Go
     Ok(())
 }
 
-/// The GraphQL question of [`GitHub::ask_change`]. It always names the
-/// repository, since the adapter's one way to ask gives its owner and name.
-fn change_question(ids: &[String], pull: bool) -> String {
+/// The GraphQL question of [`GitHub::ask_change`], with `pull` and with
+/// the comments of `$ids` when `ids`. It always names the repository, since
+/// the adapter's one way to ask gives its owner and name.
+fn change_question(ids: bool, pull: bool) -> String {
     const WHO: &str = "{ __typename login ...on User { databaseId } ...on Bot { databaseId } }";
-    let (vars, pull) = match pull {
+    let (number, pull_asks) = match pull {
         true => (
             ", $number: Int!",
             format!(" pullRequest(number: $number) {{ number headRefOid updatedAt isCrossRepository mergeable mergeStateStatus lastEditedAt editor {WHO} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }} }}"),
         ),
         false => ("", String::new()),
     };
-    let nodes = match ids.is_empty() {
-        true => String::new(),
-        false => {
-            let quoted: Vec<String> = ids.iter().map(|i| format!("\"{i}\"")).collect();
-            format!(
-                " nodes(ids: [{}]) {{ __typename ...on IssueComment {{ id lastEditedAt editor {WHO} }} }}",
-                quoted.join(", ")
-            )
-        }
+    let (ids_var, nodes) = match ids {
+        false => ("", String::new()),
+        true => (
+            ", $ids: [ID!]!",
+            format!(" nodes(ids: $ids) {{ __typename ...on IssueComment {{ id lastEditedAt editor {WHO} }} }}"),
+        ),
     };
-    format!("query($owner: String!, $name: String!{vars}) {{ repository(owner: $owner, name: $name) {{ databaseId{pull} }}{nodes} }}")
+    let name = match (pull, ids) {
+        (true, false) => "ChangeEdits",
+        (true, true) => "ChangeEditsComments",
+        (false, true) => "ChangeComments",
+        (false, false) => "ChangeRepository",
+    };
+    format!("query {name}($owner: String!, $name: String!{number}{ids_var}) {{ repository(owner: $owner, name: $name) {{ databaseId{pull_asks} }}{nodes} }}")
+}
+
+/// The documents this module sends.
+pub(super) fn corpus() -> Vec<String> {
+    [(true, false), (true, true), (false, true), (false, false)]
+        .map(|(pull, ids)| change_question(ids, pull))
+        .to_vec()
 }
 
 /// The question's answer.

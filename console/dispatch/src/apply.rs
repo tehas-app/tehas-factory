@@ -355,6 +355,10 @@ impl Writer {
             if !key.is_empty() && self.say(n, text(a, "say"), log) {
                 self.record_said(n, key, log);
             }
+        } else if let (Some(n), Some(key)) = (n, a.get("approval_said").and_then(Value::as_str)) {
+            if !key.is_empty() && self.say(n, text(a, "say"), log) {
+                self.record_approval_said(n, key, log);
+            }
         } else if let (Some(n), Some(_)) = (n, a.get("park_told")) {
             if self.say(n, text(a, "say"), log) {
                 self.record_told(n, log);
@@ -672,14 +676,21 @@ impl Writer {
                 return;
             }
         };
-        if let Some(f) = &file {
-            if f.try_lock().is_err() {
-                log.push(format!(
-                    "skip #{n}: a cycle holds its lock now, so the container {name} was kept"
-                ));
-                return;
-            }
-        }
+        // The lock goes back by unlocking, not by the close alone: a thread
+        // that forked a child while it was taken would keep it held until
+        // that child execs (#3798).
+        let _held = match file {
+            Some(f) => match tehas_core::lock::Held::try_take(f) {
+                Ok(held) => Some(held),
+                Err(_) => {
+                    log.push(format!(
+                        "skip #{n}: a cycle holds its lock now, so the container {name} was kept"
+                    ));
+                    return;
+                }
+            },
+            None => None,
+        };
         self.reap(name, why, log);
     }
 
@@ -1294,11 +1305,25 @@ impl Writer {
     /// The record that this hold of a refresh was said, made only after a
     /// comment that worked: a hold nobody was told about has not told.
     fn record_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
-        let path = said_file(&self.home, n);
+        self.write_said(&said_file(&self.home, n), key, log);
+    }
+
+    /// The record that this refusal's approval reply was told, made only
+    /// after a comment that worked. The directory is the reply's own:
+    /// created on the first tell, as the refresh writer does its own.
+    fn record_approval_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
+        let path = Home::new(&self.home).approval_said(n);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        self.write_said(&path, key, log);
+    }
+
+    fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) {
         // The reader compares the head of the file, so a key longer than that
         // would never be recognised and the hold would be said again forever.
         let key = &key[..key.len().min(SAID_MAX)];
-        if std::fs::write(&path, key).is_err() {
+        if std::fs::write(path, key).is_err() {
             log.push(format!("WARN: could not write {}", path.display()));
         }
     }
@@ -1344,3 +1369,6 @@ impl Writer {
 #[cfg(test)]
 #[path = "apply_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod lock_tests;

@@ -128,10 +128,49 @@ fn a_branch_check_costs_an_idle_poll_one_call() {
     assert_eq!(calls(&["TEHAS_BRANCH_CHECK=verify"]), without + 1);
 }
 
-/// An idle poll makes six gh calls (was 8 while the control issue was read
-/// whole beside the page, and was 6 after it came from the page alone).
-/// Nothing of the old control issue is read now: not whole by REST, not by
-/// GraphQL, not on the page.
+/// The improvement type costs an idle poll one gh call: the owner's one
+/// question for its issue types. Both settings together cost two: five
+/// calls idle, six with either set and seven with both, as the changelog
+/// of #3820 says.
+#[test]
+fn an_issue_type_costs_an_idle_poll_one_call() {
+    let calls = |more: &[&str]| {
+        let w = World::new("cost-types");
+        // The owner really has the type: the stub answers the one question
+        // for the types from here.
+        w.fx(
+            "issue-types.json",
+            r#"[{"name":"Bug"},{"name":"Improvement"}]"#,
+        );
+        w.slots(1, more);
+        // Nothing ready: the poll reads the whole snapshot and starts nothing.
+        w.ready(&[]);
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(w.started(), "");
+        gh_calls(&w)
+    };
+    let without = calls(&[]);
+    assert_eq!(
+        calls(&["TEHAS_ISSUE_TYPES=improvement=Improvement"]),
+        without + 1,
+        "the owner's types are asked once"
+    );
+    assert_eq!(
+        calls(&[
+            "TEHAS_ISSUE_TYPES=improvement=Improvement",
+            "TEHAS_BRANCH_CHECK=verify",
+        ]),
+        without + 2,
+        "both settings cost their two calls"
+    );
+}
+
+/// An idle poll makes five gh calls (was 6: the judge asked the labels a
+/// second time although it read no history, #3821; and the repository's
+/// labels are read once, by the queue alone, #4012). Nothing of the old
+/// control issue is read now: not whole by REST, not by GraphQL, not on
+/// the page.
 #[test]
 fn an_idle_poll_reads_nothing_of_the_control_issue() {
     let w = World::new("cost");
@@ -146,7 +185,16 @@ fn an_idle_poll_reads_nothing_of_the_control_issue() {
     );
     lacks(&gh, "issues/1");
     lacks(&gh, "-F number=1 ");
-    assert_eq!(gh_calls(&w), 6, "{gh}");
+    assert_eq!(gh_calls(&w), 5, "{gh}");
+    // The repository's own labels question, not the `labels` fields the
+    // issue queries carry.
+    assert_eq!(
+        gh.lines()
+            .filter(|l| l.contains("labels(first: 100, after: $cursor, orderBy"))
+            .count(),
+        1,
+        "{gh}"
+    );
 }
 
 #[test]

@@ -45,6 +45,7 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
 /// The field itself is public, what is under it is not.
 const OPEN_FIELDS: &[&str] = &[
     "status.running[].progress",
+    "status.last.progress",
     "history.runs[].progress",
     "export.runs[].progress",
 ];
@@ -290,9 +291,13 @@ fn every_public_name_is_in_the_baseline() {
 
 #[test]
 fn the_surface_holds_exactly_the_served_tools() {
-    // The table and the list of called names are one owner's two views.
+    // The table and the list of called names are one owner's two views. The
+    // five ticket and git tools are listed by rpc.rs beside the table, so
+    // the served set is the table's names and their modules' NAMES.
     let served: BTreeSet<String> = mcp::tools::called()
         .iter()
+        .chain(mcp::tickets::NAMES.iter())
+        .chain(mcp::git::NAMES.iter())
         .map(|n| format!("tool {n}"))
         .collect();
     let table: BTreeSet<String> = mcp::tools::surface()
@@ -301,16 +306,43 @@ fn the_surface_holds_exactly_the_served_tools() {
         .collect();
     assert_eq!(
         table, served,
-        "the tool table and CALLED name different tools"
+        "the tool table and the served names name different tools"
     );
     // The number is pinned like the commands': a tool added or dropped must
     // be felt here and in api/surface-2.0.txt, not only noticed by a client.
-    assert_eq!(served.len(), 15, "the server serves fifteen tools");
+    assert_eq!(served.len(), 20, "the server serves twenty tools");
     let on_surface: BTreeSet<String> = surface()
         .into_iter()
         .filter(|n| n.starts_with("tool ") && !n.contains(" arg ") && !n.contains(" answer "))
         .collect();
     assert_eq!(on_surface, served);
+}
+
+#[test]
+fn the_ticket_and_git_tools_are_listed_without_answer_lines() {
+    // They copy their answer shapes and carry no output schema of their own:
+    // the departure written down in docs/architecture.md, "Departures and
+    // floors". The guard holds it: no answer line of theirs is on the
+    // surface, so none is in the baseline either.
+    let listed: Vec<&str> = mcp::tickets::NAMES
+        .iter()
+        .chain(mcp::git::NAMES.iter())
+        .copied()
+        .collect();
+    let answered: Vec<String> = surface()
+        .into_iter()
+        .filter(|n| {
+            n.starts_with("tool ")
+                && n.contains(" answer ")
+                && listed
+                    .iter()
+                    .any(|t| n.starts_with(&format!("tool {t} answer")))
+        })
+        .collect();
+    assert!(
+        answered.is_empty(),
+        "a schemaless tool names answer fields: {answered:?}"
+    );
 }
 
 #[test]
@@ -324,6 +356,24 @@ fn the_baseline_lists_each_name_once() {
             "{BASELINE}: {name:?} is of no kind"
         );
     }
+}
+
+#[test]
+fn the_status_last_lines_of_the_baseline_are_in_order() {
+    // #4080: the block of status.last lines once sat out of its place in
+    // the file. A line of it sits where the sorted surface puts it, so a
+    // reader of the block finds every name where it expects one.
+    let lines: Vec<String> = rows(&read(BASELINE))
+        .filter(|l| l.starts_with("field status.last"))
+        .map(str::to_string)
+        .collect();
+    let mut sorted = lines.clone();
+    sorted.sort();
+    assert_eq!(
+        lines, sorted,
+        "{BASELINE}: a field status.last line is out of order"
+    );
+    assert_eq!(lines.len(), 12, "the block of twelve lines is not whole");
 }
 
 #[test]

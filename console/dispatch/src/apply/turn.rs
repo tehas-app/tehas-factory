@@ -436,7 +436,11 @@ impl Writer {
             return self.go(Then::Go);
         }
         if first && self.host.read_only {
-            let how = if refine { "refine" } else { "plan" };
+            let how = if refine {
+                tehas_core::read_only::HOW_REFINE
+            } else {
+                tehas_core::read_only::HOW_PLAN
+            };
             if tehas_core::read_only::record(&self.home, n, how, &crate::clock::iso_now()).is_err()
             {
                 log.push(format!(

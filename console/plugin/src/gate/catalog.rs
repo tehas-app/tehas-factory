@@ -21,7 +21,7 @@ pub struct Facts {
     /// The ids of the actions asked for and granted.
     pub actions: Vec<String>,
     /// The folders of the plugin's views, each with whether it is granted:
-    /// `/` for v1's `view`, each view's path of `views`.
+    /// `/` for v1's `view`, each 2.x view's folder `/<id>/`.
     pub paths: Vec<(String, bool)>,
     /// Kept files to frame at `/_frame/`. `keep:` is not a capability yet,
     /// so no plugin has any.
@@ -69,12 +69,28 @@ pub fn facts_of(
 /// longest folder that holds it is granted. A shorter view's grant never
 /// serves a path a longer view's folder holds.
 pub fn covered(paths: &[(String, bool)], segs: &[String]) -> bool {
+    holder(paths, segs).is_some_and(|(_, granted)| *granted)
+}
+
+/// The view with the longest folder that holds a path, its segments.
+fn holder<'a>(paths: &'a [(String, bool)], segs: &[String]) -> Option<&'a (String, bool)> {
     let at = format!("/{}/", segs.join("/")).replace("//", "/");
     paths
         .iter()
         .filter(|(p, _)| at.starts_with(p.as_str()))
         .max_by_key(|(p, _)| p.len())
-        .is_some_and(|(_, granted)| *granted)
+}
+
+/// Whether a path of the view, its segments, is in a 2.x view: the longest
+/// folder that holds it is a view's own `/<id>/`, not v1's `/`.
+pub fn spec_2(paths: &[(String, bool)], segs: &[String]) -> bool {
+    holder(paths, segs).is_some_and(|(p, _)| p != "/")
+}
+
+/// Whether the gate serves the plugin the kit: v1 asked for it, or a 2.x
+/// view is granted, whose pages the import map sends to the kit.
+pub fn serves_kit(f: &Facts) -> bool {
+    f.kit || f.paths.iter().any(|(p, granted)| *granted && p != "/")
 }
 
 /// Whether the text of `state.json` says the plugin is ready at `commit`.
@@ -132,7 +148,7 @@ impl Installed {
         let actions: Vec<String> = m.actions.iter().map(|a| a.id.clone()).collect();
         let mut f = facts_of(
             &m.asks,
-            m.kit,
+            m.v1.kit,
             &actions,
             self.grants.get(&pin.name),
             &pin.commit,
@@ -140,12 +156,14 @@ impl Installed {
         let grants = self.grants.get(&pin.name);
         if plugin::compare(&m.asks, grants, &pin.commit).granted() {
             let caps = grants.map_or(&[][..], |g| &g.caps);
-            if m.view.is_some() {
+            if m.v1.view.is_some() {
                 f.paths.push(("/".to_string(), f.view));
             }
             for v in &m.views {
-                f.paths
-                    .push((v.path.clone(), caps.contains(&Cap::ViewOf(v.id.clone()))));
+                f.paths.push((
+                    format!("/{}/", v.id),
+                    caps.contains(&Cap::ViewOf(v.id.clone())),
+                ));
             }
         }
         f.view = f.paths.iter().any(|(_, granted)| *granted);

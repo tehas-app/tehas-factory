@@ -2,6 +2,7 @@
 //! store: what it runs, in which order, and what it leaves.
 
 use super::*;
+use crate::gate::csp;
 use crate::host::Ended;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -17,7 +18,6 @@ pub const H: &str = "89abcdef0123456789abcdef0123456789abcdef";
 pub const H2: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const B: &str = "fedcba9876543210fedcba9876543210fedcba98";
 pub const IMAGE: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
-const NODE: &str = "node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 type OnRun = Box<dyn FnMut(&[String])>;
 
@@ -142,17 +142,17 @@ pub fn tar(top: &str, files: &[(&str, &str)]) -> Vec<u8> {
 
 pub fn manifest(asks: &str) -> String {
     let hooks = if asks.contains("hook:after:change.offered") {
-        r#", "hooks": [{"at": "after:change.offered", "timeout": 300}]"#
+        r#", "hooks": [{"at": "hook:after:change.offered", "entry": "dist/hook/main.js"}]"#
     } else {
         ""
     };
     let views = if asks.contains("view:map") {
-        r#", "views": [{"id": "map", "label": "Map", "path": "/", "open": "dock"}]"#
+        r#", "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]"#
     } else {
         ""
     };
     format!(
-        r#"{{"plugin": 1, "kind": "batch", "name": "demo", "label": "Demo", "build": "Dockerfile", "asks": [{asks}], "timeout": 600{hooks}{views}}}"#
+        r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo", "driver": "dist/driver/main.js", "timeout": 600, "asks": [{asks}]{hooks}{views}}}"#
     )
 }
 
@@ -219,27 +219,31 @@ pub fn world(name: &str, h: &mut Fake, asks: &str, grants: &str) -> World {
 
 /// [`world`] in `home`: a short one for a run that serves the model socket.
 pub fn world_in(home: TestDir, h: &mut Fake, asks: &str, grants: &str) -> World {
-    let mut asked = Vec::new();
-    for a in grants.split_whitespace() {
-        let word = a.split(':').next().unwrap();
-        let word = if a.starts_with("action:") || a.starts_with("hook:") {
-            a
-        } else {
-            word
-        };
-        asked.push(format!("\"{word}\""));
-    }
+    // A 2.x ask is the grant word itself: `view:map`, `skill:grill`,
+    // `tool:find-doc`, `model:2000000`.
+    let asked: Vec<String> = grants
+        .split_whitespace()
+        .map(|a| format!("\"{a}\""))
+        .collect();
     let m = if asks.is_empty() {
         manifest(&asked.join(", "))
     } else {
         manifest(asks)
     };
-    let d = format!("FROM {NODE}\n");
-    h.x.on(
-        &format!("ls-tree -r -z --name-only {C}"),
-        ok("tehas-plugin.json\0Dockerfile\0"),
-    );
-    for (path, text) in [("tehas-plugin.json", &m), ("Dockerfile", &d)] {
+    // The manifest, and each file of dist/ it names: an empty module.
+    let mut files = vec![("tehas-plugin.json".to_string(), m.clone())];
+    for entry in [
+        "dist/driver/main.js",
+        "dist/hook/main.js",
+        "dist/view/map.js",
+    ] {
+        if m.contains(entry) {
+            files.push((entry.to_string(), "export {};\n".to_string()));
+        }
+    }
+    let names: String = files.iter().map(|(p, _)| format!("{p}\0")).collect();
+    h.x.on(&format!("ls-tree -r -z --name-only {C}"), ok(&names));
+    for (path, text) in &files {
         h.x.on(
             &format!("ls-tree -z {C} -- {path}"),
             ok(&format!("100644 blob {}\t{path}\0", "e".repeat(40))),
@@ -360,7 +364,7 @@ fn a_refresh_with_every_grant_runs_its_container_and_swaps_its_view_in() {
     );
     // The argument list is the pure function's, and the timeout the manifest's.
     let m: Manifest = tehas_core::plugin::manifest::read(
-        manifest(r#""view", "product", "model""#).as_bytes(),
+        manifest(r#""view", "product", "model:2000""#).as_bytes(),
         "demo",
     )
     .unwrap();
@@ -421,6 +425,60 @@ fn a_refresh_with_every_grant_runs_its_container_and_swaps_its_view_in() {
     );
 }
 
+/// A refresh works out the policy of each page of its view when it swaps
+/// the view in, and keeps it in the view's `_tehas/policy/` by the sha256
+/// of the page; what the run left in `_tehas/` goes first, so no record
+/// is the run's own.
+#[test]
+fn a_refresh_keeps_the_policy_of_each_page_and_none_of_the_run_s() {
+    let mut h = Fake::new();
+    let w = world_in(TestDir::short(), &mut h, "", "view product model:2000");
+    let page = "<p>map</p><script>go()</script>";
+    let forged = format!("policy/{}", tehas_core::sum::sha256_hex(page.as_bytes()));
+    h.tars.insert(
+        "tehas-plugin-demo-7:/out".into(),
+        tar(
+            "out",
+            &[
+                ("index.html", page),
+                ("sub/b.html", "<p onclick=x()>b</p>"),
+                ("a.js", "1"),
+                (
+                    &format!("_tehas/{forged}"),
+                    "at 0\nplain script-src *\nmapped script-src *\n",
+                ),
+                ("_tehas/policy/x.html", "<script>no()</script>"),
+            ],
+        ),
+    );
+    assert_eq!(go(&mut h, &w, &refresh_ask()), 0);
+    let v = view(&w);
+    let kept = csp::kept(&v, page.as_bytes()).unwrap();
+    assert_eq!(
+        kept.plain,
+        Ok(format!(
+            "script-src 'self' {}; style-src 'self'",
+            csp::hash(b"go()")
+        ))
+    );
+    assert_eq!(
+        csp::kept(&v, b"<p onclick=x()>b</p>").unwrap().plain,
+        Err("it has an inline event handler (onclick)".to_string())
+    );
+    let mut records: Vec<String> = fs::read_dir(v.join(csp::KEPT))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    records.sort();
+    let mut want = vec![
+        tehas_core::sum::sha256_hex(page.as_bytes()),
+        tehas_core::sum::sha256_hex(b"<p onclick=x()>b</p>"),
+    ];
+    want.sort();
+    assert_eq!(records, want);
+    assert_eq!(runs::view_made_at(&w.home, "demo").as_deref(), Some(C));
+}
+
 #[test]
 fn a_refresh_the_timer_asked_for_says_so_in_its_row() {
     let mut h = Fake::new();
@@ -437,8 +495,15 @@ fn a_refresh_the_timer_asked_for_says_so_in_its_row() {
         h.calls[0]
     );
     assert!(!runs::request(&w.home, "demo").exists());
-    // No product: no clone; no view: /out is not read.
-    assert!(!h.x.ran_any("clone"));
+    // No product: no clone; no view: /out is not read. Word-level, not a
+    // substring: a home under a $TMPDIR whose name holds "clone" would put
+    // that word in every recorded path, and the line to refuse is git's
+    // own `clone` subcommand, which stands as a word of its own.
+    let cloned =
+        h.x.ran
+            .iter()
+            .any(|l| l.starts_with("git ") && l.split_whitespace().any(|w| w == "clone"));
+    assert!(!cloned, "the lines the run gave: {:?}", h.x.ran);
     assert!(!view(&w).exists());
 }
 
@@ -650,7 +715,9 @@ fn a_hook_reads_its_pull_request_and_keeps_its_verdict() {
         h.calls[0],
         format!("plugin-run-begin --plugin demo --commit {C} --kind hook --how cycle --by host --head {H}")
     );
-    assert_eq!(h.limit, Some(Duration::from_secs(300)));
+    // The 2.2 table gives a hook no seconds of its own: the run keeps the
+    // manifest's.
+    assert_eq!(h.limit, Some(Duration::from_secs(600)));
     let argv = &h.argv[0];
     assert!(
         argv.contains(&"type=volume,src=tehas-plugin-demo-state,dst=/state,readonly".to_string())
@@ -687,7 +754,7 @@ fn a_hook_with_a_bad_verdict_did_not_finish() {
     assert_eq!(kept["result"], "failed");
     assert_eq!(kept["verdict"], Value::Null);
     // No product: the mirror is not asked for the pull request.
-    assert!(!h.x.ran_any("refs/pull/42"));
+    assert!(!h.x.ran_ref("refs/pull/42"), "{:?}", h.x.ran);
 }
 
 #[test]
@@ -976,13 +1043,13 @@ fn images_reach_the_model_only_when_asked_and_granted() {
         tehas_core::plugin::manifest::read(manifest(asks).as_bytes(), "demo").unwrap()
     };
     let g = |words: &str| plugin::grants(&format!("{C} {words}")).unwrap();
-    let both = read(r#""model", "model:images""#);
+    let both = read(r#""model:2000", "model:images""#);
     assert_eq!(
         content(&both, &g("model:2000 model:images")),
         Content::TextAndImages
     );
     assert_eq!(content(&both, &g("model:2000")), Content::Text);
-    let text = read(r#""model""#);
+    let text = read(r#""model:2000""#);
     assert_eq!(content(&text, &g("model:2000 model:images")), Content::Text);
 }
 

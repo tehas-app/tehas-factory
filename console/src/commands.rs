@@ -7,6 +7,7 @@
 //!   console tehas limit [--json] | set ... | clear
 //!   console tehas config set NAME=VALUE...
 //!   console tehas blockers [--json]
+//!   console tehas preview [--json]
 //!   console tehas pause [--reason TEXT]
 //!   console tehas analytics copy --to <file> [--json]
 //!   console tehas top [--once | --json] [--every <seconds>]
@@ -21,6 +22,7 @@
 //!   console tehas freeze <issue> [--reason TEXT] [--json]
 //!   console tehas thaw <issue> [--json]
 //!   console tehas wake [--json]
+//!   console tehas epics [--json]
 //!   console tehas dev <arguments>
 //!   console tehas dev-login "Name <email>" [-- <pi arguments>]
 //!   console tehas github writes
@@ -28,7 +30,7 @@
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
-//!   console tehasbot github-token [--cycle | --session] [--check]
+//!   console tehasbot github-token [--cycle | --session | --access | --release] [--check]
 //!   console tehasbot github-writes
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
@@ -44,8 +46,9 @@
 //! Exit: the status of the command; 64 usage.
 
 use crate::{
-    answer, api, blockers, clean, dev, disk, export, freeze, github, health, history, holds,
-    host_message, labels, mcp, order, question, queue, start, state, status, stop, top, wake,
+    answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, start, state,
+    status, stop, top, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -53,6 +56,22 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use tehas_core::exit;
 use tehas_core::settings::INSTANCE_SETTINGS;
+
+/// The CLI's `--json` flag word, one owner. `console`, `api`, `blockers`
+/// and `epics` ask for it with [`json_only`], and their tests build their
+/// words from it. The verbs and test files that still spell the flag
+/// follow in #4005.
+pub const JSON_FLAG: &str = "--json";
+
+/// Whether the arguments ask for `--json` and nothing else, or 64. The
+/// caller prints its own usage on the error.
+pub fn json_only(given: &[String]) -> Result<bool, u8> {
+    match given {
+        [] => Ok(false),
+        [flag] if flag == JSON_FLAG => Ok(true),
+        _ => Err(64),
+    }
+}
 
 fn strings(words: &[&str], rest: &[String]) -> Vec<String> {
     words
@@ -182,12 +201,14 @@ pub fn tehas(given: &[String]) -> u8 {
         "limit" => flag(limit_words(rest)),
         "order" => order::main(rest),
         "blockers" => blockers::main(rest),
+        "preview" => preview::print(rest),
         "start" => start::main(rest),
         "answer" => answer::main(rest),
         "question" => question::main(rest),
         "pause" => flag(pause_words(rest)),
         "analytics" => analytics(rest),
         "top" => top::view(rest),
+        "console" => console::main(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
         "plugin" => tehas_ops::plugin::main(
@@ -209,6 +230,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "mcp" => mcp::main(rest),
         "github" => github_verb(rest),
         "wake" => wake::main(rest),
+        "epics" => epics::command(rest),
         _ => {
             eprintln!("console tehas: no such command: {command}");
             64
@@ -239,7 +261,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("github-writes") => crate::wiring::github_writes(&given[1..]),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session] [--check] | github-writes"
+                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session | --access | --release] [--check] | github-writes"
             );
             64
         }
@@ -326,6 +348,7 @@ pub fn check(given: &[String]) -> u8 {
         ["tehas", "analytics"] => analytics_words(rest),
         ["tehas", "api"] => api::words(rest).map(|_| ()),
         ["tehas", "wake"] => wake::words(rest).map(|_| ()),
+        ["tehas", "epics"] => epics::words(rest).map(|_| ()),
         ["tehas", "labels"] => labels::words(rest),
         ["tehas", "plugin"] => tehas_ops::plugin::words(rest).map(|_| ()),
         ["tehas", "host-message"] => host_message::words(rest).map(|_| ()),
@@ -391,8 +414,8 @@ fn issue_words(word: Option<&String>, usage: &str) -> Result<(), u8> {
 pub fn required(given: &[String]) -> &'static [&'static str] {
     let words: Vec<&str> = given.iter().take(2).map(String::as_str).collect();
     match words[..] {
-        ["tehas", "api" | "check-product" | "export" | "history" | "index" | "init-product" | "labels"
-        | "question"]
+        ["tehas", "api" | "check-product" | "epics" | "export" | "history" | "index" | "init-product"
+        | "labels" | "question"]
         | ["tehasbot", "cycle" | "preview"] => &["TEHAS_REPO"],
         // What writes or calls GitHub stops on the two before it does.
         ["tehas", "resume"]
@@ -421,9 +444,11 @@ pub fn text(command: &str) -> Option<&'static str> {
         "blockers" => include_str!("usage/blockers.txt"),
         "check-product" => include_str!("usage/check-product.txt"),
         "config" => include_str!("usage/config.txt"),
+        "console" => include_str!("usage/console.txt"),
         "disk" => include_str!("usage/disk.txt"),
         "dispatch" => DISPATCH,
         "drain" => include_str!("usage/drain.txt"),
+        "epics" => include_str!("usage/epics.txt"),
         "export" => include_str!("usage/export.txt"),
         "freeze" => freeze::FREEZE_USAGE,
         "github" => GITHUB,
@@ -442,6 +467,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "plugin" => include_str!("usage/plugin.txt"),
         "pause" => include_str!("usage/pause.txt"),
         "plan" => include_str!("usage/plan.txt"),
+        "preview" => include_str!("usage/preview.txt"),
         // The dispatcher's own text, which `tehasbot refresh --help` prints.
         "refresh" => include_str!("../dispatch/src/usage/refresh.txt"),
         "resume" => include_str!("usage/resume.txt"),
@@ -712,6 +738,7 @@ mod tests {
         assert_eq!(required(&words(&["tehas", "labels"])), ["TEHAS_REPO"]);
         assert_eq!(required(&words(&["tehas", "history"])), ["TEHAS_REPO"]);
         assert_eq!(required(&words(&["tehas", "export"])), ["TEHAS_REPO"]);
+        assert_eq!(required(&words(&["tehas", "epics"])), ["TEHAS_REPO"]);
         assert_eq!(
             required(&words(&["tehas", "resume"])),
             ["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"]

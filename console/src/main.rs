@@ -177,6 +177,7 @@ mod api;
 mod attach;
 mod blockers;
 mod commands;
+mod console;
 mod dev;
 mod epics;
 mod export;
@@ -185,6 +186,7 @@ mod front;
 mod history;
 mod label;
 mod labels;
+mod login_token;
 mod notice;
 mod now;
 mod order;
@@ -512,6 +514,18 @@ mod wiring {
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
 
+    /// The gh of the release read: the host's, handed the release read's own
+    /// token when the instance has one (`github::release_token`, Contents
+    /// read on TEHAS_RELEASE_REPO alone), so it asks the host's token of
+    /// none of its calls.
+    fn release_gh(bound: Duration, token: Option<String>) -> tehas_github::MakeRunner {
+        std::sync::Arc::new(move |_| {
+            let mut runner = Bounded::new(host_gh(), bound);
+            runner.token.clone_from(&token);
+            Ok(Box::new(runner) as Box<dyn tehas_core::forge::GhRunner>)
+        })
+    }
+
     /// The runner maker of one bound's calls on `gh`: the one place of this
     /// wiring the program's own reads name that program, so a caller asks
     /// for a bound and never names it.
@@ -569,12 +583,13 @@ mod wiring {
         caller: &'static str,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
         use tehas_ports::{Actor, Caller, Site};
-        let make = gh_make(bound);
-        let site = tehas_github::GitHubSite::new(repo, "", None, make);
         let caller = Caller::new(caller);
         if *by != Actor::Anonymous {
+            let make = release_gh(bound, tehas_ops::github::release_token());
+            let site = tehas_github::GitHubSite::new(repo, "", None, make);
             return site.code_host(by, caller);
         }
+        let site = tehas_github::GitHubSite::new(repo, "", None, gh_make(bound));
         anonymous(site, caller)
     }
 
@@ -628,6 +643,7 @@ mod wiring {
         use tehas_ports::{Health, Passing, Pool, Realm, Whose};
         let realm = match n.realm {
             Realm::CodeHost => "code host",
+            Realm::Issues => "issues",
             Realm::Tickets => "tickets",
         };
         let whose = match &n.whose {
@@ -680,11 +696,29 @@ mod wiring {
     /// adapter finds it: in /usr/bin or /bin. It runs with the adapter's
     /// own environment either way.
     fn curl() -> tehas_github::Curl {
+        curl_on_path().map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    fn curl_on_path() -> Option<std::path::PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
             .map(|d| d.join("curl"))
             .find(|p| tehas_core::file::runnable(p))
-            .map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    /// Who a person's token is: the login GitHub's `GET /user` names, asked
+    /// through the adapter's authorised curl, found as [`curl`] finds it.
+    /// None for a repository that is not `owner/name`.
+    pub(crate) fn token_login(repo: &str) -> Option<Box<crate::login_token::Whose>> {
+        use tehas_github::Trade;
+        let curl = curl_on_path().map_or_else(
+            tehas_github::AuthorisedCurl::default,
+            tehas_github::AuthorisedCurl::at,
+        );
+        let access = tehas_github::Access::new(curl, repo)?;
+        Some(Box::new(move |token: &str| {
+            access.user(token).map(|person| person.login)
+        }))
     }
 
     /// A mark as the adapter spells it, for a command that writes its label
@@ -753,6 +787,14 @@ mod wiring {
                 notice_words(&notice(host.clone(), Health::Recovered)),
                 "github.com (code host): the host is healthy again, seen at 1795530000"
             );
+            for (realm, word) in [(Realm::Issues, "issues"), (Realm::Tickets, "tickets")] {
+                let mut n = notice(host.clone(), Health::Recovered);
+                n.realm = realm;
+                assert_eq!(
+                    notice_words(&n),
+                    format!("github.com ({word}): the host is healthy again, seen at 1795530000")
+                );
+            }
             assert_eq!(
                 notice_words(&notice(host.clone(), Health::LedgerDown)),
                 "github.com (code host): the host cannot be checked: the ledger is down, so a change may be told twice, seen at 1795530000"

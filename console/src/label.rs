@@ -125,6 +125,7 @@ pub fn allowed(
         history: &history,
         consumed: Consumed::Never,
         approve: None,
+        board: None,
     };
     let credits = credit::judge(CreditRead {
         pins: &PinState::of(&label_pins::load(home)),
@@ -141,6 +142,7 @@ pub fn allowed(
             | Why::PinsUnreadable
             | Why::MarksUnread
             | Why::PinChangedBetweenReads
+            | Why::PinChangedAtBoard
             | Why::HistoryUnread
             | Why::HistoryCut
             | Why::Unordered
@@ -217,8 +219,8 @@ mod tests {
         Login, MarkId, Realm, Scope, Site, TicketEvent,
     };
 
-    /// The site's id of the ready mark, as the fake names the first one.
-    const READY_ID: &str = "mark-1";
+    /// The site's id of the ready mark, as the fake names it by default.
+    const READY_ID: &str = "LA_act:approve";
 
     fn ready() -> Mark {
         Mark::Act(Act::Approve)
