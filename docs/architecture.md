@@ -852,7 +852,7 @@ The code this repository ships to a browser is `host/fun`: the factory's
 pages under `host/fun/factory`, their five islands and the kit in
 `host/fun/kit`. The kit's Solid and its declarations are the only vendor
 files, each named with a sha256 in `host/fun/kit/MANIFEST`, and the
-browser test checks those hashes. The checks of R11 to R13 came in with
+browser test checks those checksums. The checks of R11 to R13 came in with
 the v3 move of 2026-12-05; what stays open is here.
 
 - `ts-escape`, 14: the kit's own feed, state, island, press, request and

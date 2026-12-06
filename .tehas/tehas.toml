@@ -6,7 +6,7 @@ version = "v3"
 # The release line pins the stamp it was checked at, so the gate runs the
 # architecture test with no network and no run follows a new stamp on its
 # own. A stamp update comes by pull request, with the vendored libraries
-# and their hashes taken from the new stamp in the same pull request.
+# and their checksums taken from the new stamp in the same pull request.
 stamp = "2026-12-05.6"
 
 # The toolchains this repository builds or checks with, at the majors the
