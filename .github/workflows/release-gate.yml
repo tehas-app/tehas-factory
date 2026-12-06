@@ -216,6 +216,11 @@ jobs:
     # The harnesses are dealt over SHARDS jobs, one runner each when there
     # are enough runners; `xtask kani-shard` gives every harness to exactly
     # one of them. KANI_JOBS harnesses run at once on a runner.
+    # The proofs run last: only once the gate and the names check have
+    # passed, so a quicker failure is reported first and no runner spends an
+    # hour proving a commit that fails anyway (tehas-standard v3,
+    # repository conventions §7).
+    needs: [gate, names]
     if: inputs.proofs
     runs-on: [self-hosted, kani]
     timeout-minutes: 60
