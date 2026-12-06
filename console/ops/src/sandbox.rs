@@ -643,10 +643,15 @@ mod tests {
         assert_ne!(layer_sum(&file).unwrap(), one);
     }
 
-    /// Where jiti keeps its compile cache when a `node_modules` sits beside
-    /// pi's bundled loader, instead of under each child's own TMPDIR (#4245).
-    const JITI_HOME: &str =
-        "/opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules";
+    /// pi-rukas's switch for how a child loads the extension (#4245, pi-rukas #2826).
+    const CHILD_LOAD: &str = "ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot";
+    /// The marker of the bundles `aot` loads, written after the last build;
+    /// pi-rukas's `install.sh` builds them but goes on without them.
+    const BUNDLE_CHECK: &str = "test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built";
+    /// Pi discovers the registered extension whatever `--extension` says, so the
+    /// registration must name the bundles too, not only the argv (pi-rukas #2826).
+    const REGISTRATION: &str =
+        "ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot \"$HOME/.pi/agent/extensions/pi-rukas\"";
     const INSTALL: &str = "./install.sh";
     /// The name that stands in a package word when the recipe installs
     /// Docker under it: docker.io, docker-ce, docker-cli, podman-docker,
@@ -773,20 +778,18 @@ mod tests {
     }
 
     #[test]
-    fn the_base_ships_pi_rukas_compiled_and_fails_the_build_when_the_cache_stays_empty() {
+    fn the_base_loads_children_from_pi_rukas_bundles_and_fails_the_build_without_them() {
         let recipe = base_recipe();
-        let made = format!("mkdir {JITI_HOME}");
-        let owned = format!("chown vscode:vscode {JITI_HOME}");
-        let filled = format!("test -n \"$(find {JITI_HOME}/.cache/jiti -type f -print -quit)\"");
-        let (made, owned, filled) = (
-            recipe.find(&made).expect("the base makes the cache folder"),
-            recipe.find(&owned).expect("the cycle user owns it"),
-            recipe
-                .find(&filled)
-                .expect("the build checks it was filled"),
-        );
-        let installed = recipe.find(INSTALL).unwrap();
-        assert!(installed < made && made < owned && owned < filled);
+        let installed = recipe.find(INSTALL).expect("the base runs install.sh");
+        let checked = recipe
+            .find(BUNDLE_CHECK)
+            .expect("the build checks the bundle");
+        let registered = recipe
+            .find(REGISTRATION)
+            .expect("the base registers pi-rukas as the bundles");
+        let set = recipe.find(CHILD_LOAD).expect("the base sets the switch");
+        assert!(installed < checked && checked < registered);
+        assert!(installed < checked && checked < set);
     }
 
     #[test]

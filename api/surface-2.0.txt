@@ -1276,3 +1276,4 @@ field status.starts[].workspace
 setting TEHAS_ISSUES
 flag dev --disposable
 flag dev --login
+setting PI_ENSEMBLE_CHILD_EXTENSION_LOAD

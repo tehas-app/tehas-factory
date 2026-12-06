@@ -47,6 +47,8 @@ pub const CLEAN_DIRS: &str =
 /// are what instances wrote before, and stay.
 pub const SWITCH_WORDS: [&str; 4] = ["on", "off", "1", "0"];
 const SWITCH: Rule = Rule::OneOf(&SWITCH_WORDS, "expected on or off");
+/// How pi-rukas loads itself into a child pi (pi-rukas #2826); the image says aot.
+const CHILD_LOAD_WHY: &str = "expected aot, warm or source";
 
 /// What a switch's value says: on, off, or None for a value no switch takes.
 pub fn switch(value: &str) -> Option<bool> {
@@ -424,6 +426,10 @@ pub const TABLE: &[Setting] = &[
     given(crate::kinds::SETTING, Rule::IssueTypes),
     given_or("TEHAS_CLEAN_DIRS", Rule::CleanDirs, CLEAN_DIRS),
     given_or("PI_ENSEMBLE_HOST_ALIASES", Rule::HostAliases, ""),
+    given(
+        "PI_ENSEMBLE_CHILD_EXTENSION_LOAD",
+        Rule::OneOf(&["aot", "warm", "source"], CHILD_LOAD_WHY),
+    ),
     required("TEHAS_REPO", Rule::Repo),
     required("TEHAS_ALLOWED_LABELERS", Rule::Logins),
     required("PI_ENSEMBLE_SUBAGENT_MODEL", Rule::OneWord),
@@ -1507,6 +1513,14 @@ mod tests {
         for bad in ["repos/app", "/a/../b", "/a b", "/a//b", ""] {
             refuses("TEHAS_WORK_REPO", bad, "expected an absolute path");
         }
+    }
+
+    #[test]
+    fn a_child_loads_pi_rukas_one_of_the_ways_pi_rukas_knows() {
+        for way in ["aot", "warm", "source"] {
+            takes("PI_ENSEMBLE_CHILD_EXTENSION_LOAD", way);
+        }
+        refuses("PI_ENSEMBLE_CHILD_EXTENSION_LOAD", "fast", CHILD_LOAD_WHY);
     }
 
     #[test]
