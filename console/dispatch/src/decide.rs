@@ -115,6 +115,7 @@ pub(crate) fn refusal_words(why: Refused) -> &'static str {
         Refused::LabelNotPinned => "the label is not the one pinned in state/labels",
         Refused::PinChangedBetweenReads => "the label changed while the poll read it",
         Refused::PinChangedAtBoard => "the label changed while the board read it",
+        Refused::BoardMarksEmpty => "the board's answer named none of its labels",
         Refused::HistoryUnread => "its label history could not be read",
         Refused::HistoryCut => "its label history was cut",
         Refused::NoId => "its label event carries no id",
