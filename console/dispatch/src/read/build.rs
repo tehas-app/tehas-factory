@@ -674,6 +674,14 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         if let Some(record) = host::plan_start(home, *n) {
             entry(&mut issues, *n)["plan_start"] = record;
         }
+        // The comment-approval reply is said once for the issue and the
+        // refusal: the record of the last tell decides whether it is said
+        // again. With the setting off no reply is ever said, and none of
+        // this is read.
+        if c.comment_approval {
+            entry(&mut issues, *n)["approval_said"] =
+                json!(host::head(&Home::new(home).approval_said(*n), SAID_MAX));
+        }
     }
     want(
         &mut per_issue,
