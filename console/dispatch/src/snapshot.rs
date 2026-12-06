@@ -1017,10 +1017,14 @@ impl Approval {
         }
     }
 
-    /// A millwright's, a refresh's or a retry's record rests on another
-    /// approval: none of them is a base of its own.
+    /// A millwright's, a refresh's, a retry's or the classic start a lean
+    /// run lean declined's record rests on another approval: none of them
+    /// is a base of its own.
     fn rests(&self) -> bool {
-        matches!(self.how.as_str(), MILLWRIGHT | "refresh" | "outage-retry")
+        matches!(
+            self.how.as_str(),
+            MILLWRIGHT | "refresh" | "outage-retry" | LEAN_FALLBACK
+        )
     }
 
     /// The base it rests on: rests_on for a millwright's, a refresh's or a

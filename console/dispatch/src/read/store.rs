@@ -517,7 +517,10 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     {
         out["retry_context"] = input["retry_context"].clone();
     }
-    if how == tehas_core::grammar::MILLWRIGHT || how == "outage-retry" {
+    if how == tehas_core::grammar::MILLWRIGHT
+        || how == "outage-retry"
+        || how == tehas_core::driver::LEAN_FALLBACK
+    {
         out["rests_on"] = base.clone();
     }
     if how == "refresh" {

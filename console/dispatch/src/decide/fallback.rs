@@ -115,6 +115,12 @@ impl Poll<'_> {
             unpark(&mut remove, &have);
             self.act_gates(n);
             self.d.picked.push(n);
+            // The row rests on the approval the declined cycle ran on, as an
+            // outage's retry rests on its own: the writer reads that row
+            // from the store and binds the record to this park's attempt, so
+            // a stale decision starts nothing.
+            let mut extra = StartExtra::default();
+            extra.rests_attempt = p.attempt;
             self.act_start(
                 n,
                 Start {
@@ -124,7 +130,7 @@ impl Poll<'_> {
                     given_at: iso(started),
                     given_how: LEAN_FALLBACK.into(),
                     remove,
-                    extra: StartExtra::default(),
+                    extra,
                 },
             );
             return Err(End(0));

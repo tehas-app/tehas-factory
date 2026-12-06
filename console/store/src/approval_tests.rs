@@ -2195,6 +2195,63 @@ fn a_fallback_row_copies_the_proof_of_the_root_it_rests_on() {
             Some(1000),
         )
     );
+    // And the record reads the root the row names, as a retry row's reads.
+    let lock = hold(&home, 73);
+    ok(&home, &["cycle-start", "73"]);
+    drop(lock);
+    let v = current(&home, 73);
+    assert_eq!(v["current"]["how"], "lean-fallback");
+    assert_eq!(v["current"]["proof"], "event");
+    // The row itself carries the proof the root gave it, as a retry row's
+    // does; the record's base is its own row, which stands as a base with
+    // its proof.
+    assert_eq!(v["rests_on"]["how"], "lean-fallback");
+    assert_eq!(v["rests_on"]["proof"], "event");
+}
+
+/// A fallback row names the root its cycle ran on; with none given there is
+/// nothing to rest on, and the record is refused the way a retry's is.
+#[test]
+fn a_fallback_row_without_a_root_is_refused() {
+    let home = home("fallback-no-root");
+    let (rc, line) = refused(
+        &home,
+        &[
+            "approval-record",
+            "74",
+            "--at",
+            "1060",
+            "--by",
+            "alice",
+            "--how",
+            "lean-fallback",
+            "--body-sha",
+            SHA,
+        ],
+    );
+    assert_eq!(rc, 64, "{line}");
+    let (_, full) = call(
+        &home,
+        &[
+            "approval-record",
+            "74",
+            "--at",
+            "1060",
+            "--by",
+            "alice",
+            "--how",
+            "lean-fallback",
+            "--body-sha",
+            SHA,
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        full.contains(
+            "--rests-issue-at is required with --how outage-retry or --how lean-fallback"
+        ),
+        "{full}"
+    );
 }
 
 /// The record's answer names the proof its row holds, and says nothing of

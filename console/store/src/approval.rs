@@ -54,10 +54,11 @@ pub struct Record {
     /// What `body_sha` sums: `raw` for the text as the site holds it, None
     /// for a form not on record.
     pub body_form: Option<&'static str>,
-    /// The `at` of the root row a retry row rests on: given with
-    /// `--how outage-retry` alone. The row's proof, event id and label id
-    /// are copied from that row, which must be a proven row; the retry row
-    /// is no base of its own.
+    /// The `at` of the root row a derived row rests on: given with
+    /// `--how outage-retry` or `--how lean-fallback`, and required with
+    /// either. The row's proof, event id and label id are copied from that
+    /// row, which must be a proven row; the derived row is no base of its
+    /// own.
     pub rests_issue_at: Option<i64>,
 }
 
@@ -271,8 +272,11 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
             "is given only with --how outage-retry or --how lean-fallback",
         ));
     }
-    if rests_issue_at.is_none() && how == "outage-retry" {
-        return Err(a.usage("--rests-issue-at", "is required with --how outage-retry"));
+    if rests_issue_at.is_none() && (how == "outage-retry" || how == LEAN_FALLBACK) {
+        return Err(a.usage(
+            "--rests-issue-at",
+            "is required with --how outage-retry or --how lean-fallback",
+        ));
     }
     // The mark of an easy merge belongs to a refresh and to nothing else: a
     // row of another how is no approval that was owed one, and taking the flag
@@ -1120,10 +1124,11 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
     if !holds_nothing(at_input("retry_context"))? {
         p.push(("retry_context", at_input("retry_context").to_string()));
     }
-    // A derived row (the retry of a parked cycle) is no base of its own: the
-    // cycle reads the root it points at, as the millwright's and the refresh's
-    // read the base they rest on.
-    if matches!(how, MILLWRIGHT | "refresh" | "outage-retry") {
+    // A derived row (the retry of a parked cycle, the classic start a lean
+    // run lean declined) is no base of its own: the cycle reads the root it
+    // points at, as the millwright's and the refresh's read the base they
+    // rest on.
+    if matches!(how, MILLWRIGHT | "refresh" | "outage-retry" | LEAN_FALLBACK) {
         p.push(("rests_on", rests_on));
     }
     if how == "refresh" {

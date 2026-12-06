@@ -213,9 +213,10 @@ pub fn approve(home: &Path, issue: i64, by: &str, how: &str) -> i64 {
         a
     };
     let mut a = row(&at_s, how);
-    if how == "outage-retry" {
-        // The retry row rests on a proven root, as the claim reads the
-        // parked cycle's own start off the store.
+    if how == "outage-retry" || how == "lean-fallback" {
+        // A retry row, and the classic start a lean run lean declined, rests
+        // on a proven root, as the claim reads the parked cycle's own start
+        // off the store.
         let root = (at - 60).to_string();
         let root_row = row(&root, "approved");
         let root_row: Vec<&str> = root_row.iter().map(String::as_str).collect();

@@ -463,6 +463,18 @@ fn a_park_lean_declined_of_the_default_s_start_runs_classic_once_and_says_nothin
         w.approval("[.how, .by, .driver, .driver_by] | tostring", 7),
         r#"["lean-fallback","alice",null,null]"#
     );
+    // The record reads the root the row rests on: the fallback row is no
+    // base of its own, and the store copied the root's proof to it.
+    let cur = w.row(&["approval-current", "7"]);
+    assert_eq!(
+        cur["current"]["proof"].as_str(),
+        Some("event"),
+        "the fallback row carries no proof: {cur}"
+    );
+    assert_eq!(
+        w.approval("[.rests_on.how, .rests_on.proof] | tostring", 7),
+        r#"["approved","event"]"#
+    );
     assert_eq!(
         w.row(&["cycle-show", "7"])["cycle"]["requeued"],
         json!(true)
