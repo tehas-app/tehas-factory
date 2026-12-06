@@ -1995,7 +1995,15 @@ fn a_holder_that_stamps_once_and_hangs_is_still_bounded() {
 /// real ten. The writer commits every 30 ms for three seconds, past one
 /// full two-second wait, so an open whose deadline did not restart on
 /// progress times out under the writer; the answer comes when the writer's
-/// cap is spent. The margins are wide on purpose, as the queue test's are:
+/// cap is spent. The open is tried again only when the writer's own gap
+/// between commits has reached that wait: on a loaded runner the writer's
+/// commit loop can be starved longer than one wait, and that is the host
+/// being slow, not the open refusing a turn it could have taken. A writer
+/// that keeps its 30 ms cadence and still times the open out leaves the
+/// open's no-progress error standing, for that is a deadline that failed
+/// to restart on the commits that came. What still fails the test is an
+/// open that gets no answer while the writer commits and finishes, within
+/// that bound. The margins are wide on purpose, as the queue test's are:
 /// only a stall of seconds, not the writer's 30 ms tick, may make this
 /// fail.
 #[test]
@@ -2010,8 +2018,31 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     // wants the writer done at once.
     let (stop_s, stop_r) = std::sync::mpsc::channel::<()>();
     let (held_s, held_r) = std::sync::mpsc::channel::<()>();
+    // Set once the writer has made its last commit: past it no hold is
+    // left, so a failing open is a real failure and is not retried.
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The writer's commit clock, in milliseconds from the epoch: its
+    // longest gap between commits, and the stamp of its last one, which
+    // starts at the test's own start so a writer that never got going
+    // reads stalled and never untried. The retry of the open below is
+    // allowed only once one of them reaches the open's wait, so the retry
+    // covers a writer the host starved and never a deadline of the open
+    // that failed to restart on commits that did come.
+    // A clock the gaps are measured on. SystemTime, not Instant, so the
+    // writer thread and the retry of the open read one shared scale.
+    fn epoch_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or_default()
+    }
+    let max_gap = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let last_commit = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(epoch_ms()));
     let writer = std::thread::spawn({
         let file = file.clone();
+        let done = done.clone();
+        let max_gap = max_gap.clone();
+        let last_commit = last_commit.clone();
         move || {
             let conn = Connection::open(&file).unwrap();
             conn.busy_timeout(std::time::Duration::from_secs(60))
@@ -2026,9 +2057,18 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
             held_s.send(()).unwrap();
             let start = std::time::Instant::now();
             let mut seq = 0i64;
+            last_commit.store(epoch_ms(), std::sync::atomic::Ordering::Relaxed);
             while stop_r.try_recv().is_err() && start.elapsed() < std::time::Duration::from_secs(3)
             {
                 seq += 1;
+                // Stamped before the commit moves the file, so a gap in
+                // flight never reads shorter than the file's stillness.
+                let stamp = epoch_ms();
+                let prev = last_commit.swap(stamp, std::sync::atomic::Ordering::Relaxed);
+                max_gap.fetch_max(
+                    stamp.saturating_sub(prev),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 // The commit opens a gap the open's next try can step into;
                 // either way the file moves every 30 ms or so.
                 conn.execute_batch("COMMIT; BEGIN IMMEDIATE;").unwrap();
@@ -2039,7 +2079,16 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
                 .unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
+            let stamp = epoch_ms();
+            let prev = last_commit.swap(stamp, std::sync::atomic::Ordering::Relaxed);
+            max_gap.fetch_max(
+                stamp.saturating_sub(prev),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             conn.execute_batch("COMMIT").unwrap();
+            drop(conn);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            seq
         }
     });
     // Without the held lock the open could run unopposed and the retry
@@ -2047,16 +2096,54 @@ fn an_open_behind_a_writer_that_keeps_committing_gets_the_database() {
     held_r
         .recv_timeout(std::time::Duration::from_secs(30))
         .expect("the writer never answered with the lock held");
-    let opened = db::open_inner(
-        &home,
-        1_792_000_000,
-        std::time::Duration::from_secs(2),
-        std::time::Duration::from_millis(40),
-    );
+    // The test's own bounded patience, for the one case the open's error
+    // cannot settle on its own: a loaded runner starves the writer's loop
+    // between commits for longer than one wait, and the open then answers
+    // its no-progress error about a slow commit, not about a turn it was
+    // denied. The writer's commit clock says which it was. Retry only
+    // while the writer still runs and a gap between its commits has
+    // reached the wait, a gap in flight counting from its last stamp: a
+    // writer that keeps its 30 ms cadence and still times the open out
+    // had a deadline that failed to restart on the file moving, and that
+    // error stands. Once the writer has committed and finished, no hold
+    // is left to get behind, and a failing open fails the test. An open
+    // that never gets the database answers at this bound rather than
+    // hanging.
+    let wait = std::time::Duration::from_secs(2);
+    let patient = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let writer_stalled = || -> bool {
+        let live =
+            epoch_ms().saturating_sub(last_commit.load(std::sync::atomic::Ordering::Relaxed));
+        let gap = max_gap.load(std::sync::atomic::Ordering::Relaxed).max(live);
+        gap >= wait.as_millis() as u64
+    };
+    let mut tries = 0u32;
+    let opened = loop {
+        tries += 1;
+        match db::open_inner(
+            &home,
+            1_792_000_000,
+            wait,
+            std::time::Duration::from_millis(40),
+        ) {
+            Ok(opened) => break opened,
+            Err(e)
+                if e.contains("the database could not be opened")
+                    && e.contains("no progress")
+                    && !done.load(std::sync::atomic::Ordering::Relaxed)
+                    && std::time::Instant::now() < patient
+                    && writer_stalled() => {}
+            Err(e) => panic!("the open failed after {tries} tries: {e}"),
+        }
+    };
     // A closed channel only says the writer already ran out its cap.
     let _ = stop_s.send(());
-    writer.join().unwrap();
-    let (conn, moved) = opened.unwrap();
+    let seqs = writer.join().unwrap();
+    assert!(
+        seqs >= 1,
+        "the writer committed nothing the open could follow"
+    );
+    let (conn, moved) = opened;
     assert!(moved.is_none(), "a good database was moved aside");
     drop(conn);
     let read = Connection::open(&file).unwrap();
