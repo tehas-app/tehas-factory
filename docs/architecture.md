@@ -770,10 +770,17 @@ T5's last steps, planned for 2.1 (#3768).
 The max today is **158** (the v3 move of 2026-12-05: the check is the
 standard's rust library's from there on, whose pattern is the pre-TF-B54
 one, and v3 keeps the pattern with the standard: a repository holds
-scope and counts, never a pattern. Measured 158 at the merge base's tree
-and at the head's, both under the library's pattern; the 20 places the
-repository's added clauses saw leave the count with them, not the code,
-and the reads they pinned stay the T4 work of #3774. Before the move:
+scope and counts, never a pattern. The 20 places the repository's added
+clauses saw did not leave the guard: the standard lets a repository keep
+checks of its own with ids its libraries do not use (repository
+conventions, section 1.3), and the PM's ruling of 2026-12-06 keeps the
+clauses counting as the repository check `status-forms` of
+`.tehas/architecture.toml`, at its measured 20, under this check's scope
+and allowed list; its comparison clause excludes the plain
+`status == 404` forms the library's pattern counts, so the two checks
+take each place once. The reads the clauses pinned stay the T4 work of
+#3774. Measured 158 at the merge base's tree and at the head's, both
+under the library's pattern. Before the move:
 **178** (181 at TF-B54, 2026-11-30, three fewer since), where the pattern
 took clauses for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields
 of names ending in status or code, and `HTTP {}` format strings, and
@@ -854,9 +861,13 @@ the v3 move of 2026-12-05; what stays open is here.
   the MANIFEST is its pin, it is not edited here, the same way the
   standard's two vendored scripts stand in `py-escape`. End: #4258, the
   kit's typing of what its feed and state answer.
-- `rs-escape`, 292, and `sh-escape`, 151: both hold today's count and
-  both have a ticket. #4256 takes the harness fields the tests never
-  read out of the Rust first. #4257 holds the two `bootstrap.sh` places;
+- `rs-escape`, 292, and `sh-escape`, 155: both hold today's count and
+  both have a ticket. sh-escape rose from 151 with the tip merge of
+  2026-12-06: four per-line shellcheck disable SC2016 directives in
+  test/verify_report_test.sh came in with the #4269 fix of issue 2532
+  after the v3 move's branch base, and the PM's ruling of 2026-12-06
+  names the rise with its measured value. #4256 takes the harness
+  fields the tests never read out of the Rust first. #4257 holds the two `bootstrap.sh` places;
   the `test/` part falls with #2597, the T15 ports of the shell tests to
   Rust, file by file.
 - The plain page scripts that poll the live files with a direct fetch
