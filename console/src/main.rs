@@ -673,12 +673,12 @@ mod wiring {
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     Err(e) => return Err(e),
                 }
-                let state = dir.join("state");
+                let home = tehas_core::home::Home::new(&dir);
+                let state = home.state_dir();
                 if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&state) {
                     let _ = fs::remove_dir_all(&dir);
                     return Err(e);
                 }
-                let home = tehas_core::home::Home::new(&dir);
                 return Ok(ScratchLedger {
                     ledger: tehas_core::ledger::FileLedger::new(&home),
                     dir,
@@ -1019,7 +1019,8 @@ mod wiring {
             let place = super::ScratchLedger::fresh().expect("a fresh private place for a budget");
             let dir = place.dir.clone();
             assert!(dir.is_dir(), "the place is not a directory");
-            assert!(dir.join("state").is_dir(), "the place has no state");
+            let home = tehas_core::home::Home::new(&dir);
+            assert!(home.state_dir().is_dir(), "the place has no state");
             let host = HostId::new("github.com");
             let holder = Holder::Anonymous(HolderId::new("pins"));
             assert_eq!(
