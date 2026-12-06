@@ -648,12 +648,125 @@ mod tests {
     const JITI_HOME: &str =
         "/opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules";
     const INSTALL: &str = "./install.sh";
-    const SWALLOWED: &str = "|| true";
-    const DOCKER_PACKAGE: &str = "docker.io";
+    /// The text that names Docker in a package word, however it is spelled:
+    /// docker.io, docker-ce, docker-cli, podman-docker, libdocker-dev.
+    const DOCKER: &str = "docker";
 
     fn base_recipe() -> String {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::read_to_string(root.join("host/sandbox/base.Dockerfile")).unwrap()
+    }
+
+    /// The argument text of each RUN instruction of a recipe, continuation
+    /// lines folded into one string and whole-line comments left out. A
+    /// Dockerfile carries a line on to the next with a trailing backslash,
+    /// and a shell separates commands with &&, ||, ; and a newline, so a
+    /// package word or a discarded status may sit on any line of the step
+    /// that runs it (#4301): the step is folded before it is read.
+    fn run_commands(recipe: &str) -> Vec<String> {
+        let mut runs = Vec::new();
+        let mut open = false;
+        let mut command = String::new();
+        for line in recipe.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            let line = line.trim_end();
+            let (text, continued) = match line.strip_suffix('\\') {
+                Some(text) => (text, true),
+                None => (line, false),
+            };
+            if open {
+                command.push_str(text);
+            } else if line.trim_start().to_ascii_uppercase().starts_with("RUN ") {
+                open = true;
+                command = text.to_string();
+            } else {
+                continue;
+            }
+            if !continued {
+                runs.push(std::mem::take(&mut command));
+                open = false;
+            }
+        }
+        assert!(
+            !open,
+            "a recipe line ends with a backslash that folds nothing"
+        );
+        runs
+    }
+
+    /// The words of a folded command that could be a package name: neither
+    /// an option, nor a path, nor a key=value assignment, nor a shell word
+    /// left over from an operator, nor an empty shell brace. What an
+    /// apt-get install would receive.
+    fn package_words(command: &str) -> Vec<String> {
+        command
+            .split(['&', '|', ';', '\n'])
+            .flat_map(|segment| segment.split_whitespace())
+            .map(|word| {
+                word.trim_matches(|c| {
+                    c == '{' || c == '}' || c == '(' || c == ')' || c == '"' || c == '\''
+                })
+            })
+            .filter(|word| {
+                !word.is_empty()
+                    && !word.starts_with('-')
+                    && !word.contains('/')
+                    && !word.contains('=')
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The package words of a recipe that name Docker under any name.
+    fn docker_words(recipe: &str) -> Vec<String> {
+        run_commands(recipe)
+            .iter()
+            .flat_map(|command| package_words(command))
+            .filter(|word| word.to_lowercase().contains(DOCKER))
+            .collect()
+    }
+
+    /// The ways a folded command can end with a status other than the
+    /// install's, written beside it: an || or a ; or a single & after it
+    /// ends the step with another command's status, and a | hands the
+    /// status to whatever reads the output. A set +e before it walks an
+    /// errexit-free step past a failing install. A && chain keeps the
+    /// install's failure, so it names nothing. What a reading of the text
+    /// cannot see, and what review holds: a wrapper of its own that exits
+    /// 0 whatever ./install.sh does.
+    fn install_status_discards(command: &str) -> Vec<String> {
+        let mut discards = Vec::new();
+        if !command.contains(INSTALL) {
+            return discards;
+        }
+        if command.contains("set +e") {
+            discards.push(format!("{INSTALL} after a set +e"));
+        }
+        let rest = &command[command.rfind(INSTALL).unwrap() + INSTALL.len()..];
+        let chars: Vec<char> = rest.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            match c {
+                '|' | ';' => discards.push(format!("{c} after {INSTALL}")),
+                '&' => {
+                    let alone = (i == 0 || chars[i - 1] != '&')
+                        && (i + 1 == chars.len() || chars[i + 1] != '&');
+                    if alone {
+                        discards.push(format!("& after {INSTALL}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        discards
+    }
+
+    fn install_discards(recipe: &str) -> Vec<String> {
+        run_commands(recipe)
+            .iter()
+            .flat_map(|command| install_status_discards(command))
+            .collect()
     }
 
     #[test]
@@ -675,13 +788,68 @@ mod tests {
 
     #[test]
     fn the_base_has_no_docker_and_a_failed_install_fails_the_build() {
+        // The step, not the line: a folded RUN is the unit a shell runs, and
+        // the unit whose exit status Docker would check (#4301).
         let recipe = base_recipe();
-        let code = recipe.lines().filter(|l| !l.trim_start().starts_with('#'));
-        for line in code {
-            assert_ne!(line.trim().trim_end_matches(" \\"), DOCKER_PACKAGE);
-            if line.contains(INSTALL) {
-                assert!(!line.contains(SWALLOWED), "{line}");
-            }
+        assert!(
+            docker_words(&recipe).is_empty(),
+            "the base installs Docker: {:?}",
+            docker_words(&recipe)
+        );
+        assert!(
+            install_discards(&recipe).is_empty(),
+            "the base discards the install's status: {:?}",
+            install_discards(&recipe)
+        );
+        // The shapes that passed the line-at-a-time read, each refused now
+        // that the step is folded before it is read (#4301).
+        let recipes = [
+            (
+                "docker.io beside another package",
+                "RUN apt-get install -y curl docker.io\n",
+            ),
+            (
+                "docker packages on a continuation line",
+                "RUN apt-get install -y \\\n  ca-certificates curl docker-ce \\\n  podman-docker\n",
+            ),
+            (
+                "|| true on the line after the install",
+                "RUN cd /opt/x && ./install.sh \\\n || true\n",
+            ),
+            (
+                "|| : after the install",
+                "RUN cd /opt/x && ./install.sh || :\n",
+            ),
+            (
+                "; true after the install",
+                "RUN cd /opt/x && ./install.sh; true\n",
+            ),
+            (
+                "set +e before the install",
+                "RUN set +e && cd /opt/x && ./install.sh\n",
+            ),
+            (
+                "the install piped into tee",
+                "RUN cd /opt/x && ./install.sh | tee /tmp/install.log\n",
+            ),
+            (
+                "the install run in the background",
+                "RUN cd /opt/x && ./install.sh &\n",
+            ),
+        ];
+        for (what, hostile) in recipes {
+            let words = docker_words(hostile);
+            let discards = install_discards(hostile);
+            assert!(
+                !words.is_empty() || !discards.is_empty(),
+                "a recipe that {what} passed: {hostile:?}"
+            );
         }
+        // And what must keep passing: an install that ends its step, and a
+        // || true that swallows something other than the install.
+        assert!(docker_words("RUN apt-get install -y tini\n").is_empty());
+        assert!(install_discards("RUN cd /opt/x && ./install.sh\n").is_empty());
+        assert!(install_discards("RUN cd /opt/x && ./install.sh && rm -rf /tmp/x\n").is_empty());
+        assert!(install_discards("RUN timeout 300 pi -p warm || true\n").is_empty());
     }
 }
