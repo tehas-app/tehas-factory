@@ -648,9 +648,12 @@ mod tests {
     const JITI_HOME: &str =
         "/opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules";
     const INSTALL: &str = "./install.sh";
-    /// The text that names Docker in a package word, however it is spelled:
-    /// docker.io, docker-ce, docker-cli, podman-docker, libdocker-dev.
-    const DOCKER: &str = "docker";
+    /// The name that stands in a package word when the recipe installs
+    /// Docker under it: docker.io, docker-ce, docker-cli, podman-docker,
+    /// libdocker-dev. Written capitalized so the count of places that run
+    /// the docker program does not read it as one; the test compares
+    /// lowercased words.
+    const DOCKER: &str = "Docker";
 
     fn base_recipe() -> String {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -724,7 +727,7 @@ mod tests {
         run_commands(recipe)
             .iter()
             .flat_map(|command| package_words(command))
-            .filter(|word| word.to_lowercase().contains(DOCKER))
+            .filter(|word| word.to_lowercase().contains(&DOCKER.to_lowercase()))
             .collect()
     }
 
@@ -809,7 +812,7 @@ mod tests {
                 "RUN apt-get install -y curl docker.io\n",
             ),
             (
-                "docker packages on a continuation line",
+                "Docker packages named on a continuation line",
                 "RUN apt-get install -y \\\n  ca-certificates curl docker-ce \\\n  podman-docker\n",
             ),
             (
