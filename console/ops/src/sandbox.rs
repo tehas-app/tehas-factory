@@ -645,8 +645,9 @@ mod tests {
 
     /// pi-rukas's switch for how a child loads the extension (#4245, pi-rukas #2826).
     const CHILD_LOAD: &str = "ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot";
-    /// The bundle `aot` loads; pi-rukas's `install.sh` builds it but goes on without it.
-    const BUNDLE_CHECK: &str = "test -s ${PI_ENSEMBLE_DIR}/extension/aot/index.js";
+    /// The marker of the bundles `aot` loads, written after the last build;
+    /// pi-rukas's `install.sh` builds them but goes on without them.
+    const BUNDLE_CHECK: &str = "test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built";
     /// Pi discovers the registered extension whatever `--extension` says, so the
     /// registration must name the bundles too, not only the argv (pi-rukas #2826).
     const REGISTRATION: &str =

@@ -213,8 +213,10 @@ RUN cd ${PI_ENSEMBLE_DIR}/extension && bun install --frozen-lockfile && rm -rf /
 RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh
 # install.sh builds the bundles a child loads in aot mode, and goes on without
 # them if that fails; aot then falls back to compiling the TypeScript, 15 s
-# per child, so a missing bundle fails the build here instead.
-RUN test -s ${PI_ENSEMBLE_DIR}/extension/aot/index.js \
+# per child, so a missing bundle fails the build here instead. build:aot
+# touches .built only after its last bun build, so the marker is what proves
+# every bundle is there: a build that died halfway leaves none.
+RUN test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built \
  || { echo "base: pi-rukas's install.sh left no aot bundles" >&2; exit 1; }
 # Pi discovers extensions by scanning its agent dir, and that load happens
 # whatever --extension says; with a fresh TMPDIR per child it recompiles the
