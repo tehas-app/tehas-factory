@@ -281,8 +281,8 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    `v_versions`. In `runs.how`, `retry-tick` becomes `reply` and `fixer`
    becomes `millwright`, and with step 7 `label` becomes `approved`; in
    `runs.outcome`, `pr` becomes `offered` with step 7.
-5. **pi-rukas.** A checkout follows pi-rukas's 0.15 line
-   (`PI_RUKAS_FOLLOW=release:0.15`). 2.0 needs pi-rukas v0.15.9 or later.
+5. **pi-rukas.** A checkout follows pi-rukas's 0.16 line
+   (`PI_RUKAS_FOLLOW=release:0.16`). 2.0 needs pi-rukas v0.16.12 or later.
 6. **Build and host steps.** These change nothing a program sees. A host
    that builds tehas without `bootstrap.sh` needs Rust 1.100. When
    `tehas update` ends with a `later:` line that names `bootstrap.sh user`,
