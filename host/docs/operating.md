@@ -506,6 +506,20 @@ lean without the label ([tehas work](/tools-work#tehas-work)).
   nothing until a person applies `tehas:ready` again. A person's `tehas:ready`
   that a park holds counts too: the answer then reads the label.
 - With the label off, the next start is classic, retry or not.
+- Under `TEHAS_DRIVER=lean`, a lean start no label chose that lean declines
+  before any model call (its repository's `.pi/work.json` cannot run lean, or
+  it read no `pi-spec v1` block) runs once on classic on the next poll, with
+  no second approval. Only a first start of a label falls back. A `tehas
+  start` that lean declines parks for a person, and so does a reply, an
+  answer, a refresh or a retry that ran lean and was declined, since a classic
+  start in its place would lose what it carried. `tehas:lean` is a person's choice: a lean start it chose
+  parks for a person instead. The classic start holds and says why in one line
+  when a person chose since: `tehas:lean` applied, the text changed, or the
+  park's label taken off. See [tehas-dispatch](/tools-dispatch). A retry or
+  a refresh of that classic run with no driver label stays classic; a later
+  one goes by the default again. Each issue
+  pays its own lean start: tehas keeps no memory of a repository that cannot
+  run lean.
 - The park of a refused lean start asks for the label to come off first. A
   retry answered there while `tehas:lean` is on starts nothing: the poll logs
   that it waits for the label, and the answer stands. Once the label is off,
@@ -573,6 +587,11 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   (exit 10, kind `red-test-gap`): lean could not write a failing test for a
   criterion; restate it, close the issue if it already holds, or retry. Its
   handback, which names the criterion, follows once.
+- When the host's default chose lean, not `tehas:lean`, for a first start of
+  a label, no spec and setup park as `lean-declined` with fixed words that say why and that classic runs
+  next, and the park asks no question. The next poll starts the issue once on
+  classic (see [Choosing the driver](#choosing-the-driver)). A red test gap,
+  a cap, a red verify or a provider fault parks as above, whoever chose lean.
 - Lean merges only when `.pi/work.json` at the run's base commit says
   `"autoMerge": true`. The repository decides, not tehas. Without it a green run
   is handed back with its pull request `ready`, and it waits for a person's

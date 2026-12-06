@@ -8,7 +8,7 @@ use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope, Show};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use tehas_core::driver::Driver;
+use tehas_core::driver::{Driver, BY_DEFAULT, LEAN_FALLBACK};
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
 
@@ -789,6 +789,8 @@ pub struct OwedPark {
     pub started_at: Option<u64>,
     pub started_said: String,
     pub started_by: ParkField,
+    /// The park's own reason, as `park` recorded it.
+    pub reason: ParkField,
     pub park_reason: ParkField,
     pub question: ParkField,
     pub body_sha256: ParkField,
@@ -938,6 +940,8 @@ pub struct Approval {
     pub used_by: Option<u64>,
     /// [`Driver::of_record`] of it.
     pub driver: Option<Driver>,
+    /// The host's default chose its driver, not a label.
+    pub driver_by_default: bool,
     pub rests_on: RestsOn,
     pub refreshes: RefreshCount,
 }
@@ -992,6 +996,7 @@ impl Approval {
             proof: s(v, "proof"),
             used_by: v.get("used_by").and_then(Value::as_u64),
             driver: Driver::of_record(v),
+            driver_by_default: v["driver_by"] == BY_DEFAULT,
             rests_on: match v.get("rests_on") {
                 None => RestsOn::Absent,
                 Some(Value::Null) => RestsOn::Null,
@@ -1012,10 +1017,14 @@ impl Approval {
         }
     }
 
-    /// A millwright's, a refresh's or a retry's record rests on another
-    /// approval: none of them is a base of its own.
+    /// A millwright's, a refresh's, a retry's or the classic start a lean
+    /// run lean declined's record rests on another approval: none of them
+    /// is a base of its own.
     fn rests(&self) -> bool {
-        matches!(self.how.as_str(), MILLWRIGHT | "refresh" | "outage-retry")
+        matches!(
+            self.how.as_str(),
+            MILLWRIGHT | "refresh" | "outage-retry" | LEAN_FALLBACK
+        )
     }
 
     /// The base it rests on: rests_on for a millwright's, a refresh's or a
@@ -1092,7 +1101,7 @@ impl Base {
                 .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b':' | b'.' | b'Z' | b'-'))
             && !by.is_empty()
             && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && matches!(how, "approved" | HOST | "answer" | "reply")
+            && matches!(how, "approved" | HOST | "answer" | "reply" | LEAN_FALLBACK)
             && tehas_core::approval::base_proven(Some(proof), comment_approval)
             && sum.len() == 64
             && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
@@ -1848,6 +1857,7 @@ impl Snapshot {
                             started_at: p.get("started_at").and_then(Value::as_u64),
                             started_said: said(p, "started_at"),
                             started_by: field(p, "started_by"),
+                            reason: field(p, "reason"),
                             park_reason: field(p, "park_reason"),
                             question: field(p, "question"),
                             body_sha256: field(p, "body_sha256"),

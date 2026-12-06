@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::Path;
+use tehas_core::driver::Driver;
 use tehas_core::events::Events;
 use tehas_core::home::{Home, State};
 use tehas_ports::{
@@ -682,12 +683,20 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             .flat_map(|n| [store::Read::Park(*n), store::Read::Approval(*n)]),
     );
     // The driver of a retry is on its record, whichever rule starts it. Only an
-    // issue that carries a label that chooses the driver costs a read.
+    // issue that carries a label that chooses the driver costs a read, and
+    // under the lean default a parked or asking one too: a retry of the
+    // classic start after lean declined stays classic
+    // (`Poll::unlabelled_retry`).
     let read = crate::decide::driver_labels(c.driver_default);
+    let retries: &[&str] = if c.driver_default == Driver::Lean {
+        &["needs-human-attention", "tehas:question"]
+    } else {
+        &[]
+    };
     let lean: Vec<u64> = q
         .open
         .iter()
-        .filter(|o| read.iter().any(|l| has(&o.labels, l)))
+        .filter(|o| read.iter().chain(retries).any(|l| has(&o.labels, l)))
         .map(|o| o.number)
         .collect();
     want(

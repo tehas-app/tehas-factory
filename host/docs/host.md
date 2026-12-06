@@ -803,7 +803,7 @@ JSON answer:
   store at an older version is brought forward one step at a time, each step
   a transaction of its own, and the install keeps the database as it was under
   the name of the version it came with, such as `tehas-23-<time>.db`, beside
-  the copy the answer names, `tehas-35-<time>.db`. A run that stopped between
+  the copy the answer names, `tehas-36-<time>.db`. A run that stopped between
   two steps leaves the store at the last one with its rows; the next install
   goes on from there.
 - The oldest store it brings forward is the one v1.3.0 and later wrote,

@@ -1068,8 +1068,9 @@ impl World {
     }
 
     /// An approval on record, as the dispatcher records one: a person's row
-    /// carries the proof the claim gives it, and a retry row names the proven
-    /// root it rests on, as the claim reads it off the parked cycle's start.
+    /// carries the proof the claim gives it, and a retry row, and the classic
+    /// start a lean run lean declined, names the proven root it rests on, as
+    /// the claim reads it off the parked cycle's start.
     pub fn approve(&self, by: &str, how: &str, at: u64, extra: &[&str]) {
         let root = at.saturating_sub(60).to_string();
         let at = at.to_string();
@@ -1093,7 +1094,8 @@ impl World {
         if how == "approved" && !extra.contains(&"--event-id") {
             a.extend(["--event-id", "LE_7", "--label-id", "LA_7"]);
         }
-        if how == "outage-retry" && !extra.contains(&"--rests-issue-at") {
+        if (how == "outage-retry" || how == "lean-fallback") && !extra.contains(&"--rests-issue-at")
+        {
             self.approve(by, "approved", root.parse().unwrap_or(0), &[]);
             a.extend(["--rests-issue-at", &root]);
         }

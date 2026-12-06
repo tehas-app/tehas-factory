@@ -358,6 +358,26 @@ cycle is parked by an outage again, it waits for a person, and so does a cycle
 started by hand: its comment says so. A list of parks that cannot be read ends
 the poll, with exit 1 when the store is busy and 78 when it cannot be used.
 
+A park with the reason `lean-declined` starts once on classic the same way
+(#3551): a lean start the host's default chose, which lean declined before any
+model call. Only a first start a label's approval made is owed it. A lean
+start `tehas start` made that lean declines parks for a person, and so does a
+reply, an answer, a refresh or a retry, since a classic start would lose what
+it carried. Its approval records `how` `lean-fallback` and no driver, and the
+start comment says it rests on the start of the lean cycle that lean
+declined. It holds, and the start is spent, when `tehas:lean` of an allowed
+account (or a driver label of another account) is on the issue, when the
+issue is closed, carries `tehas:running` or lost `needs-human-attention`, when
+a planning session is open, when the account that started the lean cycle is
+no longer allowed, or when somebody else changed the text since the lean cycle
+began. The log then says
+`skip #N: its classic start after lean declined is not started; it waits for
+a person`, and the issue gets one line: `Tehas did not run this issue on
+classic: <why>. Apply tehas:ready to start it again.` An issue that carries
+`tehas:ready` is left to that label. The classic run is requeued, so a park of
+it is never owed another start, and a retry or refresh of it with no driver
+label runs classic too, not the default.
+
 A poll also reads the open issues marked `tehas:running`. One whose cycle
 does not hold its lock on this host, `~/tehas/state/cycles/<issue>.lock`, gets
 `needs-human-attention` in place of `tehas:running` and a comment that says
@@ -499,13 +519,15 @@ state store (`~/tehas/state/tehas.db`, through `libexec/store`
 (`approved` for a label an allowed account applied or an approval comment
 an allowed account wrote, `reply` for a retry a person's reply answered, `answer` for one
 `tehas answer` gave, `millwright`, `refresh`, `outage-retry` for the one start
-after a provider outage, or `host` for an approval of `tehas start`, whose `by`
+after a provider outage, `lean-fallback` for the one classic start after lean,
+chosen by the host's default, stopped before any model call, or `host` for an approval of `tehas start`, whose `by`
 is `host` too), `body_sha256`, the sha256 of the body that approval
 was checked against with carriage returns dropped, `title_sha256`, the sha256
 of the issue's title held the same way (line ends dropped), and as the start's
 inputs `links`, the links to GitHub's attachment storage in that body, and
-`driver` when the start [chose lean](/operating#choosing-the-driver). A record
-with no `driver` is classic. The record keeps a proof too: `event` for a
+`driver` when the start [chose lean](/operating#choosing-the-driver), with
+`driver_by` `default` when the host's default chose it and no `tehas:lean` did.
+A record with no `driver` is classic. The record keeps a proof too: `event` for a
 start a label event credits, `comment` for a start an approval comment credits
 under `TEHAS_COMMENT_APPROVAL` (see [approving with a
 comment](/operating#approving-with-a-comment)), and `host` for `tehas start`,

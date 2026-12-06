@@ -84,7 +84,7 @@ pub const MILLWRIGHT: &str = "millwright";
 /// shape of a record in core's `approval`, the `how` regex in attach's
 /// `given`, and the store's `CURRENT_HOWS`. Each of them pins its check to
 /// this set by a test of its own.
-pub const APPROVAL_HOWS: [&str; 7] = [
+pub const APPROVAL_HOWS: [&str; 8] = [
     "millwright",
     "approved",
     "refresh",
@@ -92,6 +92,7 @@ pub const APPROVAL_HOWS: [&str; 7] = [
     "host",
     "answer",
     "reply",
+    crate::driver::LEAN_FALLBACK,
 ];
 
 /// The how of an approval `tehas start` records on the host (#1967): no
@@ -193,7 +194,7 @@ mod tests {
 
     #[test]
     fn the_approval_how_words_have_one_owner() {
-        // The seven words of an approval record's how, in the order the
+        // The eight words of an approval record's how, in the order the
         // store's approval-record prints them in a refusal. The readers in
         // core, attach and the store each pin that their check is this set.
         assert_eq!(
@@ -205,7 +206,8 @@ mod tests {
                 "outage-retry",
                 "host",
                 "answer",
-                "reply"
+                "reply",
+                "lean-fallback"
             ]
         );
         assert_eq!(APPROVED, "approved");

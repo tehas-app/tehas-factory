@@ -658,7 +658,10 @@ fn shaped(v: &Value, key: &str, ok: impl Fn(&str) -> bool) -> bool {
 /// row with no root.
 pub(crate) fn root<'a>(row: &'a Value, rests_on: &'a Value) -> Option<&'a Value> {
     let how = row.get("how").and_then(Value::as_str);
-    let derived = matches!(how, Some("millwright" | "refresh" | "outage-retry"));
+    let derived = matches!(
+        how,
+        Some("millwright" | "refresh" | "outage-retry" | "lean-fallback")
+    );
     let root = if derived { rests_on } else { row };
     shaped(root, "how", |s| {
         matches!(s, "approved" | "host" | "answer" | "reply")
@@ -983,6 +986,19 @@ mod tests {
             assert_eq!(got["how"], "host");
         }
         assert!(base(&person("host"), "alice", true).is_none());
+    }
+
+    /// A classic start after lean declined rests on the account of the start
+    /// before it, as an outage's retry does.
+    #[test]
+    fn a_classic_start_after_lean_declined_is_a_base() {
+        let mut shape = person("alice");
+        shape["how"] = json!(tehas_core::driver::LEAN_FALLBACK);
+        // As an outage's retry: the fallback rests on the start it falls back
+        // from, and that root is the base.
+        shape["rests_on"] = person("alice");
+        let got = base(&shape, "alice", true).expect("an approval");
+        assert_eq!(got["how"], "approved");
     }
 
     #[test]

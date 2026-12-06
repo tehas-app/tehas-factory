@@ -50,8 +50,31 @@ fn ended(name: &str, rc: i64, prs: Value, driver: &str) -> Report {
     read(name, &doc(name), rc, prs, driver)
 }
 
+/// The driver the approval this start used names, its `driver_by`, and the
+/// how of the start.
+struct Chose<'a> {
+    driver: &'a str,
+    by: Option<&'a str>,
+    how: &'a str,
+}
+
+impl<'a> From<&'a str> for Chose<'a> {
+    fn from(driver: &'a str) -> Self {
+        Chose {
+            driver,
+            by: None,
+            how: "approved",
+        }
+    }
+}
+
 /// The report of the result `result`, in a directory of its own named `case`.
-fn read(case: &str, result: &str, rc: i64, prs: Value, driver: &str) -> Report {
+fn read<'a>(case: &str, result: &str, rc: i64, prs: Value, driver: impl Into<Chose<'a>>) -> Report {
+    let chose = driver.into();
+    let mut input = json!({"links": [], "driver": chose.driver});
+    if let Some(by) = chose.by {
+        input["driver_by"] = json!(by);
+    }
     let dir = TestDir::new(&format!("lean-{case}"));
     fs::write(dir.join("result.json"), result).unwrap();
     fs::write(dir.join("stream.jsonl"), "").unwrap();
@@ -69,10 +92,10 @@ fn read(case: &str, result: &str, rc: i64, prs: Value, driver: &str) -> Report {
         "signalled": false,
         "started": 1000,
         "now": 1600,
-        "start": {"attempt": 2, "by": "alice", "how": "approved"},
+        "start": {"attempt": 2, "by": "alice", "how": chose.how},
         "files": {"result.json": result, "progress.json": progress, "runner_exit": format!("{rc}\n")},
         "record": {"cycle": {"attempt": 2}},
-        "approval": {"current": {"used_by": 2, "how": "approved", "input": {"links": [], "driver": driver}}},
+        "approval": {"current": {"used_by": 2, "how": chose.how, "input": input}},
         "github": {"prs": prs, "attention": false},
     });
     let f = Facts::from_json(&facts).expect("the facts read");
@@ -391,4 +414,153 @@ fn a_lean_runner_that_died_is_looked_up_on_lean_s_branch() {
     );
     let (_, comment) = said(&r);
     assert!(comment.contains("with pull request #41 open"), "{comment}");
+}
+
+// --- A lean run the default chose, declined before any model call (#3551) ---
+
+/// The report of the result `result` of a lean start the host's default
+/// chose.
+fn by_default(case: &str, result: &str, rc: i64) -> Report {
+    read(
+        case,
+        result,
+        rc,
+        json!([]),
+        Chose {
+            driver: "lean",
+            by: Some("default"),
+            how: "approved",
+        },
+    )
+}
+
+/// The park of a report.
+fn the_park(r: &Report) -> &tehas_cycle::report::Park {
+    r.actions
+        .iter()
+        .find_map(|a| match a {
+            Action::Park(p) => Some(p.as_ref()),
+            _ => None,
+        })
+        .expect("a park")
+}
+
+const CLASSIC_NEXT: &str = " Tehas runs this issue on classic next: a classic cycle starts on the next poll, once for this approval.";
+
+#[test]
+fn a_setup_end_of_the_default_s_lean_start_parks_for_classic_in_fixed_words() {
+    let result = with_message("setup", "verify.test is unset HIDDEN-WORDS");
+    let r = by_default("default-setup", &result, 10);
+    assert_eq!(r.arm, "lean-fallback");
+    assert_eq!(park_reason(&r).as_deref(), Some("lean-declined"));
+    let p = the_park(&r);
+    assert!(!p.asks(), "no question");
+    assert_eq!(p.auto, CLASSIC_NEXT);
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
+    assert!(comment.starts_with("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
+    assert!(comment.contains("): this repository's `.pi/work.json` cannot run lean (it does not load, sets no `verify.test`, or that command writes no test report lean can read). The issue's text is fine. For lean to take this repository's issues, a person fixes `.pi/work.json`: see [the lean driver's settings](https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings)."), "{comment}");
+    assert!(comment.contains(CLASSIC_NEXT), "{comment}");
+    assert!(!comment.contains(&retry_line()), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert_eq!(comment.matches("Tehas ").count(), 2, "{comment}");
+    // Not on record, it says it waits for a person instead.
+    let off = p.comment(false, false);
+    assert!(!off.contains(CLASSIC_NEXT), "{off}");
+    assert!(off.contains("waits for a person"), "{off}");
+}
+
+#[test]
+fn a_no_spec_end_of_the_default_s_lean_start_parks_for_classic_in_fixed_words() {
+    let result = with_message("nospec", "no pi-spec v1 block HIDDEN-WORDS");
+    let r = by_default("default-nospec", &result, 11);
+    assert_eq!(r.arm, "lean-fallback");
+    assert_eq!(park_reason(&r).as_deref(), Some("lean-declined"));
+    let p = the_park(&r);
+    assert!(!p.asks(), "no question");
+    assert_eq!(p.auto, CLASSIC_NEXT);
+    let (_, comment) = said(&r);
+    assert!(comment.starts_with("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
+    assert!(comment.contains("): it read no `pi-spec v1` block in this issue's text, though tehas's poll saw one. Either the text changed since, or the block has a shape lean does not read (a fence that does not close, or words after `pi-spec v1`). Classic does not need the block."), "{comment}");
+    assert!(comment.contains(CLASSIC_NEXT), "{comment}");
+    assert!(!comment.contains(&retry_line()), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+}
+
+#[test]
+fn a_setup_or_no_spec_end_a_label_chose_parks_as_before() {
+    for (name, rc) in [("setup", 10), ("nospec", 11)] {
+        let r = read(name, &doc(name), rc, json!([]), "lean");
+        assert_eq!(r.arm, "not-ready", "{name}");
+        assert_eq!(park_reason(&r).as_deref(), Some("not-ready"), "{name}");
+        assert!(the_park(&r).asks(), "{name}");
+        assert_eq!(the_park(&r).auto, "", "{name}");
+        let (_, comment) = said(&r);
+        assert!(comment.contains(&retry_line()), "{name}: {comment}");
+        assert!(!comment.contains("classic"), "{name}: {comment}");
+    }
+}
+
+#[test]
+fn no_other_end_of_the_default_s_lean_start_parks_for_classic() {
+    let provider = with_message("setup", "the endpoint went away")
+        .replace("\"kind\":\"setup\"", "\"kind\":\"provider\"");
+    assert!(provider.contains("\"kind\":\"provider\""), "{provider}");
+    for (case, result, rc) in [
+        ("default-redgap", doc("redgap"), 10),
+        ("default-draft", doc("draft"), 10),
+        ("default-provider", provider, 10),
+    ] {
+        let r = by_default(case, &result, rc);
+        assert_ne!(r.arm, "lean-fallback", "{case}");
+        assert_ne!(park_reason(&r).as_deref(), Some("lean-declined"), "{case}");
+        if let Some(Action::Park(p)) = r.actions.iter().find(|a| matches!(a, Action::Park(_))) {
+            assert!(!p.auto.contains("classic"), "{case}");
+        }
+    }
+}
+
+/// Classic takes a declined run's place only for a first start a label
+/// approved. A host start parks for a person, and so does a reply, an answer,
+/// a refresh or a retry, which would lose what it carried: a setup or no-spec
+/// end of one parks as a label's does, promising no classic run.
+#[test]
+fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
+    for how in [
+        "approved",
+        "host",
+        "reply",
+        "answer",
+        "refresh",
+        "outage-retry",
+    ] {
+        for (name, rc) in [("setup", 10), ("nospec", 11)] {
+            let r = read(
+                &format!("first-{how}-{name}"),
+                &doc(name),
+                rc,
+                json!([]),
+                Chose {
+                    driver: "lean",
+                    by: Some("default"),
+                    how,
+                },
+            );
+            let first = how == "approved";
+            let (_, comment) = said(&r);
+            if first {
+                assert_eq!(r.arm, "lean-fallback", "{how} {name}");
+                assert_eq!(the_park(&r).auto, CLASSIC_NEXT, "{how} {name}");
+            } else {
+                assert_eq!(r.arm, "not-ready", "{how} {name}");
+                assert_eq!(
+                    park_reason(&r).as_deref(),
+                    Some("not-ready"),
+                    "{how} {name}"
+                );
+                assert!(the_park(&r).asks(), "{how} {name}");
+                assert!(!comment.contains("classic"), "{how} {name}: {comment}");
+            }
+        }
+    }
 }

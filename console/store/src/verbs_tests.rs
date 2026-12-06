@@ -213,9 +213,10 @@ pub fn approve(home: &Path, issue: i64, by: &str, how: &str) -> i64 {
         a
     };
     let mut a = row(&at_s, how);
-    if how == "outage-retry" {
-        // The retry row rests on a proven root, as the claim reads the
-        // parked cycle's own start off the store.
+    if how == "outage-retry" || how == "lean-fallback" {
+        // A retry row, and the classic start a lean run lean declined, rests
+        // on a proven root, as the claim reads the parked cycle's own start
+        // off the store.
         let root = (at - 60).to_string();
         let root_row = row(&root, "approved");
         let root_row: Vec<&str> = root_row.iter().map(String::as_str).collect();
@@ -355,7 +356,7 @@ fn every_64_names_the_flag_and_an_enumerated_word() {
             &[
                 "approval-record", "1", "--at", "5", "--by", "a", "--how", "bogus", "--body-sha", SHA,
             ][..],
-            "usage approval-record: --how is not one of millwright, approved, refresh, outage-retry, host, answer, reply: \"bogus\"",
+            "usage approval-record: --how is not one of millwright, approved, refresh, outage-retry, host, answer, reply, lean-fallback: \"bogus\"",
         ),
         (
             &[

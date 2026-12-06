@@ -120,7 +120,7 @@
 //!                the row of the issue's newest consumed mark stays, out of
 //!                every start's reach)
 //!                (the hows are approved, refresh, outage-retry, answer, reply,
-//!                millwright and host)
+//!                millwright, host and lean-fallback)
 //!   store approval-current <issue>
 //!   store approval-hosts
 //!   store approval-consumed

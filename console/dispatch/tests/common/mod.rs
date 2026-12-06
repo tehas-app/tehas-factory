@@ -1949,14 +1949,15 @@ impl World {
             a.extend(["--body-sha", &sum]);
         }
         // The dispatcher claims a person's approval from its event, so the
-        // row holds the event's proof; a retry row rests on a root, which
-        // the claim reads from the store, so the seed stands one a minute
-        // before it.
+        // row holds the event's proof; a retry row, and the classic start a
+        // lean run lean declined, rests on a root, which the claim reads
+        // from the store, so the seed stands one a minute before it.
         if how == "approved" && !extra.contains(&"--event-id") {
             a.extend(["--event-id", "LE_1", "--label-id", "LA_1"]);
         }
         let root = (at - 60).to_string();
-        if how == "outage-retry" && !extra.contains(&"--rests-issue-at") {
+        if (how == "outage-retry" || how == "lean-fallback") && !extra.contains(&"--rests-issue-at")
+        {
             self.t_approve(n, by, "approved", at - 60, &[]);
             a.extend(["--rests-issue-at", &root]);
         }

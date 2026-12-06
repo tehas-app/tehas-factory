@@ -1210,6 +1210,58 @@ fn a_view_names_the_driver_on_record_and_no_driver_when_none() {
     assert_eq!(v8.get("driver"), None);
 }
 
+/// Who chose lean is kept beside the driver (#3551): `driver_by` says
+/// `default` when the host's default chose it, the one word it takes, and the
+/// view gives it back. A label's choice writes no key.
+#[test]
+fn the_default_s_choice_of_lean_is_kept_and_no_other_word_is() {
+    let home = home("approval-driver-by");
+    for (name, body) in [
+        (
+            "label.json",
+            r#"{"links":[],"driver":"lean","driver_by":"label"}"#,
+        ),
+        (
+            "number.json",
+            r#"{"links":[],"driver":"lean","driver_by":1}"#,
+        ),
+    ] {
+        let file = write_file(&home, name, body.as_bytes());
+        let (code, line) = record_with(&home, 9, 5, &file).unwrap_err();
+        assert_eq!(code, 1, "{line}");
+        assert!(line.contains("holds driver_by of another type"), "{line}");
+    }
+    let by_default = input(
+        &home,
+        r#"{"links":[],"driver":"lean","driver_by":"default"}"#,
+    );
+    record_extra(
+        &home,
+        9,
+        1760000000,
+        "alice",
+        "approved",
+        &[
+            "--input-file",
+            &by_default,
+            "--event-id",
+            "LE_1",
+            "--label-id",
+            "LA_1",
+        ],
+    );
+    assert_eq!(
+        current(&home, 9)["approval"]["input"]["driver_by"],
+        "default"
+    );
+    used(&home, 9);
+    let v = view(&home, 9, None);
+    assert_eq!(
+        (v["driver"].clone(), v["driver_by"].clone()),
+        (json!("lean"), json!("default"))
+    );
+}
+
 #[test]
 fn a_view_of_a_person_s_label_is_field_for_field_what_the_dispatcher_wrote() {
     let home = home("approval-view-label");
@@ -2040,8 +2092,10 @@ fn a_retry_row_rests_on_a_row_that_stands_and_holds_proof() {
     );
 }
 
-/// Only a retry row may name a root: on another row the flag would write a
-/// fact no one can read back.
+/// Only a row that rests on another may name a root: on another row the
+/// flag would write a fact no one can read back. A retry row and the classic
+/// start a lean run lean declined (#3551) both rest on the approval of the
+/// start before them.
 #[test]
 fn only_a_retry_row_may_name_the_row_it_rests_on() {
     let home = home("rests-place");
@@ -2065,7 +2119,9 @@ fn only_a_retry_row_may_name_the_row_it_rests_on() {
         ],
     );
     assert!(
-        line.contains("--rests-issue-at is given only with --how outage-retry"),
+        line.contains(
+            "--rests-issue-at is given only with --how outage-retry or --how lean-fallback"
+        ),
         "{line}"
     );
 }
@@ -2098,6 +2154,104 @@ fn current_rests_on_skips_an_outage_retry_row() {
     assert_eq!(v["current"]["proof"], "event");
     assert_eq!(v["rests_on"]["how"], "approved");
     assert_eq!(v["rests_on"]["proof"], "event");
+}
+
+/// The classic start a lean run lean declined (#3551) names the approval of
+/// the start before it the way a retry row does: the store keeps the root's
+/// proof, event id and label id on it, and the row starts with the proof.
+#[test]
+fn a_fallback_row_copies_the_proof_of_the_root_it_rests_on() {
+    let home = home("fallback-root");
+    record_extra(
+        &home,
+        73,
+        1000,
+        "alice",
+        "approved",
+        &["--event-id", "LE_1", "--label-id", "LA_1"],
+    );
+    record_extra(
+        &home,
+        73,
+        1060,
+        "alice",
+        "lean-fallback",
+        &["--rests-issue-at", "1000"],
+    );
+    let row: (Option<String>, Option<String>, Option<String>, Option<i64>) = conn(&home)
+        .query_row(
+            "SELECT proof, event_id, label_id, rests_issue_at FROM approvals
+             WHERE issue = 73 AND at = 1060",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            Some("event".into()),
+            Some("LE_1".into()),
+            Some("LA_1".into()),
+            Some(1000),
+        )
+    );
+    // And the record reads the root the row names, as a retry row's reads.
+    let lock = hold(&home, 73);
+    ok(&home, &["cycle-start", "73"]);
+    drop(lock);
+    let v = current(&home, 73);
+    assert_eq!(v["current"]["how"], "lean-fallback");
+    assert_eq!(v["current"]["proof"], "event");
+    // The row itself carries the proof the root gave it, as a retry row's
+    // does; the record's base is its own row, which stands as a base with
+    // its proof.
+    assert_eq!(v["rests_on"]["how"], "lean-fallback");
+    assert_eq!(v["rests_on"]["proof"], "event");
+}
+
+/// A fallback row names the root its cycle ran on; with none given there is
+/// nothing to rest on, and the record is refused the way a retry's is.
+#[test]
+fn a_fallback_row_without_a_root_is_refused() {
+    let home = home("fallback-no-root");
+    let (rc, line) = refused(
+        &home,
+        &[
+            "approval-record",
+            "74",
+            "--at",
+            "1060",
+            "--by",
+            "alice",
+            "--how",
+            "lean-fallback",
+            "--body-sha",
+            SHA,
+        ],
+    );
+    assert_eq!(rc, 64, "{line}");
+    let (_, full) = call(
+        &home,
+        &[
+            "approval-record",
+            "74",
+            "--at",
+            "1060",
+            "--by",
+            "alice",
+            "--how",
+            "lean-fallback",
+            "--body-sha",
+            SHA,
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        full.contains(
+            "--rests-issue-at is required with --how outage-retry or --how lean-fallback"
+        ),
+        "{full}"
+    );
 }
 
 /// The record's answer names the proof its row holds, and says nothing of

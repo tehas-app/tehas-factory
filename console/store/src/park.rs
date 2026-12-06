@@ -303,7 +303,9 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 }
 
 /// The SELECT of a current park: the cycle's attempt joined in, `automatic`
-/// derived, the park question on record, when the hold was told, the body
+/// derived (the one start owed a provider outage's park, or a park lean
+/// declined of a first start a label approved, never a host start), the park
+/// question on record, when the hold was told, the body
 /// the parked attempt's approval bound (null for a run with none), the park
 /// reason and the cap its end gave, the form of that approval's sum, and
 /// `refine` derived: an intent park as
@@ -316,8 +318,9 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 /// index, so a name given in the wrong place is read off the wrong column.
 const PARK_SELECT: &str = "SELECT p.issue, p.attempt, p.at, p.reason, p.step, p.pr, p.retries,
     c.started_at, c.started_by,
-    (p.reason = 'provider-outage' AND p.retries = 0 AND c.requeued = 0 AND c.how <> 'hand'
-      AND c.started_by IS NOT NULL),
+    (((p.reason = 'provider-outage' AND c.requeued = 0 AND c.how <> 'hand')
+        OR (p.reason = 'lean-declined' AND c.how = 'approved'))
+      AND p.retries = 0 AND c.started_by IS NOT NULL),
     (SELECT q.comment_id FROM questions q WHERE q.issue = p.issue AND q.kind = 'park'
       AND q.answered_at IS NULL AND q.withdrawn_at IS NULL AND q.attempt = c.attempt
       ORDER BY q.posted_at DESC, q.id DESC LIMIT 1),
@@ -329,7 +332,7 @@ const PARK_SELECT: &str = "SELECT p.issue, p.attempt, p.at, p.reason, p.step, p.
     (SELECT a.body_form FROM approvals a WHERE a.issue = p.issue AND a.used_by = p.attempt
       ORDER BY a.used_at DESC, a.at DESC LIMIT 1),
     (p.reason = 'intent-park' AND h.park_reason IN ('underspecified', 'too-large')
-      AND p.retries = 0 AND c.how IN ('approved', 'outage-retry', 'host', 'answer', 'reply')
+      AND p.retries = 0 AND c.how IN ('approved', 'outage-retry', 'host', 'answer', 'reply', 'lean-fallback')
       AND c.started_by IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM planning g WHERE g.issue = p.issue)
       AND NOT EXISTS (SELECT 1 FROM plan_history g WHERE g.issue = p.issue))
