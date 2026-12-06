@@ -398,6 +398,72 @@ fn a_null_where_the_schema_allows_none_is_refused_and_allowed_where_it_does() {
     let out = check(&bad("busy", ".limit = null | .hold = null"));
     has(&out, ".limit: null, not object");
     lacks(&out, ".hold");
+    // The answer leaves out a last that is no row the contract allows,
+    // so null is not a value this field can have (#4080).
+    has(
+        &check(&bad("busy", ".last = null")),
+        ".last: null, not object",
+    );
+}
+
+/// The longest change body the answer can hold: tehas cuts it there when
+/// the start left it (console/core/src/read_only.rs), and the schema now
+/// says so (#4080).
+#[test]
+fn a_change_body_of_four_thousand_characters_is_the_longest_one() {
+    let body = |n| {
+        jq(
+            &format!(".starts[0].change.body = \"{}\"", "x".repeat(n)),
+            &sample_file("readonly"),
+        )
+    };
+    assert_eq!(check(&body(4000)), "");
+    has(
+        &check(&body(4001)),
+        ".starts[0].change.body: longer than 4000",
+    );
+}
+
+#[test]
+fn the_starts_follow_the_read_only_word_of_the_health_record() {
+    // #4080: readOnly says what health says, and the table follows it
+    // rather than the queue file's own word. The queue file alone brings
+    // no starts, and a missing or malformed one holds no table even on a
+    // read-only instance.
+    let w = World::new("contract-readonly-pair");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("readonly.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    let queue = w.live_file("status.json");
+    // A read-only instance with its queue file: the two fields are there.
+    fs::copy(fixtures().join("readonly.status.json"), &queue).unwrap();
+    let both = w.summary(&["--json"]);
+    assert_eq!(jq(".readOnly", &both.out), "true");
+    assert_eq!(jq("has(\"starts\")", &both.out), "true");
+    // A queue file that is not there, and one that cannot be parsed,
+    // give the same answer: the word without a table.
+    fs::remove_file(&queue).unwrap();
+    let none = w.summary(&["--json"]);
+    fs::write(&queue, "{ this is not json").unwrap();
+    let corrupt = w.summary(&["--json"]);
+    let clockless = "del(.age, .stale)";
+    assert_eq!(jq(clockless, &corrupt.out), jq(clockless, &none.out));
+    assert_eq!(jq("has(\"starts\")", &none.out), "false");
+    // The queue file's own word asks for nothing the health record
+    // refuses: an ordinary instance with the read-only instance's queue
+    // file left beside it says neither.
+    fs::copy(
+        fixtures().join("quiet.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    fs::copy(fixtures().join("readonly.status.json"), &queue).unwrap();
+    let stale = w.summary(&["--json"]);
+    assert_eq!(jq("has(\"readOnly\")", &stale.out), "false");
+    assert_eq!(jq("has(\"starts\")", &stale.out), "false");
 }
 
 #[test]

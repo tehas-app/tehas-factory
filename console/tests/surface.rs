@@ -359,6 +359,24 @@ fn the_baseline_lists_each_name_once() {
 }
 
 #[test]
+fn the_status_last_lines_of_the_baseline_are_in_order() {
+    // #4080: the block of status.last lines once sat out of its place in
+    // the file. A line of it sits where the sorted surface puts it, so a
+    // reader of the block finds every name where it expects one.
+    let lines: Vec<String> = rows(&read(BASELINE))
+        .filter(|l| l.starts_with("field status.last"))
+        .map(str::to_string)
+        .collect();
+    let mut sorted = lines.clone();
+    sorted.sort();
+    assert_eq!(
+        lines, sorted,
+        "{BASELINE}: a field status.last line is out of order"
+    );
+    assert_eq!(lines.len(), 12, "the block of twelve lines is not whole");
+}
+
+#[test]
 fn each_building_field_is_of_a_building_feature() {
     for (field, feature) in BUILDING_FIELDS {
         assert!(
