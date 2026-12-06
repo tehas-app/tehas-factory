@@ -270,13 +270,14 @@ struct Stream {
 /// header that opened the block, so a footer of another type does not close
 /// it: the key runs on under the mask, as the core's rules answer. The
 /// shapes are the core's, beside the whole-string rule that hides a block
-/// seen whole. #4110. #4056.
+/// seen whole. A footer line that also holds a header opens that block: the
+/// one statement of #4261 r1. #4110. #4056.
 fn fold(s: &str, in_block: &mut Option<String>) -> bool {
     let s = s.strip_suffix('\r').unwrap_or(s);
     match in_block {
         Some(label) => {
             if line_footer(s).is_some_and(|foot| foot == *label) {
-                *in_block = None;
+                *in_block = open_block_label(s);
                 false
             } else {
                 true
