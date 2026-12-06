@@ -135,13 +135,17 @@ write stays as it was. What is not pushed is gone with the clone.
 A refusal after the clone is made, a sandbox that cannot be prepared or a
 network that cannot be given, removes them the same way before the command
 exits 78. When the terminal closes (SIGHUP) or the command is told to stop
-(SIGTERM), as at Ctrl-C, the command waits for the container to end and then
-removes them.
+(SIGTERM), as at Ctrl-C, the command waits for the docker client to end,
+stops the container by name, which a hangup can leave running once its
+client has gone, and then removes them.
 
-What can be left: a command that is killed outright (SIGKILL), or a removal
-that fails (exit 74, each path named), leaves the clone, its state and the
-marker. The next start of that name with `--disposable` removes them before it
-makes the clone.
+What can be left: a command that is killed outright (SIGKILL), a signal that
+arrives early, while the branch is fetched or the clone made, before the
+command starts watching for signals, or a removal that fails (exit 74, each
+path named), leaves the marker and what had been made by then, which can be
+the clone and its state. An early signal ends the command with the signal's
+default, nothing of it is cleaned on the spot. The next start of that name
+with `--disposable` removes what is left before it makes the clone.
 
 It never takes a kept clone: `--disposable` with the name of a clone that has no
 marker stops with 78 and touches nothing, as does a session without
