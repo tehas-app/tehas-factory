@@ -217,7 +217,7 @@ RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh
 # touches .built only after its last bun build, so the marker is what proves
 # every bundle is there: a build that died halfway leaves none.
 RUN test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built \
- || { echo "base: pi-rukas's install.sh left no aot bundles" >&2; exit 1; }
+ || { echo "base: no aot bundles: the pi-rukas followed is too old to build them (v0.16.11 or later), or its install.sh build failed" >&2; exit 1; }
 # Pi discovers extensions by scanning its agent dir, and that load happens
 # whatever --extension says; with a fresh TMPDIR per child it recompiles the
 # whole extension, 15 s again. install.sh registers the TypeScript folder;
