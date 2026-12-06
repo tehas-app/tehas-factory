@@ -725,10 +725,10 @@ mod tests {
         assert!(calls.is_empty());
     }
 
-    /// The withheld shape beside it: the board saw no marks on an issue
-    /// the reads also show without marks. The two answers agree, the
-    /// empty list enforces nothing, and the issue judges as uncarried
-    /// rather than malformed (#4112).
+    /// The empty list beside it: the board saw no marks on an issue the
+    /// reads also show without marks. The two answers agree, the empty
+    /// list enforces nothing, and the issue judges as uncarried rather
+    /// than malformed (#4112).
     #[test]
     fn the_judge_takes_a_board_answer_with_no_entries_on_an_issue_without_marks() {
         let w = World::new().ticket(1, |t| t.title("t").seeded(ready_by_ann()));
