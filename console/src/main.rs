@@ -590,14 +590,15 @@ mod wiring {
             return site.code_host(by, caller);
         }
         let site = tehas_github::GitHubSite::new(repo, "", None, gh_make(bound));
-        anonymous(site, caller)
+        anonymous(site, caller, None)
     }
 
     /// The code host handle of `console pins` for the public project `repo`
     /// (`owner/name`), for its releases and tags: no credential and no gh
-    /// to run, its budget kept in the home's ledger as the anonymous
-    /// holder's. The runner source refuses, since an anonymous handle runs
-    /// no gh.
+    /// to run. Its budget is kept in the home's ledger when a home is set,
+    /// and, when none is, in a place of its own under the system's temp
+    /// directory, so a release run needs no home to move the pins. The
+    /// runner source refuses, since an anonymous handle runs no gh.
     pub(crate) fn anon_code_host(
         repo: &str,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
@@ -605,17 +606,24 @@ mod wiring {
         let make: tehas_github::MakeRunner =
             std::sync::Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
         let site = tehas_github::GitHubSite::new(repo, "", None, make);
-        anonymous(site, Caller::new("pins"))
+        let budget_home = std::env::temp_dir().join("tehas-pins-ledger");
+        anonymous(site, Caller::new("pins"), Some(budget_home))
     }
 
-    /// The anonymous code host handle of a site's project: curl, the home's
-    /// ledger and a notice sink. No home, no handle.
+    /// The anonymous code host handle of a site's project: curl, a ledger
+    /// and a notice sink. With no home set it refuses, which is the guard
+    /// the update path leans on: no home, no handle. A caller that needs
+    /// only a scratch place for its budget passes one as `budget_home`, and
+    /// the ledger is then kept there instead of refusing.
     fn anonymous(
         site: tehas_github::GitHubSite,
         caller: tehas_ports::Caller,
+        budget_home: Option<std::path::PathBuf>,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
         use tehas_ports::{Actor, Outcome, Refusal, Site};
-        let Some(home) = tehas_core::home::Home::from_env() else {
+        let home = tehas_core::home::Home::from_env()
+            .or_else(|| budget_home.map(tehas_core::home::Home::new));
+        let Some(home) = home else {
             return Err(Outcome::Refused(Refusal::Unsupported));
         };
         let ledger = std::sync::Arc::new(tehas_core::ledger::FileLedger::new(&home));
@@ -839,6 +847,46 @@ mod wiring {
                 let line = notice_words(&notice(Whose::Holder(caller()), state));
                 assert!(!line.contains('{') && !line.contains('"'), "{line}");
             }
+        }
+
+        /// `console pins` makes a working anonymous handle even with no home
+        /// set: the pins caller gives its budget a place of its own, so a
+        /// release run needs no home to move the pins. The home is taken
+        /// away in the environment of a child of this test binary, as the
+        /// plan's shim test does: a process-wide unset in the parallel run
+        /// would race any other test that reads TEHAS_HOME.
+        #[test]
+        fn pins_wiring_makes_a_handle_without_a_home() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "wiring::tests::the_child_pins_wiring_makes_a_handle"])
+                .env("TEHAS_PINS_LEDGER_CHILD", "1")
+                .env_remove("TEHAS_HOME")
+                .output()
+                .unwrap();
+            // stdout pins that the filter matched a test at all: 0 passed is a
+            // green run of nothing.
+            let out = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && out.contains("1 passed"),
+                "the child did not pass: {out}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+
+        #[test]
+        fn the_child_pins_wiring_makes_a_handle() {
+            // Only the parent above runs it with the marker; alone it is nothing.
+            if std::env::var("TEHAS_PINS_LEDGER_CHILD").is_err() {
+                return;
+            }
+            assert!(
+                std::env::var_os("TEHAS_HOME").is_none(),
+                "the child must run with no home set"
+            );
+            assert!(
+                super::anon_code_host("cli/cli").is_ok(),
+                "the pins wiring refused with no home set"
+            );
         }
     }
 }
