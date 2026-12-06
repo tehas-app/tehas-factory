@@ -10,7 +10,7 @@ the tables are verbatim. Left out: the wiki's source markers and its
 links to other wiki pages, whose text stays. The headings were renamed:
 "3. The rules" is "The rules (§3)", and "9.2 Grading a repository" is
 "Grading (§9.2)", one level up. The checks that hold what a grep
-can hold are in `architecture.toml`; run them with
+can hold are in `.tehas/architecture.toml`; run them with
 `python3 -I scripts/architecture.py --force`.
 
 How this repository applies R10: the grader gets, beside the code, the
