@@ -985,7 +985,7 @@ fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named(
         // where the failed put-back left it.
         assert_eq!(
             read(staged.join("token")),
-            "state/github\n",
+            format!("{}\n", TokenDir::App.relative()),
             "out:\n{}\nhome:\n{}\nscratch:\n{}",
             r.out,
             sh_ok(
