@@ -649,6 +649,7 @@ fn a_lean_refresh_is_78_before_anything_moves_though_the_image_takes_continue_pr
     caps_fresh(&w);
     w.caps_continue();
     w.caps_edit(|v| {
+        v["version"] = json!("0.16.0");
         v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));

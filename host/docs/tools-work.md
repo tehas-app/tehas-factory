@@ -68,7 +68,9 @@ named in the image's `tehas.rukas.polyfills` label declares (see
 `features` say `true` for `handoffChannel`, for `cycleDeadline` when the cycle
 has a deadline and for `restartClearsAttention` with `--restart`. On driver
 lean the flags are checked against the `work-lean` verb, the features are
-`leanHandoffHost` and `leanDeadline`, and `workLeanResultSchema` must be 5. A
+`leanHandoffHost` and `leanDeadline`, `workLeanResultSchema` must be 5, and
+the answer's `version` must be pi-rukas 0.16.0 or later (a version that cannot
+be read counts as older). A
 lean `--restart` or refresh (`--continue-pr`) is refused unless the image lists
 the flag for `work-lean`, which v0.14.47 to v0.14.53 do not. Anything else
 is exit 78, with what is not supported named:

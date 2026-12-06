@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 use tehas_core::driver::Driver;
+use tehas_core::rukas::LEAN_FLOOR;
 
 const EXIT_CODES: u64 = 1;
 const NDJSON_STABLE: u64 = 1;
@@ -229,7 +230,8 @@ fn contract<'a>(
 /// verb `verb` does not take (every one, when the answer has no such verb), a name in
 /// `names` that is no input a host may set, a name in `features` the answer
 /// does not set to true. For `work-lean` the answer must also say that it
-/// writes the result schema read here. None when the answer cannot be read.
+/// writes the result schema read here, and a pi-rukas version at
+/// [`LEAN_FLOOR`] or later. None when the answer cannot be read.
 pub fn unsupported(
     text: &str,
     verb: &str,
@@ -278,8 +280,17 @@ pub fn unsupported(
         .object()
         .and_then(|f| f.get("workLeanResultSchema"))
         .unwrap_or(&ABSENT);
-    if verb == Driver::Lean.verb() && !is_num(lean_schema, RESULT_SCHEMA) {
-        lines.push(format!("the feature workLeanResultSchema {RESULT_SCHEMA}"));
+    if verb == Driver::Lean.verb() {
+        if !is_num(lean_schema, RESULT_SCHEMA) {
+            lines.push(format!("the feature workLeanResultSchema {RESULT_SCHEMA}"));
+        }
+        match pi_rukas(&caps) {
+            Some(have) if reached(LEAN_FLOOR, have) => {}
+            Some(have) => lines.push(format!("pi-rukas {have}, older than {LEAN_FLOOR}")),
+            None => lines.push(format!(
+                "a pi-rukas version that cannot be read, not known to be {LEAN_FLOOR} or later"
+            )),
+        }
     }
     lines.extend(
         words(flags)
@@ -316,6 +327,14 @@ fn readable_version(v: &str) -> bool {
             .all(|p| (1..=6).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// The pi-rukas version the answer says, when it can be read.
+fn pi_rukas(caps: &Caps) -> Option<&str> {
+    caps.version
+        .get()
+        .map(String::as_str)
+        .filter(|v| readable_version(v))
+}
+
 /// Whether version `want` is `have` or earlier, as `sort -V` orders them: part
 /// by part as numbers, then as text.
 fn reached(want: &str, have: &str) -> bool {
@@ -334,12 +353,7 @@ pub fn expired(text: &str, workarounds: &str) -> Vec<String> {
         return vec![];
     }
     let caps = answer(text);
-    let have = caps
-        .as_ref()
-        .and_then(|c| c.version.get())
-        .map(String::as_str)
-        .filter(|v| readable_version(v));
-    let Some(have) = have else {
+    let Some(have) = caps.as_ref().and_then(pi_rukas) else {
         return vec![format!(
             "the image's pi-rukas version could not be read, so it is not known whether {workarounds} are still needed"
         )];
@@ -540,7 +554,7 @@ mod tests {
     #[test]
     fn work_lean_is_asked_its_own_flags_and_its_result_schema() {
         let a = with(
-            r#""verbs":{"work":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
+            r#""version":"0.16.0","verbs":{"work":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
             "features":{"workLeanResultSchema":5,"leanHandoffHost":true}"#,
         );
         assert_eq!(
@@ -559,7 +573,7 @@ mod tests {
             "the flag --restart\n"
         );
         let old = with(
-            r#""verbs":{"work":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
+            r#""version":"0.16.0","verbs":{"work":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
         );
         assert_eq!(
             unsupported(&old, "work-lean", "--timeout 360 --json", "", "leanDeadline").unwrap(),
@@ -569,6 +583,34 @@ mod tests {
             unsupported(&old, "work", "--timeout 360 --json", "", "").unwrap(),
             ""
         );
+    }
+
+    #[test]
+    fn work_lean_needs_pi_rukas_at_the_lean_floor() {
+        let said = |verb: &str, version: &str| {
+            let a = with(&format!(
+                r#"{version}"verbs":{{"work":{{"flags":[]}},"work-lean":{{"flags":[]}}}},
+                "features":{{"workLeanResultSchema":5}}"#
+            ));
+            unsupported(&a, verb, "", "", "").unwrap()
+        };
+        for ok in [r#""version":"0.16.0","#, r#""version":"0.16.2","#] {
+            assert_eq!(said("work-lean", ok), "", "{ok}");
+        }
+        assert_eq!(
+            said("work-lean", r#""version":"0.15.13","#),
+            "pi-rukas 0.15.13, older than 0.16.0\n"
+        );
+        for unread in ["", r#""version":null,"#, r#""version":"0.16; x","#] {
+            assert_eq!(
+                said("work-lean", unread),
+                "a pi-rukas version that cannot be read, not known to be 0.16.0 or later\n",
+                "{unread}"
+            );
+        }
+        for classic in [r#""version":"0.15.13","#, ""] {
+            assert_eq!(said("work", classic), "", "{classic}");
+        }
     }
 
     #[test]

@@ -10,13 +10,13 @@ use tehas_cycle::report::{report, Action, Given};
 use tehas_cycle::{progress, Facts, Report};
 use tehas_ports::{Mark, State};
 
-mod templates;
-
 const READY: &str = tehas_core::label_pins::GRANTING[0];
 
 fn retry_line() -> String {
     format!("To retry, apply `{READY}`")
 }
+
+mod templates;
 
 const PR: &str = "https://github.com/acme/widget/pull/41";
 
