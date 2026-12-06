@@ -676,22 +676,37 @@ pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
 const LEAN_SETTINGS_DOC: &str =
     "https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings";
 
-/// What the repository must change, when every rule lean declined with is
-/// about the repository's `.pi/work.json` rather than the issue. The result
-/// has no field for the kind of a rule, so the rules are matched by the words
-/// pi-rukas declines with: `docs/lean.md` names the missing runner, and its
-/// `ready` step refuses a file that does not load. Each comes alone: `ready`
-/// loads the file only once the spec passed, and `specify` runs after `ready`.
-fn lean_repo_setting(rules: &str) -> Option<&'static str> {
-    const NO_RUNNER: &str = "no test runner configured (.pi/work.json verify.test)";
-    const UNUSABLE: &str = ".pi/work.json is unusable: ";
-    let rules = rules.trim();
-    if rules == NO_RUNNER {
-        Some("The repository needs `verify.test` in `.pi/work.json`: the command that runs one test file, which lean uses to prove its acceptance tests red before it builds.")
-    } else if rules.starts_with(UNUSABLE) {
-        Some("The repository's `.pi/work.json` does not load: fix the field lean's reason names.")
-    } else {
-        None
+/// A lean end whose reason pi-rukas gives in `failure.kind` and
+/// `failure.message` only, with no handoff body that says it. The park says
+/// it in fixed words per kind and never quotes the message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LeanKind {
+    /// `ready` read no `pi-spec v1` block: exit 11, nothing reported.
+    NoSpec,
+    /// `ready` refused the repository's `.pi/work.json`: exit 10, nothing
+    /// reported.
+    Setup,
+    /// `specify` could not prove a criterion red: exit 10, with a handback.
+    RedTestGap,
+}
+
+impl LeanKind {
+    fn of(kind: &str) -> Option<Self> {
+        match kind {
+            "no-spec" => Some(Self::NoSpec),
+            "setup" => Some(Self::Setup),
+            "red-test-gap" => Some(Self::RedTestGap),
+            _ => None,
+        }
+    }
+
+    /// What a person does about it, in tehas's words.
+    fn said(self) -> &'static str {
+        match self {
+            Self::NoSpec => " tehas reads one before it starts a lean cycle, so either the text changed since, or lean did not read the block tehas saw. Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run /plan to write it, then retry.",
+            Self::Setup => " The repository's `.pi/work.json` cannot run lean: it does not load, it sets no `verify.test` (the command that runs one test file, which lean uses to prove its acceptance tests red before it builds), or that command writes no test report lean can read.",
+            Self::RedTestGap => " Lean could not write a failing test for a criterion of this issue, so it built nothing: restate it so a test can fail on today's code, or close the issue if it already holds, else retry.",
+        }
     }
 }
 
@@ -739,21 +754,19 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         .find(|s| !s.is_empty())
         .map_or("-", String::as_str)));
     let result_branch = v(&said.branch);
-    let (handoff, lean_posted, repo_setting) = {
+    let (handoff, lean_posted) = {
         let b = said.handoff_body.clone();
         let marker = regex::Regex::new(r"\A<!-- pi-rukas:handoff [^\n]*-->\n*").unwrap();
         let b = for_host(&v(&marker.replace(&b, "")), comments_box(f));
-        let repo_setting = lean_repo_setting(&b);
         // Lean on the forge channel posted this itself: one comment, not two.
         let posted = lean && !b.is_empty() && said.handoff_channel == "forge";
         if posted {
             (
                 "Lean posted its report on this issue itself, so it is not repeated here.".into(),
                 true,
-                repo_setting,
             )
         } else {
-            (b, false, repo_setting)
+            (b, false)
         }
     };
     let pr_state = said.pr_state.clone();
@@ -1125,6 +1138,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let [review_held, mut reason, failure_from, failure_kind, failure_role, failure_cause] =
         runner::progress_fields(progress);
     let provider = failure_from == "result" && failure_kind == "provider";
+    let lean_kind = (lean && failure_from == "result")
+        .then(|| LeanKind::of(&failure_kind))
+        .flatten();
     // A stop of tehas's own is its own cap.
     let mut own = "";
     let mut stop_why = String::new();
@@ -1373,6 +1389,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         && !failure_kind.is_empty()
         && failure_kind != "cap"
         && !provider
+        && lean_kind.is_none()
     {
         let role = if failure_role.is_empty() {
             String::new()
@@ -1390,6 +1407,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!(": {reason}")
         };
         why += &format!(" It failed: kind `{failure_kind}`{role}{cause}{rs}.");
+    }
+    if lean_kind == Some(LeanKind::RedTestGap) {
+        why += LeanKind::RedTestGap.said();
     }
     let marker = if handoff.is_empty() {
         String::new()
@@ -1756,33 +1776,37 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             )
         }));
         status = "handoff".into();
-    } else if let (true, 11, "aborted", Some(setting)) = (lean, rc, status.as_str(), repo_setting) {
+    } else if lean_kind == Some(LeanKind::Setup) {
         r.arm = "not-ready";
         parked_now = true;
-        let follows = if lean_posted {
-            ""
-        } else {
-            " Lean's reason follows."
-        };
+        let setting = LeanKind::Setup.said();
         r.actions.push(park(park_args("not-ready", &cap, &status, &step, &pr), format!(
-            "Tehas cycle stopped: lean stopped on the repository's setup, not on this issue ({summary}, runner exit {runner_rc}). The issue's text is fine. {setting} A person makes the change: a cycle never changes `.pi/`. See [the lean driver's settings]({LEAN_SETTINGS_DOC}), then retry.{follows} {kept_said}; {log_where}.{killed}"
+            "Tehas cycle stopped: lean stopped on the repository's setup, not on this issue ({summary}, runner exit {runner_rc}). The issue's text is fine.{setting} A person makes the change: a cycle never changes `.pi/`. See [the lean driver's settings]({LEAN_SETTINGS_DOC}), then retry. {kept_said}; {log_where}.{killed}"
         ), String::new()));
     } else if lean && rc == 11 && status == "aborted" {
         r.arm = "not-ready";
         parked_now = true;
-        let fix = if lean_posted || handoff.contains("pi-spec") || handoff.is_empty() {
-            " The issue needs a `pi-spec v1` block that lean accepts: fix the block, or run /plan to write it, then retry."
+        let said = if lean_kind == Some(LeanKind::NoSpec) {
+            let fix = LeanKind::NoSpec.said();
+            format!("Tehas cycle stopped: lean read no `pi-spec v1` block in this issue's text ({summary}, runner exit {runner_rc}).{fix} {kept_said}; {log_where}.{killed}")
         } else {
-            ""
+            let fix = if lean_posted || handoff.contains("pi-spec") || handoff.is_empty() {
+                " The issue needs a `pi-spec v1` block that lean accepts: fix the block, or run /plan to write it, then retry."
+            } else {
+                ""
+            };
+            let rules = if lean_posted || handoff.is_empty() {
+                " Lean's own comment on this issue lists the rules it failed."
+            } else {
+                " The rules it failed follow."
+            };
+            format!("Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}")
         };
-        let rules = if lean_posted || handoff.is_empty() {
-            " Lean's own comment on this issue lists the rules it failed."
-        } else {
-            " The rules it failed follow."
-        };
-        r.actions.push(park(park_args("not-ready", &cap, &status, &step, &pr), format!(
-            "Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}"
-        ), String::new()));
+        r.actions.push(park(
+            park_args("not-ready", &cap, &status, &step, &pr),
+            said,
+            String::new(),
+        ));
     } else {
         let handoff_said = if handoff.is_empty() {
             ""
