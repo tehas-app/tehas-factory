@@ -1841,7 +1841,9 @@ pi-rukas's `.devcontainer/Dockerfile` step by step on `ubuntu:24.04` instead of
 the VS Code devcontainer base, and leaves out what a cycle never runs or what
 the sandbox layer installs again at pinned versions: glab, wigolo, Rust stable
 (rustup only, the layer installs `RUST_VERSION`), codebase-memory-mcp from
-upstream's main, huggingface_hub and its model download. vipune and oo are
+upstream's main, huggingface_hub and its model download, and `docker.io`: a
+cycle is never given a Docker socket, so the client had nothing to talk to.
+pi-rukas's `install.sh` failing fails the build. vipune and oo are
 built in a stage of their own at `VIPUNE_VERSION` and `OO_VERSION`, on
 `ubuntu:24.04` too: vipune's embeddings link the onnxruntime that ort-sys
 downloads, which needs glibc 2.38 or newer and did not link on Debian bookworm.
@@ -1865,6 +1867,15 @@ retry does not fix. The
 user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
+
+pi loads pi-rukas through jiti, which compiles its TypeScript and keeps the
+result under `TMPDIR` unless a `node_modules` folder sits beside pi's loader.
+pi-rukas gives each child it starts a fresh `TMPDIR`, so every pi a cycle
+started compiled pi-rukas again. The base makes that folder, owned by `vscode`,
+and fills it with one pi run, so the image ships pi-rukas compiled. Measured in
+the sandbox image on pi 1.5.2 with 4 CPUs, a pi start took 14.3 s with an empty
+cache and 1.35 s with the folder filled. A pi or jiti update that moves the
+loader leaves the folder empty, and the base build fails and says so.
 
 On pi-rukas 686ed28 the base was 2.39G against upstream's 6.7G, and the sandbox
 image 5.57G against 11.5G; on v0.14.54, built for uid 1000, the base was 1.66G

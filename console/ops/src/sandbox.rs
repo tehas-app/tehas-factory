@@ -642,4 +642,46 @@ mod tests {
         std::os::unix::fs::symlink("..", d.join("tools/b")).unwrap();
         assert_ne!(layer_sum(&file).unwrap(), one);
     }
+
+    /// Where jiti keeps its compile cache when a `node_modules` sits beside
+    /// pi's bundled loader, instead of under each child's own TMPDIR (#4245).
+    const JITI_HOME: &str =
+        "/opt/npm/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/node_modules";
+    const INSTALL: &str = "./install.sh";
+    const SWALLOWED: &str = "|| true";
+    const DOCKER_PACKAGE: &str = "docker.io";
+
+    fn base_recipe() -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::read_to_string(root.join("host/sandbox/base.Dockerfile")).unwrap()
+    }
+
+    #[test]
+    fn the_base_ships_pi_rukas_compiled_and_fails_the_build_when_the_cache_stays_empty() {
+        let recipe = base_recipe();
+        let made = format!("mkdir {JITI_HOME}");
+        let owned = format!("chown vscode:vscode {JITI_HOME}");
+        let filled = format!("test -n \"$(find {JITI_HOME}/.cache/jiti -type f -print -quit)\"");
+        let (made, owned, filled) = (
+            recipe.find(&made).expect("the base makes the cache folder"),
+            recipe.find(&owned).expect("the cycle user owns it"),
+            recipe
+                .find(&filled)
+                .expect("the build checks it was filled"),
+        );
+        let installed = recipe.find(INSTALL).unwrap();
+        assert!(installed < made && made < owned && owned < filled);
+    }
+
+    #[test]
+    fn the_base_has_no_docker_and_a_failed_install_fails_the_build() {
+        let recipe = base_recipe();
+        let code = recipe.lines().filter(|l| !l.trim_start().starts_with('#'));
+        for line in code {
+            assert_ne!(line.trim().trim_end_matches(" \\"), DOCKER_PACKAGE);
+            if line.contains(INSTALL) {
+                assert!(!line.contains(SWALLOWED), "{line}");
+            }
+        }
+    }
 }
