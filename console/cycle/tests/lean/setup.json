@@ -1,0 +1,63 @@
+{
+  "buildCommit": "ec611fa089b1c4d5c421184890bdf9215e578970",
+  "buildVersion": "0.16.0",
+  "subcommand": "work-lean",
+  "issue": 7,
+  "exitCode": 10,
+  "state": "handed-back",
+  "summary": "work-lean #7: handed-back (exit 10)",
+  "steps": 1,
+  "schemaVersion": 5,
+  "issues": [
+    {
+      "issue": 7,
+      "status": "handoff",
+      "stateFile": ".pi/lean-state/7.json",
+      "durationMs": 30000,
+      "steps": [
+        {
+          "step": "ready",
+          "startedAt": "2026-11-01T09:29:20.000Z",
+          "endedAt": "2026-11-01T09:29:50.000Z"
+        }
+      ],
+      "exitCode": 10,
+      "resumable": false,
+      "driver": "lean",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "cost": 0,
+        "turns": 0,
+        "toolCalls": 0,
+        "toolErrors": 0,
+        "dispatches": 0,
+        "byRole": {}
+      },
+      "branch": "lean/issue-7",
+      "prState": "none",
+      "failure": {
+        "kind": "setup",
+        "message": "verify.test is unset at the run's base (no .pi/work.json, or one without verify.test): lean proves every acceptance test red through the project's per-file runner",
+        "step": "handoff"
+      },
+      "gates": {
+        "specify": {
+          "frozen": null,
+          "tests": null
+        },
+        "challenge": null,
+        "verify": [],
+        "review": null,
+        "handback": {
+          "reason": null,
+          "head": null,
+          "verified": null,
+          "unshipped": null
+        }
+      }
+    }
+  ]
+}
