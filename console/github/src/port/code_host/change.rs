@@ -55,7 +55,9 @@ use tehas_ports::{
 pub(super) const PER_PAGE: usize = 100;
 
 /// The most files GitHub lists of a pull request: past them the list is
-/// not whole, `Unread(Cut)`, with no page read.
+/// not whole. A counter past it is `Unread(Cut)` with no page read, and
+/// so is a read whose list reaches it on a full page: GitHub gives no
+/// more, so that list cannot be known whole.
 const FILES_MAX: usize = 3000;
 
 /// The most pages of review comments one read takes: they have no bound of
@@ -256,9 +258,11 @@ impl GitHub {
     /// Every file of the pull request, pages read until one holds fewer
     /// than a full page: the pull request's own count of files can drift
     /// from its list, so the list wins over the counter, and page 1 is
-    /// read even at a count of none. More than `bound`, or more than
-    /// GitHub lists, is `Unread(Cut)`. Each file once, and no page over a
-    /// full one; else `Unread(Inconsistent)`.
+    /// read even at a count of none. More than `bound` is `Unread(Cut)`,
+    /// and so is a full page that brings the list to `FILES_MAX`: GitHub
+    /// lists no more, so the read cannot tell a whole list from a cut
+    /// one. Each file once, and no page over a full one; else
+    /// `Unread(Inconsistent)`.
     fn change_files(
         &mut self,
         no: ChangeNo,
@@ -286,7 +290,7 @@ impl GitHub {
                 file.deleted = small(f.deletions)?;
                 files.push(file);
             }
-            if files.len() > bound || files.len() > FILES_MAX {
+            if files.len() > bound || files.len() >= FILES_MAX {
                 return Err(Outcome::Unread(Unread::Cut));
             }
             if !full {

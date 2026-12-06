@@ -1033,6 +1033,26 @@ fn the_files_are_read_whole_when_the_counter_disagrees() {
 }
 
 #[test]
+fn a_files_list_held_at_the_cap_is_cut_with_no_page_after() {
+    // GitHub lists at most 3000 files, so a full page that brings the
+    // list there may hide the rest of it: the read cuts at that page,
+    // asks for no page after it, and never answers such a list as the
+    // whole one. The counter sits under the cap, so the upfront check
+    // gives nothing away, and the bound is wide enough for the list to
+    // be what cuts it.
+    let mut site = Site::default().with("files", 3000);
+    site.pull["changed_files"] = 2_000.into();
+    let (mut gh, _, calls) = adapter(site);
+    assert_eq!(
+        gh.change(nine(), bound(3000)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    let calls = asked(&calls);
+    assert!(calls.contains(&page("files", 30)));
+    assert!(!calls.contains(&page("files", 31)));
+}
+
+#[test]
 fn a_file_twice_is_inconsistent() {
     let mut site = Site::default().with("files", 2);
     site.lists.get_mut("files").unwrap()[1]["filename"] = "src/part_0.rs".into();
