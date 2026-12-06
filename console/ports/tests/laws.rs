@@ -837,6 +837,93 @@ fn tickets_a_parent_holds_its_parts() {
 }
 
 #[test]
+fn tickets_a_stable_id_survives_a_move() {
+    for w in both() {
+        let k4 = w.key(4);
+        let w = w
+            .ticket(2, |t| t.title("a part"))
+            .ticket(3, |t| t.title("another part"))
+            .ticket(4, |t| t.title("the moved"));
+        let (k2, k3) = (w.key(2), w.key(3));
+        let w = w.ticket(1, |t| {
+            t.title("the whole")
+                .part(k2.clone())
+                .part(k4.clone())
+        });
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let keys = [w.key(1), k2.clone(), k3, k4.clone()];
+        ok(laws::tickets::stable_ids_are_each_ones(h.as_mut(), &keys));
+        for d in h.several(&keys).into_iter().map(|(_, d)| d.unwrap()) {
+            assert!(d.stable_id.is_some(), "{:?} has no stable id", d.key);
+            assert!(d.url.is_some(), "{:?} has no url", d.key);
+        }
+        // The part of the whole knows its parent's stable id.
+        let child = h.several(&[k2]).remove(0).1.unwrap();
+        let whole = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(child.parent, Some(Ref::Here(w.key(1))));
+        assert_eq!(child.parent_stable_id, whole.stable_id);
+        // The move: the key changes, the stable id keeps, and what named
+        // the old key now names the new one.
+        let mut mover = |k: &TicketKey| {
+            let to = w.key(7);
+            assert!(w.move_ticket(k, to.clone()), "no move of {k:?}");
+            to
+        };
+        ok(laws::tickets::a_stable_id_survives_a_move(
+            h.as_mut(),
+            &k4,
+            &mut mover,
+        ));
+        let moved = h.several(&[w.key(7)]).remove(0).1.unwrap();
+        assert_eq!(moved.parent, Some(Ref::Here(w.key(1))), "the parts followed the move");
+    }
+}
+
+#[test]
+fn tickets_a_stable_id_absent_is_allowed() {
+    for w in both() {
+        let w = w.ticket(1, |t| t.title("nameless").no_stable());
+        let key = w.key(1);
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::stable_ids_are_each_ones(h.as_mut(), &[key.clone()]));
+        let mut mover = |k: &TicketKey| {
+            let to = w.key(9);
+            assert!(w.move_ticket(k, to.clone()), "no move of {k:?}");
+            to
+        };
+        ok(laws::tickets::a_stable_id_survives_a_move(
+            h.as_mut(),
+            &key,
+            &mut mover,
+        ));
+        let moved = h.several(&[w.key(9)]).remove(0).1.unwrap();
+        assert_eq!(moved.stable_id, None, "absent reads as absent");
+    }
+}
+
+#[test]
+fn tickets_a_move_leaves_no_two_items_sharing_an_id() {
+    for w in both() {
+        let w = w
+            .ticket(1, |t| t.title("one"))
+            .ticket(2, |t| t.title("two"));
+        let (k1, k2) = (w.key(1), w.key(2));
+        // Moving the first ticket cannot take the second one's place.
+        assert!(!w.move_ticket(&k1, k2.clone()), "the key is held");
+        // A move to a free key keeps the ids apart.
+        assert!(w.move_ticket(&k1, w.key(6)));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::stable_ids_are_each_ones(
+            h.as_mut(),
+            &[w.key(6), k2],
+        ));
+    }
+}
+
+#[test]
 fn tickets_every_digest_answers_parent_or_refuses() {
     for w in both() {
         let w = w

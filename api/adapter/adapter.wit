@@ -1572,6 +1572,12 @@ interface outcome {
     deleted: u32,
   }
 
+  /// An item's own id on a site, made by the adapter and read back: the
+  /// adapter promises it survives a move of the item. Stored and
+  /// compared only. Checked when made: 1 to 256 characters, the text of
+  /// the longest id a site of ours gives with room.
+  type stable-id = string;
+
   /// What an account may do on a project, least first, so a caller compares
   /// levels: `None < Read < Triage < Write < Maintain < Admin`. A site
   /// without the triage or the maintain level folds triage into `Read` and
@@ -1779,6 +1785,20 @@ interface outcome {
     /// holds this ticket. None when it is a part of none. Missing, it reads
     /// as None.
     parent: option<ref-ticket-key>,
+    /// The item's own id on the site, which the adapter promises survives
+    /// a move of the item (GitHub: the node id). A law on it: no two items
+    /// give one. None where the site names none or the read did not ask;
+    /// absent is allowed and proves nothing. Missing, it reads as None.
+    stable-id: option<stable-id>,
+    /// Where the site itself holds the item's page. None where the read
+    /// gave none; a caller that must show a page takes `link`. Missing, it
+    /// reads as None.
+    url: option<web-link>,
+    /// The stable id of the ticket this one is a part of, where the site
+    /// has one and the read took it (GitHub: a sub-issue's parent id).
+    /// None where it is a part of none, or where the parent's stable id is
+    /// unknown: `parent` says which of the two. Missing, it reads as None.
+    parent-stable-id: option<stable-id>,
     /// When it was filed.
     created: at,
     /// When the site last saw the ticket change, as it records it: a

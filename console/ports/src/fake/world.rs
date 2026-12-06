@@ -754,6 +754,15 @@ impl World {
         }
     }
 
+    /// Move the ticket `from` to the key `to`, as a move moves an item on
+    /// the site: the key changes, what named it names the new key, and the
+    /// item's own stable id keeps. Where ticket and blueprint are one
+    /// item the blueprint moves with it. False where there is no ticket at
+    /// `from`, or an item already holds `to`.
+    pub fn move_ticket(&self, from: &TicketKey, to: TicketKey) -> bool {
+        self.lock().move_ticket(from, to)
+    }
+
     /// Edit an item's text as another account does, between a caller's
     /// read and its write: a new revision.
     pub fn edit_elsewhere(&self, key: &TicketKey, text: &str, by: &str) {
