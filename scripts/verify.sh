@@ -164,10 +164,27 @@ report_skip() { # kind output-file
   return 0
 }
 
+# A failing front page run names its tests on the ✖ lines and repeats them
+# under the ✖ failing tests: section (the spec reporter a non-tty node
+# prints), or on the not ok lines (the tap reporter). On a big file the tail
+# alone cuts the names off, which is how a front page failure crossed two
+# majors without ever getting a name (#2532). A failing node step therefore
+# prints its name lines and its failing section before report's tail, as the
+# workspace's tests already do; 40 plus 160 lines is the same 200-line cap
+# the cargo step prints under.
+node_blocks() { # output-file
+  grep -E '^(✖ |not ok |ℹ (tests|suites|pass|fail|cancelled|skipped|todo) |# (tests|suites|pass|fail|cancelled|skipped|todo) )' \
+    "$1" | head -n 40 | sed 's/^/      /'
+  sed -n '/failing tests:/,$p' "$1" | head -n 160 | sed 's/^/      /'
+}
+
 report() { # name rc output-file [why]
   { echo "== $1: exit $2" && cat "$3" && echo; } >>"$tmp/log" 2>/dev/null
   if [ "$2" != 0 ]; then
     echo "FAIL  $1"
+    case $1 in
+      "the front page's tests"*) node_blocks "$3" ;;
+    esac
     tail -n 40 "$3" | sed 's/^/      /'
     failed=1
     return
