@@ -702,6 +702,18 @@
       "reason": "expected name:address pairs separated by commas, such as models.example:192.0.2.10"
     },
     {
+      "name": "PI_ENSEMBLE_CHILD_EXTENSION_LOAD",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "aot",
+        "warm",
+        "source"
+      ],
+      "reason": "expected aot, warm or source"
+    },
+    {
       "name": "TEHAS_REPO",
       "rule": "repo",
       "when": "required",

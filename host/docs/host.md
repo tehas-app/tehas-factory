@@ -1868,14 +1868,21 @@ user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
 
-pi loads pi-rukas through jiti, which compiles its TypeScript and keeps the
-result under `TMPDIR` unless a `node_modules` folder sits beside pi's loader.
-pi-rukas gives each child it starts a fresh `TMPDIR`, so every pi a cycle
-started compiled pi-rukas again. The base makes that folder, owned by `vscode`,
-and fills it with one pi run, so the image ships pi-rukas compiled. Measured in
-the sandbox image on pi 1.5.2 with 4 CPUs, a pi start took 14.3 s with an empty
-cache and 1.35 s with the folder filled. A pi or jiti update that moves the
-loader leaves the folder empty, and the base build fails and says so.
+Every pi a cycle starts as a child loads pi-rukas twice over: from the
+`--extension` paths it is given, and from pi's own discovery, which scans its
+agent dir where pi-rukas's install.sh registered the TypeScript folder. From
+TypeScript each child compiles it first, 15 s with the fresh `TMPDIR` a child
+gets. pi-rukas's install.sh also builds it into bundles, and
+`PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot` points the given paths at them. The
+base sets that and points the registration at the bundles too, so a
+discovered pi-rukas loads JavaScript as well; it fails its build when
+install.sh left no bundle, as pi-rukas would then compile from source with
+only a warning. An instance can set the same name in its settings to `warm`
+or `source` instead. The switch needs a pi-rukas with it
+(trail-openers/pi-rukas#2826); an older one ignores it. Measured in the base
+on pi 1.5.2 with 4 CPUs and a fresh `TMPDIR` per run: 14.7 to 15.6 s per
+child from the TypeScript, 0.80 to 0.83 s from the bundle, and 0.80 to 0.82 s
+for pi's own discovered load.
 
 On pi-rukas 686ed28 the base was 2.39G against upstream's 6.7G, and the sandbox
 image 5.57G against 11.5G; on v0.14.54, built for uid 1000, the base was 1.66G
@@ -1890,9 +1897,9 @@ commit a host follows:
 
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
   line, by version. `release:0` takes the newest `v0.Y.Z`, `release:2` the
-  newest `v2.Y.Z`, `release:0.15` the newest `v0.15.Z`. `versions.env` names the
-  line this tehas works with, `release:0.15`, so a new 0.15.Z reaches a host
-  installed from a checkout at its next `tehas update`. A 0.16 waits for a
+  newest `v2.Y.Z`, `release:0.16` the newest `v0.16.Z`. `versions.env` names the
+  line this tehas works with, `release:0.16`, so a new 0.16.Z reaches a host
+  installed from a checkout at its next `tehas update`. A 0.17 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
   `PI_RUKAS_FOLLOW=commit:<sha>`, the commit the line resolved to when the
   release was packed, so a host installed from releases gets a new pi-rukas
@@ -1941,7 +1948,7 @@ What follows from it:
 - The health of the factory (`checks.rukas`) names the commit the image runs,
   the one the host follows and the clone's, and says `warn` while the image is
   behind, or while its instance layer is not the one `sandbox.Dockerfile` sums
-  to now. With `PI_RUKAS_FOLLOW=release:0.15` the line of `versions.env` stays the
+  to now. With `PI_RUKAS_FOLLOW=release:0.16` the line of `versions.env` stays the
   same from one pi-rukas release to the next, so no `install.sh` owes a build;
   `tehas update` runs `build.sh --if-moved` on every update, and health is what
   says a host that has not run one is behind.
