@@ -19,9 +19,19 @@ use crate::{gh, markers, table, ForgeError, GitHub};
 use tehas_ports::{
     Account, At, Blocker, BlockerState, Bound, ChangeNo, CloseReason, Closer, CommitId, Depth,
     EventId, Filter, Got, Happened, HappenedKind, Item, ItemName, Mark, MarkHeld, MarkId, Outcome,
-    Part, ProjectName, Ref, Refusal, Revision, TargetId, TargetName, Ticket, TicketDigest,
-    TicketEvent, TicketKey, TicketState, Took, Unread, WebLink, Whole, Window, ALL_MAX,
+    Part, ProjectName, Ref, Refusal, Revision, StableId, TargetId, TargetName, Ticket,
+    TicketDigest, TicketEvent, TicketKey, TicketState, Took, Unread, WebLink, Whole, Window,
+    ALL_MAX,
 };
+
+/// A site's node id as the ports' stable id: an id that is no text, is
+/// empty, or breaks the rule reads as none, which is allowed and proves
+/// nothing.
+fn stable(id: Option<&String>) -> Option<StableId> {
+    id.map(String::as_str)
+        .filter(|i| !i.is_empty())
+        .and_then(|i| StableId::new(i).ok())
+}
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
 pub(crate) const INCONSISTENT: Outcome = Outcome::Unread(Unread::Inconsistent);
@@ -307,13 +317,14 @@ fn listed() -> String {
 }
 
 /// What an issue's digest is read from, as [`GitHub::digest_from`] reads
-/// a [`Node`].
+/// a [`Node`]: the issue's node id first, the stable id the digest holds.
 pub(crate) fn digest_fields() -> String {
-    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
+    format!("id number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
 }
 
-/// The ticket an issue is a part of, if any.
-const PARENT: &str = "parent { number repository { databaseId nameWithOwner } }";
+/// The ticket an issue is a part of, if any, with its node id: the
+/// parent's stable id the digest holds.
+const PARENT: &str = "parent { id number repository { databaseId nameWithOwner } }";
 
 /// The question of the ticket each issue is a part of, a slot a number.
 fn parents_question() -> String {
@@ -391,6 +402,9 @@ struct Repo {
 pub(crate) struct Named {
     #[serde(rename = "__typename")]
     is: Option<String>,
+    /// The site's node id of the item, where the question asked it: the
+    /// stable id of a digest's parent.
+    id: Option<String>,
     number: Option<u64>,
     state: Option<String>,
     merged: Option<bool>,
@@ -467,6 +481,9 @@ struct Parented {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Node {
+    /// The issue's node id: the stable id the digest holds. Where the
+    /// question did not ask it, None.
+    id: Option<String>,
     pub(crate) number: Option<u64>,
     pub(crate) title: String,
     /// The text, markers in; the revision sums it with the title.
@@ -630,7 +647,9 @@ impl GitHub {
         };
         let mut first: Answer = self.ask_issue(issue, &question, &vars, None, false, false)?;
 
-        digest.parent = self.parent_of(first.parent.take())?;
+        let (parent, parent_stable) = self.parent_of(first.parent.take())?;
+        digest.parent = parent;
+        digest.parent_stable_id = parent_stable;
         let closer = self.newest_closer(&digest.state, first.closes.take())?;
         let blockers = self.blockers_from(first.blocked_by.take().ok_or(MALFORMED)?)?;
         let subs = first.sub_issues.take().ok_or(MALFORMED)?;
@@ -701,17 +720,29 @@ impl GitHub {
     }
 
     /// The ticket an issue is a part of, from an answer that asked it: one
-    /// that left it out is `Unread(Malformed)`.
-    fn parent_of(&self, asked: Option<Option<Named>>) -> Got<Option<Ref<TicketKey>>> {
-        asked.ok_or(MALFORMED)?.map(|p| self.named(&p)).transpose()
+    /// that left it out is `Unread(Malformed)`. With it the parent's
+    /// stable id, where the answer gave its node id.
+    fn parent_of(
+        &self,
+        asked: Option<Option<Named>>,
+    ) -> Got<(Option<Ref<TicketKey>>, Option<StableId>)> {
+        let Some(parent) = asked.ok_or(MALFORMED)? else {
+            return Ok((None, None));
+        };
+        let key = self.named(&parent)?;
+        Ok((Some(key), stable(parent.id.as_ref())))
     }
 
-    /// The ticket each issue is a part of, in the order asked: one aliased
-    /// question for up to a hundred distinct numbers. A digest read over
-    /// REST needs it, since REST leaves `parent_issue_url` out of an issue
-    /// that is a part of none, so its absence cannot be told from an answer
-    /// cut short.
-    pub(crate) fn parents(&mut self, numbers: &[u64]) -> Vec<Got<Option<Ref<TicketKey>>>> {
+    /// The ticket each issue is a part of, in the order asked, with its
+    /// stable id where the answer gave its node id: one aliased question
+    /// for up to a hundred distinct numbers. A digest read over REST needs
+    /// it, since REST leaves `parent_issue_url` out of an issue that is a
+    /// part of none, so its absence cannot be told from an answer cut
+    /// short.
+    pub(crate) fn parents(
+        &mut self,
+        numbers: &[u64],
+    ) -> Vec<Got<(Option<Ref<TicketKey>>, Option<StableId>)>> {
         let mut got = Vec::with_capacity(numbers.len());
         // A spent budget spends the questions after it: they are not asked.
         let mut spent: Option<Outcome> = None;
@@ -1521,6 +1552,9 @@ impl GitHub {
             .map(|m| TargetName::new(TargetId::new(m.number.to_string()), m.title));
         digest.author = author;
         digest.parent = n.parent.as_ref().map(|p| self.named(p)).transpose()?;
+        digest.stable_id = stable(n.id.as_ref());
+        digest.url = Some(digest.link.clone());
+        digest.parent_stable_id = n.parent.as_ref().and_then(|p| stable(p.id.as_ref()));
         Ok(digest)
     }
 }
@@ -1756,6 +1790,88 @@ mod tests {
             .expect("the other read takes it");
         assert_eq!(d.labels, [crate::table::APPROVAL_LABEL]);
         assert!(d.marks_held.is_empty(), "{:?}", d.marks_held);
+    }
+
+    /// A node that names its own id and its parent's id: the stable id,
+    /// the page and the parent's stable id all ride into the digest.
+    #[test]
+    fn a_node_gives_its_stable_id_its_page_and_the_parent_id() {
+        struct Repo;
+        impl tehas_core::forge::GhRunner for Repo {
+            fn run(&mut self, _: &[&str]) -> Result<String, String> {
+                Ok(r#"{"data":{"repository":{"databaseId":9,"nameWithOwner":"acme/widget"}}}"#
+                    .to_string())
+            }
+            fn run_answer(&mut self, _: &[&str]) -> Result<String, tehas_core::forge::Failed> {
+                unreachable!()
+            }
+        }
+        let mut gh = GitHub::new("acme/widget", Box::new(Repo));
+        // One question of the corpus, answered with the repository's own
+        // id, teaches the handle which repository is here.
+        gh.ask("the repository's id", &corpus()[0], &Vars::default(), None, None)
+            .expect("the stub answers");
+        let answer = serde_json::json!({
+            "id": "I_kwDOV9wUYc8AAAABi_XKUg",
+            "number": 7,
+            "title": "t",
+            "body": "b",
+            "state": "OPEN",
+            "stateReason": null,
+            "url": "https://github.test/acme/widget/issues/7",
+            "createdAt": "2026-12-01T00:00:00Z",
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "author": null,
+            "issueType": null,
+            "milestone": null,
+            "labels": {
+                "totalCount": 0,
+                "pageInfo": null,
+                "nodes": [],
+            },
+            "parent": {
+                "id": "I_kwDOV9wUYc8AAAABi_XK7Q",
+                "number": 5,
+                "repository": { "databaseId": 9, "nameWithOwner": "acme/widget" },
+            },
+        })
+        .to_string();
+        let n: Node = serde_json::from_str(&answer).expect("a node");
+        let d = gh.digest_from(n).expect("the answer parses");
+        assert_eq!(
+            d.stable_id.expect("the node id").as_str(),
+            "I_kwDOV9wUYc8AAAABi_XKUg"
+        );
+        assert_eq!(
+            d.url.expect("the page").as_str(),
+            "https://github.test/acme/widget/issues/7"
+        );
+        assert_eq!(
+            d.parent,
+            Some(Ref::Here(TicketKey::Number(
+                std::num::NonZeroU64::new(5).unwrap()
+            )))
+        );
+        assert_eq!(
+            d.parent_stable_id
+                .expect("the parent's node id")
+                .as_str(),
+            "I_kwDOV9wUYc8AAAABi_XK7Q"
+        );
+    }
+
+    /// A node with no id answered gives no stable id, and one whose
+    /// parent names no id gives no parent stable id: absent is allowed.
+    #[test]
+    fn a_node_without_an_id_reads_without_a_stable_id() {
+        let n: Node = serde_json::from_str(&answer_from(&[] as &[serde_json::Value]))
+            .expect("a node");
+        let d = GitHub::new("acme/widget", Box::new(NoAsk))
+            .digest_from(n)
+            .expect("the answer parses");
+        assert_eq!(d.stable_id, None);
+        assert_eq!(d.parent_stable_id, None);
+        assert!(d.url.is_some(), "the page rides in from the url");
     }
 
     /// A numeric label id is no id either: the node does not parse, so

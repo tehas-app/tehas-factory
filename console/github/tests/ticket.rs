@@ -21,8 +21,8 @@ use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
     Act, Actor, Bound, ChangeNo, Closer, CommitId, Depth, Filter, Got, HappenedKind, Mark,
-    MarkName, Outcome, Part, Passing, Pool, Refusal, Sent, State, TargetId, Ticket, TicketDigest,
-    TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
+    MarkName, Outcome, Part, Passing, Pool, Ref, Refusal, Sent, State, TargetId, Ticket,
+    TicketDigest, TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
 };
 
 /// A project of 102 open tickets, for a list of more than a page.
@@ -249,6 +249,31 @@ fn one_account_has_one_login_in_every_read() {
 
 fn ok(law: laws::Law) {
     assert_eq!(law, Ok(()));
+}
+
+/// The recorded answers carry the issue's own node id and page: a digest
+/// read over REST gives `stable_id` and `url`, and no two issues share a
+/// stable id. The parent's stable id is absent where the recorded parent's
+/// question did not ask the parent's id: absent is allowed.
+#[test]
+fn the_recorded_digests_answer_stable_ids_and_urls() {
+    let (mut gh, _) = adapter_of(PROJECT);
+    let keys = [key(27), key(28), key(30)];
+    for (k, d) in gh.several(&keys) {
+        let d = d.unwrap_or_else(|e| panic!("{k:?}: {}", e.line()));
+        assert!(d.stable_id.is_some(), "{k:?} answers no stable id");
+        assert_eq!(
+            d.url.as_ref().map(|u| u.as_str()),
+            Some(d.link.as_str()),
+            "the page is the item's own"
+        );
+    }
+    // 28 is 27's part: the parent is named, and its stable id is absent
+    // where the recording did not ask it, which is allowed.
+    let child = gh.several(&[key(28)]).remove(0).1.unwrap();
+    assert_eq!(child.parent, Some(Ref::Here(key(27))));
+    assert_eq!(child.parent_stable_id, None);
+    ok(laws::tickets::stable_ids_are_each_ones(&mut gh, &keys));
 }
 
 #[test]

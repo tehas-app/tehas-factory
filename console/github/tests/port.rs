@@ -151,7 +151,7 @@ fn a_tickets_digest_is_the_issues_rest_read_and_its_parent() {
     );
     assert_eq!(numbers_of(&asked[1]), [7]);
     assert!(
-        asked[1].contains("parent { number repository { databaseId nameWithOwner } }"),
+        asked[1].contains("parent { id number repository { databaseId nameWithOwner } }"),
         "{}",
         asked[1]
     );

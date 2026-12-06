@@ -11,8 +11,8 @@ use serde_json::Value;
 use tehas_ports::{
     Account, AccountId, AccountKind, At, CloseReason, EventId, Got, Happened, HappenedKind, Kind,
     Login, Mark, MarkId, MarkName, Outcome, Passing, Pool, Realm, Refusal, Revision, Sent,
-    TargetId, TargetName, TicketDigest, TicketEvent, TicketKey, TicketState, Took, Unread, WebLink,
-    Window,
+    StableId, TargetId, TargetName, TicketDigest, TicketEvent, TicketKey, TicketState, Took,
+    Unread, WebLink, Window,
 };
 
 impl GitHub {
@@ -52,7 +52,10 @@ impl GitHub {
             let Ok(digest) = got else { continue };
             let parent = number(k).map(|n| parents.get(&n).cloned().unwrap_or(Err(INCONSISTENT)));
             match parent.and_then(|p| p) {
-                Ok(p) => digest.parent = p,
+                Ok((p, stable)) => {
+                    digest.parent = p;
+                    digest.parent_stable_id = stable;
+                }
                 Err(e) => *got = Err(e),
             }
         }
@@ -296,19 +299,24 @@ fn read_digest(
         };
         account(u.get("login")?.as_str()?, &facts, bot)
     });
+    let link = WebLink::new(text("html_url")?).ok()?;
     let mut digest = TicketDigest::new(
         key,
         state,
         time("created_at")?,
         time("updated_at")?,
         Revision::new(gh::text_revision(out)?),
-        WebLink::new(text("html_url")?).ok()?,
+        link.clone(),
     );
     digest.title = text("title")?.to_string();
     digest.kind = kind;
     digest.marks = marks;
     digest.target = target;
     digest.author = author;
+    // The issue's own node id and page; the parent's node id comes with
+    // the parent's question, which `several` asks of every issue read.
+    digest.stable_id = text("node_id").and_then(|i| StableId::new(i).ok());
+    digest.url = Some(link);
     Some(digest)
 }
 

@@ -45,7 +45,8 @@
             "title": "v2"
           },
           "title": "Ship the importer",
-          "updated": 1770120000
+          "updated": 1770120000,
+          "url": "https://github.com/acme/widget/issues/20"
         },
         {
           "author": {
@@ -74,7 +75,8 @@
           "state": "Open",
           "target": null,
           "title": "Read the old export",
-          "updated": 1769940030
+          "updated": 1769940030,
+          "url": "https://github.com/acme/widget/issues/21"
         },
         {
           "author": {
@@ -98,7 +100,8 @@
           },
           "target": null,
           "title": "Drop the old export",
-          "updated": 1770026400
+          "updated": 1770026400,
+          "url": "https://github.com/acme/widget/issues/22"
         },
         {
           "author": {
@@ -134,7 +137,8 @@
           "state": "Open",
           "target": null,
           "title": "Fix the reader",
-          "updated": 1769945400
+          "updated": 1769945400,
+          "url": "https://github.com/acme/widget/issues/23"
         },
         {
           "author": {
@@ -163,7 +167,8 @@
           "state": "Open",
           "target": null,
           "title": "Hold the line",
-          "updated": 1769996580
+          "updated": 1769996580,
+          "url": "https://github.com/acme/widget/issues/25"
         }
       ]
     },
@@ -229,7 +234,8 @@
           "state": "Open",
           "target": null,
           "title": "Read the old export",
-          "updated": 1769940030
+          "updated": 1769940030,
+          "url": "https://github.com/acme/widget/issues/21"
         },
         {
           "author": {
@@ -265,7 +271,8 @@
           "state": "Open",
           "target": null,
           "title": "Fix the reader",
-          "updated": 1769945400
+          "updated": 1769945400,
+          "url": "https://github.com/acme/widget/issues/23"
         },
         {
           "author": {
@@ -294,7 +301,8 @@
           "state": "Open",
           "target": null,
           "title": "Hold the line",
-          "updated": 1769996580
+          "updated": 1769996580,
+          "url": "https://github.com/acme/widget/issues/25"
         }
       ]
     },
@@ -354,7 +362,8 @@
             "title": "v2"
           },
           "title": "Ship the importer",
-          "updated": 1770120000
+          "updated": 1770120000,
+          "url": "https://github.com/acme/widget/issues/20"
         },
         {
           "author": {
@@ -378,7 +387,8 @@
           },
           "target": null,
           "title": "Drop the old export",
-          "updated": 1770026400
+          "updated": 1770026400,
+          "url": "https://github.com/acme/widget/issues/22"
         }
       ]
     },
@@ -432,7 +442,8 @@
           "state": "Open",
           "target": null,
           "title": "Fix the reader",
-          "updated": 1769945400
+          "updated": 1769945400,
+          "url": "https://github.com/acme/widget/issues/23"
         }
       ]
     },
@@ -523,7 +534,8 @@
             "title": "v2"
           },
           "title": "Ship the importer",
-          "updated": 1770120000
+          "updated": 1770120000,
+          "url": "https://github.com/acme/widget/issues/20"
         }
       ]
     },
@@ -585,7 +597,8 @@
             "title": "v2"
           },
           "title": "Ship the importer",
-          "updated": 1770120000
+          "updated": 1770120000,
+          "url": "https://github.com/acme/widget/issues/20"
         }
       ]
     },
