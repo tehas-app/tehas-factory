@@ -582,6 +582,77 @@ fn writes_stop_at_the_calls_number_and_after_a_maybe() {
     assert_eq!(g.wire().seen.len(), 1);
 }
 
+fn lock_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/items/{item}/lock"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("item"), Var::Adapter(Type::Number)),
+        ],
+        query: vec![],
+        body: None,
+        write: true,
+        idempotent: true,
+    }
+}
+
+fn lock(n: &str) -> Outbound {
+    get(
+        "/spaces/{space}/{project}/items/{item}/lock",
+        &[("item", n)],
+    )
+}
+
+#[test]
+fn a_write_on_a_read_method_is_held_to_its_writes_at_every_redirect_hop() {
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(
+        call(Credential::Factory, vec![lock_route()], 1),
+        soon(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(g.left(), 4);
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/lock"),
+        redirect_to("/spaces/acme/widgets/items/9/lock"),
+    ]);
+    assert_eq!(refused(g.request(lock("7"))), Rule::Writes);
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the hop past the writes is not sent"
+    );
+    assert_eq!(g.records().len(), 1);
+    assert_eq!(g.records()[0].decision, Decision::Refused(Rule::Writes));
+    g.end();
+    assert_eq!(g.left(), 4, "the write made is spent, and end never wraps");
+
+    // With writes to spare, each hop spends one and the last is answered.
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(
+        call(Credential::Factory, vec![lock_route()], 3),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/lock"),
+        redirect_to("/spaces/acme/widgets/items/9/lock"),
+    ]);
+    g.request(lock("7")).unwrap();
+    assert_eq!(g.wire().seen.len(), 3);
+    g.end();
+    assert_eq!(g.left(), 2);
+}
+
 #[test]
 fn a_write_call_reserves_its_writes_or_sends_nothing() {
     let limits = Limits {

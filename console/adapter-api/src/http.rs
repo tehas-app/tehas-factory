@@ -140,10 +140,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     }
 
     /// Ends the call in flight: its tokens are dropped, and the writes it
-    /// reserved and did not make go back to the pass.
+    /// reserved and did not make go back to the pass. Neither count can
+    /// pass its bounds.
     pub fn end(&mut self) {
         if let Some(f) = self.call.take() {
-            self.left += f.call.writes - f.writes;
+            let unmade = f.call.writes.saturating_sub(f.writes);
+            self.left = self.left.saturating_add(unmade);
         }
     }
 
@@ -289,6 +291,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             if let Some(e) = held {
                 self.note(req, &path, Decision::Held, started);
                 return Err(e);
+            }
+            // The first hop was held to the call's writes before it left;
+            // each redirect hop of a write is held to them again, and one
+            // past them is not sent.
+            if hops > 0 && b.write && f.writes >= f.call.writes {
+                self.refuse_last(Rule::Writes);
+                return Err(Error::Refused(Rule::Writes));
             }
             let now = Instant::now();
             let end = f
@@ -496,5 +505,63 @@ impl<W: Wire, K: Keys> Host for Gate<W, K> {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoWire;
+
+    impl Wire for NoWire {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<wire::Incoming, Fault> {
+            Err(Fault::Unavailable(Sent::No))
+        }
+    }
+
+    struct NoKeys;
+
+    impl Keys for NoKeys {
+        fn factory(&mut self, _: &str) -> Option<Token> {
+            None
+        }
+        fn secret_in(&self, _: &[u8]) -> bool {
+            false
+        }
+    }
+
+    fn in_flight(reserved: u32, made: u32) -> InFlight {
+        InFlight {
+            call: Call {
+                method: "m".to_string(),
+                credential: Credential::None,
+                routes: vec![],
+                writes: reserved,
+            },
+            deadline: Instant::now(),
+            person: None,
+            factory: None,
+            made,
+            writes: made,
+            maybe: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn end_never_passes_the_bounds_of_its_counts() {
+        let limits = Limits {
+            pass: 5,
+            ..Limits::default()
+        };
+        let grant = Grant::new(vec![], &[], &[]).unwrap();
+        let mut g = Gate::new("p", "i", grant, limits, NoWire, NoKeys);
+        g.call = Some(in_flight(1, 3));
+        g.end();
+        assert_eq!(g.left(), 5, "more writes made than reserved give back none");
+        g.left = u32::MAX - 1;
+        g.call = Some(in_flight(4, 0));
+        g.end();
+        assert_eq!(g.left(), u32::MAX);
     }
 }
