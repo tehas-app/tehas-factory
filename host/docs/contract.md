@@ -1733,9 +1733,10 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json` and
-  `api/plugin-verdict.schema.json` and
-  their samples are not contract until the release that ships the feature.
+  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
+  `api/plugin-verdict.schema.json` and `api/adapter-routes.schema.json`
+  and their samples are not contract until the release that ships the
+  feature.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu`, so a release writes none. Its
@@ -1789,7 +1790,6 @@ What 2.0 holds for 2.1's plugins:
   `bodySha256` is the sha256 of the body with its carriage returns dropped,
   as `body_sum` in `console/core/src/approval.rs` takes it, so a reader that
   hashes the body itself drops them too.
-- **A tool's typed blocks.** A tool's answer may carry typed blocks from
 - **Where a feed is read.** From 2.1 a run granted `feed:<name>` reads
   it with `fs.read` at `/feed/<name>.json`, read-only, as the feed stood
   at the run's start; without the grant the path is refused. `/feed/` is
@@ -1801,6 +1801,7 @@ What 2.0 holds for 2.1's plugins:
   `each_root_is_tied_to_its_grant`, `read_only_roots_refuse_writes` and
   `a_path_outside_the_roots_is_refused`); the operator that places the
   files and records the snapshot is still being built.
+- **A tool's typed blocks.** A tool's answer may carry typed blocks from
   2.1; their schema will live in `api/`, so the block vocabulary has one
   owner, as the events have.
 
