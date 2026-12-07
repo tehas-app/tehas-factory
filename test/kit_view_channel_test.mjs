@@ -1,0 +1,601 @@
+// host/fun/kit/plugin-view.js, the view's channel: the messages of
+// api/plugin-view-*.schema.json on each load's port, the limits on a view's
+// messages, the single use nonces, the answer to the pressing load alone,
+// and the confirms the element draws in its own page. A stub document stands
+// for the page; the ports are node's own.
+//
+//   node --test test/kit_view_channel_test.mjs
+import { test, mock } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+function node(tag) {
+  return {
+    tag, kids: [], attrs: {}, listeners: {}, style: {}, parent: null, hidden: false, textContent: "", className: "",
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    addEventListener(type, f) { (this.listeners[type] ||= []).push(f); },
+    append(...kids) { for (const k of kids) { k.parent = this; this.kids.push(k); } },
+    remove() { if (this.parent) this.parent.kids = this.parent.kids.filter((k) => k !== this); this.parent = null; },
+  };
+}
+
+class Base {
+  constructor() {
+    this.attrs = {};
+    this.kids = [];
+    this.style = {};
+    this.fired = [];
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  hasAttribute(k) { return k in this.attrs; }
+  append(...kids) { for (const k of kids) { k.parent = this; this.kids.push(k); } }
+  dispatchEvent(e) { this.fired.push(e); return true; }
+  connect() { this.connectedCallback(); }
+  disconnect() { this.disconnectedCallback(); }
+}
+
+// Any listener on the window would hear a sibling frame's messages.
+const windowListeners = [];
+globalThis.addEventListener = (type) => windowListeners.push(type);
+const defined = new Map();
+globalThis.HTMLElement = Base;
+globalThis.customElements = { define: (n, c) => defined.set(n, c), get: (n) => defined.get(n) };
+globalThis.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init.detail; } };
+globalThis.location = { origin: "https://example.org" };
+globalThis.document = { createElement: (tag) => node(tag) };
+
+const kit = await import("../host/fun/kit/plugin-view.js");
+const { decode, measure, VERSION, MESSAGE_MAX, RATE, LOAD_MAX, HOST_MAX, DEPTH_MAX, CONFIRM_MS, CODES } = kit;
+const View = defined.get("tehas-plugin-view");
+const SRC = "https://plugin-hoststats.example.org/host/";
+const api = (name) => JSON.parse(readFileSync(new URL(`../api/${name}`, import.meta.url), "utf8"));
+
+// Node delivers a port's messages on later turns of its loop.
+async function settle() {
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+}
+
+const frames = (el) => el.kids.filter((k) => k.tag === "iframe");
+const confirmBox = (el) => el.kids.find((k) => k.className === "tehas-plugin-view-confirm");
+const buttons = (box) => box.kids.filter((k) => k.tag === "button");
+function click(button, isTrusted = true) {
+  for (const f of button.listeners.click) f({ isTrusted });
+}
+
+function driver(over = {}) {
+  const calls = { press: [], file: [] };
+  return {
+    calls,
+    actions: [
+      { id: "refresh", label: "Refresh" },
+      { id: "star", label: "Star the repository", person: true },
+    ],
+    press: async (p) => {
+      calls.press.push(p);
+      return { result: { hosts: 3 } };
+    },
+    file: async (d) => {
+      calls.file.push(d);
+    },
+    ...over,
+  };
+}
+
+// One element with a frame, its first load taken and the view's end of the
+// port listened to.
+function view(d = driver()) {
+  const el = new View();
+  el.attrs.name = "hoststats";
+  el.attrs.src = SRC;
+  el.driver = d;
+  el.connect();
+  return { el, d, ...next(el) };
+}
+
+// A load of the element's frame: the view's port and what comes on it.
+function next(el) {
+  const [frame] = frames(el);
+  const posted = [];
+  frame.contentWindow = { postMessage: (data, target, transfer) => posted.push({ data, transfer }) };
+  for (const f of frame.listeners.load) f();
+  const port = posted[0].transfer[0];
+  const got = [];
+  port.onmessage = (e) => got.push(e.data);
+  return { frame, port, got };
+}
+
+async function ready(v) {
+  v.port.postMessage({ type: "ready", v: 1 });
+  await settle();
+  return v.got.at(-1).next;
+}
+
+function done(v) {
+  v.el.disconnect();
+  v.port.close();
+}
+
+test("the limits are the host's numbers of the spec", () => {
+  assert.equal(VERSION, 1);
+  assert.equal(MESSAGE_MAX, 64 * 1024);
+  assert.equal(RATE, 20);
+  assert.equal(LOAD_MAX, 2000);
+  assert.equal(HOST_MAX, 1024 * 1024);
+  assert.equal(DEPTH_MAX, 32);
+  assert.equal(CONFIRM_MS, 500);
+  assert.deepEqual(Object.keys(CODES), ["malformed", "unknown", "too-large", "too-many", "busy", "nonce", "action", "refused", "failed"]);
+  for (const text of Object.values(CODES)) assert.ok(text.length >= 1 && text.length <= 140);
+});
+
+test("the samples of a view's messages are what the element takes", () => {
+  assert.deepEqual(decode(api("plugin-view-ready.sample.json")), { type: "ready" });
+  const press = api("plugin-view-press.sample.json");
+  assert.deepEqual(decode(press), { type: "press", action: press.action, nonce: press.nonce, args: press.args });
+});
+
+test("the element's messages have the fields of their samples, and its nonces their pattern", async () => {
+  const v = view();
+  const first = await ready(v);
+  const out = v.got[0];
+  assert.deepEqual(Object.keys(out).sort(), Object.keys(api("plugin-view-output.empty.json")).sort());
+  assert.deepEqual({ ...out, next: "" }, { ...api("plugin-view-output.empty.json"), next: "" });
+  assert.match(first, /^[0-9a-f]{32}$/);
+  v.el.output({ run: { id: "20261207T101500Z-3", at: "2026-12-07T10:15:04Z" }, files: { "a.txt": "x" } });
+  await settle();
+  assert.deepEqual(Object.keys(v.got[1]).sort(), Object.keys(api("plugin-view-output.sample.json")).sort());
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: v.got[1].next, args: {} });
+  await settle();
+  assert.deepEqual(Object.keys(v.got[2]).sort(), Object.keys(api("plugin-view-answer.result.json")).sort());
+  v.port.postMessage({ type: "press", v: 1, action: "nothing", nonce: v.got[2].next, args: {} });
+  await settle();
+  assert.deepEqual(Object.keys(v.got[3]).sort(), Object.keys(api("plugin-view-answer.refused.json")).sort());
+  v.port.postMessage({ type: "ready" });
+  await settle();
+  assert.deepEqual(Object.keys(v.got[4]).sort(), Object.keys(api("plugin-view-error.sample.json")).sort());
+  for (const m of v.got) {
+    assert.equal(m.v, 1);
+    if (m.next) assert.match(m.next, /^[0-9a-f]{32}$/);
+  }
+  assert.equal(new Set(v.got.filter((m) => m.next).map((m) => m.next)).size, 4);
+  done(v);
+});
+
+test("a malformed message is refused by name, whatever its shape", () => {
+  const nonce = "5f0c2a9e4b7d13c86a2e9f01d4b3c7a8";
+  const press = { type: "press", v: 1, action: "refresh", nonce, args: {} };
+  const deep = (n) => (n === 0 ? 1 : [deep(n - 1)]);
+  const hole = [1, , 2]; // eslint-disable-line no-sparse-arrays
+  for (const [m, why] of [
+    [null, "null"],
+    [undefined, "undefined"],
+    ["ready", "a string"],
+    [1, "a number"],
+    [[{ type: "ready", v: 1 }], "an array"],
+    [{ v: 1 }, "no type"],
+    [{ type: "ready" }, "no version"],
+    [{ type: "ready", v: 2 }, "a later version"],
+    [{ type: "ready", v: "1" }, "a version as text"],
+    [{ type: "ready", v: 1, x: 1 }, "a field of its own"],
+    [{ ...press, confirmed: true }, "a press that says it is confirmed"],
+    [{ ...press, confirm: { label: "Refresh" } }, "a press that draws its own confirm"],
+    [{ ...press, action: "Refresh" }, "an action not of the manifest's grammar"],
+    [{ ...press, action: "a".repeat(17) }, "an action too long"],
+    [{ ...press, nonce: nonce.toUpperCase() }, "a nonce in capitals"],
+    [{ ...press, nonce: 7 }, "a nonce not text"],
+    [{ ...press, args: [] }, "args an array"],
+    [{ ...press, args: null }, "args null"],
+    [{ ...press, args: { at: new Date(0) } }, "args holding a date"],
+    [{ ...press, args: { n: NaN } }, "args holding NaN"],
+    [{ ...press, args: { n: Infinity } }, "args holding an infinity"],
+    [{ ...press, args: { n: 1n } }, "args holding a big integer"],
+    [{ ...press, args: { a: hole } }, "args holding a hole"],
+    [{ ...press, args: { a: new Map() } }, "args holding a map"],
+    [{ ...press, args: { a: new Uint8Array(2) } }, "args holding bytes"],
+    [{ ...press, args: { a: deep(DEPTH_MAX) } }, "args nested past the depth"],
+    [Object.assign(Object.create({ type: "ready", v: 1 })), "fields on the prototype"],
+  ]) {
+    assert.deepEqual(decode(m), { type: "refused", code: "malformed" }, why);
+  }
+  assert.deepEqual(decode({ ...press, args: { a: deep(DEPTH_MAX - 3) } }).type, "press", "nested within the depth");
+  assert.deepEqual(decode({ type: "ready", v: 1 }, [{}]), { type: "refused", code: "malformed" }, "a transferred port");
+  const proto = JSON.parse('{"type":"ready","v":1,"__proto__":{"x":1}}');
+  assert.deepEqual(decode(proto), { type: "refused", code: "malformed" }, "a __proto__ field");
+  const args = JSON.parse('{"type":"press","v":1,"action":"refresh","nonce":"5f0c2a9e4b7d13c86a2e9f01d4b3c7a8","args":{"__proto__":{"x":1}}}');
+  assert.deepEqual(decode(args), { type: "refused", code: "malformed" }, "a __proto__ argument");
+  assert.equal(Object.prototype.x, undefined);
+});
+
+test("a type the element does not take from a view is unknown, not a crash", () => {
+  for (const type of ["port", "output", "answer", "error", "module", "later", ""]) {
+    assert.deepEqual(decode({ type, v: 1 }), { type: "refused", code: "unknown" }, type);
+  }
+});
+
+test("a message of 65536 bytes is taken and one byte more is too large, counted in bytes not characters", () => {
+  const press = (fill) => ({ type: "press", v: 1, action: "refresh", nonce: "5f0c2a9e4b7d13c86a2e9f01d4b3c7a8", args: { p: fill } });
+  const base = new TextEncoder().encode(JSON.stringify(press(""))).length;
+  const at = press("x".repeat(MESSAGE_MAX - base));
+  assert.equal(measure(at, MESSAGE_MAX), MESSAGE_MAX);
+  assert.equal(decode(at).type, "press");
+  assert.deepEqual(decode(press("x".repeat(MESSAGE_MAX - base + 1))), { type: "refused", code: "too-large" });
+  // Two bytes a character: half as many characters fill it.
+  const even = MESSAGE_MAX - base;
+  assert.equal(decode(press("é".repeat(even / 2))).type, "press");
+  assert.deepEqual(decode(press("é".repeat(even / 2) + "x")), { type: "refused", code: "too-large" });
+  // A message far past the limit is refused before it is written out.
+  assert.equal(measure({ a: "x".repeat(10 * MESSAGE_MAX) }, MESSAGE_MAX), MESSAGE_MAX + 1);
+  assert.equal(measure(Array(10 * MESSAGE_MAX).fill(0), MESSAGE_MAX), MESSAGE_MAX + 1);
+});
+
+test("an oversized message on the port is dropped with too-large, and the view keeps its nonce", async () => {
+  const v = view();
+  const nonce = await ready(v);
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: { p: "x".repeat(MESSAGE_MAX) } });
+  await settle();
+  assert.deepEqual(v.got.at(-1), { type: "error", v: 1, code: "too-large", text: CODES["too-large"] });
+  assert.equal(v.d.calls.press.length, 0);
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+  await settle();
+  assert.equal(v.got.at(-1).type, "answer");
+  done(v);
+});
+
+test("twenty messages a second are taken and the twenty first is too many; the next second takes more", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    for (let i = 0; i < RATE; i++) v.port.postMessage({ type: "ready", v: 1 });
+    await settle();
+    assert.equal(v.got.length, RATE);
+    assert.ok(v.got.every((m) => m.type === "output"));
+    v.port.postMessage({ type: "ready", v: 1 });
+    await settle();
+    assert.deepEqual(v.got.at(-1), { type: "error", v: 1, code: "too-many", text: CODES["too-many"] });
+    mock.timers.tick(999);
+    v.port.postMessage({ type: "ready", v: 1 });
+    await settle();
+    assert.equal(v.got.at(-1).code, "too-many", "a dropped message counts in its second");
+    mock.timers.tick(1000);
+    v.port.postMessage({ type: "ready", v: 1 });
+    await settle();
+    assert.equal(v.got.at(-1).type, "output");
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("two thousand messages a load are taken and the next is too many, until a new load", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    // A second's worth at a time, each heard before the clock moves on.
+    for (let i = 0; i < LOAD_MAX / RATE; i++) {
+      mock.timers.tick(1000);
+      for (let j = 0; j < RATE; j++) v.port.postMessage({ type: "ready", v: 1 });
+      await settle();
+    }
+    await settle();
+    assert.equal(v.got.length, LOAD_MAX);
+    assert.ok(v.got.every((m) => m.type === "output"));
+    mock.timers.tick(1000);
+    v.port.postMessage({ type: "ready", v: 1 });
+    await settle();
+    assert.equal(v.got.at(-1).code, "too-many");
+    const fresh = next(v.el);
+    fresh.port.postMessage({ type: "ready", v: 1 });
+    await settle();
+    assert.equal(fresh.got.at(-1).type, "output");
+    done(v);
+    fresh.port.close();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("one press is in flight at a time: a second is busy and keeps nothing of the first", async () => {
+  let release;
+  const d = driver({ press: (p) => { d.calls.press.push(p); return new Promise((r) => { release = r; }); } });
+  const v = view(d);
+  const nonce = await ready(v);
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+  await settle();
+  v.el.output({ run: null, files: { "a.txt": "new" } });
+  await settle();
+  const pushed = v.got.at(-1).next;
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: pushed, args: {} });
+  await settle();
+  assert.deepEqual(v.got.at(-1), { type: "error", v: 1, code: "busy", text: CODES.busy });
+  assert.equal(d.calls.press.length, 1);
+  release({ result: 1 });
+  await settle();
+  const answer = v.got.at(-1);
+  assert.equal(answer.type, "answer");
+  assert.equal(answer.nonce, nonce);
+  assert.equal(answer.result, 1);
+  // The answer's nonce revokes the output's.
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: pushed, args: {} });
+  await settle();
+  assert.equal(v.got.at(-1).code, "nonce");
+  done(v);
+});
+
+test("a nonce is single use: a replay, a guess, a stale one and a press before ready are refused", async () => {
+  const v = view();
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: "0".repeat(32), args: {} });
+  await settle();
+  assert.equal(v.got.at(-1).code, "nonce", "before ready no nonce is issued");
+  const first = await ready(v);
+  const second = await ready(v);
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: first, args: {} });
+  await settle();
+  assert.equal(v.got.at(-1).code, "nonce", "a nonce revoked by a later one");
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: second, args: { n: 1 } });
+  await settle();
+  assert.equal(v.got.at(-1).type, "answer");
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: second, args: { n: 2 } });
+  await settle();
+  assert.deepEqual(v.got.at(-1), { type: "error", v: 1, code: "nonce", text: CODES.nonce }, "a replay");
+  assert.deepEqual(v.d.calls.press.map((p) => p.args), [{ n: 1 }]);
+  done(v);
+});
+
+test("a revoked port: the old load's messages and nonces do nothing on the new load, and nothing answers them", async () => {
+  const v = view();
+  const old = await ready(v);
+  const fresh = next(v.el);
+  await settle();
+  const before = v.got.length;
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: old, args: {} });
+  v.port.postMessage({ type: "ready", v: 1 });
+  await settle();
+  assert.equal(v.got.length, before, "a revoked port is answered no more");
+  assert.equal(v.d.calls.press.length, 0);
+  fresh.port.postMessage({ type: "ready", v: 1 });
+  await settle();
+  fresh.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: old, args: {} });
+  await settle();
+  assert.equal(fresh.got.at(-1).code, "nonce", "a nonce of another load");
+  assert.equal(v.d.calls.press.length, 0);
+  done(v);
+  fresh.port.close();
+});
+
+test("a press's answer goes only to the load that pressed: a new load before it ends gets nothing of it", async () => {
+  let release;
+  const d = driver({ press: (p) => { d.calls.press.push(p); return new Promise((r) => { release = r; }); } });
+  const v = view(d);
+  const nonce = await ready(v);
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+  await settle();
+  const fresh = next(v.el);
+  fresh.port.postMessage({ type: "ready", v: 1 });
+  await settle();
+  const count = fresh.got.length;
+  release({ result: "for the old load" });
+  await settle();
+  assert.equal(fresh.got.length, count);
+  assert.ok(!v.got.some((m) => m.type === "answer"));
+  done(v);
+  fresh.port.close();
+});
+
+test("a sibling frame cannot speak on the channel: the element hears no window message and one element's nonce is nothing to another", async () => {
+  const a = view();
+  const b = view();
+  const nonceA = await ready(a);
+  await ready(b);
+  assert.deepEqual(windowListeners, []);
+  b.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: nonceA, args: {} });
+  await settle();
+  assert.equal(b.got.at(-1).code, "nonce");
+  assert.equal(b.d.calls.press.length, 0);
+  assert.equal(a.d.calls.press.length, 0);
+  done(a);
+  done(b);
+});
+
+test("a press of an action that acts as the person runs only after the element's confirm, clicked by a person", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    const box = confirmBox(v.el);
+    assert.ok(box, "the element draws a confirm");
+    assert.equal(box.attrs.role, "alertdialog");
+    assert.equal(box.kids[0].textContent, "hoststats asks to act as you: Star the repository.");
+    assert.equal(v.frame.hidden, true, "the frame is hidden under the confirm");
+    assert.equal(v.d.calls.press.length, 0);
+    const [run] = buttons(box);
+    assert.equal(run.textContent, "Run");
+    mock.timers.tick(CONFIRM_MS);
+    click(run, false);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0, "a click a script made confirms nothing");
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 1);
+    assert.equal(confirmBox(v.el), undefined);
+    assert.equal(v.frame.hidden, false);
+    assert.equal(v.got.at(-1).type, "answer");
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a confirm takes no click in its first half second, and cancel refuses the press", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    const [run, cancel] = buttons(confirmBox(v.el));
+    mock.timers.tick(CONFIRM_MS - 1);
+    click(run);
+    await settle();
+    assert.ok(confirmBox(v.el), "a click too soon is not taken");
+    mock.timers.tick(1);
+    click(cancel);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0);
+    const answer = v.got.at(-1);
+    assert.deepEqual(answer.error, { code: "refused", text: CODES.refused });
+    assert.equal(answer.nonce, nonce);
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a new load while a confirm shows takes the confirm away, and nothing runs", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    const [run] = buttons(confirmBox(v.el));
+    const fresh = next(v.el);
+    await settle();
+    assert.equal(confirmBox(v.el), undefined);
+    mock.timers.tick(CONFIRM_MS);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0);
+    assert.ok(!v.got.some((m) => m.type === "answer"));
+    done(v);
+    fresh.port.close();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a draft is filed only after the element's confirm shows its exact title and body after the run", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const draft = { title: "Disk <b>full</b> on forge", body: "<script>alert(1)</script>\nThe disk is 97% full." };
+    const d = driver({ press: async (p) => { d.calls.press.push(p); return { result: "drafted", draft }; } });
+    const v = view(d);
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+    await settle();
+    assert.equal(v.got.at(-1).result, "drafted", "the answer comes before the confirm");
+    const box = confirmBox(v.el);
+    assert.equal(box.kids[0].textContent, "hoststats would file this issue under your name.");
+    assert.equal(box.kids[1].textContent, draft.title);
+    assert.equal(box.kids[2].tag, "pre");
+    assert.equal(box.kids[2].textContent, draft.body);
+    assert.equal(d.calls.file.length, 0);
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(box)[0]);
+    await settle();
+    assert.deepEqual(d.calls.file, [draft]);
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a draft from a press with no confirm after the run is not filed: discarded, or its load gone", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const draft = { title: "T", body: "B" };
+    const d = driver({ press: async () => ({ result: 1, draft }) });
+    const v = view(d);
+    let nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+    await settle();
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(confirmBox(v.el))[1]);
+    await settle();
+    assert.equal(d.calls.file.length, 0, "discarded");
+    nonce = v.got.at(-1).next;
+    v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+    await settle();
+    const [file] = buttons(confirmBox(v.el));
+    v.el.setAttribute("off", "");
+    v.el.attributeChangedCallback("off", null, "");
+    mock.timers.tick(CONFIRM_MS);
+    click(file);
+    await settle();
+    assert.equal(d.calls.file.length, 0, "the view went off");
+    assert.equal(confirmBox(v.el), undefined);
+    v.port.close();
+    v.el.disconnect();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a draft from a run no person pressed is refused: an output carries none, and draws no confirm", async () => {
+  const v = view();
+  await ready(v);
+  const count = v.got.length;
+  for (const out of [
+    { run: { id: "clock-1", at: "2026-12-07T10:15:04Z" }, files: {}, draft: { title: "T", body: "B" } },
+    { run: { id: "once-1", at: "2026-12-07T10:15:04Z", trigger: "clock" }, files: {} },
+  ]) {
+    assert.equal(v.el.output(out), false);
+  }
+  await settle();
+  assert.equal(v.got.length, count);
+  assert.equal(confirmBox(v.el), undefined);
+  assert.equal(v.d.calls.file.length, 0);
+  done(v);
+});
+
+test("an output past 1 MiB is refused, and an answer past it is a failure", async () => {
+  const d = driver({ press: async () => ({ result: "x".repeat(HOST_MAX) }) });
+  const v = view(d);
+  const nonce = await ready(v);
+  const empty = new TextEncoder().encode(JSON.stringify({ type: "output", v: 1, run: null, files: { a: "" }, next: "0".repeat(32) })).length;
+  assert.equal(v.el.output({ run: null, files: { a: "x".repeat(HOST_MAX - empty) } }), true);
+  assert.equal(v.el.output({ run: null, files: { a: "x".repeat(HOST_MAX - empty + 1) } }), false);
+  await settle();
+  assert.equal(v.got.at(-1).files.a.length, HOST_MAX - empty);
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: v.got.at(-1).next, args: {} });
+  await settle();
+  assert.deepEqual(v.got.at(-1).error, { code: "failed", text: CODES.failed });
+  assert.ok(nonce);
+  done(v);
+});
+
+test("a press the page cannot run is refused by code, and the view gets a new nonce", async () => {
+  for (const [d, code] of [
+    [null, "action"],
+    [driver({ press: async () => { throw new Error("down"); } }), "failed"],
+    [driver({ press: async () => ({ error: "sneaky words of the run" }) }), "failed"],
+    [driver({ press: async () => ({ error: "busy" }) }), "busy"],
+    [driver({ press: async () => "not an outcome" }), "failed"],
+    [driver({ press: async () => ({ result: () => 1 }) }), "failed"],
+  ]) {
+    const v = view(d);
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+    await settle();
+    const answer = v.got.at(-1);
+    assert.equal(answer.type, "answer", code);
+    assert.deepEqual(answer.error, { code, text: CODES[code] });
+    assert.match(answer.next, /^[0-9a-f]{32}$/);
+    done(v);
+  }
+});
+
+test("the element's words to the view are its own, never the view's", async () => {
+  const v = view();
+  await ready(v);
+  v.port.postMessage({ type: "<img src=x onerror=alert(1)>", v: 1 });
+  v.port.postMessage({ type: "ready", v: 1, text: "<b>hi</b>" });
+  await settle();
+  for (const m of v.got.filter((x) => x.type === "error")) {
+    assert.equal(m.text, CODES[m.code]);
+  }
+  assert.ok(!JSON.stringify(v.el.kids.map((k) => k.textContent)).includes("<"));
+  done(v);
+});
