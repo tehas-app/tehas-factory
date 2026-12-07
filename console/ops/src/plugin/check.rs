@@ -1,10 +1,10 @@
 //! `tehas plugin check <dir>`: the rules `review` applies to a fetched commit,
 //! applied to a plugin's folder on this machine (plugin specification 1.0.0,
 //! "Commands"): the manifest, its skills' text and the Dockerfile's rules,
-//! each ask known and not reserved. It reads no settings, runs no git or
-//! docker and reaches no network, so it runs on a laptop as well as a host.
-//! What it cannot see without the network, the bases' ONBUILD triggers, it
-//! names as left to `review` and `tehas update`.
+//! each ask known and not reserved, and its `dist/` vetted (plugin spec
+//! 2.0.0, part 3). It reads no settings, runs no git or docker and reaches
+//! no network, so it runs on a laptop as well as a host. What it does not
+//! check, it names as left.
 
 use super::prepare::{self, Reading};
 use serde::Serialize;
@@ -14,7 +14,7 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 use tehas_core::plugin::build::MANIFEST;
-use tehas_core::plugin::is_name;
+use tehas_core::plugin::{dist, is_name};
 
 /// What a check cannot see, said with every answer.
 pub const LEFT: &str = "the bases' ONBUILD triggers: tehas plugin review and tehas update pull the bases and check them";
@@ -45,8 +45,9 @@ impl Checked {
             asks: m.map_or(&[], |m| m.asks.as_slice()),
             bases: &self.reading.bases,
             manifest_sha256: &self.reading.sha256,
+            dist_sha256: self.reading.dist_sha256.as_deref(),
             refusals: &self.reading.refusals,
-            left: [LEFT],
+            left: std::iter::once(LEFT).chain(dist::LEFT).collect(),
         }
     }
 
@@ -69,13 +70,22 @@ impl Checked {
         for b in &self.reading.bases {
             out.push(format!("  base: {b}"));
         }
+        if let Some(sha) = &self.reading.dist_sha256 {
+            out.push(format!("  dist/: sha256 {sha}"));
+        }
         if self.reading.refusals.is_empty() {
-            out.push("ok: the manifest, the skills and the Dockerfile keep the rules".to_string());
+            out.push(
+                "ok: the manifest, the skills, the Dockerfile and dist/ keep the rules".to_string(),
+            );
         } else {
             out.push("refused:".to_string());
             out.extend(self.reading.refusals.iter().map(|r| format!("  {r}")));
         }
-        out.push(format!("not checked here: {LEFT}"));
+        out.extend(
+            std::iter::once(LEFT)
+                .chain(dist::LEFT)
+                .map(|l| format!("not checked here: {l}")),
+        );
         out
     }
 }
@@ -89,8 +99,9 @@ struct Answer<'a> {
     asks: &'a [String],
     bases: &'a [String],
     manifest_sha256: &'a str,
+    dist_sha256: Option<&'a str>,
     refusals: &'a [String],
-    left: [&'static str; 1],
+    left: Vec<&'static str>,
 }
 
 /// A file of the folder by its path in the repository: a regular file,
@@ -175,14 +186,20 @@ pub fn check(dir: &Path) -> Result<Checked, String> {
     .and_then(|v| v.get("name").and_then(Value::as_str).map(String::from))
     .filter(|n| is_name(n))
     .unwrap_or_else(|| "plugin".to_string());
-    let mut file = |path: &str, max: u64| file_of(dir, path, max);
     let shown = dir.display().to_string();
-    let mut reading = prepare::reading(&mut file, &name, &shown, "the folder")?;
+    let mut reading = {
+        let mut file = |path: &str, max: u64| file_of(dir, path, max);
+        prepare::reading(&mut file, &name, &shown, "the folder")?
+    };
     let mut paths = Vec::new();
     walk(dir, "", &mut paths).map_err(|e| format!("{shown} could not be listed: {e}"))?;
     reading
         .refusals
         .extend(prepare::attributes_refusals(&paths));
+    // A commit lists files alone; a folder lists its folders too.
+    paths.retain(|p| !fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir()));
+    let mut file = |path: &str, max: u64| file_of(dir, path, max);
+    prepare::vet_dist(&mut reading, &mut file, &paths);
     Ok(Checked {
         dir: shown,
         reading,
@@ -233,7 +250,12 @@ mod tests {
             "{text}"
         );
         assert_eq!(j["name"], "demo");
-        assert_eq!(j["left"], json!([LEFT]));
+        assert_eq!(j["left"][0], json!(LEFT));
+        assert_eq!(
+            j["dist_sha256"],
+            tehas_core::plugin::dist::sha256(&[]),
+            "a folder with no dist/ has the hash of an empty one"
+        );
         let text = c.text();
         assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");
         assert!(text.last().unwrap().starts_with("not checked here:"));
@@ -277,6 +299,43 @@ mod tests {
                 .any(|w| w == "tehas-plugin.json: kit: no field of manifest version 2"),
             "{:?}",
             r.refusals()
+        );
+    }
+
+    /// #4145: `tehas plugin check` refuses a `requires` it cannot parse or
+    /// that names a part tehas does not know, and takes one it can.
+    #[test]
+    fn check_reads_what_a_plugin_requires() {
+        let with = |requires: &str| {
+            manifest(r#""product""#).replace(
+                "\"asks\"",
+                &format!("\"version\": \"0.1.0\", \"requires\": {requires}, \"asks\""),
+            )
+        };
+        let d = folder(
+            "requires-ok",
+            &[(
+                "tehas-plugin.json",
+                &with(r#"{"tehas": "2.1", "industry": "2.1"}"#),
+            )],
+        );
+        let r = check(&d).unwrap();
+        assert!(r.refusals().is_empty(), "{:?}", r.refusals());
+        let d = folder(
+            "requires-unknown",
+            &[("tehas-plugin.json", &with(r#"{"yokoten": "1.0"}"#))],
+        );
+        assert_eq!(
+            check(&d).unwrap().refusals(),
+            ["tehas-plugin.json: requires.yokoten: not a part tehas knows: tehas, industry or obeya"]
+        );
+        let d = folder(
+            "requires-range",
+            &[("tehas-plugin.json", &with(r#"{"tehas": ">=2.1"}"#))],
+        );
+        assert_eq!(
+            check(&d).unwrap().refusals(),
+            ["tehas-plugin.json: requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"]
         );
     }
 
@@ -328,6 +387,69 @@ mod tests {
         fs::create_dir_all(d.join(".git/info")).unwrap();
         fs::write(d.join(".git/.gitattributes"), "x").unwrap();
         assert!(check(&d).unwrap().refusals().is_empty());
+    }
+
+    const MAIN: &str = "import { fs } from \"tehas\";\nexport function run(c) { fs.write(\"/out/a\", fs.read(\"/feed/host.json\")); }\n";
+
+    fn driven(asks: &str) -> String {
+        manifest(asks).replace(
+            "\"asks\"",
+            "\"timeout\": 60, \"driver\": \"dist/driver/main.js\", \"asks\"",
+        )
+    }
+
+    /// The folder's dist/ is vetted, and its hash is the answer's.
+    #[test]
+    fn a_folder_s_dist_is_vetted_and_hashed() {
+        let d = folder(
+            "dist-ok",
+            &[
+                ("tehas-plugin.json", &driven(r#""feed:host""#)),
+                ("dist/driver/main.js", MAIN),
+                ("src/main.ts", "not vetted: only dist/ runs"),
+            ],
+        );
+        let c = check(&d).unwrap();
+        assert!(c.refusals().is_empty(), "{:?}", c.refusals());
+        let want = tehas_core::plugin::dist::sha256(&[(
+            "dist/driver/main.js".to_string(),
+            MAIN.as_bytes().to_vec(),
+        )]);
+        let j: serde_json::Value = serde_json::from_str(&c.json().unwrap()).unwrap();
+        assert_eq!(j["dist_sha256"], want);
+        let text = c.text();
+        assert!(
+            text.iter().any(|l| *l == format!("  dist/: sha256 {want}")),
+            "{text:?}"
+        );
+        for left in tehas_core::plugin::dist::LEFT {
+            assert!(
+                text.iter()
+                    .any(|l| *l == format!("not checked here: {left}")),
+                "{text:?}"
+            );
+        }
+
+        // The asks must cover the calls, and a link in dist/ is no file.
+        let d = folder(
+            "dist-refused",
+            &[
+                ("tehas-plugin.json", &driven("")),
+                (
+                    "dist/driver/main.js",
+                    "import { git } from \"tehas\";\nexport function run() { git.head(); }\n",
+                ),
+                ("real.js", "1;"),
+            ],
+        );
+        symlink(d.join("real.js"), d.join("dist/driver/linked.js")).unwrap();
+        assert_eq!(
+            check(&d).unwrap().refusals(),
+            [
+                "dist/driver/linked.js: a link, which a commit's file is not",
+                "dist/driver/main.js: uses git.head, which needs product or history",
+            ]
+        );
     }
 
     #[test]

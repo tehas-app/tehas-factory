@@ -33,7 +33,7 @@ on [the contract](/contract).
 | `~/tehas/work/tehas-<issue>.images`  | With `TEHAS_WORK_IMAGES=on`, the images of the cycle's issue and their `manifest.json`. Made for each cycle, read-only in its container at `~/tehas/work/tehas.images`, removed when the cycle is over |
 | `~/tehas/work/tehas-plan-<issue>.images` | With `TEHAS_WORK_IMAGES=on`, a copy of a planning session's images for one turn, read-only in its container at `~/tehas/work/tehas.images`, removed after the turn |
 | `~/tehas/work/tehas-plan-<issue>.keep` | What a planning session carries from one turn to the next: the approved text, the commit it began at, pi-rukas's record of the session, the last turn's exit status, the issue's images, and a later turn's answer as `answer.md`. Removed when the session ends. No container is given it; each turn copies what it needs into its workspace |
-| `~/tehas/dev/<name>`                 | A person's clone for working by hand, named after their account, made and used by `tehas dev`, never removed. `<name>.author` next to it holds whose name its commits carry, `<name>.state` its memory, sessions, transcripts, code index and cargo build output (`target`, kept so a later session of that clone builds on what an earlier one built; see [tehas dev](/tools-dev#tehas-dev)), and `<name>.images` the images of the issue named by `--issue`, read-only in the session's container |
+| `~/tehas/dev/<name>`                 | A person's clone for working by hand, named after their account, made and used by `tehas dev`, never removed. With `tehas dev <name> --disposable` the clone is made fresh and removed with the session, with its state, images and marker `<name>.disposable` (see [A disposable session](/tools-dev#a-disposable-session)); with `--login` it acts as a person, with the token its caller keeps in `~/tehas/state/github-logins/<login>` (see [A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)). `<name>.author` next to it holds whose name its commits carry, `<name>.state` its memory, sessions, transcripts, code index and cargo build output (`target`, kept so a later session of that clone builds on what an earlier one built; see [tehas dev](/tools-dev#tehas-dev)), and `<name>.images` the images of the issue named by `--issue`, read-only in the session's container |
 | `~/tehas/repos/pi-rukas`             | pi-rukas, at the commit `PI_RUKAS_FOLLOW` names                         |
 | `~/tehas/docs/`, `~/tehas/fun/`      | This site's pages, installed from `host/`                          |
 | `~/tehas/sandbox/`, `versions.env`   | Sandbox image definition, build script, the Playwright npm pin, and the pinned tool versions |
@@ -1841,7 +1841,9 @@ pi-rukas's `.devcontainer/Dockerfile` step by step on `ubuntu:24.04` instead of
 the VS Code devcontainer base, and leaves out what a cycle never runs or what
 the sandbox layer installs again at pinned versions: glab, wigolo, Rust stable
 (rustup only, the layer installs `RUST_VERSION`), codebase-memory-mcp from
-upstream's main, huggingface_hub and its model download. vipune and oo are
+upstream's main, huggingface_hub and its model download, and `docker.io`: a
+cycle is never given a Docker socket, so the client had nothing to talk to.
+pi-rukas's `install.sh` failing fails the build. vipune and oo are
 built in a stage of their own at `VIPUNE_VERSION` and `OO_VERSION`, on
 `ubuntu:24.04` too: vipune's embeddings link the onnxruntime that ort-sys
 downloads, which needs glibc 2.38 or newer and did not link on Debian bookworm.
@@ -1866,6 +1868,22 @@ user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
 
+Every pi a cycle starts as a child loads pi-rukas twice over: from the
+`--extension` paths it is given, and from pi's own discovery, which scans its
+agent dir where pi-rukas's install.sh registered the TypeScript folder. From
+TypeScript each child compiles it first, 15 s with the fresh `TMPDIR` a child
+gets. pi-rukas's install.sh also builds it into bundles, and
+`PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot` points the given paths at them. The
+base sets that and points the registration at the bundles too, so a
+discovered pi-rukas loads JavaScript as well; it fails its build when
+install.sh left no bundle, as pi-rukas would then compile from source with
+only a warning. An instance can set the same name in its settings to `warm`
+or `source` instead. The switch needs a pi-rukas with it
+(trail-openers/pi-rukas#2826); an older one ignores it. Measured in the base
+on pi 1.5.2 with 4 CPUs and a fresh `TMPDIR` per run: 14.7 to 15.6 s per
+child from the TypeScript, 0.80 to 0.83 s from the bundle, and 0.80 to 0.82 s
+for pi's own discovered load.
+
 On pi-rukas 686ed28 the base was 2.39G against upstream's 6.7G, and the sandbox
 image 5.57G against 11.5G; on v0.14.54, built for uid 1000, the base was 1.66G
 and the sandbox image 3.83G, and its smoke run started a step. The base is per
@@ -1879,9 +1897,9 @@ commit a host follows:
 
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
   line, by version. `release:0` takes the newest `v0.Y.Z`, `release:2` the
-  newest `v2.Y.Z`, `release:0.15` the newest `v0.15.Z`. `versions.env` names the
-  line this tehas works with, `release:0.15`, so a new 0.15.Z reaches a host
-  installed from a checkout at its next `tehas update`. A 0.16 waits for a
+  newest `v2.Y.Z`, `release:0.16` the newest `v0.16.Z`. `versions.env` names the
+  line this tehas works with, `release:0.16`, so a new 0.16.Z reaches a host
+  installed from a checkout at its next `tehas update`. A 0.17 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
   `PI_RUKAS_FOLLOW=commit:<sha>`, the commit the line resolved to when the
   release was packed, so a host installed from releases gets a new pi-rukas
@@ -1930,7 +1948,7 @@ What follows from it:
 - The health of the factory (`checks.rukas`) names the commit the image runs,
   the one the host follows and the clone's, and says `warn` while the image is
   behind, or while its instance layer is not the one `sandbox.Dockerfile` sums
-  to now. With `PI_RUKAS_FOLLOW=release:0.15` the line of `versions.env` stays the
+  to now. With `PI_RUKAS_FOLLOW=release:0.16` the line of `versions.env` stays the
   same from one pi-rukas release to the next, so no `install.sh` owes a build;
   `tehas update` runs `build.sh --if-moved` on every update, and health is what
   says a host that has not run one is behind.
@@ -2163,7 +2181,7 @@ Both are outside the repository and the tehas tree.
 | What a planning container is given     | A token narrowed to the product repository, with Contents and Pull requests write and Issues read, from `~/tehas/state/github-session` (read-only), renewed every 5 minutes while the turn runs. Otherwise the same mounts and the same approve-everything mode as a work cycle's. The agent is asked to plan and file issues. Nothing in the container holds it to that |
 | What an agent can do as the bot        | With the narrowed token: push the branch, open and edit pull requests, and read issues. Its `gh issue create`, `edit` and `comment` go through the host's relay, which comments only on the cycle's own issue and on issues the cycle created, edits only issues it created during that cycle, never sets labels, assignees or state, refuses any text with `<!-- tehas:` in it, and allows 50 writes a cycle. The relay is a host channel under the rule that a container's mounts and variables are not widened ([the relay](/github-app#the-relay-is-a-security-channel)). So a comment is the factory's question only if the host has its id on record in `~/tehas/state`, which no cycle or planning container is given, and an answer counts only by who gave it |
 | Where an agent's conversation is kept  | In the container's own sessions directory: `~/tehas/work/<name>-<issue>.state/sessions` for a cycle, `~/tehas/dev/<name>.state/sessions` for a manual session. No other container reads or writes it, and a cycle's goes with its workspace |
-| Does the token enter the cycle         | The cycle token does, never the host's own. Every agent in a cycle's container, and the push check before it, has the cycle token as its `GH_TOKEN`, for the product repository only, with Contents and Pull requests write, Issues read and Metadata read. It is a second installation token of the app narrowed to that (#1814), kept fresh in `~/tehas/state/github-cycle`, which the container is given read-only; the cycle acts as the app's `<slug>[bot]`. Without it a cycle does not start. Neither the app's own installation token nor its `~/tehas/state/github` reaches a cycle. Issues are read-only for it, so a cycle cannot label an issue or comment on one with this token. A planning turn and a manual session are given a token of the same body from `~/tehas/state/github-session` (read-only). pi-rukas pushes the branch and opens the pull request from inside, as the app's `<slug>[bot]`. Agent code can do anything the token can. So do the model endpoints' tokens that `models.json` names, as `TEHAS_MODEL_KEY_*`: Pi sends them. Agent code can read them and call the endpoints with them |
+| Does the token enter the cycle         | The cycle token does, never the host's own. Every agent in a cycle's container, and the push check before it, has the cycle token as its `GH_TOKEN`, for the product repository only, with Contents and Pull requests write, Issues read and Metadata read. It is a second installation token of the app narrowed to that (#1814), kept fresh in `~/tehas/state/github-cycle`, which the container is given read-only; the cycle acts as the app's `<slug>[bot]`. Without it a cycle does not start. Neither the app's own installation token nor its `~/tehas/state/github` reaches a cycle. Issues are read-only for it, so a cycle cannot label an issue or comment on one with this token. A planning turn and a manual session are given a token of the same body from `~/tehas/state/github-session` (read-only). A manual session started with `tehas dev --disposable --login <login>` is given none of these: it acts as that person, with the token its caller keeps in `~/tehas/state/github-logins/<login>` (read-only), and has no `GH_TOKEN`. pi-rukas pushes the branch and opens the pull request from inside, as the app's `<slug>[bot]`. Agent code can do anything the token can. So do the model endpoints' tokens that `models.json` names, as `TEHAS_MODEL_KEY_*`: Pi sends them. Agent code can read them and call the endpoints with them |
 | What else enters the container         | `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases. Not the rest of the host environment                          |
 | Host paths mounted                     | The cycle's own workspace, `~/tehas/work/<name>-<issue>`, at the same path in every container; its own transcripts, `~/.pi/agent/ensemble-runs/issue-<issue>`; its own state directory, `~/tehas/work/<name>-<issue>.state` (read-write); its own `models.json` from that directory, `mcp.json`, Pi's `settings.json` (read-only). Only the last two are the same host file in every container; nothing one container writes is mounted for another |
 | Not reachable from the container       | The Docker socket, SSH keys, `~/.config/tehas`, the platform checkout, the product checkout, the instance directory                     |

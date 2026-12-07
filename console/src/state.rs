@@ -19,6 +19,7 @@
 //! tehas.db-wal nor tehas.db-shm is packed. state/github, state/github-cycle and
 //! state/github-session, the live tokens, are
 //! not packed either: the target mints its own, and unpack keeps the target's.
+//! Nor is state/github-logins, the tokens callers give their sessions.
 //! Nor are state/outsource and state/memory/cycles, which only outsource
 //! wrote before 2.0 dropped it and the update removes.
 //!
@@ -541,6 +542,7 @@ fn pack(home: &Path, rehearse: bool) -> Result<(), Fail> {
             "--exclude=state/github",
             "--exclude=state/github-cycle",
             "--exclude=state/github-session",
+            "--exclude=state/github-logins",
             "--exclude=state/outsource",
             "--exclude=state/memory/cycles",
         ])

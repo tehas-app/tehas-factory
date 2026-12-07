@@ -18,7 +18,7 @@ check-product --sandbox
 config
 config set
 console --json
-dev --author --issue
+dev --author --disposable --issue --login
 disk --cycles --full --json --publish internal=--publish
 dispatch --dry-run --soon
 drain --json --wait

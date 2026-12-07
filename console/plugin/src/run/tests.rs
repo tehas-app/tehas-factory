@@ -2,6 +2,7 @@
 //! store: what it runs, in which order, and what it leaves.
 
 use super::*;
+use crate::gate::csp;
 use crate::host::Ended;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -229,20 +230,30 @@ pub fn world_in(home: TestDir, h: &mut Fake, asks: &str, grants: &str) -> World 
     } else {
         manifest(asks)
     };
-    h.x.on(
-        &format!("ls-tree -r -z --name-only {C}"),
-        ok("tehas-plugin.json\0"),
-    );
-    let path = "tehas-plugin.json";
-    h.x.on(
-        &format!("ls-tree -z {C} -- {path}"),
-        ok(&format!("100644 blob {}\t{path}\0", "e".repeat(40))),
-    );
-    h.x.on(
-        &format!("cat-file -s {C}:{path}"),
-        ok(&format!("{}\n", m.len())),
-    );
-    h.x.on(&format!("cat-file blob {C}:{path}"), ok(&m));
+    // The manifest, and each file of dist/ it names: an empty module.
+    let mut files = vec![("tehas-plugin.json".to_string(), m.clone())];
+    for entry in [
+        "dist/driver/main.js",
+        "dist/hook/main.js",
+        "dist/view/map.js",
+    ] {
+        if m.contains(entry) {
+            files.push((entry.to_string(), "export {};\n".to_string()));
+        }
+    }
+    let names: String = files.iter().map(|(p, _)| format!("{p}\0")).collect();
+    h.x.on(&format!("ls-tree -r -z --name-only {C}"), ok(&names));
+    for (path, text) in &files {
+        h.x.on(
+            &format!("ls-tree -z {C} -- {path}"),
+            ok(&format!("100644 blob {}\t{path}\0", "e".repeat(40))),
+        );
+        h.x.on(
+            &format!("cat-file -s {C}:{path}"),
+            ok(&format!("{}\n", text.len())),
+        );
+        h.x.on(&format!("cat-file blob {C}:{path}"), ok(text));
+    }
     h.x.on("refs/remotes/origin/main^{commit}", ok(&format!("{H}\n")));
     h.x.on("rev-parse HEAD", ok(&format!("{H}\n")));
     let r = prepare::read(&mut h.x, &home, "demo", C).unwrap();
@@ -414,6 +425,60 @@ fn a_refresh_with_every_grant_runs_its_container_and_swaps_its_view_in() {
     );
 }
 
+/// A refresh works out the policy of each page of its view when it swaps
+/// the view in, and keeps it in the view's `_tehas/policy/` by the sha256
+/// of the page; what the run left in `_tehas/` goes first, so no record
+/// is the run's own.
+#[test]
+fn a_refresh_keeps_the_policy_of_each_page_and_none_of_the_run_s() {
+    let mut h = Fake::new();
+    let w = world_in(TestDir::short(), &mut h, "", "view product model:2000");
+    let page = "<p>map</p><script>go()</script>";
+    let forged = format!("policy/{}", tehas_core::sum::sha256_hex(page.as_bytes()));
+    h.tars.insert(
+        "tehas-plugin-demo-7:/out".into(),
+        tar(
+            "out",
+            &[
+                ("index.html", page),
+                ("sub/b.html", "<p onclick=x()>b</p>"),
+                ("a.js", "1"),
+                (
+                    &format!("_tehas/{forged}"),
+                    "at 0\nplain script-src *\nmapped script-src *\n",
+                ),
+                ("_tehas/policy/x.html", "<script>no()</script>"),
+            ],
+        ),
+    );
+    assert_eq!(go(&mut h, &w, &refresh_ask()), 0);
+    let v = view(&w);
+    let kept = csp::kept(&v, page.as_bytes()).unwrap();
+    assert_eq!(
+        kept.plain,
+        Ok(format!(
+            "script-src 'self' {}; style-src 'self'",
+            csp::hash(b"go()")
+        ))
+    );
+    assert_eq!(
+        csp::kept(&v, b"<p onclick=x()>b</p>").unwrap().plain,
+        Err("it has an inline event handler (onclick)".to_string())
+    );
+    let mut records: Vec<String> = fs::read_dir(v.join(csp::KEPT))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    records.sort();
+    let mut want = vec![
+        tehas_core::sum::sha256_hex(page.as_bytes()),
+        tehas_core::sum::sha256_hex(b"<p onclick=x()>b</p>"),
+    ];
+    want.sort();
+    assert_eq!(records, want);
+    assert_eq!(runs::view_made_at(&w.home, "demo").as_deref(), Some(C));
+}
+
 #[test]
 fn a_refresh_the_timer_asked_for_says_so_in_its_row() {
     let mut h = Fake::new();
@@ -430,8 +495,15 @@ fn a_refresh_the_timer_asked_for_says_so_in_its_row() {
         h.calls[0]
     );
     assert!(!runs::request(&w.home, "demo").exists());
-    // No product: no clone; no view: /out is not read.
-    assert!(!h.x.ran_any("clone"));
+    // No product: no clone; no view: /out is not read. Word-level, not a
+    // substring: a home under a $TMPDIR whose name holds "clone" would put
+    // that word in every recorded path, and the line to refuse is git's
+    // own `clone` subcommand, which stands as a word of its own.
+    let cloned =
+        h.x.ran
+            .iter()
+            .any(|l| l.starts_with("git ") && l.split_whitespace().any(|w| w == "clone"));
+    assert!(!cloned, "the lines the run gave: {:?}", h.x.ran);
     assert!(!view(&w).exists());
 }
 
@@ -682,7 +754,7 @@ fn a_hook_with_a_bad_verdict_did_not_finish() {
     assert_eq!(kept["result"], "failed");
     assert_eq!(kept["verdict"], Value::Null);
     // No product: the mirror is not asked for the pull request.
-    assert!(!h.x.ran_any("refs/pull/42"));
+    assert!(!h.x.ran_ref("refs/pull/42"), "{:?}", h.x.ran);
 }
 
 #[test]

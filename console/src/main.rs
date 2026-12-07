@@ -186,6 +186,7 @@ mod front;
 mod history;
 mod label;
 mod labels;
+mod login_token;
 mod notice;
 mod now;
 mod order;
@@ -589,14 +590,16 @@ mod wiring {
             return site.code_host(by, caller);
         }
         let site = tehas_github::GitHubSite::new(repo, "", None, gh_make(bound));
-        anonymous(site, caller)
+        anonymous(site, caller, false)
     }
 
     /// The code host handle of `console pins` for the public project `repo`
     /// (`owner/name`), for its releases and tags: no credential and no gh
-    /// to run, its budget kept in the home's ledger as the anonymous
-    /// holder's. The runner source refuses, since an anonymous handle runs
-    /// no gh.
+    /// to run. Its budget is kept in the home's ledger when a home is set,
+    /// and, when none is, in a fresh private place of its own under the
+    /// system's temp directory that the run removes when it ends, so a
+    /// release run needs no home to move the pins. The runner source
+    /// refuses, since an anonymous handle runs no gh.
     pub(crate) fn anon_code_host(
         repo: &str,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
@@ -604,22 +607,149 @@ mod wiring {
         let make: tehas_github::MakeRunner =
             std::sync::Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
         let site = tehas_github::GitHubSite::new(repo, "", None, make);
-        anonymous(site, Caller::new("pins"))
+        anonymous(site, Caller::new("pins"), true)
     }
 
-    /// The anonymous code host handle of a site's project: curl, the home's
-    /// ledger and a notice sink. No home, no handle.
+    /// The anonymous code host handle of a site's project: curl, a ledger
+    /// and a notice sink. With no home set it refuses, which is the guard
+    /// the update and platform callers lean on: no home, no handle. A
+    /// caller that needs only a throwaway place for its budget passes
+    /// `scratch`, and the ledger is then kept in a fresh private directory
+    /// under the system's temp dir that goes away with the handle.
     fn anonymous(
         site: tehas_github::GitHubSite,
         caller: tehas_ports::Caller,
+        scratch: bool,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        use std::sync::Arc;
         use tehas_ports::{Actor, Outcome, Refusal, Site};
-        let Some(home) = tehas_core::home::Home::from_env() else {
-            return Err(Outcome::Refused(Refusal::Unsupported));
+        let ledger: Arc<dyn tehas_ports::Ledger> = match tehas_core::home::Home::from_env() {
+            Some(home) => Arc::new(tehas_core::ledger::FileLedger::new(&home)),
+            None if !scratch => return Err(Outcome::Refused(Refusal::Unsupported)),
+            None => Arc::new(
+                ScratchLedger::fresh().map_err(|_| Outcome::Refused(Refusal::Unsupported))?,
+            ),
         };
-        let ledger = std::sync::Arc::new(tehas_core::ledger::FileLedger::new(&home));
         site.with_anonymous_curl(curl(), ledger, std::sync::Arc::new(JournalNotices))
             .code_host(&Actor::Anonymous, caller)
+    }
+
+    /// The file ledger of a place of its own that goes away with it: the
+    /// pins budget place when no home is set. Its directory is made afresh
+    /// for every handle, so no name exists for another account to plant
+    /// anything at, and its `state/` is made too, so the ledger is up from
+    /// the first read. The whole directory is removed when the handle
+    /// drops, so a run leaves nothing behind.
+    struct ScratchLedger {
+        ledger: tehas_core::ledger::FileLedger,
+        dir: std::path::PathBuf,
+    }
+
+    impl ScratchLedger {
+        /// A fresh private directory under the system's temp dir with its
+        /// `state/` made inside, mode 700. Making it fails when anything
+        /// already holds the name, which is what O_EXCL does for a file: a
+        /// name won here belongs to this run alone, so nothing could have
+        /// been planted in it. A name already held is dropped rather than
+        /// cleared, since it is not this run's to touch. The mode is only
+        /// ever narrowed by the umask, never widened, so another account
+        /// can never enter the place.
+        fn fresh() -> std::io::Result<ScratchLedger> {
+            use std::fs;
+            use std::os::unix::fs::DirBuilderExt;
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let base = std::env::temp_dir();
+            let me = std::process::id();
+            // The name is not a secret, it does not need to be: making the
+            // directory fails when anything already holds the name, so a
+            // held name is passed over and the next one tried. A place is
+            // never opened where this run did not make it.
+            for _ in 0..32u32 {
+                let number = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = base.join(format!("tehas-pins-ledger-{me}-{number}"));
+                match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+                let home = tehas_core::home::Home::new(&dir);
+                let state = home.state_dir();
+                if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&state) {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Err(e);
+                }
+                return Ok(ScratchLedger {
+                    ledger: tehas_core::ledger::FileLedger::new(&home),
+                    dir,
+                });
+            }
+            Err(std::io::Error::other(
+                "no private place is free for the pins budget",
+            ))
+        }
+    }
+
+    impl Drop for ScratchLedger {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl tehas_ports::Ledger for ScratchLedger {
+        fn budget(
+            &self,
+            host: &tehas_ports::HostId,
+            holder: &tehas_ports::Holder,
+            pool: tehas_ports::Pool,
+        ) -> Result<Option<tehas_ports::Budget>, tehas_ports::LedgerDown> {
+            self.ledger.budget(host, holder, pool)
+        }
+
+        fn put_budget(
+            &self,
+            host: &tehas_ports::HostId,
+            holder: &tehas_ports::Holder,
+            pool: tehas_ports::Pool,
+            b: tehas_ports::Budget,
+        ) -> Result<(), tehas_ports::LedgerDown> {
+            self.ledger.put_budget(host, holder, pool, b)
+        }
+
+        fn health(
+            &self,
+            host: &tehas_ports::HostId,
+            whose: &tehas_ports::Whose,
+        ) -> Result<tehas_ports::HealthState, tehas_ports::LedgerDown> {
+            self.ledger.health(host, whose)
+        }
+
+        fn swap_health(
+            &self,
+            host: &tehas_ports::HostId,
+            whose: &tehas_ports::Whose,
+            expect: &tehas_ports::HealthState,
+            new: &tehas_ports::HealthState,
+        ) -> Result<bool, tehas_ports::LedgerDown> {
+            self.ledger.swap_health(host, whose, expect, new)
+        }
+
+        fn failed(
+            &self,
+            host: &tehas_ports::HostId,
+            f: tehas_ports::Failure,
+            keep: u32,
+        ) -> Result<(), tehas_ports::LedgerDown> {
+            self.ledger.failed(host, f, keep)
+        }
+
+        fn failures(
+            &self,
+            host: &tehas_ports::HostId,
+            since: tehas_ports::At,
+        ) -> Result<Vec<tehas_ports::Failure>, tehas_ports::LedgerDown> {
+            self.ledger.failures(host, since)
+        }
     }
 
     /// The `Notices` of the anonymous reads: each is written to stderr in
@@ -695,11 +825,29 @@ mod wiring {
     /// adapter finds it: in /usr/bin or /bin. It runs with the adapter's
     /// own environment either way.
     fn curl() -> tehas_github::Curl {
+        curl_on_path().map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    fn curl_on_path() -> Option<std::path::PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
             .map(|d| d.join("curl"))
             .find(|p| tehas_core::file::runnable(p))
-            .map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
+    }
+
+    /// Who a person's token is: the login GitHub's `GET /user` names, asked
+    /// through the adapter's authorised curl, found as [`curl`] finds it.
+    /// None for a repository that is not `owner/name`.
+    pub(crate) fn token_login(repo: &str) -> Option<Box<crate::login_token::Whose>> {
+        use tehas_github::Trade;
+        let curl = curl_on_path().map_or_else(
+            tehas_github::AuthorisedCurl::default,
+            tehas_github::AuthorisedCurl::at,
+        );
+        let access = tehas_github::Access::new(curl, repo)?;
+        Some(Box::new(move |token: &str| {
+            access.user(token).map(|person| person.login)
+        }))
     }
 
     /// A mark as the adapter spells it, for a command that writes its label
@@ -724,7 +872,8 @@ mod wiring {
     mod tests {
         use super::notice_words;
         use tehas_ports::{
-            At, Health, Holder, HolderId, HostId, Notice, Passing, Pool, Realm, Whose,
+            At, Budget, Health, HealthState, Holder, HolderId, HostId, Ledger, Notice, Passing,
+            Pool, Realm, Whose,
         };
 
         fn notice(whose: Whose, what: Health) -> Notice {
@@ -820,6 +969,125 @@ mod wiring {
                 let line = notice_words(&notice(Whose::Holder(caller()), state));
                 assert!(!line.contains('{') && !line.contains('"'), "{line}");
             }
+        }
+
+        /// `console pins` makes a working anonymous handle even with no home
+        /// set: the pins caller gives its budget a place of its own, so a
+        /// release run needs no home to move the pins. The home is taken
+        /// away in the environment of a child of this test binary, as the
+        /// plan's shim test does: a process-wide unset in the parallel run
+        /// would race any other test that reads TEHAS_HOME.
+        #[test]
+        fn pins_wiring_makes_a_handle_without_a_home() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wiring::tests::the_child_pins_wiring_makes_a_handle",
+                ])
+                .env("TEHAS_PINS_LEDGER_CHILD", "1")
+                .env_remove("TEHAS_HOME")
+                .output()
+                .unwrap();
+            // stdout pins that the filter matched a test at all: 0 passed is a
+            // green run of nothing.
+            let out = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && out.contains("1 passed"),
+                "the child did not pass: {out}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+
+        #[test]
+        fn the_child_pins_wiring_makes_a_handle() {
+            // Only the parent above runs it with the marker; alone it is nothing.
+            if std::env::var("TEHAS_PINS_LEDGER_CHILD").is_err() {
+                return;
+            }
+            assert!(
+                std::env::var_os("TEHAS_HOME").is_none(),
+                "the child must run with no home set"
+            );
+            assert!(
+                super::anon_code_host("cli/cli").is_ok(),
+                "the pins wiring refused with no home set"
+            );
+            // The budget ledger of a pins place is up, not merely built: on a
+            // clean scratch place the health reads answer Healthy rather than
+            // say the ledger is down, a budget round trip keeps its value, and
+            // the whole place is gone once the handle drops.
+            let place = super::ScratchLedger::fresh().expect("a fresh private place for a budget");
+            let dir = place.dir.clone();
+            assert!(dir.is_dir(), "the place is not a directory");
+            let home = tehas_core::home::Home::new(&dir);
+            assert!(home.state_dir().is_dir(), "the place has no state");
+            let host = HostId::new("github.com");
+            let holder = Holder::Anonymous(HolderId::new("pins"));
+            assert_eq!(
+                place.health(&host, &Whose::Host),
+                Ok(HealthState::Healthy),
+                "the pins budget ledger is down"
+            );
+            assert_eq!(place.budget(&host, &holder, Pool::Calls), Ok(None));
+            let budget = Budget::new(59, At::new(1795531000));
+            assert_eq!(
+                place.put_budget(&host, &holder, Pool::Calls, budget),
+                Ok(())
+            );
+            assert_eq!(
+                place.budget(&host, &holder, Pool::Calls),
+                Ok(Some(budget)),
+                "the pins budget did not stay kept"
+            );
+            drop(place);
+            assert!(!dir.exists(), "the pins place was left behind");
+        }
+
+        /// The update path still refuses with no home set: it passes no
+        /// place of its own, so the guard that no home means no handle
+        /// still holds for it and for the platform caller beside it. The
+        /// home is taken away in the environment of a child, as above.
+        #[test]
+        fn update_wiring_refuses_without_a_home() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wiring::tests::the_child_update_refuses_without_a_home",
+                ])
+                .env("TEHAS_UPDATE_REFUSAL_CHILD", "1")
+                .env_remove("TEHAS_HOME")
+                .output()
+                .unwrap();
+            // stdout pins that the filter matched a test at all: 0 passed is a
+            // green run of nothing.
+            let out = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && out.contains("1 passed"),
+                "the child did not pass: {out}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+
+        #[test]
+        fn the_child_update_refuses_without_a_home() {
+            // Only the parent above runs it with the marker; alone it is nothing.
+            if std::env::var("TEHAS_UPDATE_REFUSAL_CHILD").is_err() {
+                return;
+            }
+            assert!(
+                std::env::var_os("TEHAS_HOME").is_none(),
+                "the child must run with no home set"
+            );
+            use tehas_ports::{Actor, Outcome, Refusal};
+            let got = super::releases(
+                &Actor::Anonymous,
+                "cli/cli",
+                std::time::Duration::from_secs(10),
+            );
+            assert!(
+                matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
+                "the update path made a handle with no home set"
+            );
         }
     }
 }

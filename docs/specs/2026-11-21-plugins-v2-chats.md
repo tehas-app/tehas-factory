@@ -61,7 +61,7 @@ well-meant. None of them adds a step to the path above.
 | --- | --- |
 | `id` | `a-z` and `-`, 1 to 16, unique in the plugin |
 | `about` | One line, 1 to 120 characters, control characters refused |
-| `path` | A Markdown file in the repository at the pinned commit, no `..`, at most 2 KiB |
+| `path` | A Markdown file in the repository at the pinned commit, no `..`, at most 8 KiB (1.7.1) |
 | `chats` | 1 or more of `obeya`, `wizard`, `assistant` |
 | `entry` | Optional (1.6.0). A label of 1 to 32 characters, one line, control characters refused. A skill with an entry reaches only a chat the person opened from that entry. Skills of one plugin with the same `entry` are one entry |
 
@@ -75,13 +75,37 @@ skill beside it is not, so a person weighs the two together.
 - A skill's text is read from the git tree at the pinned commit, `git
   cat-file blob <commit>:<path>` (no textconv), in `~/tehas/plugins/<name>/repo.git`, which the update
   already fetches. No run makes it, so no run can change it: the text
-  `tehas plugin review` shows is the text the grant pins and the text a chat
-  gets. What a run writes is never instructions.
-- Each file is UTF-8, at most 2 KiB, with no control character but newline,
-  no line starting with `<!--`, and no `#` or `##` heading outside a fenced
-  block: those are the hosts' own sections, so a skill's headings start at
-  `###`. A fenced block, such as a template, may hold any line. A file that
-  breaks a rule refuses the plugin, naming the file.
+  `tehas plugin review` shows is the text the grant pins. A chat gets that
+  text with its headings moved down as the next point says, and with no
+  other change. What a run writes is never instructions.
+- Each file is UTF-8, at most 8 KiB (8192 bytes, the whole file),
+  with no control character but newline. The text after the frontmatter
+  holds no HTML (1.7.1): a `<` that a letter, `/`, `!` or `?` follows is
+  refused anywhere in it, code included. The rule reads the characters,
+  not what a parser makes of them, since readers of CommonMark end some
+  HTML in different places and HTML can hide text a model still reads. A
+  skill that needs the character writes `&lt;`, and a placeholder in
+  braces, such as `{name}`. The frontmatter's `description`, which a chat
+  shows too, is held to the same rule.
+  The text is then read as CommonMark reads it, with no heading
+  underlined with `===` or `---`, in a list item or a blockquote too.
+  Where readers of CommonMark differ in other ways the text is refused
+  too: a list item that opens with a blank line and holds nothing, and a
+  `---` or `===` line right under a link reference definition. Notes on
+  where comrak reads otherwise are kept in #4216. `#` and `##` are the
+  hosts' own sections, so a skill's headings start at `###` when a chat
+  gets it: the shallowest ATX heading becomes `###` and each other one
+  moves down as many levels, at most to `######`. That holds at any depth
+  of list items and blockquotes, such as `- # Steps` or `> ## Note`; only
+  the heading's run of `#` changes. A line CommonMark does not read as a
+  heading, such as one in code, is kept. A skill whose headings already
+  start at `###` or deeper is kept byte for byte. Other text a link
+  reference definition holds is hidden from a person reading the
+  rendered skill and is not refused yet (#4216). The moved text is what
+  a chat gets, what `tehas plugin skills` lists with its sha256, and it
+  is held to 8192 bytes too. Code, such as a template in a fenced block,
+  is never changed. A file that breaks a rule refuses the plugin, naming
+  the file.
 - `tehas plugin review <name>` prints every skill's full text and its sha256,
   and the grant line to write.
 - `TEHAS_PLUGIN_SKILLS_MAX`, 8192 bytes by default, bounds the granted text of

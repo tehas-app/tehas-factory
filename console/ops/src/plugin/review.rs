@@ -1,6 +1,7 @@
 //! `tehas plugin review <name> [<commit>] [--json]`: a commit of a plugin
 //! fetched and read for a person to grant (docs/specs/2026-11-21-plugins.md,
-//! "Commands"; the security part, "Granting"). It writes nothing but the
+//! "Commands"; the security part, "Granting"), its `dist/` vetted (plugin
+//! spec 2.0.0, part 3). It writes nothing but the
 //! fetched objects and the base images it pulls to see their ONBUILD
 //! triggers. api/plugin-review.schema.json is its JSON.
 
@@ -12,7 +13,7 @@ use tehas_core::models::ModelFile;
 use tehas_core::plugin::review::{
     base_changes, changes, does, grants_line, is_here, url_host, warnings,
 };
-use tehas_core::plugin::{ask_v2, Grants, Pin};
+use tehas_core::plugin::{ask_v2, dist, Grants, Pin};
 
 /// Where a plugin's model runs: the product model's provider, the one the
 /// cycle's main role uses, PI_ENSEMBLE_SUBAGENT_PROVIDER, which every role
@@ -51,6 +52,7 @@ struct Answer<'a> {
     commit: &'a str,
     pin: &'a str,
     manifest_sha256: &'a str,
+    dist_sha256: Option<&'a str>,
     label: Option<&'a str>,
     license: Option<&'a str>,
     build: Option<&'a str>,
@@ -63,6 +65,7 @@ struct Answer<'a> {
     changes: Option<&'a [String]>,
     refusals: Vec<String>,
     settings: Vec<String>,
+    left: [&'static str; dist::LEFT.len()],
 }
 
 /// An ask of the manifest: what it does, and whether the line grants it at
@@ -172,6 +175,7 @@ impl Review {
             commit: &self.commit,
             pin: &self.pin.commit,
             manifest_sha256: &self.reading.sha256,
+            dist_sha256: self.reading.dist_sha256.as_deref(),
             label: m.map(|m| m.label.as_str()),
             license: m.and_then(|m| m.v1.license.as_deref()),
             build: m.and_then(|m| m.v1.build.as_deref()),
@@ -200,6 +204,7 @@ impl Review {
             changes: self.changes.as_deref(),
             refusals: self.refusals(),
             settings: self.lines(),
+            left: dist::LEFT,
         }
     }
 
@@ -265,6 +270,9 @@ impl Review {
                 }
             }
         }
+        if let Some(sha) = &self.reading.dist_sha256 {
+            out.push(format!("dist/: sha256 {sha}"));
+        }
         if let Some(e) = &self.model {
             let host = e.host.as_deref().unwrap_or("no address in models.json");
             let place = if e.here {
@@ -290,6 +298,7 @@ impl Review {
         }
         out.push("to grant it, write:".to_string());
         out.extend(self.lines().iter().map(|l| format!("  {l}")));
+        out.extend(dist::LEFT.iter().map(|l| format!("not checked here: {l}")));
         out
     }
 }
@@ -329,6 +338,13 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
             let old = prepare::read(x, g.home, &pin.name, &pin.commit).ok()?;
             let mut c = changes(&old.raw, &reading.raw);
             c.extend(base_changes(&old.bases, &reading.bases));
+            if let (Some(was), Some(now)) = (&old.dist_sha256, &reading.dist_sha256) {
+                if was != now {
+                    c.push(format!(
+                        "dist/ changed: sha256 {was} at the pin, {now} here"
+                    ));
+                }
+            }
             Some(c)
         })
         .flatten();
@@ -555,6 +571,77 @@ mod tests {
             sample("refused")["refusals"].as_array().map(Vec::len),
             Some(1)
         );
+    }
+
+    /// The commit's dist/ is vetted as `check` vets a folder's: its hash is
+    /// in the answer, what it breaks is refused, a moved pin says dist/
+    /// changed, and what is left unchecked is said.
+    #[test]
+    fn a_review_vets_the_commit_s_dist_and_says_its_hash() {
+        let (home, mut x) = good("review-dist", &[]);
+        let m = json!({
+            "plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "asks": ["product"], "timeout": 60, "driver": "dist/driver/main.js"
+        })
+        .to_string();
+        let old = "export function run(c) { return 1; }\n";
+        let new = "import \"https://x.example/a.js\";\nexport function run(c) { return 2; }\n";
+        commit_files(
+            &mut x,
+            C,
+            &[("tehas-plugin.json", &m), ("dist/driver/main.js", old)],
+        );
+        commit_files(
+            &mut x,
+            D,
+            &[("tehas-plugin.json", &m), ("dist/driver/main.js", new)],
+        );
+        let get = vars(&[]);
+        let models = ModelFile { json: Value::Null };
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+        };
+        let hash = |text: &str| {
+            tehas_core::plugin::dist::sha256(&[(
+                "dist/driver/main.js".to_string(),
+                text.as_bytes().to_vec(),
+            )])
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert!(r.refusals().is_empty(), "{:?}", r.refusals());
+        let j: Value = serde_json::from_str(&r.json().unwrap()).unwrap();
+        assert_eq!(j["dist_sha256"], hash(old));
+        assert_eq!(
+            j["left"].as_array().map(Vec::len),
+            Some(tehas_core::plugin::dist::LEFT.len())
+        );
+        assert!(r.text().contains(&format!("dist/: sha256 {}", hash(old))));
+
+        let r = review(&mut x, &g, &pin(C), D).unwrap();
+        assert_eq!(
+            r.refusals(),
+            ["dist/driver/main.js: line 1: imports https://x.example/a.js, an outside URL"]
+        );
+        assert_eq!(
+            r.changes.as_deref(),
+            Some(
+                &[format!(
+                    "dist/ changed: sha256 {} at the pin, {} here",
+                    hash(old),
+                    hash(new)
+                )][..]
+            )
+        );
+        let text = r.text();
+        for left in tehas_core::plugin::dist::LEFT {
+            assert!(
+                text.contains(&format!("not checked here: {left}")),
+                "{text:#?}"
+            );
+        }
     }
 
     #[test]

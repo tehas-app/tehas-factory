@@ -612,6 +612,7 @@ release that ships it:
 | `press.js` | Presses ([Presses](#presses)). No library |
 | `request.js` | What the kit's modules that make requests share about a request and its answer. No library |
 | `state.js` | Page stores ([Page state](#page-state)), and `shared(key, make)`, one value per key per page under the page's owner |
+| `plugin-view.js` | `<tehas-plugin-view>`, the frame of a plugin's view ([Plugin views](#plugin-views)). No library |
 | `parts.js` | `view`, and shared pieces drawn in Solid: `TimeAgo`, `Empty`, `Busy`, `Failed` (an error with a retry) and `Guard` (`<Loading>` inside `<Errored>` with a retry) |
 | `kit.css` | The kit's rules in `@layer kit`: `[data-tehas-island]` is `display: block`, `[data-tehas-island="contents"]` is `display: contents` |
 | `MANIFEST` | `kit <n>`, the contract number, then `file <sha256> <bytes> <name>` for every other file |
@@ -666,6 +667,16 @@ any other:
 `isPending`, `latest`, `refresh`, `action`, `createOptimistic`,
 `createOptimisticStore`, `snapshot`, `getOwner`, `runWithOwner`, `For`, `Show`,
 `Switch`, `Match`, `Loading`, `Errored`, `render` and `html`.
+
+It also exports the 14 helpers that Solid 2's compiler imports from
+`@solidjs/web` for a plugin view written in JSX: `template`, `insert`,
+`createComponent`, `delegateEvents`, `spread`, `effect`, `memo`,
+`mergeProps`, `ref`, `setAttribute`, `className`, `setStyleProperty`,
+`heldRead` and `readShallow`. The plugins' gate maps `solid-js` and
+`@solidjs/web` to the library for a 2.x view's pages
+([The view and the sign-in](/plugins#the-view-and-the-sign-in)). The kit's own
+pages write `html` templates and do not call them; `mergeProps` stays among
+the 1.x names a file of `host/fun` may not name.
 
 What differs from 1.x:
 
@@ -754,6 +765,36 @@ export const mount = view((props, ctx) => {
 </tehas-factory-queue>
 <script type="module" src="/fun/tehas-factory-queue.js"></script>
 ```
+
+## Plugin views
+
+`<tehas-plugin-view name="<plugin>" src="<address>">` (`kit/plugin-view.js`)
+shows a plugin's view in a page. Plugin code never runs in the page's
+origin: the element frames the view, and a shadow root would be no
+boundary.
+
+- **The frame.** `src` is an `http:` or `https:` address on another origin
+  with no credentials, and `name` a plugin's name; with either wrong the
+  element loads nothing. The frame is `sandbox="allow-scripts"`, without
+  `allow-same-origin`, so the view has an opaque origin: no cookie, no
+  storage, no popup, no form, no navigation of the page. It sends no
+  referrer.
+- **One port per load.** On each load of the frame the element makes a
+  `MessageChannel` and posts `{type: "port", v: 1}` to the frame with one of
+  its ports. A new load, the view's own navigation among them, closes the
+  old port. The view answers `{type: "ready", v: 1}` on its port. Every
+  other message is dropped: presses, answers and their limits come with the
+  view's channel.
+- **States.** `data-tehas-state` is `loading` until the view is ready, then
+  `ready`. With no ready in 10 seconds it is `failed`, and the frame and its
+  port go. `off` on the element takes the frame away and the state is `off`;
+  without it the view loads again. Each change sends
+  `tehas-plugin-view:state` with `{state}`, and the element's note
+  (`.tehas-plugin-view-note`, `role="status"`) says it as text.
+- **Size.** The frame fills the element; the page sizes the element.
+
+No page of tehas uses it yet. `test/kit_plugin_view_test.mjs` tests it in
+node with a stub document and node's own ports.
 
 ## Upgrading Solid
 
@@ -939,7 +980,7 @@ The budgets for new work:
 - The kit's types are checked by the workspace test `update::types` in
   `console/ops/src/update/types.rs`. It runs TypeScript's native `tsc` at
   `TSC_VERSION` of `host/versions.env` (7.0.2)
-  with `--checkJs --strict --noEmit` over the kit's seven modules and
+  with `--checkJs --strict --noEmit` over the kit's nine modules and
   `test/fixtures/kit-types/uses.js`, which uses the kit as this page says,
   and fails on any error. Each `misuse-*.js` beside it makes one mistake, on
   the line marked `// rejected: TS<code>`: an option spelt wrong, the data of

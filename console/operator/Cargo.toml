@@ -1,0 +1,25 @@
+# tehas-operator, the program that runs every plugin on wasmtime
+# (docs/specs/2026-11-25-plugins-2.0.0-operator.md, part 1). So far the
+# library of a run's limits: memory, time, fuel, the deadline of every
+# host call of the world, one instance for each run and the cap on runs at
+# once.
+# A library member of the workspace in ../Cargo.toml.
+[package]
+name = "tehas-operator"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# What a gate makes of a run that ended with no answer (part 1.2).
+tehas-core = { path = "../core" }
+# The world's named errors (a host call past its deadline is `timeout`).
+tehas-plugin-api = { path = "../plugin-api" }
+# The runtime and its compiler: the operator compiles every module itself
+# (part 1, H5). No cache, no WASI, no text format.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
+
+[dev-dependencies]
+# The WAT components the limits are tested on (tests/limits.rs).
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }

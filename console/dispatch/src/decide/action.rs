@@ -17,6 +17,13 @@ pub enum Action {
         key: String,
         say: String,
     },
+    /// The comment-approval reply, said once for the issue and the
+    /// refusal: state/approval/<n>.said holds the key last told.
+    ApprovalSaid {
+        issue: u64,
+        key: String,
+        say: String,
+    },
     /// The park's hold, said once.
     ParkTold {
         issue: u64,
@@ -155,6 +162,7 @@ impl Action {
         match self {
             Action::Label(l) => Some(l.issue),
             Action::SayOnce { issue, .. }
+            | Action::ApprovalSaid { issue, .. }
             | Action::ParkTold { issue, .. }
             | Action::Say { issue, .. }
             | Action::AnswerDrop { issue, .. }
@@ -456,6 +464,11 @@ impl From<&Action> for Value {
             Action::SayOnce { issue, key, say } => {
                 put("issue", json!(issue));
                 put("refresh_said", json!(key));
+                put("say", json!(say));
+            }
+            Action::ApprovalSaid { issue, key, say } => {
+                put("issue", json!(issue));
+                put("approval_said", json!(key));
                 put("say", json!(say));
             }
             Action::ParkTold { issue, say } => {

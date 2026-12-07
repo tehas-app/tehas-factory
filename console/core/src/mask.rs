@@ -116,10 +116,12 @@ pub fn mask(s: &str) -> String {
 /// stars end the line: the mask saw only its entry, and the key may go on
 /// in a later one; stars with text after them are a key the rule closed
 /// within its entry, and open nothing. A footer sharing its line with a new
-/// header closes the block and opens the new one. A block the window never
-/// ends mutes to the window's end. The state is one flag and a start index,
-/// so the buffer is the caller's window, which both tail readers bound.
-/// #4019.
+/// header closes the block and opens the new one. A footer of another type
+/// than the open header's does not close it: the block, that footer and
+/// what follows mute on, as the whole-string rule hides them too. #4056.
+/// A block the window never ends mutes to the window's end. The state is
+/// the open block's type words and a start index, so the buffer is the
+/// caller's window, which both tail readers bound. #4019.
 ///
 /// The second value is that state at the window's end, for a reader that
 /// stopped short of it: `Some(i)` says the window ends inside a run of
@@ -131,17 +133,17 @@ pub fn mask(s: &str) -> String {
 /// a plain log keeps its answers. #4093.
 pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
     let mut out = Vec::with_capacity(lines.len());
-    let mut in_block = false;
+    let mut open_label: Option<String> = None;
     let mut seg_start = 0;
     let mut open_from = 0;
     let mut leading = true;
     for (i, line) in lines.iter().enumerate() {
-        if in_block {
+        if let Some(label) = &open_label {
             out.push("***".to_string());
-            if crate::secret::block_end(line) {
+            if crate::secret::line_footer(line).is_some_and(|foot| foot == *label) {
                 // A new header on the closing line opens the next block.
-                in_block = crate::secret::open_block(line);
-                if in_block {
+                open_label = crate::secret::open_block_label(line);
+                if open_label.is_some() {
                     open_from = i + 1;
                 } else {
                     seg_start = i + 1;
@@ -152,15 +154,15 @@ pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
                 *muted = "***".to_string();
             }
             out.push("***".to_string());
-            in_block = crate::secret::open_block(line);
-            if in_block {
+            open_label = crate::secret::open_block_label(line);
+            if open_label.is_some() {
                 open_from = i + 1;
             } else {
                 seg_start = i + 1;
             }
             leading = false;
-        } else if crate::secret::open_block(line) {
-            in_block = true;
+        } else if let Some(label) = crate::secret::open_block_label(line) {
+            open_label = Some(label);
             open_from = i + 1;
             leading = false;
             out.push(mask(line));
@@ -182,7 +184,7 @@ pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
     // key: that is the one reading on asks about, and the one a reader at
     // its cap mutes. A run a plain line closed is closed, and a plain line
     // at the window's end reads as the plain log it is.
-    let tail = if in_block {
+    let tail = if open_label.is_some() {
         Some(open_from)
     } else if lines
         .last()
@@ -655,6 +657,63 @@ mod tests {
         let joined = out.join("\n");
         assert!(!joined.contains("MHcCAQEE"), "{joined}");
         assert!(!joined.contains("dGVzdGluZ2xpbmVz"), "{joined}");
+    }
+
+    #[test]
+    fn a_mismatched_footer_closes_no_block_and_the_key_mutes_on() {
+        // #4056. A footer whose type words differ from the open header's is
+        // no closing of that block: the body, that footer and what stands
+        // after it mute on to the end of the window, as the whole-string
+        // rule hides them too. A rule that let an RSA footer close an EC
+        // block answered whatever stood after that footer: the hole.
+        for (head, foot) in [
+            (
+                "-----BEGIN EC PRIVATE KEY-----",
+                "-----END RSA PRIVATE KEY-----",
+            ),
+            (
+                "-----BEGIN RSA PRIVATE KEY-----",
+                "-----END EC PRIVATE KEY-----",
+            ),
+        ] {
+            let lines = [
+                head.to_string(),
+                "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+                foot.to_string(),
+                "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=".to_string(),
+            ];
+            let (out, tail) = mask_lines(&lines);
+            assert_eq!(
+                out,
+                vec![
+                    format!("{head}***"),
+                    "***".to_string(),
+                    "***".to_string(),
+                    "***".to_string(),
+                ],
+            );
+            // The window ends inside the block, from where it opened: a
+            // reader at its cap mutes the rest.
+            assert_eq!(tail, Some(1));
+        }
+    }
+
+    #[test]
+    fn a_matching_footer_still_closes_the_block_of_its_header() {
+        // The pairing is equality, not a ban: the footer of the header's own
+        // words closes, and the plain log below the block answers. #4056.
+        let lines = [
+            "-----BEGIN EC PRIVATE KEY-----".to_string(),
+            "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=".to_string(),
+            "-----END RSA PRIVATE KEY-----".to_string(),
+            "-----END EC PRIVATE KEY-----".to_string(),
+            "the cycle is running".to_string(),
+        ];
+        let (out, tail) = mask_lines(&lines);
+        assert_eq!(out[0], "-----BEGIN EC PRIVATE KEY-----***");
+        assert!(out[1..4].iter().all(|l| l == "***"), "{out:?}");
+        assert_eq!(out[4], "the cycle is running");
+        assert_eq!(tail, None);
     }
 
     #[test]

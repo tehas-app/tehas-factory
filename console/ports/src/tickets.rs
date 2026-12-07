@@ -59,9 +59,13 @@ pub struct TicketDigest {
     pub labels: Vec<String>,
     /// The marks it carries now, each with the id the board read saw, as
     /// `Tickets::marks` answers them: the credit judge checks the pin
-    /// against these too (#4020). Empty where the read gave no ids, which
-    /// enforces nothing. A decision input unlike `labels`, and a second
-    /// look at the same labels: the board's own view, not a new read.
+    /// against these too (#4020). The answer names each mark the ticket
+    /// carries with the id the board saw: on a ticket that carries marks,
+    /// a list present and empty is refused as malformed (#4112), unlike a
+    /// withheld field, which enforces nothing. Missing, it reads as empty,
+    /// so it is refused there too. A decision input unlike `labels`, and a
+    /// second look at the same labels: the board's own view, not a new
+    /// read.
     #[serde(default)]
     pub marks_held: Vec<MarkHeld>,
     /// The target, with its title as the site names it now.

@@ -19,6 +19,225 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+### Changes
+
+- A start refused because a plugin's filed files changed now parks with the reason `plugin-files-changed` instead of the general reason of an exit 4, and the dispatcher's hold names it (#2751).
+- The plugin gate refuses a new sign-in with "Too many sign-ins under way" when 1024 are already under way, instead of dropping the oldest. A flood of requests can no longer end a person's sign-in in progress (#2769). One sign-in gets at most 4 trips to GitHub. A flood can still hold off new sign-ins for up to 10 minutes.
+- The plugins' gate reads a request body only on a press or a sign-out, and at most 16 connections read one at once, so slow request bodies can no longer hold every connection of the gate (#2770).
+- The plugin gate sends the same `Permissions-Policy` on every answer: files, errors, redirects and kept files now also deny USB, payment and reading the clipboard, as pages did (#2771).
+- A plugin sign-in lasts at most 12 hours from the GitHub sign-in. Signing in on another plugin name from the same sign-in no longer starts the 12 hours again (#2771).
+- `tehas plugin check`, `tehas plugin review` and `tehas update` vet a plugin's `dist/` before anything runs it. Vetting is an aid to the person who approves a plugin, not the fence: the gate's content security policy on every view, the sandbox of the frame a view runs in and the grant check on every call of a run stay the boundary. It keeps only JavaScript, HTML, CSS, the modules the manifest lists and its listed library files with their sha256, under the size caps of each part, with file names of plain letters, digits and `._-/`. The plugin's own code is parsed as a module by oxc, with the early errors of strict code, and a file with any error the parser reports is refused; in what it parses, vetting refuses a line over 1,000 characters, `eval`, `Function` and `constructor` as any name, property or string, a `with` statement, an `import()` of anything but a plain string, `<!--` and `-->` in code and a source map. A parse cannot see every way to run a string as code, and those are left to the checks at run time. Imports stay in the plugin (a driver's `tehas` and its own files, a view's own files, listed libraries, the kit and Solid), and a listed library's JavaScript that the plugin's code or pages reach is read for its imports as written: only listed files and Solid, never `tehas`, a `node:` module or a URL, and no `eval`, `Function` or `constructor`; a listed file nothing reaches is held to its sha256 alone. Each address is resolved by the URL standard's parser, as a browser resolves it, and one with any scheme but `data:`, a backslash or an ASCII control character is refused. A page is read by html5ever, the HTML standard's tokenizer and tree builder, as a browser builds it (`<svg>` and `<math>` included), a sheet by cssparser, the CSS standard's tokenizer, and neither loads an address of another origin, nor a file out of `dist/view/` but a listed library's, from the attributes and rules the manual lists (an SVG or MathML element's attributes that take a `url()` among them); a sheet's string a line's end cuts is refused. A page holds no script written into it, an event handler among them, and every script is a module; markup a browser reads only by recovering from an error, an HTML comment, markup in a raw text element, markup in a style tag, a `<plaintext>`, a `<base>`, SVG `<animate>` and `<set>`, `attributionsrc`, elements nested deeper than 512, an element with more than 256 attributes and a `srcdoc` nested deeper than 4 are refused, and so is a plugin whose pages build more than 65,536 elements, 262,144 attributes or 4 MiB of attribute names and values, the formatting a browser opens again for each paragraph counted; a page's tokenizer errors past the first 16 are counted in one line. One library is let through with `Function` and `constructor` by the sha256 of its file, elkjs 0.11.0's and 0.9.3's `lib/elk.bundled.js` as npm publishes them, and is still held to its imports and `eval`. Each `tehas` function the code uses is one of `tehas:plugin@2.0.0`'s, with the ask it needs, and an `import()` of `tehas` needs them all. Both answers give the sha256 of `dist/`, `review` says when it changed since the pin, and both name what they do not check yet (#3301).
+- A refresh works out the policy of each page of its view once, when it swaps the view in, with the same tokenizer and tree builder, and keeps it in the view by the sha256 of the page; the gate takes the sha256 of the page it serves and looks the policy up, and reads no page on a request, which a test holds by counting reads. A refresh reads a page of at most 512 KiB, each file once and at most 16 MiB of pages in all; the gate answers 404 for a larger page, and an error page for each page past the 16 MiB, which the refresh marks by its place, unread, unless its bytes are a kept page's. Any other page with no kept policy, one written after the swap or in a view swapped in by an earlier tehas, gets the strictest policy, no inline script or style, nothing from another site and `sandbox` with no token, under which a browser runs no script and follows no meta refresh, though the policy still names the view's own style sheets, images, fonts and frames, `connect-src 'self'` and `form-action 'self'`, and a line in the gate's log. A comment inside a `textarea` or a `title`, a character reference in an attribute, or a `title`, `textarea` or `style` inside an `<svg>` or a `<math>`, no longer hides an event handler or a refresh from it, every page tehas reads that the earlier reader refused is still refused, a page with an event handler and a meta refresh gets the error page at 1 KiB, 404 at 600 KiB and the error page past the 16 MiB, a page whose elements nest deeper than 512, that builds more than 65,536 elements, 262,144 attributes or 4 MiB of attribute names and values, or that has an element with more than 256 attributes gets an error page, in the tests' release build the policies of a one-page view of 512 KiB are kept in under 1 s, a page of 8 MiB is not read, and a view of 16 MiB of the slowest pages is kept in under 60 s, each in under 256 MiB, and an inline block's hash is of its text as a browser takes the hash of it: each line end as a line feed, and inside an `<svg>` its character references decoded (#3301).
+- The kit carries `<tehas-plugin-view>`, which frames a plugin's view in a sandbox that allows scripts and nothing else and gives each load of the frame a port of its own, and its Solid exports the helpers that Solid 2's compiler imports for JSX. The plugins' gate gives each page of a 2.x view an import map to the kit's Solid and serves the kit to a plugin with a 2.x view (#3305).
+- The plugins' gate and `tehas plugin call --login` read a person's permission as the dispatcher does: the role first, and a custom role as `read` at most, whatever it allows. A person with a custom role that allows pushing no longer passes `TEHAS_PLUGIN_ACCESS=write` (#3307).
+- `sudo ./bootstrap.sh plugins <user>`, which `bootstrap.sh root` runs too, makes the system users, the group, the directories, the units and the sudo rule that run plugins for the user's instance apart from that user, named `tehas-<role>-<id>` from a record of the instance's path in `/etc/tehas/instances`. The instance directory must be the user's own. `--move <id> <path>` records an instance directory that moved. `install.sh` restarts those units through the rule once their programs are installed (#3340).
+- A 2.x plugin's skill file opens with a frontmatter: its `description` is the line a chat shows, and its `chats` say where it shows. A skill with no `chats` shows in no chat for now. `tehas plugin skills` lists a 2.x plugin's granted skills from it, and `tehas update` refuses a skill file with no frontmatter or no `description`, naming the field (#3417).
+- A plugin's `origins` refused by the manifest reader now say which rule the URL breaks: not https, a port, user information, a path, a query, a fragment, an IP literal, a trailing dot, or a host that is not a lowercase A-label (#3417).
+- `tehas dev <name> --disposable` starts a session in a clone made fresh at its start, at the tip it fetches then from the product's remote, and removes the clone, its state and its images when the session ends. It never takes a kept clone, also not one made while it waited for the lock, removes its clone when it is refused after making it or when its terminal closes, stores no author, exits 1 and makes nothing when that fetch fails, and exits 74 when what it leaves could not all be removed (#3425).
+- `tehas dev <name> --disposable --login <login>` starts a session that acts on GitHub as a person, with the GitHub App user access token its caller keeps for the login. Once the session is open, the caller gives the token, a GitHub App user access token (`ghu_`), on standard input to `console dev token <login>`, which keeps it only while a session of the login runs, checks with one question to GitHub that it is the login's and keeps it in `~/tehas/state/github-logins/<login>`, mode 600, in one rename; the caller writes it again the same way before it expires. The session waits up to two minutes for the first token, checks it once, reads it from that directory alone, read-only, with no `GH_TOKEN`, and removes it when it ends, under a lock every write takes, so no write puts it back. The next such session and `tehasbot clean` remove what a session killed before its end left. `tehas state pack` leaves the directory out (#3426).
+- A plugin manifest may ask `frame`, an outside page the admin names; a manifest that names the page itself, as `frame:<id>=<url>`, is refused with why (#3542).
+- `tehas plugin check` reads a version 2 manifest's `live:`, `every:` and `clock:` asks by their grammar: `live:` names one of `status`, `running`, `analytics` and `plugins`; `every:` runs from 1m to 720h in its largest whole unit, with a 1h floor beside `model:<tokens>`; `clock:` takes `daily` or days of `mon` to `sun` and `HH:MM` times, at most 4 words and 24 times a day; and a plugin asks one schedule kind. Each refusal names the ask (#3543).
+- A plugin's skill file may hold up to 8192 bytes, up from 2048, and may use `#` and `##` headings. A chat gets the skill with its headings moved down so the shallowest is `###`, at any depth of list items and blockquotes, read as CommonMark reads it. A heading underlined with `===` or `---` is still refused, in a list item or a blockquote too. A skill may hold no HTML: a `<` that a letter, `/`, `!` or `?` follows is refused anywhere in its text, code included, so a placeholder such as `<name>` is refused too; write `&lt;`, and a placeholder in braces, such as `{name}`. The same rule holds for the frontmatter's `description`. One skill refused refuses its whole plugin. Before, only a line that opened with `<!--` was refused. Two shapes that Markdown readers read differently are refused too: an empty list item that opens on a marker alone, and a `---` or `===` line right under a link reference definition (#3544).
+- tehas now checks the comments of a retry against the runner's own rules
+  before writing `comments.json`: items the runner would drop without a word
+  are left out here, and when the approval record cannot give a
+  file the runner would accept, no comments file is written at all (#3575).
+- A new setting, `TEHAS_ISSUES`, names where the factory's issues come from, beside `TEHAS_CODE_HOST` and `TEHAS_TICKETS`. This release builds `github` alone, the code host's own issues, and a missing or empty setting means the same, so an instance without the line loads unchanged. Any other value stops every command with 78 (#3597).
+- `tehas plugin check` reads an adapter's `adapter.realms` as a closed list: `code-host`, `issues` and `tickets`, each named once. Any other word, or a realm named twice, is refused by name (#3597).
+- The host manual now says what the cycle's read of the issue's labels is, and what the cycle says when the labels cannot be asked for or the answer cannot be read. The work manual's wording about the read's second question is tightened (#3816).
+- A poll that reads no issue's history of its own, an idle poll among them, asks the repository's labels once, not twice: the credit judge asked them again although it had read no issue's history since the queue's read, where its answer could only repeat it. A poll that does read a history still asks again, after those reads, as before (#3821).
+- The analytics program no longer lets a queue of programs open the
+  database one after another run into a ten second timeout on a slow
+  machine. The wait on the database's turn now bounds one program's
+  step at a time: a holder at work stamps its lock file at each step,
+  and the openers behind it keep their place in the queue while it
+  works. A holder that hangs, moving neither the file nor its word in
+  the lock file for the whole wait, is answered as before, with an
+  error that leaves the file as it is (#3838).
+- The pi lockfile names the license of every package again: minimatch,
+  ws and @isaacs/nonrecursive-glob-match had lost theirs. No package or
+  version moves, but the lockfile's pin in `host/versions.env` moves with
+  the file, and a test now fails, naming the packages, when an entry of
+  the tree names no license (#3884).
+- The manual now says what is true for 2.x: the dashboard and the host
+  bridge (`/host/bridge.json`) are legacy, take no new features, and their
+  removal is planned for 3.0. The surfaces stay as they are through 2.x and
+  no name is removed (#3896).
+- `tehas console <issue> [--json]` prints the tail of one issue's console
+  file, the same tail `tehas top` shows on the screen: the last 200
+  non-empty lines, each masked as a log is, read from the live tree with
+  no instance settings (#3897).
+- `tehas status --json` now answers everything the front page draws of the
+  queue: the four issue lists (`queued`, `awaiting`, `stopped`,
+  `completed`) with their `links` and the `noResources` word, read from
+  the queue's own file beside the health file. `versions` also carries the
+  managing program (`manager`, with its `name` and `version`) and the name
+  of the image the sandbox runs (`rukas.image`) (#3897).
+- `tehas status --json` says more about each cycle: the running rows and the
+  new `last` row (the factory's last start, in the same shape as a running
+  cycle) carry `status` and its line `statusText`, the file of the cycle's
+  `console` by name, `updatedAt` and `attempt` where the view holds them. On
+  a read-only instance `starts` sits beside `readOnly` with what each start
+  left, the `change` its cycle would have opened among it (#3897).
+- The queue's reads say when they are too big to be the whole answer: more than two hundred watched open issues is a cut read, named with a WARN, and the lists of work keep the file of the run before instead of quietly holding only the newest two hundred. On a day with more closed issues than the thousand the events' window holds, the read narrows to the watched marks and still names the closed events those marks hold; a cut or refused page never leaves a short list kept as the whole (#3912).
+- When another program holds the analytics database too long, the open's
+  error now says it waited about its bound, since a last try can overshoot,
+  instead of a rounded whole number of seconds. (#3921)
+- tehas now also leaves out a comment item whose file path holds format
+  characters (bidi marks, zero-width spaces), so such an item is not
+  written only for the runner's text to carry it (#3929).
+- An operator's `tehas pause` taken while the update's carry holds the host after a failed read of the old control issue is no longer lost when the carry reads again: the hold owns its flag, a clean re-read takes off only a hold the update still owns, and a pause taken over the hold writes a flag of the operator's own (#3931).
+- A plugin manifest that gives its `timeout` (or `driver`) a value it
+  refuses, such as `null`, now gets one refusal instead of two: the
+  value's own rule, and no longer a second reason calling the field
+  missing when it is present. A field that is truly absent is still
+  refused as missing, with the same words (#3992).
+- `tehas top` and `tehas console` now read only the end of a console file
+  before keeping their last 200 lines, so a huge one no longer costs the
+  whole read; the answer is the same lines, each still masked whole (#4004).
+- The console section of `tehas top` now masks its lines as the console
+  verb does: a secret in the shown tail no longer prints in the clear
+  (#4014).
+- The console tail mutes a PEM private key that crosses lines: `tehas console`
+  and the MCP's `factory_console` no longer print a key's body lines or an
+  orphan footer, even when the kept window starts inside the key. The rule
+  covers keys whose footer ends in `PRIVATE KEY` (#4019).
+- A key the write-time mask saw whole inside one entry is stored as header
+  and stars, the same shape a header-only entry has, so it opens a block and
+  mutes the rest of the window: the mask cannot tell the two apart, and the
+  extra muting is the safe direction (#4019).
+- The credit judge checks each granting label's pin against the ids the board read saw for the labels an issue carries, not only against the repository's label list and the label events. A label deleted, recreated and re-pinned while a poll was reading it no longer credits a start: the issue waits for the next poll, which sees the new label everywhere.
+- A poll with `TEHAS_COMMENT_APPROVAL=on` says the reply to a refused
+  approval comment once for the issue and the refusal: the same reply is
+  not posted on every poll while the refusal stands, and a new reply is
+  said when the refusal changes. A dry run says the reply in its log and
+  writes nothing to GitHub (#4022).
+- Reading the epics pages now refuses a malformed field: a field of a wrong type stops the run instead of building the document with an empty word or a zero where the answer said something else. A field that is absent or null reads as no value, as before, and a number written as a string is read (#4027).
+- The MCP log answer masks its lines as one whole, so a private key that
+  takes several lines is hidden even when the answer stops in the middle
+  of it. A multi-line key read back from a session's log printed its body
+  lines in the clear before (#4031).
+- A pull request whose count of comments, files or review comments on
+  GitHub disagrees with its list is now read as the list holds it. The
+  pull request read took those counters as the lengths of its lists and
+  failed such a read as inconsistent on every read, so a drifted counter
+  held the pull request on every poll. The read now follows the pages
+  until one is not full, and the list wins over the counter (#4032).
+- A pull request whose list of files reaches GitHub's most of 3000 is
+  now read as cut rather than as whole: GitHub lists no more than that,
+  so a list that fills up to it on a full page cannot be known to be
+  complete (#4032).
+- A bot-login file the reader cannot read no longer answers as no bot. The
+  poll, the checks and the adapter now say it cannot be read and stop,
+  instead of quietly skipping the guard that keeps a bot's id from being
+  read under a bare slug that may be another account's (#4033).
+- When a cycle opens an issue and the site's answer is lost, an empty title search no longer settles the open as not made: the cycle says it may have created the issue and to list before creating it again, as it does when the read fails outright (#4034).
+- `tehas github-token` says the token could not list its repositories when GitHub answers with a body it cannot read, or when the installation passes 10,000 repositories, instead of saying the installation does not reach the repository (#4034).
+- A state import that fails and cannot move a token directory back keeps the staging directory and names the token in the failure, rather than dropping the word (#4034).
+- A cycle whose private-name mask cannot be built stops at once with exit 78 and the reason, instead of running with no mask (#4034).
+- The poll warns when the refresh request directory cannot be listed, instead of deciding as though no request waited (#4034).
+- The public surface list and the manual now name the five MCP tools the
+  server already served to a full key: `factory_ticket`,
+  `factory_tickets`, `factory_git_log`, `factory_git_show` and
+  `factory_git_blame`. Their arguments are listed; they carry no output
+  schema, written down as a departure. (#4035)
+- `tehas api --json` now gives null for an empty version part, as
+  host/docs/api.md already says it does: for install text like `v1.2.3+`
+  or `+abc`, the missing release or commit is null, not an empty
+  string. (#4035)
+- `running[].since` is null when the start cannot be read (the schema
+  now says so). `tehas status --json` printed null when a health file
+  held no start or a null one; a word or a number in its place was
+  copied through, which the status schema itself forbade. It now prints
+  null there too, and the schema types the field a date-time string or
+  null. The field stays required and a running cycle never disappears;
+  `last.since`, in the same row shape, says null the same way (#4035).
+- The poll reads an item's comments once. Where an issue and its blueprint
+  are one item, the blueprint answers the comments and the ticket is not
+  asked, so an issue with no comments pays no second read. Past a hundred
+  comments the one whole read is cut and the newest hundred are asked of
+  the ticket's own tail, as the old read asked them. A site whose ticket
+  refuses notes as unsupported is answered from the blueprint there too:
+  it answers now, where that read used to fail (#4036).
+- An issue whose page timeline was cut pays one whole-history read per poll,
+  not two: the same read of the tickets port answers the page's events and
+  the credit judge, and it is bounded by the port's own cap (#4036).
+- A malformed TEHAS_CAPS_WAIT now refuses with 78, naming the shape it
+  accepts, instead of each command reading the same value differently
+  (#4038).
+- The mask now closes a private key block only at a footer whose type words are the header's own. A key that meets a footer of another type, for example a BEGIN EC header with an END RSA footer, stays hidden behind the stars to the end of its entry or window, so nothing that stands after such a footer is answered in the clear (#4056).
+- `tehas status --json` no longer copies fields that could not fit its contract: a running cycle or the last start whose number is not a whole number of at least one is left out, and an attempt, a status word or a console name that is not what the contract allows is left out beside it (#4080).
+- The `starts` table of a read-only instance now follows the same record as `readOnly` itself, so the two fields appear together, and a queue file that is missing or malformed lists no starts (#4080).
+- The contract of `tehas status --json` says plainly what the object already did: the last start is an object and never null, and the body of a read-only start's change is at most four thousand characters (#4080).
+- `factory_search` no longer answers the lines of a private key that spans
+  several lines: the lines of a log are masked as one whole as the search
+  reads them, as `factory_log` masks them, and a key still open where the
+  byte cap falls is muted. (#4093)
+- tehas state unpack puts this host's token back when moving a later token fails (#4102).
+- The key mask now knows an armored PGP private key: a `-----BEGIN PGP PRIVATE KEY BLOCK-----` block is hidden in the logs, the search and the events answer like any other private key block, the old armor that says `SECRET KEY BLOCK` as well, and a public block stays in plain text (#4111).
+- A queue answer that carries the board's marks list with no entries is now refused as malformed on the approval path: no approval credit stands on the pins and the label reads alone when the board named none of the marks of an issue the reads show carrying them (#4112).
+- A gh call whose output or input holder escaped the process group answers a failed read after the grace instead of waiting forever (#4134).
+- When a state import fails and cannot put the host's own tokens back,
+  the failure names the exact path each token stands at, so no one has
+  to search the staging tree for a token. The scratch that holds left
+  tokens is kept, as before. (#4137)
+- A version 2 plugin manifest may name the plugin's own `version` (`<major>.<minor>.<patch>`, its release tag without the `v`), what it `requires` (`tehas`, `industry` and `obeya`, each at a `<major>.<minor>`), and where its views sit in industry's navigation: a view's `area` (`top` or `bottom`), `group` and `order`, with the plugin's own `groups`, two levels at most. Each is optional. `tehas plugin check` refuses a `requires` it cannot read or that names a part tehas does not know, and a group a view or a group names that the manifest does not define (#4145).
+- A plugin's skill may no longer hold a link reference definition. A definition renders as nothing, so its label, its address and its title were text a model read and a person never saw. A skill that needs a link writes it out, such as `[text](address)`, and a skill that holds a definition is refused (#4216).
+- The shim counts what the host copies of a `cite` or a `link` answer, as it counts every other read: past the budget the name or the link is refused, and the cut is counted in the handle's reports.
+- The doc of the answer budget holds each item to the bound strictly and names the one moment past it: growing the last string may hold its old and its new buffer together, measured at up to 1.22 times the host's hold, still under a run's memory cap.
+- The repository now follows tehas-standard v3. How it is kept moved to
+  `.tehas/tehas.toml` and `.tehas/architecture.toml`, the check
+  definitions moved into the standard's check libraries, and this
+  repository keeps only the scopes and the counts (#4239).
+- The architecture test holds the v3 front-end checks now: the kit
+  checks, the escape-hatch ratchets for Rust, Python, shell and the
+  shipped JavaScript, and the pure-model check. `raw-statuses` is read
+  by the standard's own pattern, which measures 158 where the
+  repository's private one measured 178; the twenty wider clauses that
+  private pattern had added keep counting as a repository check of its
+  own, `status-forms`, at its measured 20.
+- A cycle starts each pi child with pi-rukas already compiled: the sandbox image ships pi-rukas's jiti compile cache, so a pi start takes about 1.4 s instead of 14 s (#4245).
+- The sandbox base no longer installs `docker.io`. A cycle is never given a Docker socket, so the client had nothing to talk to (#4245).
+- A failed pi-rukas `install.sh` now fails the sandbox base build instead of passing silently (#4245).
+- `tehas epics` prints the repository's open epics, the open issues labelled epic that hold no sub-issue, and `tehas epics --json` prints them as one document, the same the dashboard's epics panel reads from `live/epics.json` (#3897).
+- `tehas preview --json` prints the previews of the open pull requests and
+  of the default branch, as the previews last listed them (#3897).
+- The plugin manifest reader reads the 2.2 table, and `api/plugin-manifest.schema.json` is the schema of `tehas-plugin.json`. A manifest for a major this tehas does not read is refused with its reason, and `tehas plugin check` exits 3, as it does for any rule the manifest breaks; a refused manifest is never a settings failure.
+- `tehas plugin` says a 2.x plugin's views by their ids, and a 2.x manifest is read without a build, so an update fetches, reads and marks it ready without touching docker.
+- A cycle's pi children load pi-rukas from its prebuilt JavaScript bundles instead of the shipped jiti compile cache: about 0.8 s per child instead of about 1.4 s. The sandbox image sets `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot`, and its build fails if the bundles are missing (#4245).
+- tehas follows the 0.16 line of pi-rukas, whose `install.sh` registers the extension at those bundles (trail-openers/pi-rukas#2829).
+
+### Adopter action
+
+Before the plugin adapter is used, run `sudo ./bootstrap.sh root <user>` again (or `sudo ./bootstrap.sh plugins <user>`), from root's own copy of the platform at the version the host runs.
+
+A 2.x plugin whose skill files have no frontmatter is refused at `tehas update` until each file opens with one that has a `description`. Give it `chats` too, or the skill shows in no chat; `host/docs/plugins.md`, "A skill's file", shows the form.
+
+- A host that shares its GitHub rate limit with other tools should expect 5 reads for each idle poll, not 1: 6 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` set, and 7 with both. `TEHAS_POLL_BUDGET` needs no change: it counts time and writes, not reads.
+
+- After updating, run `bootstrap.sh user` as the tehas user: the pin of
+  the pi lockfile moved. Until then `bootstrap.sh check` says the pi tree
+  is not the pinned tree; after it, `bootstrap.sh check` reports the tree
+  pinned.
+
+If `tehas status` shows a pause by `tehas update` after updating, run `tehas resume` when the host should work. A hold written by an update from before this release names no owner and stands until you do.
+
+If a host says `state/github/login cannot be read`, make it a plain file
+holding the bot's login, or remove it, and run `tehas update`.
+
+- A reader of `running[].since` should accept null.
+
+The `architecture` CI job reads the stamp pinned in `.tehas/tehas.toml`
+and the check library vendored at `.tehas/checks/rust.toml`, so it needs
+no network. A stamp update comes by pull request that takes the vendored
+library and the pointer's pins from the new stamp; nothing else changed.
+
+If your instance's `sandbox.Dockerfile` runs `docker`, install the Docker client there; otherwise nothing, as the next `tehas update` rebuilds the image.
+
+Third-party and own plugins still shipping a `plugin: 1` manifest are refused until their manifest carries the 2.2 fields; `tehas plugin check <dir>` names each rule a manifest breaks.
+
+To keep children compiling from TypeScript, set `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=source` in the instance settings. If your instance sets `PI_RUKAS_FOLLOW` itself, move it to the 0.16 line or to a pi-rukas commit v0.16.11 or later: a too-old pi-rukas has no bundles, and the base build stops on it. Otherwise nothing, as the next `tehas update` rebuilds the image.
+
 ## v2.0.1 (2026-12-03)
 
 ### Changes

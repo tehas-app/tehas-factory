@@ -33,13 +33,20 @@ use tehas_ports::{Account, Got, Identity, Outcome, SignInCode, SignInState, Unre
 
 /// A press within this many seconds of the plugin's last is 429.
 pub const PRESS_GAP: u64 = 10 * 60;
-/// The largest page of a view the gate reads to work out its policy.
+/// The largest page of the kit the gate serves; a page of a view is held
+/// to [`csp::PAGE_KEPT`].
 pub const PAGE_MAX: u64 = 8 << 20;
 /// The largest verdict kept for a hook.
 pub const VERDICT_MAX: u64 = 64 * 1024;
 /// The answer to a name that is none of the settings' names, as the edge
 /// router says it for a name no plugin can have.
 pub const NO_PLUGIN: &str = "No plugin is set at this address.\n";
+/// The import map of a 2.x view's pages: compiled JSX imports Solid's
+/// helpers from `@solidjs/web` and the author's names from `solid-js`, and
+/// both are the kit's one library (docs/specs/2026-11-25-plugins-operator-floating.md,
+/// part 6, "JSX").
+pub const KIT_MAP: &str =
+    r#"{"imports":{"@solidjs/web":"/_kit/vendor/solid.js","solid-js":"/_kit/vendor/solid.js"}}"#;
 /// The edge name of the sign-in.
 const SIGNIN: &str = "plugins";
 
@@ -153,25 +160,24 @@ fn is_html(name: &str) -> bool {
     kind(name).starts_with("text/html")
 }
 
-/// A page the gate or the plugin made, with its policy worked out from its
-/// bytes. A page with no policy is refused with the reason.
-fn document(status: u16, bytes: Vec<u8>, dashboard: &str) -> Response {
-    match csp::of(&bytes, dashboard) {
-        Ok(policy) => {
-            let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
-            r.set("Content-Security-Policy", &policy);
-            r.set("Cross-Origin-Opener-Policy", csp::OPENER);
-            r
-        }
-        Err(why) => document(
-            500,
-            page::refusal(
-                "This page is refused",
-                &format!("The plugin's page is not served: {}.", why.why()),
-            ),
-            dashboard,
+/// The error page in place of a plugin's page that is refused, and why.
+fn refused(why: &str) -> Response {
+    Response::with(
+        500,
+        "text/html; charset=utf-8",
+        page::refusal(
+            "This page is refused",
+            &format!("The plugin's page is not served: {why}."),
         ),
-    }
+    )
+}
+
+/// A page with the policy `policy`.
+fn document(status: u16, bytes: Vec<u8>, policy: &str) -> Response {
+    let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
+    r.set("Content-Security-Policy", policy);
+    r.set("Cross-Origin-Opener-Policy", csp::OPENER);
+    r
 }
 
 fn see(location: &str) -> Response {
@@ -272,8 +278,10 @@ impl Gate {
             .is_some_and(|k| k.starts_with("text/html"))
             && r.header("Content-Security-Policy").is_none()
         {
+            // The gate's own page: its blocks are the gate's, known
+            // without a read.
             let bytes = r.bytes();
-            r = document(r.status, bytes, &dashboard);
+            r = document(r.status, bytes, &csp::policy(&page::blocks(), &dashboard));
         }
         base(&mut r, &dashboard);
         r
@@ -628,9 +636,9 @@ impl Gate {
         };
         match (route, get) {
             (Route::File(segs), true) if facts.view && catalog::covered(&facts.paths, &segs) => {
-                self.file(name, &segs)
+                self.file(name, &segs, catalog::spec_2(&facts.paths, &segs))
             }
-            (Route::Kit(file), true) if facts.kit => self.kit(&file),
+            (Route::Kit(file), true) if catalog::serves_kit(&facts) => self.kit(&file),
             (Route::Frame(segs), true) if facts.keep => frame::serve(
                 &self.settings.home,
                 name,
@@ -746,8 +754,9 @@ impl Gate {
     }
 
     /// A file of the view: `index.html` for a directory, never through a
-    /// link, never outside `view/`.
-    fn file(&self, name: &str, segs: &[String]) -> Response {
+    /// link, never outside `view/`. A page of a 2.x view (`map`) gets the
+    /// kit's import map.
+    fn file(&self, name: &str, segs: &[String], map: bool) -> Response {
         let mut at = catalog::dir(&self.settings.home, name).join("view");
         for s in segs {
             at.push(s);
@@ -758,10 +767,18 @@ impl Gate {
         if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
             at.push("index.html");
         }
-        self.serve_file(&at)
+        let view = catalog::dir(&self.settings.home, name).join("view");
+        self.serve_file(&at, map, Some(&view))
     }
 
-    fn serve_file(&self, at: &std::path::Path) -> Response {
+    /// A file at `at`; a page with the policy `view` kept for it, the kit's
+    /// import map placed where it says when `map`.
+    fn serve_file(
+        &self,
+        at: &std::path::Path,
+        map: bool,
+        view: Option<&std::path::Path>,
+    ) -> Response {
         let Ok(meta) = std::fs::symlink_metadata(at) else {
             return Response::empty(404);
         };
@@ -773,11 +790,16 @@ impl Gate {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if is_html(&name) {
-            if meta.len() > PAGE_MAX {
+            let most = if view.is_some() {
+                csp::PAGE_KEPT
+            } else {
+                PAGE_MAX
+            };
+            if meta.len() > most {
                 return Response::empty(404);
             }
             return match std::fs::read(at) {
-                Ok(bytes) => document(200, bytes, &self.dashboard()),
+                Ok(bytes) => self.page(at, bytes, map, view),
                 Err(_) => Response::empty(404),
             };
         }
@@ -789,6 +811,45 @@ impl Gate {
                 r
             }
             Err(_) => Response::empty(404),
+        }
+    }
+
+    /// A page of a view, `bytes` read from `at`, with the policy the view
+    /// kept for it when its refresh swapped it in: the gate takes the
+    /// sha256 of the bytes and reads the record, and reads no page. A page
+    /// with no record that the refresh marked past the 16 MiB it reads gets
+    /// the error page; any other page with no record is served with the
+    /// strictest policy, and said in the log.
+    fn page(
+        &self,
+        at: &std::path::Path,
+        bytes: Vec<u8>,
+        map: bool,
+        view: Option<&std::path::Path>,
+    ) -> Response {
+        let dashboard = self.dashboard();
+        let Some(kept) = view.and_then(|v| csp::kept(v, &bytes)) else {
+            let past = view.is_some_and(|v| at.strip_prefix(v).is_ok_and(|rel| csp::past(v, rel)));
+            if past {
+                return refused(&format!(
+                    "it is past the {} MiB of pages a refresh reads",
+                    csp::VIEW_KEPT >> 20
+                ));
+            }
+            eprintln!(
+                "tehas-plugin-gate: {} has no kept policy, served with the strictest",
+                at.display()
+            );
+            return document(200, bytes, &csp::strictest(&dashboard));
+        };
+        let (sources, bytes) = if map {
+            (kept.mapped, csp::placed(&bytes, kept.at, KIT_MAP))
+        } else {
+            (kept.plain, bytes)
+        };
+        match sources {
+            Ok(sources) => document(200, bytes, &csp::around(&sources, &dashboard)),
+            Err(why) => refused(&why),
         }
     }
 
@@ -809,7 +870,7 @@ impl Gate {
                 return Response::empty(404);
             }
         }
-        self.serve_file(&at)
+        self.serve_file(&at, false, None)
     }
 
     /// The findings of the plugin's last hook on `pr`, in a page the gate

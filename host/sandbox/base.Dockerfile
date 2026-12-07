@@ -23,8 +23,14 @@
 #     2.36) it does not link.
 #   - no glab, no wigolo, no codebase-memory-mcp from main, no huggingface_hub
 #     and no model download: tehas's layer fetches the model itself.
+#   - no docker.io: a cycle is never given a Docker socket, so neither the
+#     engine nor the client has anything to talk to.
+#   - pi-rukas's children load its bundles, not its TypeScript (see
+#     PI_ENSEMBLE_CHILD_EXTENSION_LOAD below), and so does pi when it
+#     discovers pi-rukas through the registration, which the base points
+#     at the bundles as well.
 # Kept: gh, git, node, bun, pi, ctx7, parallel-cli, vipune, oo, rg, fd,
-# docker.io, tini, the build tools, the pi-rukas checkout with its extension's
+# tini, the build tools, the pi-rukas checkout with its extension's
 # packages, install.sh and the entrypoint, and the everyday tools the
 # devcontainer base brought.
 #
@@ -101,7 +107,6 @@ RUN for try in 1 2; do \
         python3 python3-pip \
         sudo procps openssh-client \
         ripgrep fd-find \
-        docker.io \
         util-linux \
         tini \
       && break; \
@@ -205,7 +210,21 @@ RUN set -e; if printf '%s' "$GITHUB_SHA" | grep -Eq '^[0-9a-f]{40}$'; then \
 USER vscode
 ENV PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/vscode
 RUN cd ${PI_ENSEMBLE_DIR}/extension && bun install --frozen-lockfile && rm -rf /home/vscode/.bun/install/cache
-RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh || true
+RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh
+# install.sh builds the bundles a child loads in aot mode, and goes on without
+# them if that fails; aot then falls back to compiling the TypeScript, 15 s
+# per child, so a missing bundle fails the build here instead. build:aot
+# touches .built only after its last bun build, so the marker is what proves
+# every bundle is there: a build that died halfway leaves none.
+RUN test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built \
+ || { echo "base: no aot bundles: the pi-rukas followed is too old to build them (v0.16.11 or later), or its install.sh build failed" >&2; exit 1; }
+# Pi discovers extensions by scanning its agent dir, and that load happens
+# whatever --extension says; with a fresh TMPDIR per child it recompiles the
+# whole extension, 15 s again. install.sh registers the TypeScript folder;
+# point the registration at the bundles too, so a discovered pi-rukas loads
+# JavaScript as well. Explicit source paths still compile: that is development.
+RUN ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot "$HOME/.pi/agent/extensions/pi-rukas" \
+ && test "$(readlink -f "$HOME/.pi/agent/extensions/pi-rukas")" = ${PI_ENSEMBLE_DIR}/extension/aot
 RUN test ! -e "$HOME/.pi/agent/npm/node_modules/pi-mcp-adapter" \
  && test ! -e "$HOME/.pi/agent/extensions/pi-mcp-adapter"
 
@@ -238,5 +257,8 @@ RUN for try in 1 2; do \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 ENV PI_ENSEMBLE_SANDBOX_MODE=1
+# A child pi loads pi-rukas from the bundles install.sh built, not from its
+# TypeScript. An instance setting of the same name wins.
+ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/pi-rukas-entrypoint"]
 CMD ["pi"]

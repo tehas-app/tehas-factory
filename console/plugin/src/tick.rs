@@ -297,7 +297,7 @@ mod tests {
         fs::write(runs::tried(&w.home, "demo"), format!("{H}\n")).unwrap();
         h.x.ran.clear();
         assert_eq!(go(&mut h, &w), 0);
-        assert!(!h.x.ran_any("systemctl"));
+        assert!(!h.x.ran_cmd("systemctl"), "{:?}", h.x.ran);
     }
 
     #[test]
@@ -308,7 +308,7 @@ mod tests {
         let lock = std::fs::File::create(runs::refresh_lock(&w.home, "demo")).unwrap();
         lock.lock().unwrap();
         assert_eq!(go(&mut h, &w), 0);
-        assert!(!h.x.ran_any("systemctl"));
+        assert!(!h.x.ran_cmd("systemctl"), "{:?}", h.x.ran);
         assert!(!h.x.ran_any("docker rm"));
         assert!(h.calls.is_empty());
     }
