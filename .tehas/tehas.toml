@@ -9,7 +9,7 @@ version = "std4"
 # and reads the check libraries there. With no network it runs at the
 # cached head, with a warning; with nothing cached it stops. A stamp
 # update is no longer a pull request of its own; a new copy of the script
-# comes by tools/dot_tehas.py sync.
+# comes by tehas-standard's tools/dot_tehas.py sync.
 
 # The toolchains this repository builds or checks with, at the majors the
 # standard allows. List only the ones the repository uses.
