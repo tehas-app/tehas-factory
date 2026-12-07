@@ -12,6 +12,8 @@ import { readFileSync } from "node:fs";
 function node(tag) {
   return {
     tag, kids: [], attrs: {}, listeners: {}, style: {}, parent: null, hidden: false, textContent: "", className: "",
+    rect: { x: 0, y: 0, width: 0, height: 0 },
+    getBoundingClientRect() { return { ...this.rect }; },
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return this.attrs[k] ?? null; },
     addEventListener(type, f) { (this.listeners[type] ||= []).push(f); },
@@ -47,9 +49,22 @@ globalThis.addEventListener = (type, f) => {
 globalThis.removeEventListener = (type, f) => {
   onWindow = onWindow.filter((l) => l.type !== type || l.f !== f);
 };
-// A pointer event in the window, heard in its capture phase.
+// An event in the window, heard in its capture phase.
 function inWindow(type, isTrusted = true) {
   for (const l of onWindow.filter((x) => x.type === type)) l.f({ type, isTrusted });
+}
+// The page's draws: a callback waits for the next draw().
+let drawn = new Map();
+let drawId = 0;
+globalThis.requestAnimationFrame = (f) => {
+  drawn.set(++drawId, f);
+  return drawId;
+};
+globalThis.cancelAnimationFrame = (id) => drawn.delete(id);
+function draw() {
+  const now = drawn;
+  drawn = new Map();
+  for (const f of now.values()) f();
 }
 const defined = new Map();
 globalThis.HTMLElement = Base;
@@ -553,7 +568,7 @@ test("a click stream at the yes button's spot every 100 ms never runs the action
     v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
     await settle();
     const [run] = buttons(confirmBox(v.el));
-    assert.equal(onWindow.length, 3, "the confirm hears the window's pointer events");
+    assert.deepEqual(onWindow.map((l) => l.type).sort(), ["blur", "click", "focus", "pointerdown", "pointerup", "scroll"], "the confirm hears these in the window");
     for (let i = 0; i < 50; i++) {
       mock.timers.tick(100);
       click(run);
@@ -561,7 +576,7 @@ test("a click stream at the yes button's spot every 100 ms never runs the action
     }
     assert.ok(confirmBox(v.el), "five seconds of clicks confirm nothing");
     assert.equal(v.d.calls.press.length, 0);
-    // A pointer event anywhere in the window holds it off as well.
+    // A pointer event in the page, outside the button, holds it off as well.
     mock.timers.tick(CONFIRM_MS - 1);
     inWindow("pointerup");
     mock.timers.tick(CONFIRM_MS - 1);
@@ -574,6 +589,7 @@ test("a click stream at the yes button's spot every 100 ms never runs the action
     assert.equal(v.d.calls.press.length, 1, "taken after a quiet half second");
     assert.equal(confirmBox(v.el), undefined);
     assert.equal(onWindow.length, 0, "the window is not listened to once the confirm is gone");
+    assert.equal(drawn.size, 0, "nor the draws");
     done(v);
   } finally {
     mock.timers.reset();
@@ -605,6 +621,187 @@ test("a cancel holds off the next confirm: a press right after it is refused and
     click(run);
     await settle();
     assert.equal(v.d.calls.press.length, 1);
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// A press inside another frame is heard only in that frame's document. What
+// reaches the page is focus moving into and out of the frame, and the page
+// changing under the pointer: a frame hides, and the confirm moves.
+test("a click stream the window does not hear, then the Run button arriving under the pointer, never runs the action; only a quiet half second after the last of it does", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    const box = confirmBox(v.el);
+    const [run] = buttons(box);
+    mock.timers.tick(CONFIRM_MS);
+    for (let i = 0; i < 20; i++) {
+      mock.timers.tick(100);
+      inWindow("blur");
+      inWindow("focus");
+    }
+    mock.timers.tick(100);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0, "a click 100 ms after focus moved");
+    mock.timers.tick(CONFIRM_MS);
+    box.rect = { x: 0, y: 120, width: 300, height: 80 };
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0, "a click on a box that moved under the pointer since it was last seen");
+    mock.timers.tick(CONFIRM_MS);
+    inWindow("blur");
+    mock.timers.tick(CONFIRM_MS - 1);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0, "a click under half a second after the last blur");
+    mock.timers.tick(CONFIRM_MS);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 1, "taken after a quiet half second");
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a page scroll or a move of the confirm's box between draws during the delay arms it again", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    const box = confirmBox(v.el);
+    const [run] = buttons(box);
+    mock.timers.tick(CONFIRM_MS - 100);
+    inWindow("scroll");
+    mock.timers.tick(CONFIRM_MS - 1);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0, "a click under half a second after a scroll");
+    mock.timers.tick(CONFIRM_MS);
+    draw();
+    mock.timers.tick(100);
+    box.rect = { x: 0, y: -150, width: 300, height: 80 };
+    draw();
+    mock.timers.tick(CONFIRM_MS - 1);
+    draw();
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0, "a click under half a second after the box moved between draws");
+    mock.timers.tick(CONFIRM_MS);
+    draw();
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 1, "taken after a quiet half second with the box still");
+    assert.equal(drawn.size, 0, "no draw is watched once the confirm is gone");
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("every other view's frame is hidden while a confirm shows, and shown again when it settles: yes, no, or taken away", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const covered = (f) => f.style.visibility === "hidden" && f.style.pointerEvents === "none";
+  try {
+    const a = view();
+    const b = view();
+    const c = view();
+    let nonce = await ready(a);
+    await ready(b);
+    await ready(c);
+    const confirm = async () => {
+      a.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+      await settle();
+      assert.ok(confirmBox(a.el));
+      assert.equal(a.frame.hidden, true, "its own frame is hidden");
+      assert.ok(!covered(a.frame), "its own frame is not covered as another's");
+      assert.ok(covered(b.frame) && covered(c.frame), "every other view's frame is hidden and takes no pointer");
+    };
+    const shown = (why) => {
+      assert.equal(confirmBox(a.el), undefined);
+      for (const f of [b.frame, c.frame]) {
+        assert.equal(f.style.visibility, "", why);
+        assert.equal(f.style.pointerEvents, "", why);
+      }
+    };
+    await confirm();
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(confirmBox(a.el))[0]);
+    await settle();
+    assert.equal(a.d.calls.press.length, 1);
+    shown("after yes");
+    nonce = a.got.at(-1).next;
+    await confirm();
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(confirmBox(a.el))[1]);
+    await settle();
+    shown("after no");
+    nonce = a.got.at(-1).next;
+    mock.timers.tick(CONFIRM_MS);
+    await confirm();
+    const d = view();
+    assert.ok(covered(d.frame), "a view that loads while a confirm shows starts hidden");
+    const fresh = next(a.el);
+    await settle();
+    shown("after a new load took it away");
+    assert.ok(!covered(d.frame));
+    nonce = await ready({ ...a, ...fresh });
+    a.port = fresh.port;
+    a.got = fresh.got;
+    await confirm();
+    a.el.disconnect();
+    shown("after the element went");
+    assert.ok(!covered(d.frame));
+    a.port.close();
+    done(b);
+    done(c);
+    done(d);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a discard holds off the next confirm: a draft right after it draws none and is not filed", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const draft = { title: "T", body: "B" };
+    const d = driver({ press: async (p) => { d.calls.press.push(p); return { result: 1, draft }; } });
+    const v = view(d);
+    let nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+    await settle();
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(confirmBox(v.el))[1]);
+    await settle();
+    nonce = v.got.at(-1).next;
+    mock.timers.tick(1);
+    v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+    await settle();
+    assert.equal(confirmBox(v.el), undefined, "no fresh draft confirm 1 ms after a discard");
+    nonce = v.got.at(-1).next;
+    mock.timers.tick(CONFIRM_MS - 2);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    assert.equal(confirmBox(v.el), undefined, "nor a person confirm");
+    assert.deepEqual(v.got.at(-1).error, { code: "refused", text: CODES.refused });
+    nonce = v.got.at(-1).next;
+    mock.timers.tick(1);
+    v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+    await settle();
+    const box = confirmBox(v.el);
+    assert.ok(box, "a draft confirm again once the half second is over");
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(box)[0]);
+    await settle();
+    assert.deepEqual(d.calls.file, [draft]);
     done(v);
   } finally {
     mock.timers.reset();
@@ -674,6 +871,7 @@ test("a draft from a press with no confirm after the run is not filed: discarded
     await settle();
     assert.equal(d.calls.file.length, 0, "discarded");
     nonce = v.got.at(-1).next;
+    mock.timers.tick(CONFIRM_MS);
     v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
     await settle();
     const [file] = buttons(confirmBox(v.el));

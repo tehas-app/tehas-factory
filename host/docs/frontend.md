@@ -822,11 +822,14 @@ boundary.
   it only on that confirm. An output carries no draft, so a run no person
   pressed files none. The frame is hidden while a confirm shows. A confirm
   takes a person's click only (`isTrusted`), and only when the half second
-  (`CONFIRM_MS`) before it held no pointer event anywhere in the window, so a
-  stream of clicks never lands on it; it listens to the window's pointer
-  events only while it shows. A press of an action that acts as the person
-  within half a second of a cancel is `refused` with no new confirm. A new
-  load takes a confirm away as a no. No message of a view
+  (`CONFIRM_MS`) before it held no `pointerdown`, `pointerup`, `click`,
+  `blur`, `focus` or `scroll` in the page and no move of the confirm's box.
+  Every other view's frame on the page is hidden and takes no pointer while a
+  confirm shows, so a stream of clicks, in the page or in another view's
+  frame, never lands on it. It listens to the window only while it shows. A press of an action that acts as the person within
+  half a second of a cancel or a discard is `refused` with no new confirm,
+  and a draft a run leaves in that time draws no confirm and is dropped. A
+  new load takes a confirm away as a no. No message of a view
   confirms anything, and its text never enters the page; the label and the
   draft are set as `textContent`.
 - **States.** `data-tehas-state` is `loading` until the view is ready, then

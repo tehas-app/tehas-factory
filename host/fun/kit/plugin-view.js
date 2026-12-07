@@ -35,9 +35,11 @@ export const LOAD_MAX = 2000;
 export const HOST_MAX = 1048576;
 // The deepest a view's message nests arrays and objects.
 export const DEPTH_MAX = 32;
-// A confirm takes a click only after half a second with no pointer event in
-// the window, and a cancel holds off the next confirm as long, so a click
-// meant for the view cannot land on it.
+// A confirm takes a click only after half a second in which the page heard
+// no pointerdown, pointerup, click, blur, focus or scroll, and its box did not
+// move. Every other view's frame is hidden while it shows. A cancel or a
+// discard holds off the next confirm, of either kind, as long. So a click
+// meant for a view cannot land on it.
 export const CONFIRM_MS = 500;
 // The codes of `error`, and of an answer's error. Later releases may add
 // codes; a view reads one it does not know as a refusal.
@@ -58,6 +60,9 @@ const ACTION = /^[a-z-]{1,16}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const RUN = /^[A-Za-z0-9._-]{1,64}$/;
 const AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+// What a confirm hears in the window while it shows: a press of a pointer, and
+// focus moving or the page scrolling, which a press inside a frame can cause.
+const HEARD = ["pointerdown", "pointerup", "click", "blur", "focus", "scroll"];
 
 /**
  * An action of the plugin: its id, the manifest's label a confirm names, and
@@ -278,6 +283,11 @@ class Load {
 
 class PluginView extends HTMLElement {
   static observedAttributes = ["name", "src", "off"];
+  // The elements connected now, and those with a confirm showing.
+  /** @type {Set<PluginView>} */
+  static #views = new Set();
+  /** @type {Set<PluginView>} */
+  static #confirming = new Set();
   /** @type {HTMLIFrameElement | null} */
   #frame = null;
   /** @type {Load | null} */
@@ -293,8 +303,8 @@ class PluginView extends HTMLElement {
   // A press in flight, on any load: a view that loads its frame again
   // cannot press until the run ends.
   #flight = false;
-  // The time of the last pointer event a confirm heard, and of the last
-  // cancel: a confirm takes a click only CONFIRM_MS after both.
+  // The time of the last event a confirm heard or move of its box, and of the
+  // last cancel or discard: a confirm takes a click only CONFIRM_MS after both.
   #pointer = -Infinity;
   #cancelled = -Infinity;
   // An upgrade tells the attributes before the connect; only the connect loads.
@@ -307,12 +317,26 @@ class PluginView extends HTMLElement {
 
   connectedCallback() {
     this.#connected = true;
+    PluginView.#views.add(this);
     this.#show();
   }
 
   disconnectedCallback() {
     this.#connected = false;
     this.#close();
+    PluginView.#views.delete(this);
+  }
+
+  // While any confirm shows, every other view's frame is hidden and takes no
+  // pointer, so a frame cannot move or hide to bring a confirm under a click.
+  static #cover() {
+    for (const view of PluginView.#views) {
+      const frame = view.#frame;
+      if (!frame) continue;
+      const covered = [...PluginView.#confirming].some((c) => c !== view);
+      frame.style.visibility = covered ? "hidden" : "";
+      frame.style.pointerEvents = covered ? "none" : "";
+    }
   }
 
   /**
@@ -361,6 +385,7 @@ class PluginView extends HTMLElement {
     frame.src = src;
     this.#frame = frame;
     this.append(frame);
+    PluginView.#cover();
     this.#wait(name);
   }
 
@@ -439,6 +464,8 @@ class PluginView extends HTMLElement {
     const draft = outcome.error === undefined ? outcome.draft : null;
     const driver = this.driver;
     if (!draft || !driver) return;
+    // A draft right after a cancel or a discard draws no new confirm and is dropped.
+    if (Date.now() - this.#cancelled < CONFIRM_MS) return;
     const yes = await this.#confirm(
       load,
       `${name} would file this issue under your name.`,
@@ -490,10 +517,12 @@ class PluginView extends HTMLElement {
   }
 
   // A confirm drawn by the element in this page, outside the frame, which is
-  // hidden while it shows. It hears every pointer event in the window while
-  // it shows, and takes a person's click only when the CONFIRM_MS before its
-  // gesture held no pointer event, no cancel and no drawing of the confirm.
-  // Only its first button says yes; a new load or leaving the page says no.
+  // hidden while it shows, as is every other view's frame. While it shows it
+  // hears HEARD in the window and checks its box's place at each draw and
+  // each press. It takes a person's click only when the CONFIRM_MS before its
+  // gesture held none of those events, no move of the box, no cancel and no
+  // drawing of the confirm. Only its first button says yes; a new load or
+  // leaving the page says no.
   /**
    * @param {Load} load
    * @param {string} text
@@ -525,10 +554,19 @@ class PluginView extends HTMLElement {
     // pointerdown, or by its click when no pointerdown came (a key).
     let quiet = false;
     let down = false;
+    /** @type {DOMRect | null} */
+    let place = null;
+    // Whether the box moved since its place was last read.
+    const moved = () => {
+      const was = place;
+      place = box.getBoundingClientRect();
+      return was !== null && (place.x !== was.x || place.y !== was.y || place.width !== was.width || place.height !== was.height);
+    };
     /** @param {Event} e */
     const hear = (e) => {
       if (!e.isTrusted) return;
       const now = Date.now();
+      if (moved()) this.#pointer = now;
       if (e.type === "pointerdown" || (e.type === "click" && !down)) {
         quiet = now - Math.max(shown, this.#pointer, this.#cancelled) >= CONFIRM_MS;
       }
@@ -536,16 +574,23 @@ class PluginView extends HTMLElement {
       if (e.type === "click") down = false;
       this.#pointer = now;
     };
-    const events = ["pointerdown", "pointerup", "click"];
-    for (const type of events) globalThis.addEventListener(type, hear, true);
+    let drawing = 0;
+    const draw = () => {
+      if (moved()) this.#pointer = Date.now();
+      drawing = requestAnimationFrame(draw);
+    };
+    for (const type of HEARD) globalThis.addEventListener(type, hear, true);
     return new Promise((resolve) => {
       /** @param {boolean} yes */
       const settle = (yes) => {
         if (this.#settle !== settle) return;
         this.#settle = null;
-        for (const type of events) globalThis.removeEventListener(type, hear, true);
+        for (const type of HEARD) globalThis.removeEventListener(type, hear, true);
+        cancelAnimationFrame(drawing);
         box.remove();
         if (frame) frame.hidden = false;
+        PluginView.#confirming.delete(this);
+        PluginView.#cover();
         resolve(yes);
       };
       this.#settle = settle;
@@ -561,6 +606,10 @@ class PluginView extends HTMLElement {
         box.append(button);
       });
       this.append(box);
+      PluginView.#confirming.add(this);
+      PluginView.#cover();
+      moved();
+      drawing = requestAnimationFrame(draw);
     });
   }
 
