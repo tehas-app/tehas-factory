@@ -44,6 +44,7 @@ fn a_github_remote_names_its_repository() {
         ),
         ("ssh://git@ssh.github.com/acme/app", Some("acme/app")),
         ("ssh://git@ssh.github.com/acme/app.git", Some("acme/app")),
+        ("ssh://git@ssh.github.com/acme/app/", Some("acme/app")),
         ("ssh://git@ssh.github.com/acme/app.git/", Some("acme/app")),
         // Whitespace around the remote is trimmed.
         ("  https://github.com/acme/app  ", Some("acme/app")),
@@ -189,7 +190,7 @@ fn a_github_issue_or_pull_page_names_its_item() {
             "https://github.com/acme/app/issues/4321",
             Some(("acme/app", "issues", 4321)),
         ),
-        // An anchor is set aside, whatever it holds.
+        // An anchor of ASCII letters, digits, `_` and `-` is set aside.
         (
             "https://github.com/acme/app/pull/1#issuecomment-12",
             Some(("acme/app", "pull", 1)),
@@ -199,8 +200,12 @@ fn a_github_issue_or_pull_page_names_its_item() {
             Some(("acme/app", "issues", 7)),
         ),
         (
-            "https://github.com/acme/app/issues/7#",
-            Some(("acme/app", "issues", 7)),
+            "https://github.com/acme/app/pull/2#discussion_r9",
+            Some(("acme/app", "pull", 2)),
+        ),
+        (
+            "https://github.com/acme/app/issues/3#A-z_09",
+            Some(("acme/app", "issues", 3)),
         ),
         // Any number that fits in 64 bits.
         (
@@ -238,6 +243,19 @@ fn a_github_issue_or_pull_page_names_its_item() {
         ("https://github.com/acme/app/pull/9/commits/1", None),
         ("https://github.com/acme/app/pull/1?x=y", None),
         ("https://github.com/acme/app/issues/1?x=1#a", None),
+        // Refused: an empty anchor, or one with a character outside the set.
+        ("https://github.com/acme/app/issues/1#", None),
+        ("https://github.com/acme/app/pull/1#", None),
+        ("https://github.com/acme/app/issues/1#a b", None),
+        ("https://github.com/acme/app/pull/1#a b", None),
+        ("https://github.com/acme/app/pull/1#\"><script>", None),
+        ("https://github.com/acme/app/pull/1#\n", None),
+        ("https://github.com/acme/app/pull/1#a\n", None),
+        ("https://github.com/acme/app/pull/1##", None),
+        ("https://github.com/acme/app/pull/1#a#b", None),
+        ("https://github.com/acme/app/pull/1#a.b", None),
+        ("https://github.com/acme/app/pull/1#a/b", None),
+        ("https://github.com/acme/app/pull/1#\u{e4}", None),
         // Refused: a number that is not one: a leading zero, zero, a sign,
         // letters, or more than 64 bits.
         ("https://github.com/acme/app/pull/09", None),
@@ -372,6 +390,16 @@ fn a_host_that_is_no_lower_case_host_name_reads_nothing() {
         "github.com:443",
         "git@github.com",
         " github.com",
+        ".",
+        "..",
+        "-",
+        "a..b",
+        ".github.com",
+        "github.com.",
+        "-github.com",
+        "github-.com",
+        "github.-com",
+        "git_hub.com",
     ] {
         assert_eq!(remote_repo(remote, host, None), None, "{host:?}");
         assert_eq!(item_link(page, host), None, "{host:?}");
@@ -381,6 +409,13 @@ fn a_host_that_is_no_lower_case_host_name_reads_nothing() {
         "SSH.github.com",
         "ssh.github.com:443",
         "ssh.github.com/",
+        ".",
+        "..",
+        "-",
+        "ssh..github.com",
+        ".ssh.github.com",
+        "ssh.github.com.",
+        "ssh-.github.com",
     ] {
         assert_eq!(
             remote_repo("ssh://git@ssh.github.com/acme/app", HOST, Some(ssh)),
@@ -389,4 +424,31 @@ fn a_host_that_is_no_lower_case_host_name_reads_nothing() {
         );
         assert_eq!(remote_repo(remote, HOST, Some(ssh)), None, "{ssh:?}");
     }
+}
+
+#[test]
+fn a_host_name_is_dot_separated_labels_of_up_to_63() {
+    let label = "a".repeat(63);
+    let long = "a".repeat(64);
+    for host in ["a", "a1", "x-y.z", "1.2", "a-b-c.d-e", label.as_str()] {
+        let remote = format!("https://{host}/acme/app");
+        assert_eq!(
+            remote_repo(&remote, host, Some(host)),
+            Some(repo_of("acme/app")),
+            "{host:?}"
+        );
+        let page = format!("https://{host}/acme/app/issues/1");
+        assert!(item_link(&page, host).is_some(), "{host:?}");
+    }
+    let refused = format!("{long}.example");
+    let remote = format!("https://{refused}/acme/app");
+    assert_eq!(remote_repo(&remote, &refused, None), None);
+    assert_eq!(
+        item_link(&format!("https://{refused}/acme/app/pull/1"), &refused),
+        None
+    );
+    assert_eq!(
+        remote_repo("https://github.com/acme/app", HOST, Some(&refused)),
+        None
+    );
 }
