@@ -1,5 +1,5 @@
 // The shape of wasi:cli's name, as small as the check of
-// `tests/imports.rs` needs.
+// `tests/laws/imports.rs` needs.
 
 package wasi:cli@0.2.4;
 

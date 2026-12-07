@@ -1,5 +1,5 @@
 // The shape of wasi:sockets' name, as small as the check of
-// `tests/imports.rs` needs.
+// `tests/laws/imports.rs` needs.
 
 package wasi:sockets@0.2.4;
 

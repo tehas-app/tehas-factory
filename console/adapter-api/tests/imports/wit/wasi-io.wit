@@ -1,5 +1,5 @@
 // The shape of two of wasi:io's names, as small as the check of
-// `tests/imports.rs` needs: poll is on the allowed list, streams is not.
+// `tests/laws/imports.rs` needs: both are refused.
 
 package wasi:io@0.2.4;
 

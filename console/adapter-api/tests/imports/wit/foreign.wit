@@ -1,12 +1,12 @@
-// The worlds of `tests/imports.rs`: the forwarding probe (Kind::Foreign)
-// built against each, so its imports are the site plus the interface the
-// world names. `with-wasi` asks only the interfaces the host allows; each
-// other world asks one it does not (operator, part 10.2).
+// The worlds of `tests/laws/imports.rs`: the forwarding probe (Kind::Foreign)
+// built against each, so its imports are the site plus the interfaces the
+// world names, each one the host does not allow (operator, part 10.2: no
+// WASI, clocks and random included).
 
 package probe:foreign@0.0.0;
 
 /// The three WASI asks a component's own build may make: randomness, the
-/// clocks, and poll.
+/// clocks, and poll. Time and randomness are call input (10.2).
 world with-wasi {
   import tehas:adapter/site@2.0.0;
   export tehas:adapter/site@2.0.0;
@@ -36,7 +36,7 @@ world with-cli {
   import wasi:cli/stdout@0.2.4;
 }
 
-/// wasi:io's streams: poll is allowed, the byte streams are not.
+/// wasi:io's byte streams: bytes the host has not gated.
 world with-io-streams {
   import tehas:adapter/site@2.0.0;
   export tehas:adapter/site@2.0.0;

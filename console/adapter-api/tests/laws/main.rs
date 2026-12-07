@@ -4,17 +4,17 @@
 //! `copy` holds what the host copies of an answer to its budget, counted
 //! by `Counted`, this binary's allocator. `stub` runs the laws against a
 //! component that answers nothing: they must break for it, so a passing
-//! law above says something about the adapter.
+//! law above says something about the adapter. `imports` holds the host's
+//! check of a component's imports, on the probe and on the components of
+//! `tests/imports`.
 
-// One probe fixture, two test binaries: the imports binary uses the parts
-// of it this one does not, so they read as dead here.
 #[path = "../probe/mod.rs"]
-#[allow(dead_code)]
 mod probe;
 
 mod code_host;
 mod copy;
 mod identity;
+mod imports;
 mod stub;
 mod tickets;
 

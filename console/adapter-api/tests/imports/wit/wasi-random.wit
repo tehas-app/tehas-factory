@@ -1,5 +1,5 @@
 // The shape of wasi:random's name, as small as the check of
-// `tests/imports.rs` needs: it names the interfaces, it does not run them.
+// `tests/laws/imports.rs` needs: it names the interfaces, it does not run them.
 
 package wasi:random@0.2.4;
 
