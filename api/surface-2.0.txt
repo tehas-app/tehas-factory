@@ -1277,3 +1277,5 @@ setting TEHAS_ISSUES
 flag dev --disposable
 flag dev --login
 setting PI_ENSEMBLE_CHILD_EXTENSION_LOAD
+field adapter-routes.mapping
+field adapter-routes.origins
