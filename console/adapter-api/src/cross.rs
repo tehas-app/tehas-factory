@@ -458,6 +458,7 @@ pub mod to {
 
     pub fn facts(v: &p::Facts) -> w::Facts {
         w::Facts {
+            id: v.id.as_ref().map(|i| i.as_str().to_string()),
             name: v.name.as_str().to_string(),
             public: v.public,
             tracker_on: v.tracker_on,
@@ -1626,6 +1627,7 @@ pub mod from {
             p::ProjectName::new(v.name),
             p::Branch::new(v.default_branch).map_err(|_| MALFORMED)?,
         );
+        out.id = v.id.map(p::ProjectId::new);
         out.public = v.public;
         out.tracker_on = v.tracker_on;
         out.archived = v.archived;
