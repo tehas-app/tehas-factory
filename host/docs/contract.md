@@ -1734,8 +1734,9 @@ does once it ships.
 
 Building since v1.2.0, and off in 2.0. 2.1 builds the plugin
 specification that is current at 2.1. Plugins stay outside 2.0's frozen
-surface, and the mechanisms of the 1.x plugin specifications are not
-promised: a plugin's build and container, its settings, the gate, the
+surface, save the fields of an adapter's route table (below), and the
+mechanisms of the 1.x plugin specifications are not promised: a plugin's
+build and container, its settings, the gate, the
 manifest and its grants may change or go in 2.1. What 2.x promises plugins
 is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 2.1, below. Off by default; `TEHAS_PLUGIN=on` stops every command with exit 78 and says
@@ -1847,9 +1848,11 @@ The rest is library code that nothing in core calls yet:
 
 ### adapter
 
-Building, for 2.1. Nothing of the adapter is in 2.0: the registry only
-reserves its settings, so an instance written for 2.1 is refused here with
-78 rather than loaded and ignored. Off by default; `TEHAS_ADAPTER=on` stops
+Building, for 2.1. Nothing of the adapter is in 2.0 save the fields of its
+route table, which are on the surface list now and ship in 2.1
+([plugins](#plugins)). Beyond them the registry only reserves its settings,
+so an instance written for 2.1 is refused here with 78 rather than loaded
+and ignored. Off by default; `TEHAS_ADAPTER=on` stops
 every command with exit 78 and says `adapter` is still being built.
 
 - `tehas api --json` has `"adapter": false` in `flags`, and no word
