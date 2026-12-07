@@ -52,6 +52,12 @@ pub type Renewer<'a> = &'a mut dyn FnMut(u64) -> Option<Item>;
 /// One connection to the host's socket for one caller: the frames in
 /// flight in both directions, and the clock `until` and `deadline` are
 /// read against.
+///
+/// A call that leaves the connection out of step (a timeout, a broken or
+/// unreadable frame, a numbering error, a write that failed) breaks it for
+/// good: a late `end` may still be on its way, and no later call may read
+/// it as its own. A broken connection answers every later call
+/// `Unavailable(Broken)` unsent, and its owner drops it and connects anew.
 pub struct Connection {
     stream: UnixStream,
     out: Direction,
@@ -59,6 +65,7 @@ pub struct Connection {
     inflight: Calls,
     next_call: u64,
     now: fn() -> i64,
+    broken: bool,
 }
 
 /// The wall clock, seconds since the epoch.
@@ -97,7 +104,14 @@ impl Connection {
             inflight: Calls::new(),
             next_call: 0,
             now,
+            broken: false,
         })
+    }
+
+    /// Whether a call left this connection out of step: it is never used
+    /// again, and its owner connects anew.
+    pub fn is_broken(&self) -> bool {
+        self.broken
     }
 
     /// One call to `port`'s `method`: the body names the port and the
@@ -132,6 +146,14 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<(End, Vec<u8>), Outcome> {
+        if self.broken {
+            // An earlier call left the connection out of step: nothing
+            // more goes out on it, and nothing more is read from it.
+            return Err(Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::No,
+            });
+        }
         let now = (self.now)();
         // The caller's own clock, read at this end as well as the host's:
         // at or past either, the call ends unsent (the ports' deadline law).
@@ -155,7 +177,25 @@ impl Connection {
         if let Some(deadline) = deadline {
             entries.push(("deadline".to_string(), Item::Int(deadline.secs())));
         }
-        self.send(Kind::Call, call, Body::map(entries))?;
+        let frame = self.numbered(Kind::Call, call, Body::map(entries));
+        let encoded = frame::encode(&frame);
+        if encoded.len() - 4 > frame::MAX_FRAME {
+            // The host would close on it: refused here, unsent, and the
+            // connection stays in step for the calls after it.
+            return Err(Outcome::Unread(Unread::TooLarge));
+        }
+        let answer = self
+            .put(&frame, &encoded)
+            .and_then(|()| self.answer(call, renew));
+        if answer.is_err() {
+            self.broken = true;
+        }
+        answer
+    }
+
+    /// The frames of call `call` after its `call` frame went out, up to its
+    /// `end`: any error leaves the connection out of step.
+    fn answer(&mut self, call: u64, renew: Renewer<'_>) -> Result<(End, Vec<u8>), Outcome> {
         let mut bytes = Vec::new();
         loop {
             let frame = self.recv()?;
@@ -202,20 +242,36 @@ impl Connection {
         }
     }
 
-    /// One frame out, numbered on this end and held to the profile.
-    fn send(&mut self, kind: Kind, call: u64, body: Body) -> Result<(), Outcome> {
-        let frame = Frame {
+    /// The next frame out, numbered on this end.
+    fn numbered(&self, kind: Kind, call: u64, body: Body) -> Frame {
+        Frame {
             v: frame::PROTOCOL_V,
             seq: self.out.next_seq(),
             call,
             kind,
             body,
-        };
+        }
+    }
+
+    /// One frame out, numbered on this end and held to the profile.
+    fn send(&mut self, kind: Kind, call: u64, body: Body) -> Result<(), Outcome> {
+        let frame = self.numbered(kind, call, body);
+        let encoded = frame::encode(&frame);
+        if encoded.len() - 4 > frame::MAX_FRAME {
+            return Err(broken(
+                "this end would send a frame past the profile's bound",
+            ));
+        }
+        self.put(&frame, &encoded)
+    }
+
+    /// A numbered frame held to the profile, then written whole.
+    fn put(&mut self, frame: &Frame, encoded: &[u8]) -> Result<(), Outcome> {
         self.out
-            .take(&frame, &mut self.inflight)
+            .take(frame, &mut self.inflight)
             .map_err(|_| broken("this end broke the profile's numbering"))?;
         self.stream
-            .write_all(&frame::encode(&frame))
+            .write_all(encoded)
             .map_err(|why| send_failed(&why))?;
         Ok(())
     }

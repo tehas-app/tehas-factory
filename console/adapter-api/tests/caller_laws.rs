@@ -699,3 +699,186 @@ fn the_hosts_outcome_words_read_back_as_the_ports_own() {
         );
     }
 }
+
+#[test]
+fn a_slow_answer_breaks_the_connection_and_no_later_call_reads_it() {
+    // An answer later than the caller's quiet limit: the call stays maybe
+    // sent, and its late end must never be read as a later call's answer.
+    // The connection is broken for good, and a later call on it goes out
+    // to nobody.
+    let (dir, listener) = listening("slow", Socket::Dispatch);
+    let conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let caller = std::thread::spawn(move || {
+        let mut conn = conn;
+        let first = conn.call(
+            Port::Tickets,
+            "peek",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        );
+        let broken = conn.is_broken();
+        let second = conn.call(
+            Port::Tickets,
+            "peek",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        );
+        // Kept open, so the late end below reaches it.
+        (first, broken, second, conn)
+    });
+    let frame = host.recv();
+    assert_eq!(frame.call, 0);
+    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    // The late end goes out; whoever reads it would read a stale answer.
+    host.end_ok(0, Item::Text("late".to_string()));
+    let (first, broken, second, _conn) = caller.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        }),
+        "the slow call stays maybe sent"
+    );
+    assert!(broken, "a timeout leaves the connection out of step");
+    assert_eq!(
+        second,
+        Err(Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::No,
+        }),
+        "a broken connection sends nothing and reads nothing"
+    );
+    host.stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("a short wait for a frame that must not come");
+    let mut byte = [0u8; 1];
+    match host.stream.read(&mut byte) {
+        Err(why) if why.kind() == ErrorKind::TimedOut || why.kind() == ErrorKind::WouldBlock => {}
+        Ok(0) => {}
+        other => panic!("a broken connection sent a frame: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
+    // The site drops the broken connection and connects anew; a handle of
+    // the old connection is opened again, for the same actor, before its
+    // next call, so its old number is never sent on the new connection.
+    let (dir, listener) = listening("again", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&site_dir, Socket::Dispatch).expect("a realm host");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let mut identity = site
+            .identity(&by, tehas_ports::Caller::new("test.again"))
+            .expect("the host opens identity");
+        let first = identity.is_organisation(&tehas_ports::Login::new("acme"));
+        let second = identity.is_organisation(&tehas_ports::Login::new("acme"));
+        (first, second)
+    });
+    let mut old = Host::accept(&listener);
+    let realms = old.recv();
+    old.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("code-host".to_string())]),
+    );
+    let open = old.recv();
+    assert_eq!(open.body.text("method"), Some("open"));
+    old.end_ok(open.call, Item::Int(0));
+    let slow = old.recv();
+    assert_eq!(slow.body.text("method"), Some("is-organisation"));
+    assert_eq!(slow.body.int("handle"), Some(0));
+    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    // The late answer of the old connection: a lie for any later call.
+    let late = tehas_adapter_api::typed::encode(&tehas_ports::Got::<bool>::Ok(false))
+        .expect("an answer in the subset");
+    let stale = Frame {
+        v: frame::PROTOCOL_V,
+        seq: old.out.next_seq(),
+        call: slow.call,
+        kind: Kind::End,
+        body: Body::map(vec![("ok".to_string(), late)]),
+    };
+    // The caller may have closed the old connection already.
+    let _ = old.stream.write_all(&frame::encode(&stale));
+    let mut new = Host::accept(&listener);
+    let reopen = new.recv();
+    assert_eq!(reopen.body.text("method"), Some("open"));
+    assert_eq!(reopen.body.text("port"), Some("identity"));
+    assert_eq!(
+        reopen.body.get("by"),
+        open.body.get("by"),
+        "the handle opens again for its own actor"
+    );
+    new.end_ok(reopen.call, Item::Int(5));
+    let call = new.recv();
+    assert_eq!(call.body.text("method"), Some("is-organisation"));
+    assert_eq!(
+        call.body.int("handle"),
+        Some(5),
+        "the new connection's number, never the old"
+    );
+    let own = tehas_adapter_api::typed::encode(&tehas_ports::Got::<bool>::Ok(true))
+        .expect("an answer in the subset");
+    new.end_ok(call.call, own);
+    let (first, second) = caller.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        }),
+        "the slow call stays maybe sent"
+    );
+    assert_eq!(second, Ok(true), "the second call reads its own answer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
+    let (dir, listener) = listening("big", Socket::Dispatch);
+    let conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let caller = std::thread::spawn(move || {
+        let mut conn = conn;
+        let big = vec![("blob".to_string(), Item::Bytes(vec![0u8; frame::MAX_FRAME]))];
+        let first = conn.call(
+            Port::CodeHostWrites,
+            "upload",
+            big,
+            None,
+            None,
+            &mut refused(),
+        );
+        let broken = conn.is_broken();
+        let second = conn.call(
+            Port::Tickets,
+            "peek",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        );
+        (first, broken, second)
+    });
+    let frame = host.recv();
+    assert_eq!(frame.seq, 0, "the refused frame took no number");
+    assert_eq!(frame.body.text("method"), Some("peek"));
+    host.end_ok(frame.call, Item::Int(1));
+    let (first, broken, second) = caller.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "a frame the host must refuse is refused here, unsent"
+    );
+    assert!(!broken, "nothing went out, so nothing is out of step");
+    assert_eq!(second, Ok(End::Answer(Item::Int(1))));
+    let _ = std::fs::remove_dir_all(&dir);
+}

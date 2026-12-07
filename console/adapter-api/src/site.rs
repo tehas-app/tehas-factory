@@ -14,7 +14,7 @@
 
 use std::io::Read as _;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
@@ -27,13 +27,30 @@ use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
 /// The shared half of one site: the connection the calls ride, the socket
-/// whose table this caller is held to, the meter the site keeps, and the
-/// realms the host gave at the start.
+/// whose table this caller is held to and the directory it is found in,
+/// the meter the site keeps, and the realms the host gave at the start.
 struct Inner {
     socket: Socket,
-    conn: Mutex<Connection>,
+    sock_dir: PathBuf,
+    link: Mutex<Link>,
     meter: Mutex<Vec<p::MeterRow>>,
     realms: Vec<p::Realm>,
+}
+
+/// The connection the calls ride, and which one it is. A call that leaves
+/// the connection out of step drops it; the next call connects anew, and
+/// a handle opened on an earlier connection is opened again on this one
+/// before it is used, so no late answer of the old one is ever read and
+/// no handle number of the old one is ever sent on the new.
+struct Link {
+    conn: Option<Connection>,
+    generation: u64,
+}
+
+/// The number the host gave a handle, and the connection it was given on.
+struct Opened {
+    generation: u64,
+    number: u64,
 }
 
 /// One view: the shared connection and the deadline `Site::until` set.
@@ -58,16 +75,81 @@ impl SiteView {
         pool: p::Pool,
     ) -> p::Got<(Wire, Vec<u8>)> {
         self.count(caller, port, pool);
-        let mut conn = self
-            .inner
-            .conn
+        let mut link = self.link();
+        self.over(&mut link, port, method, args)
+    }
+
+    fn link(&self) -> std::sync::MutexGuard<'_, Link> {
+        self.inner
+            .link
             .lock()
-            .expect("one lock per connection, never held across a wait it outlives");
+            .expect("one lock per connection, never held across a wait it outlives")
+    }
+
+    /// One call on the link, connecting anew when an earlier call dropped
+    /// the connection, and dropping it when this call leaves it out of
+    /// step. A host that does not answer the new connection is
+    /// unreachable, and the call was never sent.
+    fn over(
+        &self,
+        link: &mut Link,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Wire)>,
+    ) -> p::Got<(Wire, Vec<u8>)> {
+        self.ready(link)?;
+        let Some(conn) = link.conn.as_mut() else {
+            return Err(p::Outcome::Unavailable {
+                why: p::Passing::Unreachable,
+                sent: p::Sent::No,
+            });
+        };
         let mut refused = |_id: u64| None;
-        match conn.streamed(port, method, args, self.until, self.until, &mut refused) {
+        let got = conn.streamed(port, method, args, self.until, self.until, &mut refused);
+        if conn.is_broken() {
+            link.conn = None;
+        }
+        match got {
             Ok((End::Answer(item), bytes)) => Ok((item, bytes)),
             Ok((End::Outcome(outcome, _cause), _)) => Err(outcome),
             Err(outcome) => Err(outcome),
+        }
+    }
+
+    /// A live connection on the link: the one there, or a new one.
+    fn ready(&self, link: &mut Link) -> p::Got<()> {
+        if link.conn.is_some() {
+            return Ok(());
+        }
+        let conn = Connection::connect(&self.inner.sock_dir, self.inner.socket).map_err(|_| {
+            p::Outcome::Unavailable {
+                why: p::Passing::Unreachable,
+                sent: p::Sent::No,
+            }
+        })?;
+        link.conn = Some(conn);
+        link.generation += 1;
+        Ok(())
+    }
+
+    /// One `open` on the link: the handle's number and the connection it
+    /// belongs to.
+    fn open_on(&self, link: &mut Link, port: Port, by: &Wire, caller: p::Caller) -> p::Got<Opened> {
+        let args = vec![
+            ("by".to_string(), by.clone()),
+            (
+                "caller".to_string(),
+                Wire::Text(caller.as_str().to_string()),
+            ),
+        ];
+        match self.over(link, port, "open", args)? {
+            (Wire::Int(n), _) if n >= 0 => Ok(Opened {
+                generation: link.generation,
+                number: n as u64,
+            }),
+            // The host answers an open with a handle number; any other
+            // typed answer is no handle (10.2), read as unread.
+            _ => Err(p::Outcome::Unread(p::Unread::Inconsistent)),
         }
     }
 
@@ -193,7 +275,11 @@ impl AdapterSite {
             view: Arc::new(SiteView {
                 inner: Arc::new(Inner {
                     socket,
-                    conn: Mutex::new(conn),
+                    sock_dir: sock_dir.to_path_buf(),
+                    link: Mutex::new(Link {
+                        conn: Some(conn),
+                        generation: 0,
+                    }),
                     meter: Mutex::new(Vec::new()),
                     realms,
                 }),
@@ -213,25 +299,18 @@ impl AdapterSite {
             return Err(p::Outcome::Forbidden);
         }
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let args = vec![
-            ("by".to_string(), by),
-            (
-                "caller".to_string(),
-                Wire::Text(caller.as_str().to_string()),
-            ),
-        ];
-        match self.view.call(port, "open", args, caller, pool_of(port)) {
-            Ok(Wire::Int(n)) if n >= 0 => Ok(Box::new(Remote {
-                view: self.view.clone(),
-                port,
-                caller,
-                handle: n as u64,
-            })),
-            // The host answers an open with a handle number; any other
-            // typed answer is no handle (10.2), read as unread.
-            Ok(_) => Err(p::Outcome::Unread(p::Unread::Inconsistent)),
-            Err(outcome) => Err(outcome),
-        }
+        self.view.count(caller, port, pool_of(port));
+        let opened = {
+            let mut link = self.view.link();
+            self.view.open_on(&mut link, port, &by, caller)?
+        };
+        Ok(Box::new(Remote {
+            view: self.view.clone(),
+            port,
+            caller,
+            by,
+            handle: Mutex::new(opened),
+        }))
     }
 
     /// One question of the site itself, its arguments crossing whole.
@@ -352,21 +431,36 @@ impl p::Site for AdapterSite {
 /// naming the port, the method and the handle, its arguments as one typed
 /// item; the answer is the method's own return, whole. Only the traits of
 /// its port are ever reached through it: the site boxes it as that port's
-/// handle and no other.
+/// handle and no other. A handle keeps the actor it was opened for, so a
+/// new connection opens it again, for the same actor and caller, before
+/// its next call.
 pub struct Remote {
     view: Arc<SiteView>,
     port: Port,
     caller: p::Caller,
-    handle: u64,
+    by: Wire,
+    handle: Mutex<Opened>,
 }
 
 impl Remote {
     /// One call with its entries, the handle named, and the end's item and
-    /// stream back.
+    /// stream back. A handle of an earlier connection is opened again on
+    /// the live one first: its old number names nothing there.
     fn raw(&self, method: &str, mut entries: Vec<(String, Wire)>) -> p::Got<(Wire, Vec<u8>)> {
-        entries.push(("handle".to_string(), Wire::Int(self.handle as i64)));
-        self.view
-            .exchange(self.port, method, entries, self.caller, pool_of(self.port))
+        self.view.count(self.caller, self.port, pool_of(self.port));
+        let mut link = self.view.link();
+        self.view.ready(&mut link)?;
+        let number = {
+            let mut handle = self.handle.lock().expect("one lock, never across a wait");
+            if handle.generation != link.generation {
+                *handle = self
+                    .view
+                    .open_on(&mut link, self.port, &self.by, self.caller)?;
+            }
+            handle.number
+        };
+        entries.push(("handle".to_string(), Wire::Int(number as i64)));
+        self.view.over(&mut link, self.port, method, entries)
     }
 
     /// One call whose arguments are `args` and whose answer is `R`: an
