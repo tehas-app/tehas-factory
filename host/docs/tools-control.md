@@ -554,7 +554,11 @@ every call of a run are the boundary. It refuses what it cannot read for
 certain:
 
 - Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
-  `view_wasm` lists, and the files its `vendor` lists with their sha256.
+  `view_wasm` lists, the files its `vendor` lists with their sha256, and
+  for an adapter its route table at `dist/routes.json`, read as
+  `api/adapter-routes.schema.json` describes it, every object closed. The
+  plugin renders the table; tehas reads it only from the released
+  package, by its vetted hash.
   The files the manifest names (`driver`, each view's and hook's entry,
   each module) must be there. Nothing may sit in `dist/view/_kit/`, where
   the gate serves the kit. A file's name holds only ASCII letters, digits
@@ -567,7 +571,11 @@ certain:
   line over 1,000 characters. Each file is parsed as a module by oxc, a
   parser of JavaScript, with the early errors of strict code (a legacy
   octal, a parameter named twice, `delete` of a name), and a file with any
-  error the parser reports is refused. In the parsed code vetting refuses `eval`, `Function` and
+  error the parser reports is refused. A file of `dist/view/` is read
+  again as a classic script, which a view's module can load with a
+  `<script src>`, where it parses as one: a `/` after `await` divides
+  there, so what the module read takes for a pattern can be code, and
+  what either read refuses is refused. In the parsed code vetting refuses `eval`, `Function` and
   `constructor` as any name, property or string (the name of a class's own
   constructor is allowed), a `with` statement, an `import()` of anything
   but a plain string, `<!--` and `-->` outside strings, comments and
