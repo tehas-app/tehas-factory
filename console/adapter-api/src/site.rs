@@ -1,0 +1,1169 @@
+//! The caller's `tehas_ports::Site` over the adapter host's local socket
+//! (10.6): the dispatcher, the cycle supervisor, the console, the MCP
+//! server and the plugin gate take their ports here, from the operator's
+//! adapter, and from nowhere else (tehas-factory #3325). The site opens its
+//! handles with `open` calls on the caller's own socket, and every handle
+//! method is one `call` frame naming its port and method: the socket's
+//! table decides the port set, never the frame text (10.2, 10.5). The
+//! method's arguments and its answer cross whole, in the ports' own shapes
+//! (`typed`); a host that is down, silent or unreadable answers as the
+//! ports' own outcomes, never as a fall-through to any other source (hard
+//! rule 2), and a view made by `Site::until` stops its handles unsent at or
+//! past its time, as the ports' deadline law says every handle of the view
+//! answers.
+
+use std::io::Read as _;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use tehas_ports as p;
+
+use crate::caller::{Connection, Down, End};
+use crate::frame::Item as Wire;
+use crate::sockets::{self, Port, Socket};
+use crate::typed::{decode, encode};
+
+/// The shared half of one site: the connection the calls ride, the socket
+/// whose table this caller is held to and the directory it is found in,
+/// the meter the site keeps, and the realms the host gave at the start.
+struct Inner {
+    socket: Socket,
+    sock_dir: PathBuf,
+    link: Mutex<Link>,
+    meter: Mutex<Vec<p::MeterRow>>,
+    realms: Vec<p::Realm>,
+}
+
+/// The connection the calls ride, and which one it is. A call that leaves
+/// the connection out of step drops it; the next call connects anew, and
+/// a handle opened on an earlier connection is opened again on this one
+/// before it is used, so no late answer of the old one is ever read and
+/// no handle number of the old one is ever sent on the new.
+struct Link {
+    conn: Option<Connection>,
+    generation: u64,
+}
+
+/// The number the host gave a handle, and the connection it was given on.
+struct Opened {
+    generation: u64,
+    number: u64,
+}
+
+/// One view: the shared connection and the deadline `Site::until` set.
+struct SiteView {
+    inner: Arc<Inner>,
+    until: Option<p::At>,
+}
+
+impl SiteView {
+    /// One `call` frame out and its `end` back, with the bytes of any
+    /// stream that came before the end, metered by caller, port and pool.
+    /// The caller mints no tokens while the keyring stays core's (10.4):
+    /// the host's renewal question is answered refused, and the call ends
+    /// `SignedOut` (10.2), never with a request sent again behind a stale
+    /// handle.
+    fn exchange(
+        &self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Wire)>,
+        caller: p::Caller,
+        pool: p::Pool,
+    ) -> p::Got<(Wire, Vec<u8>)> {
+        self.count(caller, port, pool);
+        let mut link = self.link();
+        self.over(&mut link, port, method, args)
+    }
+
+    fn link(&self) -> std::sync::MutexGuard<'_, Link> {
+        self.inner
+            .link
+            .lock()
+            .expect("one lock per connection, never held across a wait it outlives")
+    }
+
+    /// One call on the link, connecting anew when an earlier call dropped
+    /// the connection, and dropping it when this call leaves it out of
+    /// step. A host that does not answer the new connection is
+    /// unreachable, and the call was never sent.
+    fn over(
+        &self,
+        link: &mut Link,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Wire)>,
+    ) -> p::Got<(Wire, Vec<u8>)> {
+        self.ready(link)?;
+        let Some(conn) = link.conn.as_mut() else {
+            return Err(p::Outcome::Unavailable {
+                why: p::Passing::Unreachable,
+                sent: p::Sent::No,
+            });
+        };
+        let mut refused = |_id: u64| None;
+        let got = conn.streamed(port, method, args, self.until, self.until, &mut refused);
+        if conn.is_broken() {
+            link.conn = None;
+        }
+        match got {
+            Ok((End::Answer(item), bytes)) => Ok((item, bytes)),
+            Ok((End::Outcome(outcome, _cause), _)) => Err(outcome),
+            Err(outcome) => Err(outcome),
+        }
+    }
+
+    /// A live connection on the link: the one there, or a new one.
+    fn ready(&self, link: &mut Link) -> p::Got<()> {
+        if link.conn.is_some() {
+            return Ok(());
+        }
+        let conn = Connection::connect(&self.inner.sock_dir, self.inner.socket).map_err(|_| {
+            p::Outcome::Unavailable {
+                why: p::Passing::Unreachable,
+                sent: p::Sent::No,
+            }
+        })?;
+        link.conn = Some(conn);
+        link.generation += 1;
+        Ok(())
+    }
+
+    /// One `open` on the link: the handle's number and the connection it
+    /// belongs to.
+    fn open_on(&self, link: &mut Link, port: Port, by: &Wire, caller: p::Caller) -> p::Got<Opened> {
+        let args = vec![
+            ("by".to_string(), by.clone()),
+            (
+                "caller".to_string(),
+                Wire::Text(caller.as_str().to_string()),
+            ),
+        ];
+        match self.over(link, port, "open", args)? {
+            (Wire::Int(n), _) if n >= 0 => Ok(Opened {
+                generation: link.generation,
+                number: n as u64,
+            }),
+            // The host answers an open with a handle number; any other
+            // typed answer is no handle (10.2), read as unread.
+            _ => Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+        }
+    }
+
+    /// One call whose answer is the end's item alone.
+    fn call(
+        &self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Wire)>,
+        caller: p::Caller,
+        pool: p::Pool,
+    ) -> p::Got<Wire> {
+        self.exchange(port, method, args, caller, pool)
+            .map(|(item, _)| item)
+    }
+
+    /// The site's own meter: one line per caller, port and pool (10.5).
+    fn count(&self, caller: p::Caller, port: Port, pool: p::Pool) {
+        let name = port_name(port);
+        let mut rows = self
+            .inner
+            .meter
+            .lock()
+            .expect("one lock, never across a wait");
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.caller == caller && r.port == name && r.pool == pool)
+        {
+            row.calls += 1;
+            return;
+        }
+        rows.push(p::MeterRow::new(caller, name, pool));
+    }
+}
+
+/// The meter's name of a port handle: the reads and their writes share
+/// the ports' one name.
+fn port_name(port: Port) -> p::PortName {
+    match port {
+        Port::Tickets | Port::TicketWrites => p::PortName::Tickets,
+        Port::Blueprints | Port::BlueprintWrites => p::PortName::Blueprints,
+        Port::CodeHost | Port::CodeHostWrites => p::PortName::CodeHost,
+        Port::Identity => p::PortName::Identity,
+        Port::Board => p::PortName::Board,
+        Port::Site => p::PortName::Unknown,
+    }
+}
+
+/// The realm's word on the wire, the one `realm_word` reads back.
+pub fn realm_name(realm: p::Realm) -> &'static str {
+    match realm {
+        p::Realm::CodeHost => "code-host",
+        p::Realm::Issues => "issues",
+        p::Realm::Tickets => "tickets",
+    }
+}
+
+/// The realm of the host's word, or nothing for a word that is no realm.
+fn realm_word(word: &str) -> Option<p::Realm> {
+    Some(match word {
+        "code-host" => p::Realm::CodeHost,
+        "issues" => p::Realm::Issues,
+        "tickets" => p::Realm::Tickets,
+        _ => return None,
+    })
+}
+
+/// One caller's site over the adapter host's socket: what the programs
+/// take their ports from.
+pub struct AdapterSite {
+    view: Arc<SiteView>,
+}
+
+impl AdapterSite {
+    /// Connect to `socket` in `sock_dir` and ask the site its realms
+    /// (10.6): no listener, a silent host or a realm answer that does not
+    /// read is the `Down` a caller answers with before any write (hard
+    /// rule 2). The realm question is the only call before the command's
+    /// own work begins.
+    pub fn connect(sock_dir: &Path, socket: Socket) -> Result<AdapterSite, Down> {
+        // The realm question is the preflight, asked on the bare
+        // connection before any handle opens and before the command
+        // writes: a host that is down, silent or unreadable stops the
+        // command (hard rule 2), and never leaves a half-built site over a
+        // broken socket.
+        let mut conn = Connection::connect(sock_dir, socket)?;
+        let mut refused = |_id: u64| None;
+        let realms = match conn.call(Port::Site, "realms", Vec::new(), None, None, &mut refused) {
+            Ok(End::Answer(Wire::List(items))) => {
+                let mut realms = Vec::new();
+                for item in items {
+                    let word = item.text().ok_or_else(|| Down {
+                        why: "the adapter host's realm answer does not read".to_string(),
+                    })?;
+                    realms.push(realm_word(word).ok_or_else(|| Down {
+                        why: format!(
+                            "the adapter host named the realm {word:?}, which is no realm"
+                        ),
+                    })?);
+                }
+                if realms.is_empty() {
+                    return Err(Down {
+                        why: "the adapter host serves no realm".to_string(),
+                    });
+                }
+                realms
+            }
+            Ok(End::Answer(_)) => {
+                return Err(Down {
+                    why: "the adapter host's realm answer does not read".to_string(),
+                })
+            }
+            Ok(End::Outcome(outcome, _)) | Err(outcome) => {
+                return Err(Down {
+                    why: format!(
+                        "the adapter host refused the realm question: {}",
+                        outcome.line()
+                    ),
+                })
+            }
+        };
+        Ok(AdapterSite {
+            view: Arc::new(SiteView {
+                inner: Arc::new(Inner {
+                    socket,
+                    sock_dir: sock_dir.to_path_buf(),
+                    link: Mutex::new(Link {
+                        conn: Some(conn),
+                        generation: 0,
+                    }),
+                    meter: Mutex::new(Vec::new()),
+                    realms,
+                }),
+                until: None,
+            }),
+        })
+    }
+
+    /// One `open` call for a handle: the table of 10.5 is mirrored here
+    /// so a caller is never made to ask with another caller's ports, and
+    /// the host decides it a second time from the socket alone. The actor
+    /// crosses whole, as the ports name it; it never carries a token.
+    fn open(&self, port: Port, by: &p::Actor, caller: p::Caller) -> p::Got<Box<Remote>> {
+        if !sockets::serves(self.view.inner.socket, port) {
+            // The port exists and this socket does not serve it: the
+            // honest word, with no request (10.5).
+            return Err(p::Outcome::Forbidden);
+        }
+        let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        self.view.count(caller, port, pool_of(port));
+        let opened = {
+            let mut link = self.view.link();
+            self.view.open_on(&mut link, port, &by, caller)?
+        };
+        Ok(Box::new(Remote {
+            view: self.view.clone(),
+            port,
+            caller,
+            by,
+            handle: Mutex::new(opened),
+        }))
+    }
+
+    /// One question of the site itself, its arguments crossing whole.
+    fn site_text(&self, method: &str, args: Result<Wire, String>) -> String {
+        let Ok(args) = args else {
+            return String::new();
+        };
+        match self.view.call(
+            Port::Site,
+            method,
+            vec![("args".to_string(), args)],
+            p::Caller::new("site"),
+            p::Pool::Calls,
+        ) {
+            Ok(Wire::Text(word)) => word,
+            // A name the host does not give names as "", and is never
+            // written (10.2).
+            _ => String::new(),
+        }
+    }
+}
+
+/// The pool a port's calls draw on: the writes' own, or the reads'.
+fn pool_of(port: Port) -> p::Pool {
+    match port {
+        Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites => p::Pool::Writes,
+        _ => p::Pool::Calls,
+    }
+}
+
+impl p::Site for AdapterSite {
+    fn realms(&self) -> &[p::Realm] {
+        &self.view.inner.realms
+    }
+
+    fn tickets(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Tickets + Send>> {
+        Ok(self.open(Port::Tickets, by, caller)?)
+    }
+
+    fn ticket_writes(
+        &self,
+        by: &p::Actor,
+        caller: p::Caller,
+    ) -> p::Got<Box<dyn p::TicketWrites + Send>> {
+        Ok(self.open(Port::TicketWrites, by, caller)?)
+    }
+
+    fn blueprints(
+        &self,
+        by: &p::Actor,
+        caller: p::Caller,
+    ) -> p::Got<Box<dyn p::Blueprints + Send>> {
+        Ok(self.open(Port::Blueprints, by, caller)?)
+    }
+
+    fn blueprint_writes(
+        &self,
+        by: &p::Actor,
+        caller: p::Caller,
+    ) -> p::Got<Box<dyn p::BlueprintWrites + Send>> {
+        Ok(self.open(Port::BlueprintWrites, by, caller)?)
+    }
+
+    fn code_host(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::CodeHost + Send>> {
+        Ok(self.open(Port::CodeHost, by, caller)?)
+    }
+
+    fn code_host_writes(
+        &self,
+        by: &p::Actor,
+        caller: p::Caller,
+    ) -> p::Got<Box<dyn p::CodeHostWrites + Send>> {
+        Ok(self.open(Port::CodeHostWrites, by, caller)?)
+    }
+
+    fn identity(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Identity + Send>> {
+        Ok(self.open(Port::Identity, by, caller)?)
+    }
+
+    fn board(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
+        Ok(self.open(Port::Board, by, caller)?)
+    }
+
+    fn meter(&self) -> Vec<p::MeterRow> {
+        self.view
+            .inner
+            .meter
+            .lock()
+            .expect("one lock, never across a wait")
+            .clone()
+    }
+
+    fn mark_name(&self, mark: &p::Mark) -> String {
+        self.site_text("mark-name", encode(&(mark,)))
+    }
+
+    fn marker_text(&self, marker: &p::Marker) -> String {
+        self.site_text("marker-text", encode(&(marker,)))
+    }
+
+    fn until(&self, until: p::At) -> Arc<dyn p::Site> {
+        // A view of a view keeps the earlier of the two deadlines.
+        let until = match self.view.until {
+            Some(prev) if prev.secs() <= until.secs() => prev,
+            _ => until,
+        };
+        Arc::new(AdapterSite {
+            view: Arc::new(SiteView {
+                inner: self.view.inner.clone(),
+                until: Some(until),
+            }),
+        })
+    }
+}
+
+/// One handle the host opened: its port, the caller it is metered under,
+/// and the number the host gave it. Every method is one `call` frame
+/// naming the port, the method and the handle, its arguments as one typed
+/// item; the answer is the method's own return, whole. Only the traits of
+/// its port are ever reached through it: the site boxes it as that port's
+/// handle and no other. A handle keeps the actor it was opened for, so a
+/// new connection opens it again, for the same actor and caller, before
+/// its next call.
+pub struct Remote {
+    view: Arc<SiteView>,
+    port: Port,
+    caller: p::Caller,
+    by: Wire,
+    handle: Mutex<Opened>,
+}
+
+impl Remote {
+    /// One call with its entries, the handle named, and the end's item and
+    /// stream back. A handle of an earlier connection is opened again on
+    /// the live one first: its old number names nothing there.
+    fn raw(&self, method: &str, mut entries: Vec<(String, Wire)>) -> p::Got<(Wire, Vec<u8>)> {
+        self.view.count(self.caller, self.port, pool_of(self.port));
+        let mut link = self.view.link();
+        self.view.ready(&mut link)?;
+        let number = {
+            let mut handle = self.handle.lock().expect("one lock, never across a wait");
+            if handle.generation != link.generation {
+                *handle = self
+                    .view
+                    .open_on(&mut link, self.port, &self.by, self.caller)?;
+            }
+            handle.number
+        };
+        entries.push(("handle".to_string(), Wire::Int(number as i64)));
+        self.view.over(&mut link, self.port, method, entries)
+    }
+
+    /// One call whose arguments are `args` and whose answer is `R`: an
+    /// argument the profile cannot carry is refused before any request, and
+    /// an answer that does not read as `R` is unread, never a value.
+    fn ask<A: Serialize, R: DeserializeOwned>(&self, method: &str, args: &A) -> p::Got<R> {
+        let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let (item, _) = self.raw(method, vec![("args".to_string(), args)])?;
+        decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+    }
+
+    /// A method that answers `Got<T>`: the host's outcome and the method's
+    /// own are one.
+    fn got<A: Serialize, T: DeserializeOwned>(&self, method: &str, args: &A) -> p::Got<T> {
+        self.ask::<A, p::Got<T>>(method, args)?
+    }
+
+    /// A method that answers each of `keys`: a call that failed whole
+    /// fails each key with its outcome.
+    fn each<A: Serialize, K: Clone + DeserializeOwned, T: DeserializeOwned>(
+        &self,
+        method: &str,
+        args: &A,
+        keys: &[K],
+    ) -> Vec<(K, p::Got<T>)> {
+        match self.ask(method, args) {
+            Ok(answer) => answer,
+            Err(outcome) => keys
+                .iter()
+                .map(|k| (k.clone(), Err(outcome.clone())))
+                .collect(),
+        }
+    }
+
+    /// A method that writes a stream into `into`: the stream's bytes come
+    /// as `chunk` frames (10.2), and the end carries the method's own
+    /// answer.
+    fn sink<A: Serialize>(&self, method: &str, args: &A, into: &mut dyn std::io::Write) -> p::Did {
+        let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let (item, bytes) = self.raw(method, vec![("args".to_string(), args)])?;
+        let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        into.write_all(&bytes)
+            .map_err(|_| p::Outcome::Unavailable {
+                why: p::Passing::Broken,
+                sent: p::Sent::Maybe,
+            })?;
+        did
+    }
+
+    /// A write that sends files: the bytes of each sum the caller holds go
+    /// with the call, by sum, and the host hands them to the adapter as its
+    /// `Blobs`. A sum the caller does not hold is left out, and the adapter
+    /// refuses it as the ports say.
+    fn with_files<A: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        args: &A,
+        sums: &[&p::Sum],
+        files: &dyn p::Blobs,
+    ) -> p::Got<R> {
+        let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let mut held = Vec::new();
+        for sum in sums {
+            let Some(mut reader) = files.open(sum) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if reader.read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            let sum = encode(sum).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+            held.push(Wire::Map(vec![
+                ("sum".to_string(), sum),
+                ("bytes".to_string(), Wire::Bytes(bytes)),
+            ]));
+        }
+        let entries = vec![
+            ("args".to_string(), args),
+            ("blobs".to_string(), Wire::List(held)),
+        ];
+        let (item, _) = self.raw(method, entries)?;
+        decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+    }
+}
+
+/// The parts a step names, in the order the ports apply them: what a step
+/// that never reached the host reports as stopped at its first part.
+fn first_part(step: &p::Step) -> Option<p::StepPart> {
+    if step.note.is_some() || !step.markers.is_empty() {
+        return Some(p::StepPart::Note);
+    }
+    if let Some(mark) = step.unmark.first() {
+        return Some(p::StepPart::Unmark(mark.clone()));
+    }
+    if let Some(mark) = step.mark.first() {
+        return Some(p::StepPart::Mark(mark.clone()));
+    }
+    step.close.as_ref().map(|_| p::StepPart::Close)
+}
+
+impl p::Reports for Remote {
+    fn take_reports(&mut self) -> Vec<p::Report> {
+        self.ask("take-reports", &()).unwrap_or_default()
+    }
+}
+
+impl p::Cites for Remote {
+    fn cite(&self, what: &p::Cite) -> String {
+        self.ask("cite", &(what,)).unwrap_or_default()
+    }
+
+    fn link(&self, what: &p::Cite) -> Option<p::WebLink> {
+        self.ask::<_, Option<p::WebLink>>("link", &(what,))
+            .ok()
+            .flatten()
+    }
+}
+
+impl p::Tickets for Remote {
+    fn ticket(
+        &mut self,
+        key: &p::TicketKey,
+        depth: p::Depth,
+        history: Option<p::Window>,
+    ) -> p::Got<p::Ticket> {
+        self.got("ticket", &(key, depth, history))
+    }
+    fn what_is(&mut self, number: NonZeroU64) -> p::Got<p::Item> {
+        self.got("what-is", &(number,))
+    }
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, p::Got<p::Item>)> {
+        self.each("what-are", &(numbers,), numbers)
+    }
+    fn list(&mut self, filter: &p::Filter, bound: p::Bound) -> p::Got<p::Whole<p::TicketDigest>> {
+        self.got("list", &(filter, bound))
+    }
+    fn recent(
+        &mut self,
+        filter: &p::Filter,
+        first: NonZeroU32,
+    ) -> p::Got<p::Took<p::TicketDigest>> {
+        self.got("recent", &(filter, first))
+    }
+    fn recently_closed(&mut self, first: NonZeroU32) -> p::Got<p::Took<p::ClosedTicket>> {
+        self.got("recently-closed", &(first,))
+    }
+    fn count(&mut self, filter: &p::Filter) -> p::Got<u64> {
+        self.got("count", &(filter,))
+    }
+    fn several(&mut self, keys: &[p::TicketKey]) -> Vec<(p::TicketKey, p::Got<p::TicketDigest>)> {
+        self.each("several", &(keys,), keys)
+    }
+    fn several_with_closers(
+        &mut self,
+        keys: &[p::TicketKey],
+    ) -> Vec<(p::TicketKey, p::Got<p::WithCloser>)> {
+        self.each("several-with-closers", &(keys,), keys)
+    }
+    fn history(
+        &mut self,
+        key: &p::TicketKey,
+        window: p::Window,
+        only: Option<&[p::HappenedKind]>,
+    ) -> p::Got<p::Took<p::TicketEvent>> {
+        self.got("history", &(key, window, only))
+    }
+    fn notes(&mut self, key: &p::TicketKey, window: p::Window) -> p::Got<p::Took<p::Comment>> {
+        self.got("notes", &(key, window))
+    }
+    fn note_edits(&mut self, id: &p::CommentId, bound: p::Bound) -> p::Got<p::Whole<p::Edit>> {
+        self.got("note-edits", &(id, bound))
+    }
+    fn blockers(&mut self, key: &p::TicketKey) -> p::Got<p::Whole<p::Blocker>> {
+        self.got("blockers", &(key,))
+    }
+    fn parts(&mut self, key: &p::TicketKey) -> p::Got<p::Whole<p::Part>> {
+        self.got("parts", &(key,))
+    }
+    fn closed_since(
+        &mut self,
+        filter: &p::Filter,
+        since: p::At,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::ClosedTicket>> {
+        self.got("closed-since", &(filter, since, bound))
+    }
+    fn search(
+        &mut self,
+        words: &str,
+        within: p::Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> p::Got<p::Took<p::TicketDigest>> {
+        self.got("search", &(words, within, open, first))
+    }
+    fn filed_by(
+        &mut self,
+        by: &p::AccountId,
+        since: p::At,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::Filed>> {
+        self.got("filed-by", &(by, since, bound))
+    }
+    fn find_marked(
+        &mut self,
+        mark: &p::Mark,
+        kind: &p::MarkerKind,
+        key: &p::MarkerKey,
+        open: Option<bool>,
+    ) -> p::Got<p::Whole<p::TicketKey>> {
+        self.got("find-marked", &(mark, kind, key, open))
+    }
+    fn kinds(&mut self) -> p::Got<p::Whole<p::Kind>> {
+        self.got("kinds", &())
+    }
+    fn marks(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::MarkHeld>> {
+        self.got("marks", &(bound,))
+    }
+    fn targets(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::Target>> {
+        self.got("targets", &(bound,))
+    }
+    fn members(
+        &mut self,
+        target: &p::TargetId,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::TicketDigest>> {
+        self.got("members", &(target, bound))
+    }
+    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
+        self.got("changed", &(since,))
+    }
+    fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::TicketDelta> {
+        self.got("delta", &(from, bound))
+    }
+    fn new_ticket_link(&self, title: &str, text: &str) -> p::WebLink {
+        self.ask("new-ticket-link", &(title, text))
+            .unwrap_or_else(|_| {
+                p::WebLink::new(crate::shim::NO_LINK).expect("NO_LINK keeps the rule")
+            })
+    }
+}
+
+impl p::TicketWrites for Remote {
+    fn apply(
+        &mut self,
+        key: &p::TicketKey,
+        step: &p::Step,
+    ) -> (p::Applied<p::StepPart>, Option<p::Posted<p::CommentId>>) {
+        match self.ask("apply", &(key, step)) {
+            Ok(answer) => answer,
+            Err(outcome) => {
+                // The step never reached the host whole: it stopped at its
+                // first part, with the call's outcome, and nothing is
+                // reported done.
+                let mut applied = p::Applied::default();
+                applied.stopped = first_part(step).map(|part| (part, outcome));
+                (applied, None)
+            }
+        }
+    }
+    fn prepare(&mut self) -> Result<(), p::Unprepared> {
+        match self.ask::<_, Result<(), (Option<p::MarkName>, p::Outcome)>>("prepare", &()) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err((mark, why))) => {
+                let mut unprepared = p::Unprepared::from(why);
+                unprepared.mark = mark;
+                Err(unprepared)
+            }
+            Err(outcome) => Err(p::Unprepared::from(outcome)),
+        }
+    }
+    fn prepare_one(&mut self, mark: &p::Mark) -> p::Did {
+        self.got("prepare-one", &(mark,))
+    }
+    fn ensure_mark(&mut self, spec: &p::MarkSpec) -> p::Did {
+        self.got("ensure-mark", &(spec,))
+    }
+    fn mark(&mut self, key: &p::TicketKey, mark: &p::Mark) -> p::Did {
+        self.got("mark", &(key, mark))
+    }
+    fn unmark(&mut self, key: &p::TicketKey, mark: &p::Mark) -> p::Did {
+        self.got("unmark", &(key, mark))
+    }
+    fn close(&mut self, key: &p::TicketKey, reason: &p::CloseReason) -> p::Did {
+        self.got("close", &(key, reason))
+    }
+    fn close_at(&mut self, key: &p::TicketKey, reason: &p::CloseReason) -> p::Closed {
+        self.got("close-at", &(key, reason))
+    }
+    fn note(
+        &mut self,
+        key: &p::TicketKey,
+        body: &str,
+        markers: &[p::Marker],
+    ) -> p::Got<p::Posted<p::CommentId>> {
+        self.got("note", &(key, body, markers))
+    }
+    fn file(&mut self, new: &p::NewTicket) -> p::Got<p::Posted<p::TicketKey>> {
+        self.got("file", &(new,))
+    }
+    fn edit(
+        &mut self,
+        key: &p::TicketKey,
+        title: Option<&str>,
+        text: Option<&str>,
+        markers: &p::MarkerEdit,
+        since: &p::Revision,
+    ) -> p::Got<p::WebLink> {
+        self.got("edit", &(key, title, text, markers, since))
+    }
+    fn reopen(&mut self, key: &p::TicketKey) -> p::Did {
+        self.got("reopen", &(key,))
+    }
+    fn set_kind(&mut self, key: &p::TicketKey, kind: Option<&p::Kind>) -> p::Did {
+        self.got("set-kind", &(key, kind))
+    }
+    fn set_priority(&mut self, key: &p::TicketKey, priority: p::Priority) -> p::Did {
+        self.got("set-priority", &(key, priority))
+    }
+    fn wait_on(&mut self, key: &p::TicketKey, on: &p::Item) -> p::Did {
+        self.got("wait-on", &(key, on))
+    }
+    fn stop_waiting(&mut self, key: &p::TicketKey, on: &p::Item) -> p::Did {
+        self.got("stop-waiting", &(key, on))
+    }
+    fn assign(&mut self, key: &p::TicketKey, who: &p::AccountId) -> p::Did {
+        self.got("assign", &(key, who))
+    }
+    fn add_part(&mut self, parent: &p::TicketKey, child: &p::TicketKey) -> p::Did {
+        self.got("add-part", &(parent, child))
+    }
+    fn remove_part(&mut self, parent: &p::TicketKey, child: &p::TicketKey) -> p::Did {
+        self.got("remove-part", &(parent, child))
+    }
+    fn new_target(&mut self, title: &str, due: Option<p::At>) -> p::Got<p::TargetId> {
+        self.got("new-target", &(title, due))
+    }
+    fn edit_target(&mut self, id: &p::TargetId, edit: &p::TargetEdit) -> p::Did {
+        self.got("edit-target", &(id, edit))
+    }
+    fn set_target(&mut self, key: &p::TicketKey, target: Option<&p::TargetId>) -> p::Did {
+        self.got("set-target", &(key, target))
+    }
+}
+
+impl p::Blueprints for Remote {
+    fn blueprint(&mut self, no: p::BlueprintNo, depth: p::Depth) -> p::Got<p::Blueprint> {
+        self.got("blueprint", &(no, depth))
+    }
+    fn several(
+        &mut self,
+        nos: &[p::BlueprintNo],
+        depth: p::Depth,
+    ) -> Vec<(p::BlueprintNo, p::Got<p::Blueprint>)> {
+        self.each("several", &(nos, depth), nos)
+    }
+    fn comments(&mut self, no: p::BlueprintNo, bound: p::Bound) -> p::Got<p::Whole<p::Comment>> {
+        self.got("comments", &(no, bound))
+    }
+    fn comments_by_id(&mut self, ids: &[p::CommentId]) -> Vec<(p::CommentId, p::Got<p::Comment>)> {
+        self.each("comments-by-id", &(ids,), ids)
+    }
+    fn body_edits(&mut self, no: p::BlueprintNo, bound: p::Bound) -> p::Got<p::Whole<p::Edit>> {
+        self.got("body-edits", &(no, bound))
+    }
+    fn comment_edits(&mut self, id: &p::CommentId, bound: p::Bound) -> p::Got<p::Whole<p::Edit>> {
+        self.got("comment-edits", &(id, bound))
+    }
+    fn body_edits_of(
+        &mut self,
+        nos: &[p::BlueprintNo],
+        bound: p::Bound,
+    ) -> Vec<(p::BlueprintNo, p::Got<p::Whole<p::Edit>>)> {
+        self.each("body-edits-of", &(nos, bound), nos)
+    }
+    fn body_edits_together(
+        &mut self,
+        nos: &[p::BlueprintNo],
+        bound: p::Bound,
+    ) -> p::Got<Vec<(p::BlueprintNo, p::Got<p::Whole<p::Edit>>)>> {
+        self.got("body-edits-together", &(nos, bound))
+    }
+    fn comment_edits_of(
+        &mut self,
+        ids: &[p::CommentId],
+        bound: p::Bound,
+    ) -> Vec<(p::CommentId, p::Got<p::Whole<p::Edit>>)> {
+        self.each("comment-edits-of", &(ids, bound), ids)
+    }
+    fn search(
+        &mut self,
+        words: &str,
+        within: p::Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> p::Got<p::Took<p::BlueprintHit>> {
+        self.got("search", &(words, within, open, first))
+    }
+    fn attachments(&mut self, no: p::BlueprintNo) -> p::Got<p::Whole<p::Attachment>> {
+        self.got("attachments", &(no,))
+    }
+    fn attachments_in(&self, text: &str) -> Vec<p::Attachment> {
+        self.ask("attachments-in", &(text,)).unwrap_or_default()
+    }
+    fn fetch(&mut self, a: &p::AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
+        self.sink("fetch", &(a, limit), into)
+    }
+    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
+        self.got("changed", &(since,))
+    }
+    fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::BlueprintDelta> {
+        self.got("delta", &(from, bound))
+    }
+}
+
+impl p::BlueprintWrites for Remote {
+    fn open(&mut self, new: &p::NewBlueprint) -> p::Got<p::Posted<p::BlueprintNo>> {
+        self.got("open", &(new,))
+    }
+    fn edit(
+        &mut self,
+        no: p::BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &p::MarkerEdit,
+        since: &p::Revision,
+    ) -> p::Got<p::WebLink> {
+        self.got("edit", &(no, title, body, markers, since))
+    }
+    fn comment(
+        &mut self,
+        no: p::BlueprintNo,
+        body: &str,
+        markers: &[p::Marker],
+    ) -> p::Got<p::Posted<p::CommentId>> {
+        self.got("comment", &(no, body, markers))
+    }
+    fn edit_comment(
+        &mut self,
+        id: &p::CommentId,
+        body: &str,
+        markers: &p::MarkerEdit,
+        since: &p::Revision,
+    ) -> p::Got<p::WebLink> {
+        self.got("edit-comment", &(id, body, markers, since))
+    }
+    fn close(&mut self, no: p::BlueprintNo, done: bool) -> p::Did {
+        self.got("close", &(no, done))
+    }
+}
+
+impl p::CodeHost for Remote {
+    fn facts(&mut self) -> p::Got<p::Facts> {
+        self.got("facts", &())
+    }
+    fn branch(&mut self, name: &p::Branch) -> p::Got<Option<p::CommitId>> {
+        self.got("branch", &(name,))
+    }
+    fn compare(&mut self, base: &p::CommitId, head: &p::CommitId) -> p::Got<p::Compared> {
+        self.got("compare", &(base, head))
+    }
+    fn file(&mut self, path: &p::RepoPath, at: &p::Rev, limit: u64) -> p::Got<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.sink("file", &(path, at, limit), &mut bytes)?;
+        Ok(bytes)
+    }
+    fn changes(
+        &mut self,
+        filter: &p::ChangeFilter,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::ChangeDigest>> {
+        self.got("changes", &(filter, bound))
+    }
+    fn change(&mut self, no: p::ChangeNo, bound: p::Bound) -> p::Got<p::Change> {
+        self.got("change", &(no, bound))
+    }
+    fn changed_files(
+        &mut self,
+        no: p::ChangeNo,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::ChangedFile>> {
+        self.got("changed-files", &(no, bound))
+    }
+    fn activity(&mut self, no: p::ChangeNo, window: p::Window) -> p::Got<p::Took<p::ChangeEvent>> {
+        self.got("activity", &(no, window))
+    }
+    fn reviews(&mut self, no: p::ChangeNo, bound: p::Bound) -> p::Got<p::Whole<p::ChangeReview>> {
+        self.got("reviews", &(no, bound))
+    }
+    fn review_comments(
+        &mut self,
+        no: p::ChangeNo,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::ReviewComment>> {
+        self.got("review-comments", &(no, bound))
+    }
+    fn conversation(&mut self, no: p::ChangeNo, bound: p::Bound) -> p::Got<p::Whole<p::Comment>> {
+        self.got("conversation", &(no, bound))
+    }
+    fn may_write(&mut self, who: &p::Login) -> p::Got<bool> {
+        self.got("may-write", &(who,))
+    }
+    fn checks(&mut self, at: &p::CommitId, name: Option<&str>) -> p::Got<p::Checks> {
+        self.got("checks", &(at, name))
+    }
+    fn branch_checks(
+        &mut self,
+        branch: &p::Branch,
+        name: Option<&str>,
+    ) -> p::Got<Option<(p::CommitId, p::Checks)>> {
+        self.got("branch-checks", &(branch, name))
+    }
+    fn tags(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::Tag>> {
+        self.got("tags", &(bound,))
+    }
+    fn recent_tags(&mut self, first: NonZeroU32) -> p::Got<p::Took<p::Tag>> {
+        self.got("recent-tags", &(first,))
+    }
+    fn resolve_tag(&mut self, name: &p::TagName) -> p::Got<p::CommitId> {
+        self.got("resolve-tag", &(name,))
+    }
+    fn releases(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::Release>> {
+        self.got("releases", &(bound,))
+    }
+    fn recent_releases(&mut self, first: NonZeroU32) -> p::Got<p::Took<p::Release>> {
+        self.got("recent-releases", &(first,))
+    }
+    fn latest_release(&mut self) -> p::Got<Option<p::Release>> {
+        self.got("latest-release", &())
+    }
+    fn release(&mut self, tag: &p::TagName) -> p::Got<p::Release> {
+        self.got("release", &(tag,))
+    }
+    fn download(
+        &mut self,
+        tag: &p::TagName,
+        file: &p::FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> p::Did {
+        self.sink("download", &(tag, file, limit), into)
+    }
+    fn archive(&mut self, at: &p::CommitId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
+        self.sink("archive", &(at, limit), into)
+    }
+    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
+        self.got("changed", &(since,))
+    }
+    fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::ChangeDelta> {
+        self.got("delta", &(from, bound))
+    }
+    fn remote(&mut self, access: p::Access) -> p::Got<p::Remote> {
+        // The URL alone crosses: the credential is core's to fill in
+        // (10.2), and no secret crosses the socket.
+        self.got::<_, p::GitRemote>("remote", &(access,))
+            .map(p::Remote::new)
+    }
+}
+
+impl p::CodeHostWrites for Remote {
+    fn open_change(&mut self, new: &p::NewChange) -> p::Got<p::Posted<p::ChangeNo>> {
+        self.got("open-change", &(new,))
+    }
+    fn edit_change(
+        &mut self,
+        no: p::ChangeNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &p::MarkerEdit,
+    ) -> p::Got<p::WebLink> {
+        self.got("edit-change", &(no, title, body, markers))
+    }
+    fn mark_change(&mut self, no: p::ChangeNo, mark: &p::Mark) -> p::Did {
+        self.got("mark-change", &(no, mark))
+    }
+    fn unmark_change(&mut self, no: p::ChangeNo, mark: &p::Mark) -> p::Did {
+        self.got("unmark-change", &(no, mark))
+    }
+    fn comment_change(
+        &mut self,
+        no: p::ChangeNo,
+        body: &str,
+        markers: &[p::Marker],
+    ) -> p::Got<p::Posted<p::CommentId>> {
+        self.got("comment-change", &(no, body, markers))
+    }
+    fn close_change(&mut self, no: p::ChangeNo) -> p::Did {
+        self.got("close-change", &(no,))
+    }
+    fn merge(&mut self, no: p::ChangeNo, head: &p::CommitId, how: p::MergeHow) -> p::Did {
+        self.got("merge", &(no, head, how))
+    }
+    fn propose(
+        &mut self,
+        proposal: &p::Proposal,
+        files: &dyn p::Blobs,
+    ) -> Result<p::Proposed, p::Applied<p::ProposalPart>> {
+        let sums: Vec<&p::Sum> = proposal.files.iter().map(|(_, sum)| sum).collect();
+        match self.with_files("propose", &(proposal,), &sums, files) {
+            Ok(answer) => answer,
+            Err(outcome) => {
+                // The proposal never reached the host whole: it stopped at
+                // its first part, the branch, and nothing is reported done.
+                let mut applied = p::Applied::default();
+                applied.stopped = Some((p::ProposalPart::Branch, outcome));
+                Err(applied)
+            }
+        }
+    }
+    fn tag(&mut self, name: &p::TagName, at: &p::CommitId) -> p::Did {
+        self.got("tag", &(name, at))
+    }
+    fn set_status(&mut self, at: &p::CommitId, status: &p::Status) -> p::Did {
+        self.got("set-status", &(at, status))
+    }
+    fn new_release(&mut self, new: &p::NewRelease) -> p::Got<p::Posted<p::ReleaseId>> {
+        self.got("new-release", &(new,))
+    }
+    fn upload(
+        &mut self,
+        release: &p::ReleaseId,
+        name: &p::FileName,
+        file: &p::Sum,
+        files: &dyn p::Blobs,
+    ) -> p::Did {
+        self.with_files::<_, p::Did>("upload", &(release, name, file), &[file], files)?
+    }
+    fn publish_release(&mut self, release: &p::ReleaseId) -> p::Did {
+        self.got("publish-release", &(release,))
+    }
+}
+
+impl p::Identity for Remote {
+    fn me(&mut self) -> p::Got<p::Account> {
+        self.got("me", &())
+    }
+    fn standing(&mut self, who: &p::AccountId) -> p::Got<p::Standing> {
+        self.got("standing", &(who,))
+    }
+    fn account(&mut self, who: &p::AccountId) -> p::Got<p::Account> {
+        self.got("account", &(who,))
+    }
+    fn account_by_login(&mut self, login: &p::Login) -> p::Got<p::Account> {
+        self.got("account-by-login", &(login,))
+    }
+    fn is_organisation(&mut self, name: &p::Login) -> p::Got<bool> {
+        self.got("is-organisation", &(name,))
+    }
+    fn assignable(&mut self, who: &p::AccountId) -> p::Got<bool> {
+        self.got("assignable", &(who,))
+    }
+    fn token(&mut self, _scope: p::Scope) -> p::Got<p::Token> {
+        // No secret crosses the socket (10.2): core mints the tokens.
+        Err(p::Outcome::Refused(p::Refusal::Unsupported))
+    }
+    fn token_over(&mut self, _scope: p::Scope, _projects: &[p::ProjectName]) -> p::Got<p::Token> {
+        // No secret crosses the socket (10.2): core mints the tokens.
+        Err(p::Outcome::Refused(p::Refusal::Unsupported))
+    }
+    fn sign_in_link(&self, state: &p::SignInState) -> p::Got<p::WebLink> {
+        self.got("sign-in-link", &(state,))
+    }
+    fn signed_in(&mut self, _code: &p::SignInCode) -> p::Got<(p::Account, p::Secret)> {
+        // The session's secret is core's (10.1, 10.2): it never crosses
+        // the socket.
+        Err(p::Outcome::Refused(p::Refusal::Unsupported))
+    }
+    fn public(&mut self) -> p::Got<bool> {
+        self.got("public", &())
+    }
+}
+
+impl p::Board for Remote {
+    fn open_work(&mut self, ask: &p::BoardAsk, bound: p::Bound) -> p::Got<p::OpenWork> {
+        self.got("open-work", &(ask, bound))
+    }
+    fn work_item(&mut self, key: &p::TicketKey, ask: &p::BoardAsk) -> p::Got<p::WorkItem> {
+        self.got("work-item", &(key, ask))
+    }
+    fn closed_work(
+        &mut self,
+        ask: &p::BoardAsk,
+        since: p::At,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<(p::TicketKey, p::Got<p::WorkItem>)>> {
+        self.got("closed-work", &(ask, since, bound))
+    }
+    fn target_work(
+        &mut self,
+        ask: &p::BoardAsk,
+        target: &p::TargetId,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<(p::TicketKey, p::Got<p::WorkItem>)>> {
+        self.got("target-work", &(ask, target, bound))
+    }
+    fn open_changes(
+        &mut self,
+        ask: &p::ChangeAsk,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::ChangeItem>> {
+        self.got("open-changes", &(ask, bound))
+    }
+    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, p::Got<p::Blocker>)> {
+        self.each("as-blockers", &(numbers,), numbers)
+    }
+}

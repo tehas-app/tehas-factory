@@ -4,8 +4,10 @@
 
 use super::*;
 use std::sync::Mutex;
+use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::sockets::Socket;
 use tehas_core::access::{check, AccountId, Level};
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{
     Account, AccountKind, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
     CodeHostWrites, Login, Mark, MeterRow, PortName, ProjectName, Realm, Report, Reports, Scope,
@@ -135,6 +137,9 @@ impl Identity for Gone {
     fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
         self.0.signed_in(code)
     }
+    fn public(&mut self) -> Got<bool> {
+        self.0.public()
+    }
 }
 
 /// The world of the tests: alice writes, rob reads, bob is a bot, acme is
@@ -158,7 +163,7 @@ fn id_of(w: &World, login: &str) -> AccountId {
 
 const AS_FACTORY: Asked = (Actor::Ours(Scope::Full), PortName::Identity, false);
 const SIGN_IN: Asked = (Actor::Ours(Scope::Read), PortName::Identity, false);
-const FACTS: Asked = (Actor::Ours(Scope::Read), PortName::CodeHost, false);
+const PUBLIC: Asked = (Actor::Ours(Scope::Read), PortName::Identity, false);
 
 #[test]
 fn a_logins_permission_is_its_account_and_that_accounts_standing() {
@@ -271,16 +276,29 @@ fn an_account_without_an_id_is_an_answer_that_does_not_read() {
 }
 
 #[test]
-fn whether_the_project_is_public_is_the_code_hosts_fact_read_at_read_scope() {
+fn whether_the_project_is_public_is_the_code_hosts_fact_read_through_identity_at_read_scope() {
     let w = world();
     let spy = Spy::of(FakeSite::new(&w));
     assert_eq!(ports(&spy).public(), Ok(true));
-    assert_eq!(spy.seen(), vec![FACTS]);
+    assert_eq!(spy.seen(), vec![PUBLIC]);
     assert_eq!(w.sent_by(&Actor::Ours(Scope::Read)), 1);
 
     let w = world().private();
     let p = Ports::new(Arc::new(FakeSite::new(&w)));
     assert_eq!(p.public(), Ok(false));
+}
+
+#[test]
+fn the_gate_reads_whether_the_project_is_public_over_its_own_socket() {
+    // The plugin gate's socket serves the site and identity alone (10.5):
+    // the public fact crosses as identity's, so the gate reads it there.
+    for (w, public) in [(world(), true), (world().private(), false)] {
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let p = Ports::new(served.site(Socket::PluginGate));
+        assert_eq!(p.public(), Ok(public));
+        // Its permission questions ride the same socket.
+        assert!(matches!(p.permission("alice"), Ok(Permission::Of(..))));
+    }
 }
 
 #[test]
@@ -310,10 +328,8 @@ fn the_gate_asks_for_no_write_handle_and_no_other_port() {
     let _ = p.handle();
     for (by, port, write) in spy.seen() {
         assert!(!write, "{by:?} {port:?}");
-        assert!(
-            matches!(port, PortName::Identity | PortName::CodeHost),
-            "{port:?}"
-        );
+        // Identity alone: the plugin gate's socket serves no other port.
+        assert_eq!(port, PortName::Identity, "{by:?}");
     }
     assert!(w.wrote().is_empty());
 }
@@ -323,13 +339,13 @@ fn a_site_that_cannot_answer_is_a_failure_never_a_no() {
     let cases = [
         Op::Identity(IdentityOp::AccountByLogin),
         Op::Identity(IdentityOp::Standing),
-        Op::CodeHost(CodeHostOp::Facts),
+        Op::Identity(IdentityOp::Public),
     ];
     for op in cases {
         let w = world();
         let site = Faulty::new(FakeSite::new(&w)).on(op, Fault::Unreachable);
         let p = Ports::new(Arc::new(site));
-        let got = if op == Op::CodeHost(CodeHostOp::Facts) {
+        let got = if op == Op::Identity(IdentityOp::Public) {
             p.public().map(|_| ())
         } else {
             p.permission("alice").map(|_| ())
