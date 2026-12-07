@@ -262,6 +262,20 @@ mod tests {
             about: None,
         };
         assert_eq!(from::mark_spec(to::mark_spec(&spec)).unwrap(), spec);
+        // A colour that is not six hex digits is the port's failure, never
+        // a value.
+        for colour in ["0e8a1", "0e8a16f", "#0e8a1", "0e8a1g", ""] {
+            let bad = crate::bindings::tehas::adapter::outcome::MarkSpec {
+                name: "area: docs".into(),
+                colour: Some(colour.into()),
+                about: None,
+            };
+            assert_eq!(
+                from::mark_spec(bad),
+                Err(p::Outcome::Unread(p::Unread::Malformed)),
+                "{colour:?}"
+            );
+        }
 
         let step = p::Step {
             note: Some("a note".into()),

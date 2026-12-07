@@ -190,3 +190,171 @@ fn writes_a_write_is_idempotent_by_its_inputs() {
     .unwrap_err();
     assert_eq!(e.law, "writes::a_write_is_idempotent_by_its_inputs");
 }
+
+/// A step of these parts, with no markers.
+fn step(note: Option<&str>, unmark: &[Mark], mark: &[Mark], close: Option<CloseReason>) -> Step {
+    Step {
+        note: note.map(str::to_string),
+        markers: vec![],
+        unmark: unmark.to_vec(),
+        mark: mark.to_vec(),
+        close,
+    }
+}
+
+/// Nothing applied, stopped at `part` with `why`, and nothing posted.
+fn stopped_at(part: StepPart, why: Outcome) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+    let mut applied = Applied::default();
+    applied.stopped = Some((part, why));
+    (applied, None)
+}
+
+/// A port's report of `calls` calls that answered `outcome`.
+fn report(outcome: Outcome, calls: u32) -> Report {
+    let mut r = Report::new(PortName::Tickets, outcome);
+    r.calls = calls;
+    r
+}
+
+#[test]
+fn a_trap_stops_a_step_at_its_first_part_and_is_the_ports_failure() {
+    let trapped = tehas_adapter_api::shim::TRAPPED;
+    let w = World::new().ticket(1, |t| t.title("a").mark(Mark::Epic));
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::Trap);
+    let mut h = adapter.ticket_writes(&full(), C).unwrap();
+    let k = w.key(1);
+    let running = Mark::State(State::Running);
+    // A step with a note stops at the note: the one part that is not
+    // idempotent holds the `Maybe`.
+    let noted = step(
+        Some("a note"),
+        std::slice::from_ref(&Mark::Epic),
+        std::slice::from_ref(&running),
+        Some(CloseReason::Done),
+    );
+    assert_eq!(
+        h.apply(&k, &noted),
+        stopped_at(StepPart::Note, trapped.clone())
+    );
+    // A step of marks alone stops at its first unmark.
+    let marks = step(None, &[Mark::Epic], std::slice::from_ref(&running), None);
+    assert_eq!(
+        h.apply(&k, &marks),
+        stopped_at(StepPart::Unmark(Mark::Epic), trapped.clone())
+    );
+    assert_eq!(h.mark(&k, &running), Err(trapped.clone()));
+    assert_eq!(h.count(&Filter::default()), Err(trapped.clone()));
+    // Each trap is counted, the read's by the read handle, first, and the
+    // writes' by the write resource, after it.
+    assert_eq!(
+        h.take_reports(),
+        vec![report(trapped.clone(), 1), report(trapped, 3)]
+    );
+    assert_eq!(h.take_reports(), vec![], "a report is taken once");
+}
+
+#[test]
+fn a_step_that_fails_applies_nothing_and_stops_at_the_first_part_asked() {
+    let trapped = tehas_adapter_api::shim::TRAPPED;
+    let w = World::new().ticket(1, |t| t.title("a"));
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::Trap);
+    let mut h = adapter.ticket_writes(&full(), C).unwrap();
+    let k = w.key(1);
+    let running = Mark::State(State::Running);
+    let cases = [
+        (
+            Step {
+                markers: vec![Marker::HoldCleared],
+                close: Some(CloseReason::Done),
+                ..Step::default()
+            },
+            StepPart::Note,
+        ),
+        (
+            step(None, &[Mark::Epic], &[], Some(CloseReason::Done)),
+            StepPart::Unmark(Mark::Epic),
+        ),
+        (
+            step(
+                None,
+                &[],
+                &[running.clone(), Mark::Epic],
+                Some(CloseReason::Done),
+            ),
+            StepPart::Mark(running),
+        ),
+        (
+            step(None, &[], &[], Some(CloseReason::NotPlanned)),
+            StepPart::Close,
+        ),
+    ];
+    for (asked, first) in &cases {
+        assert_eq!(
+            h.apply(&k, asked),
+            stopped_at(first.clone(), trapped.clone()),
+            "{asked:?}"
+        );
+    }
+    assert_eq!(h.take_reports(), vec![report(trapped, 4)]);
+}
+
+/// The shim's answer, where the ports' faulty fake stops an empty step at
+/// `Close`: no part was asked, so none stopped it, and the trap is in the
+/// reports alone.
+#[test]
+fn an_empty_step_that_traps_is_done_empty_and_stopped_at_nothing() {
+    let trapped = tehas_adapter_api::shim::TRAPPED;
+    let w = World::new().ticket(1, |t| t.title("a"));
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::Trap);
+    let mut h = adapter.ticket_writes(&full(), C).unwrap();
+    assert_eq!(
+        h.apply(&w.key(1), &Step::default()),
+        (Applied::default(), None)
+    );
+    assert_eq!(h.take_reports(), vec![report(trapped, 1)]);
+}
+
+#[test]
+fn the_write_and_its_read_handle_are_opened_for_the_same_actor_and_caller() {
+    const PAIRED: Caller = Caller::new("test.adapter.paired");
+    let by = Actor::Ours(Scope::Cycle);
+    for w in both() {
+        let w = w.ticket(1, |t| t.title("a"));
+        let site = FakeSite::new(&w);
+        let adapter = probe::adapter(site.clone(), Lie::None);
+        let mut h = adapter.ticket_writes(&by, PAIRED).unwrap();
+        let sent = w.sent();
+        assert!(h.count(&Filter::default()).is_ok());
+        // A cycle marks no ticket, but the request is sent, as the cycle.
+        assert_eq!(h.mark(&w.key(1), &Mark::Epic), Err(Outcome::Forbidden));
+        assert_eq!(w.sent() - sent, 2, "one read and one write sent");
+        assert_eq!(w.sent_by(&by), 2, "both as the cycle");
+        let rows: Vec<_> = site
+            .meter()
+            .into_iter()
+            .map(|r| (r.caller, r.port, r.pool, r.calls))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (PAIRED, PortName::Tickets, Pool::Calls, 1),
+                (PAIRED, PortName::Tickets, Pool::Writes, 1),
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_reports_of_the_reads_come_first_then_the_writes() {
+    let by = Actor::Ours(Scope::Cycle);
+    for w in both() {
+        let w = w.ticket(1, |t| t.title("a"));
+        let (_a, mut h) = through(&w, by.clone());
+        let missing = w.key(9);
+        let read = h.ticket(&missing, Depth::All, None).map(|_| ());
+        let read = read.unwrap_err();
+        let wrote = h.close(&w.key(1), &CloseReason::Done).unwrap_err();
+        assert_ne!(read, wrote, "the two reports tell apart");
+        assert_eq!(h.take_reports(), vec![report(read, 1), report(wrote, 1)]);
+    }
+}
