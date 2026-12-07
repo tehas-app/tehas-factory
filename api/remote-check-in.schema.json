@@ -7,13 +7,13 @@
   "required": [
     "state",
     "node",
-    "worker",
+    "runner",
     "progress"
   ],
   "additionalProperties": false,
   "properties": {
     "state": {
-      "description": "Where the attempt is.",
+      "description": "Where the attempt is. May grow: a later tehas may take more states, and this one refuses a state it does not know with 65; a program that reads the object through the ports reads one as unknown.",
       "enum": [
         "requested",
         "starting",
@@ -27,18 +27,19 @@
       "minLength": 1,
       "maxLength": 200
     },
-    "worker": {
-      "description": "What runs it on the node, by the caller's name.",
+    "runner": {
+      "description": "The runner that runs it on the node, by the caller's name.",
       "type": "string",
       "minLength": 1,
       "maxLength": 200
     },
     "progress": {
-      "description": "Its progress lines since the last check-in, at most 64 KiB in all.",
+      "description": "Its progress lines since the last check-in: at most 64 lines of at most 1024 characters each, 65536 characters in all.",
       "type": "array",
+      "maxItems": 64,
       "items": {
         "type": "string",
-        "maxLength": 65536
+        "maxLength": 1024
       }
     }
   }

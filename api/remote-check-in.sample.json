@@ -1,7 +1,7 @@
 {
   "state": "running",
   "node": "node-1",
-  "worker": "w2",
+  "runner": "r2",
   "progress": [
     "{\"step\":\"build\"}"
   ]

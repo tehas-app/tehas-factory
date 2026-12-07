@@ -8,7 +8,7 @@
     "exitStatus",
     "facts",
     "node",
-    "worker",
+    "runner",
     "document"
   ],
   "additionalProperties": false,
@@ -64,8 +64,8 @@
       "minLength": 1,
       "maxLength": 200
     },
-    "worker": {
-      "description": "What ran it on the node, by the caller's name.",
+    "runner": {
+      "description": "The runner that ran it on the node, by the caller's name.",
       "type": "string",
       "minLength": 1,
       "maxLength": 200

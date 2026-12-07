@@ -23,7 +23,7 @@
       "pattern": "^[1-9][0-9]{0,8}-[1-9][0-9]{0,8}$"
     },
     "state": {
-      "description": "How it ended; finished only from a result.",
+      "description": "How it ended; finished only from a result. An open list: a program accepts a state it does not know.",
       "enum": [
         "finished",
         "refused",

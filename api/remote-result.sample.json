@@ -9,7 +9,7 @@
     "runnerExit": 0
   },
   "node": "node-1",
-  "worker": "w2",
+  "runner": "r2",
   "document": {
     "schemaVersion": 5,
     "issues": [

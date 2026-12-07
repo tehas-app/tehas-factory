@@ -57,7 +57,7 @@
             "minimum": 1
           },
           "kind": {
-            "description": "A cycle of a blueprint, or a test run.",
+            "description": "A cycle of a blueprint, or a test run. An open list: a program accepts a kind it does not know.",
             "enum": [
               "cycle",
               "test"
