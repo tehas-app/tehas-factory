@@ -324,7 +324,7 @@
     },
     "versions": {
       "type": "object",
-      "required": ["platform", "rukas", "manager"],
+      "required": ["platform", "harness", "manager"],
       "additionalProperties": false,
       "properties": {
         "platform": {
@@ -338,13 +338,16 @@
             "behind": {"type": ["boolean", "null"]}
           }
         },
-        "rukas": {
+        "harness": {
+          "description": "The program the cycles run in (the harness), as health read it: today always pi-rukas. Each value null when it cannot be read and never left out.",
           "type": "object",
-          "required": ["image", "version", "latest", "behind"],
+          "required": ["name", "version", "commit", "image", "latest", "behind"],
           "additionalProperties": false,
           "properties": {
-            "image": {"description": "The name of the image the sandbox runs, as health read it.", "type": ["string", "null"]},
+            "name": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$"},
             "version": {"type": ["string", "null"]},
+            "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{7,64}$"},
+            "image": {"description": "The name of the image the sandbox runs.", "type": ["string", "null"]},
             "latest": {"type": ["string", "null"]},
             "behind": {"type": ["boolean", "null"]}
           }

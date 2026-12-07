@@ -569,7 +569,7 @@ the commit it was at when `install.sh` last ran, as `v0.1.1+11b669d`, and the
 footer of every manual page shows it. `--check` does not look at it. The
 foot of the dashboard reads its versions from the factory's health
 instead (`/live/health.json`, by `fun/versions.js`): tehas from
-`checks.platform`, the pi-rukas the sandbox image runs from `checks.rukas`, and
+`checks.platform`, the harness the sandbox image runs from `checks.harness`, and
 the program that manages the factory from `checks.manager` when there is
 one, as `tehas v0.24.6 · pi-rukas v0.14.54 · manager v0.9.0`. The same
 module shows a banner at the top of the page while a host message is set
@@ -1730,7 +1730,7 @@ label `tehas.layer`: the SHA-256 of that file and of the files of the instance
 directory its `COPY` and `ADD` lines name. A file changed, added or taken away
 makes the sum differ, and so the next `--if-moved` builds. The
 factory's health reports the same comparison of the commit and the layer
-(`checks.rukas.behind` and `checks.rukas.layerMoved`), and the foot
+(`checks.harness.behind` and `checks.harness.detail.layerMoved`), and the foot
 of the dashboard shows the version the image runs from there. The
 contract test proves the product's gates run inside the image, as the unprivileged user,
 with nothing mounted but a clone:
@@ -1945,7 +1945,7 @@ What follows from it:
   sandbox image, so on an installed host it then runs `sandbox/build.sh
   --if-moved`, which builds only when the image is not on that commit. A
   failed build stops it with the command to run again.
-- The health of the factory (`checks.rukas`) names the commit the image runs,
+- The health of the factory (`checks.harness`) names the commit the image runs,
   the one the host follows and the clone's, and says `warn` while the image is
   behind, or while its instance layer is not the one `sandbox.Dockerfile` sums
   to now. With `PI_RUKAS_FOLLOW=release:0.16` the line of `versions.env` stays the
