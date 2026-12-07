@@ -1,6 +1,6 @@
 // The versions at the foot of the dashboard and the host messages at its
 // top come from the factory's health (/live/health.json, tehasbot health):
-// tehas from checks.platform, the harness the image runs from checks.harness,
+// tehas from checks.platform, the harness from checks.harness,
 // the managing program from checks.manager, and the messages of tehas
 // host-message from checks.hostMessages. Footer, banner, /health and MCP
 // tell one story.
@@ -22,16 +22,15 @@
   const text = (s) => (typeof s === "string" ? s.slice(0, 200) : "");
 
   // "tehas v0.24.6 · pi-rukas v0.14.54 · industry v0.9.0", or null when the
-  // file names none of them. The labels are the harness's name, or "harness",
-  // and the manager's name, or "manager".
+  // file names none of them. Labels are names, or "harness" and "manager".
   function line(health) {
     const checks = object(object(health).checks);
     const platform = object(checks.platform);
-    const harness = object(checks.harness);
+    const h = object(checks.harness);
     const mgr = object(checks.manager);
     const parts = [
       ["tehas", version(platform.release) ?? commit(platform.commit)],
-      [name(harness.name, "harness"), version(harness.version) ?? commit(harness.commit)],
+      [name(h.name, "harness"), version(h.version) ?? commit(h.commit)],
       [name(mgr.name), version(mgr.version)],
     ];
     const said = parts.filter(([, v]) => v).map(([name, v]) => `${name} ${v}`);
