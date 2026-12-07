@@ -2,12 +2,14 @@
 # owner; [standard] and [platform] are scripts/architecture.py's for now.
 [standard]
 url = "https://github.com/tehas-app/tehas-standard"
-version = "v3"
-# The release line pins the stamp it was checked at, so the gate runs the
-# architecture test with no network and no run follows a new stamp on its
-# own. A stamp update comes by pull request, with the vendored libraries
-# and their checksums taken from the new stamp in the same pull request.
-stamp = "2026-12-05.6"
+version = "std4"
+# The repository follows the std4 line, with no stamp. Each run of
+# scripts/architecture.py resolves the line's head once, fetching it from
+# the public standard into ~/.cache/tehas-standard (or $XDG_CACHE_HOME),
+# and reads the check libraries there. With no network it runs at the
+# cached head, with a warning; with nothing cached it stops. A stamp
+# update is no longer a pull request of its own; a new copy of the script
+# comes by tehas-standard's tools/dot_tehas.py sync.
 
 # The toolchains this repository builds or checks with, at the majors the
 # standard allows. List only the ones the repository uses.
@@ -22,6 +24,5 @@ typescript = "7.x"
 profiles = ["rust"]
 
 [sha256]
-".tehas/checks/rust.toml" = "72ffebef4465d3e9dd836779a0444f8b776b92a4ec23316250c22260a493c057"
-"scripts/architecture.py" = "bca0c4dbc89caa4b644c348b8ba5a80fd1a2599349fc7ccc4f97b4a055f53a87"
-"scripts/architecture_test.py" = "370bf6ab5df6d18e26998d8768b7d85c5936f4de63e2fed334ca4d50956424db"
+"scripts/architecture.py" = "1b9ccd939e121564b18ea315e4816a4b625265677ba23dcab0447ea4cafee9ee"
+"scripts/architecture_test.py" = "2ba94f661b81bb5c19671a0c33bbbe8e5f31d4ad684595a59b2cf48537a5f5a3"

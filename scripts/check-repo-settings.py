@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """repo-settings: read the repository's own branch rules back and fail closed.
 
-What the plugin spec 2.0.0 part 9 (the gate files) and tehas-standard v3
+What the plugin spec 2.0.0 part 9 (the gate files) and tehas-standard std4
 §11 (the host protects its own default branch) ask of this repository is
 rules, not habit. This check reads them from the code host and fails when
 one is off, so protection lost reads as a failed build, not as silence.

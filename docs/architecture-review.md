@@ -1,10 +1,10 @@
 # Architecture review
 
 The questions every pull request is reviewed against, once the
-repository's `.tehas/tehas.toml` says `v3`, and on every pull
+repository's `.tehas/tehas.toml` says `std4`, and on every pull
 request into `refactor/coding-standard-v2` before then: copied from the
 standard at the tag it follows, section 5 of
-[v3/repository.md](https://github.com/tehas-app/tehas-standard/tree/v3/v3/repository.md).
+[std4/repository.md](https://github.com/tehas-app/tehas-standard/tree/std4/std4/repository.md).
 The same in every repository; this repository's own departures are in
 `docs/architecture.md`.
 
@@ -31,10 +31,11 @@ it with a reason. A reason that holds becomes a raised `max` with its
 | R10 | Does the change keep behaviour where it says it does, and is it small enough to review alone? |
 | R11 | Does a page or view now draw without the kit, or load a library that is not verified? |
 | R12 | Does new code skip the checker, or add an escape hatch? |
-| R13 | Does a model or a plugin's core now read the DOM, clock, network or the host API? |
+| R13 | Does a model or a plugin's core now read the DOM, clock, network or the host API? Does a new or changed model or pure driver module go without its property test? |
 | R14 | Does a plugin now make its own copy of a surface the host offers? |
 | R15 | Where the repository keeps the oracle: does the interface change here without the prototype and its scenario changing first, or do the prototype and the build disagree at merge? |
 | R16 | Does a page or a view add code the repository or the kit already has, use a script, an older pattern or a library where the browser has a native feature, or change without the Modern Web Guidance 1.x guides for the features it touches being read? |
+| §7 proofs | Does the change add or change a decision with weight (a permission, a record's state transition, money-like arithmetic, a limit) in JavaScript or TypeScript, where Rust with proofs, in the serving program or a plugin's WebAssembly module, would hold it? Does it move code into WebAssembly whose boundary costs more than the proof buys? Does Rust that makes such a decision change without its proofs? |
 | C1-C9 | Does an external API change without its document, schema, surface line or "Changed in" entry? Does a private one change without its readers' version pins and the manifest's new set? |
 | A7 | Does a part other than the industry now serve a new page, or add a feature that only a page reaches? |
 | A8 | Does a program now take a command for a second task, copy or vendor another program's code, depend on another repository by path or unpinned reference, or read another program's files? |

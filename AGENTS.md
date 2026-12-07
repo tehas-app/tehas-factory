@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard v3 (`.tehas/tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/v3/v3
+This repository follows tehas-standard std4 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/std4/std4
 
 Following the line is not conformance: what each rule holds to here, and
 every departure, are written in `docs/architecture.md`.
@@ -123,9 +123,9 @@ when a person pulls and runs `install.sh` there.
 
 ## Coding standard
 
-This repository follows standard v3, named in `.tehas/tehas.toml`'s
+This repository follows standard std4, named in `.tehas/tehas.toml`'s
 `[standard]` (`url` and `version`). Its rules are in
-`docs/architecture-rubric.md` and in the standard's v3 pages. v3 is
+`docs/architecture-rubric.md` and in the standard's std4 pages. std4 is
 about where knowledge lives, not the code style, which stays as "Style"
 says; R11 to R16 add the rules for the code shipped to a browser, and
 R15 and R16 are SHOULDs. The rules in short:
