@@ -1,14 +1,15 @@
 ---
 title: The contract
-description: "What of tehas is public and stays compatible through every 2.x release, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
+description: "What of tehas is public and how it stays compatible in 2.x, as amended for 2.1, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
 ---
 
 # The contract
 
 This page says what a person or a program may rely on in tehas 2.x. What it
 names public stays compatible through every 2.x release: within 2.x a public
-name is only added, never renamed, removed or given a new meaning. Everything
-it does not name public is internal and may change in any release.
+name is only added, never renamed, removed or given a new meaning, save what
+[Amended for 2.1](#amended-for-21) changes for 2.1. Everything it does not
+name public is internal and may change in any release.
 
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
@@ -25,10 +26,32 @@ freeze of `tehas-ports` for callers and implementers (ports spec, Decided
 81). In their place, a host running 2.0 (factory 2.0.x, industry 2.0.x,
 Obeya 1.x) upgrades to the release candidates of factory 2.1, industry 2.1
 and Obeya 2.0 and works afterwards: the upgrade carries its settings, data,
-stores and pins across, and nothing keeps serving an old shape, API or
-settings reader beside the new. The 2.1 alphas and betas owe no
-compatibility, with 2.0 or with each other. The add-only rule binds again
-within 2.1.x, after the 2.1.0 final.
+stores and pins across, and nothing keeps serving, beside the new, a shape,
+API or settings reader of 2.0 that the upgrade replaces. The promises of
+[the rules for 2.x](#the-rules-for-2x) that keep an old name accepted, the
+MCP protocol revisions, the pi-rukas names and the driver labels and words,
+are not such shapes and stand. The 2.1 alphas and betas owe no
+compatibility, with 2.0 or with each other.
+
+The amendment covers every place on this page that states the add-only
+promise: the opening of this page, [What is frozen and
+how](#what-is-frozen-and-how) with its surface list, [the rules for
+2.x](#the-rules-for-2x) and [Settings and the knob
+rule](#settings-and-the-knob-rule). Each of them reads, until the 2.1.0
+final, as this section says.
+
+After the 2.1.0 final, for each of the three promises:
+
+- **Add-only.** A public name of this page is only added again, within
+  2.1.x. The plugin interfaces (the plugin WIT world), the versioned served
+  APIs and the annex declarations only gain through 2.x, and so do the
+  [shapes fixed for 2.1](#features-still-being-built).
+- **Settings 2.0 took out of core.** The promise does not return. The
+  upgrade to 2.1 carries settings across, and no reader of the old lines is
+  kept; a setting is only added again within 2.1.x, as the add-only rule
+  says.
+- **The freeze of `tehas-ports`.** It binds again within 2.1.x, as Decided
+  81 of the ports spec states it, from the shape the 2.1.0 final ships.
 
 ## Public and internal
 
@@ -107,7 +130,8 @@ the poll takes it off, as it does an outsider's.
 
 The dashboard and the host bridge, `/host/bridge.json`, are legacy in 2.x:
 they take no new features, and their removal is planned for 3.0. The
-surfaces stay as they are through 2.x and no name is removed.
+surfaces stay as they are through 2.x and no name is removed, save what
+[Amended for 2.1](#amended-for-21) changes for 2.1.
 
 | Surface | Frozen | What holds it |
 | --- | --- | --- |
@@ -133,7 +157,7 @@ The surface list in `api/` names the frozen surface in one place: each
 public command, subcommand and flag, setting, role, label, `--json` field,
 and MCP `tool`, its `arg` names and the `answer` fields of its output schema,
 read from the files in the table above. Within 2.x lines are only
-added. A name the host stops honouring keeps its line until 3.0 takes it
+added, save what [Amended for 2.1](#amended-for-21) changes for 2.1. A name the host stops honouring keeps its line until 3.0 takes it
 out: `api/frozen-2.x.txt` holds those names, each with its why and when.
 `console/tests/surface.rs` fails when one of its names goes, and when
 the surface gains a name the list does not have yet. What a building feature
@@ -154,6 +178,9 @@ They are internal: a later release may add, rename or drop a table, and with it
 a key. `rows` itself is public.
 
 ## The rules for 2.x
+
+These rules hold as [Amended for 2.1](#amended-for-21) says: for 2.1, until
+the 2.1.0 final, a working upgrade takes the place of the add-only promise.
 
 - **Readers.** A program that reads a `--json` object, `tehas api --json`,
   `api/settings-rules.json` or an MCP answer ignores a field it does not know.
@@ -212,6 +239,8 @@ a key. `rows` itself is public.
   commands and its MCP tools may change or go until the release that ships
   it. Only a shipped feature's key is guaranteed in `flags`, and
   `api/api.schema.json` requires only those.
+  The shapes listed in [shapes fixed for 2.1](#features-still-being-built)
+  are the exception: from 2.1.0 they only gain while still building.
 - **MCP protocol revisions.** The revisions [the MCP server](/mcp-server)
   accepts at 2.0, 2026-07-28 and 2025-11-25, stay accepted through 2.x. Newer
   ones may be added.
@@ -315,7 +344,8 @@ updates to the newest 1.4.x first.
 
 A ruled setting keeps its name and its meaning through 2.x, and a missing or
 malformed value always stops the command with exit 78 before it calls GitHub,
-Docker or git. A setting is only added in 2.x.
+Docker or git. A setting is only added in 2.x, save what [Amended for
+2.1](#amended-for-21) changes for 2.1.
 
 A tuning knob is a setting that sizes or times something: seconds, bytes,
 counts, retries, such as `TEHAS_WORK_TIMEOUT` or `TEHAS_MAX_AWAITING`. Its
@@ -1682,6 +1712,18 @@ the feature ships. Promoting a feature to shipped only adds. A lab host
 proves a building feature on a build that reads `TEHAS_TEST_FEATURES`, which
 no release does: see [proving a building feature on a lab
 host](/tools-update#proving-a-building-feature-on-a-lab-host).
+
+**Shapes fixed for 2.1 (amendment, owner, 2026-12-07).** Four building
+features carry shapes that later 2.x releases build on: the harness in
+`tehas status` and health (#4241), the runner commands (#4210, feature
+`remote-runner`), the event envelope and its read (#3167) and the work order
+field (#4290, feature `work-orders`). Their schemas, field names, command
+names and exit codes are fixed at the 2.1.0 release even while the feature
+stays building: from 2.1.0 on they only gain, as a shipped surface does,
+and the release that ships a feature adds its behaviour without changing
+its shape. Until 2.1.0 they may still change. The rest of this section
+holds for them: while building, the switch stays refused and nothing of
+them is on the frozen surface.
 
 What each registered feature leaves visible while its flag is off:
 
