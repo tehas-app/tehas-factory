@@ -387,6 +387,8 @@ pub const TABLE: &[Setting] = &[
     given("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", Rule::Path),
     given("TEHAS_ADAPTER_EGRESS_DENY", Rule::EgressHosts),
     given("TEHAS_PLUGIN_ORIGINS_<NAME>", Rule::OneWord),
+    // Work orders, being built (core/src/features.rs): the switch only.
+    always("TEHAS_WORK_ORDERS", SWITCH, "0"),
     // The runner commands, being built for 2.1 (core/src/features.rs): the
     // load refuses a line that sets one of these while it is building. An
     // instance that sets no placement is local.
@@ -1094,11 +1096,12 @@ mod tests {
             "TEHAS_LEAN",
             "TEHAS_PLUGIN",
             "TEHAS_ADAPTER",
+            "TEHAS_WORK_ORDERS",
             "TEHAS_REMOTE_RUNNER",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 15);
+        assert_eq!(switches.len(), 16);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);

@@ -91,6 +91,19 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
+    // Work orders (#4290): the optional `workOrder` an industry gives a
+    // cycle, on the events, status, history, export and the MCP answers.
+    // 2.1 has the shape only: nothing fills the field yet, and the switch
+    // only reserves the word.
+    Feature {
+        name: "work-orders",
+        stage: Stage::Building,
+        setting: "TEHAS_WORK_ORDERS",
+        settings: &[],
+        since: "v2.1.0-alpha.3",
+        programs: &[],
+        units: &[],
+    },
     // The runner commands of 2.1, which hand a prepared attempt to a runner
     // outside the factory: `tehas remote`, its objects in
     // api/remote-*.schema.json and its settings. Shapes only: no attempt is
@@ -613,6 +626,28 @@ mod tests {
             assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
         }
         // Nothing is installed for a feature only its settings are reserved.
+        assert_eq!(installs_in(&tested), (vec![], vec![]));
+    }
+
+    #[test]
+    fn work_orders_is_building_and_follows_its_switch_only_in_a_test() {
+        let name = "work-orders";
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
+        assert!(!shipped().contains(&name));
+        assert!(flags().contains(&(name, false)));
+        assert!(!on_in(name, &vars(&[("TEHAS_WORK_ORDERS", "on")])));
+        assert!(building_setting("TEHAS_WORK_ORDERS"));
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_WORK_ORDERS", "on")])),
+            Err("TEHAS_WORK_ORDERS is on and work-orders is still being built in this release: set it to off or take the line out".to_string())
+        );
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_WORK_ORDERS", "off")])),
+            Ok(())
+        );
+        let tested = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, name)]);
+        assert!(on_in(name, &tested));
+        assert_eq!(refuse_building(&tested), Ok(()));
         assert_eq!(installs_in(&tested), (vec![], vec![]));
     }
 

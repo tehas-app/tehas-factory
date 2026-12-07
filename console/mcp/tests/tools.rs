@@ -152,6 +152,36 @@ fn args(name: &str) -> Value {
     }
 }
 
+// The answers a building feature reserves are each in its tool's schema,
+// and each work order copies api/work-order.schema.json.
+#[test]
+fn each_building_answer_is_in_its_tools_schema_and_a_work_order_is_the_apis() {
+    let file = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/work-order.schema.json"),
+    )
+    .unwrap();
+    let def: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(def["pattern"], mcp::tools::WORK_ORDER);
+    for (tool, path, feature) in mcp::tools::BUILDING_ANSWERS {
+        assert_eq!(*feature, "work-orders", "{tool} {path}");
+        let mut node = &schema_of(tool);
+        for part in path.split('.') {
+            let (key, each) = match part.strip_suffix("[]") {
+                Some(k) => (k, true),
+                None => (part, false),
+            };
+            node = &node["properties"][key];
+            if each {
+                node = &node["items"];
+            }
+        }
+        assert_eq!(node["type"], def["type"], "{tool} {path}");
+        assert_eq!(node["pattern"], def["pattern"], "{tool} {path}");
+        let d = node["description"].as_str().unwrap_or_default();
+        assert!(d.contains("nothing fills it yet"), "{tool} {path}: {d}");
+    }
+}
+
 #[test]
 fn the_tools_are_listed_in_order_with_their_schemas() {
     let tools = list_scoped(Scope::Full);
@@ -449,25 +479,29 @@ fn status_names_the_release_of_a_release_host() {
 }
 
 #[test]
-fn status_names_the_pi_rukas_the_image_runs_and_the_manager() {
+fn status_names_the_harness_the_image_runs_and_the_manager() {
     let out = call(&live(), "factory_status", &json!({})).unwrap();
-    assert_eq!(out["rukas"]["imageVersion"], "v0.14.54");
-    assert_eq!(out["rukas"]["behind"], false);
-    assert_eq!(out["rukas"]["layer"], "sha256:1");
-    assert_eq!(out["rukas"]["instanceLayer"], "sha256:2");
-    assert_eq!(out["rukas"]["layerMoved"], true);
+    assert_eq!(
+        out["harness"],
+        json!({"name": "pi-rukas", "version": "v0.14.54",
+               "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+               "image": "tehas/pi-rukas:uid1000", "latest": "v0.14.54", "behind": false})
+    );
+    // What is the harness's own detail stays in the health file.
+    assert!(out["harness"].get("detail").is_none());
+    assert!(out.get("rukas").is_none());
     assert_eq!(out["manager"]["version"], "v0.9.0");
     assert_eq!(out["manager"]["name"], "industry");
     // A factory with neither has neither.
-    let dir = copy("no-rukas");
+    let dir = copy("no-harness");
     let file = dir.join("health.json");
     let mut health: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let checks = health["checks"].as_object_mut().unwrap();
-    checks.remove("rukas");
+    checks.remove("harness");
     checks.remove("manager");
     std::fs::write(&file, health.to_string()).unwrap();
     let out = call(&dir, "factory_status", &json!({})).unwrap();
-    assert!(out.get("rukas").is_none());
+    assert!(out.get("harness").is_none());
     assert!(out.get("manager").is_none());
 }
 
@@ -868,17 +902,13 @@ fn every_key_is_listed() {
                 "platform.behind",
                 "platform.upstream",
                 "platform.fetchedAt",
-                "rukas",
-                "rukas.follow",
-                "rukas.target",
-                "rukas.targetVersion",
-                "rukas.image",
-                "rukas.imageVersion",
-                "rukas.clone",
-                "rukas.behind",
-                "rukas.layer",
-                "rukas.instanceLayer",
-                "rukas.layerMoved",
+                "harness",
+                "harness.name",
+                "harness.version",
+                "harness.commit",
+                "harness.image",
+                "harness.latest",
+                "harness.behind",
                 "hostMessages",
                 "hostMessages.list",
                 "hostMessages.list[].id",
@@ -1036,6 +1066,9 @@ fn schema_matches_output() {
         }
         let mut want = BTreeSet::new();
         schema_paths(&schema_of(name), "", &mut want);
+        // A building feature's answer is in the schema alone: nothing is
+        // copied for it until a release fills it.
+        want.retain(|p| !mcp::tools::building_answer(name, p));
         assert_eq!(want, spec_paths_of(name), "{name}: schema and spec");
         want.remove("api");
         for p in &got {
@@ -1468,7 +1501,7 @@ fn the_typed_rows_keep_the_bytes_of_odd_shapes() {
         wire(&d, "factory_console", &json!({"issue": 12})),
     ];
     let want: [&str; 10] = [
-        r#"{"api":1,"cycles":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"running":false,"step":"verify"},{"issue":9,"running":true,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}],"demand":{"oldest":"2026-10-20T01:38:49Z","time":"2026-10-20T08:46:07Z","waiting":2},"generatedAt":"2026-10-20T08:46:04Z","held":[{"clear":"edit the body, or reply to the park comment with the word of one of its retries","issue":21,"text":"its last cycle parked on `gate` and the body has not changed since","why":"parked"}],"hold":{"text":"holding: 5 cycles are running (limit 5)","why":"count"},"hostMessages":{"list":[{"at":"2026-10-20T08:00:00Z","id":"move","level":"warn","link":"https://example.com/move","text":"The factory moves at 18:00."}]},"limit":{"state":"none"},"manager":{"name":"industry","version":"v0.9.0"},"output":"Working on #7.","paused":false,"planning":1,"platform":{"behind":0,"commit":"9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9","fetchedAt":"2026-10-20T08:36:59Z","upstream":"origin/main"},"queue":{"building":1,"inLine":2,"review":1,"stopped":1,"time":"2026-10-20T08:46:04Z"},"repo":"example/demo","rukas":{"behind":false,"clone":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","follow":"release:0","image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","imageVersion":"v0.14.54","instanceLayer":"sha256:2","layer":"sha256:1","layerMoved":true,"target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","targetVersion":"v0.14.54"},"stale":true,"status":"pass","time":"2026-01-01T00:00:00Z"}"#,
+        r#"{"api":1,"cycles":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"running":false,"step":"verify"},{"issue":9,"running":true,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}],"demand":{"oldest":"2026-10-20T01:38:49Z","time":"2026-10-20T08:46:07Z","waiting":2},"generatedAt":"2026-10-20T08:46:04Z","harness":{"behind":false,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","image":"tehas/pi-rukas:uid1000","latest":"v0.14.54","name":"pi-rukas","version":"v0.14.54"},"held":[{"clear":"edit the body, or reply to the park comment with the word of one of its retries","issue":21,"text":"its last cycle parked on `gate` and the body has not changed since","why":"parked"}],"hold":{"text":"holding: 5 cycles are running (limit 5)","why":"count"},"hostMessages":{"list":[{"at":"2026-10-20T08:00:00Z","id":"move","level":"warn","link":"https://example.com/move","text":"The factory moves at 18:00."}]},"limit":{"state":"none"},"manager":{"name":"industry","version":"v0.9.0"},"output":"Working on #7.","paused":false,"planning":1,"platform":{"behind":0,"commit":"9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9","fetchedAt":"2026-10-20T08:36:59Z","upstream":"origin/main"},"queue":{"building":1,"inLine":2,"review":1,"stopped":1,"time":"2026-10-20T08:46:04Z"},"repo":"example/demo","stale":true,"status":"pass","time":"2026-01-01T00:00:00Z"}"#,
         r#"{"api":1,"endings":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop"},{"issue":8,"step":"verify"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed"},{"issue":-12,"status":"unknown"}],"failed":[{"issue":7,"startedAt":1.5,"status":"unknown","step":"develop","time":2.0},{"issue":8,"step":"verify"},{"issue":9,"status":3},{"issue":10},{"issue":11,"status":"failed","time":18446744073709551615},{"issue":-12,"status":"unknown"}]}"#,
         r#"{"api":1,"awaiting":[],"generatedAt":"2026-10-20T08:46:04Z","planning":{"count":1,"issues":[6]},"queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"number":11,"url":1.0},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{}]}"#,
         r#"{"api":1,"generatedAt":"2026-10-20T08:46:04Z","queued":[{"number":8},{"number":9,"url":"https://github.com/example/demo/issues/9"},{"number":10,"title":"a bcd e"},{"number":11,"url":1.0},{"number":12,"title":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{}]}"#,

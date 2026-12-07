@@ -798,11 +798,12 @@ fn text_or_null(v: &J) -> J {
     }
 }
 
-/// `versions`: the platform, the pi-rukas and the managing program, as
+/// `versions`: the platform, the harness and the managing program, as
 /// health read them (#1534), each value null when it cannot be read and
 /// never left out (#1680). The platform's commit is the one its release was
-/// built from, or the checkout's. The rukas carries the name of the image
-/// the sandbox runs beside its version (#3897).
+/// built from, or the checkout's. The harness is the program the cycles run
+/// in, by name, with the version and commit it runs, the name of the image
+/// the sandbox runs and the release followed (#4241).
 fn versions(checks: &J) -> J {
     let p = checks.get("platform");
     let release = text_or_null(p.get("release"));
@@ -811,13 +812,6 @@ fn versions(checks: &J) -> J {
         (J::Str(_), J::Str(_), _) => J::Bool(newer(&latest, &release)),
         (J::Str(_), _, _) => J::Null,
         (_, _, b @ J::Num(_)) => J::Bool(b.above_zero()),
-        _ => J::Null,
-    };
-    // Versions only: a commit is no version, and `behind` already compares
-    // the image's commit with the target's.
-    let r = checks.get("rukas");
-    let rukas_behind = match r.get("behind") {
-        b @ J::Bool(_) => b.clone(),
         _ => J::Null,
     };
     obj(vec![
@@ -830,15 +824,7 @@ fn versions(checks: &J) -> J {
                 ("behind", behind),
             ]),
         ),
-        (
-            "rukas",
-            obj(vec![
-                ("image", text_or_null(r.get("image"))),
-                ("version", text_or_null(r.get("imageVersion"))),
-                ("latest", text_or_null(r.get("targetVersion"))),
-                ("behind", rukas_behind),
-            ]),
-        ),
+        ("harness", harness(checks.get("harness"))),
         (
             "manager",
             obj(vec![
@@ -849,6 +835,36 @@ fn versions(checks: &J) -> J {
                 ),
             ]),
         ),
+    ])
+}
+
+/// `versions.harness` from the health file's `checks.harness`: a value of
+/// another shape than the schema's is null, as one not read.
+fn harness(h: &J) -> J {
+    let shaped = |key: &str, ok: fn(&str) -> bool| match h.get(key).as_str() {
+        Some(s) if ok(s) => J::str(s),
+        _ => J::Null,
+    };
+    let name = |s: &str| {
+        let mut b = s.bytes();
+        s.len() <= 64
+            && b.next().is_some_and(|c| c.is_ascii_lowercase())
+            && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    };
+    let behind = match h.get("behind") {
+        b @ J::Bool(_) => b.clone(),
+        _ => J::Null,
+    };
+    obj(vec![
+        ("name", shaped("name", name)),
+        ("version", text_or_null(h.get("version"))),
+        (
+            "commit",
+            shaped("commit", |s| tehas_core::grammar::is_hex(s, 7, 64)),
+        ),
+        ("image", text_or_null(h.get("image"))),
+        ("latest", text_or_null(h.get("latest"))),
+        ("behind", behind),
     ])
 }
 
@@ -1396,20 +1412,32 @@ mod tests {
     }
 
     #[test]
-    fn versions_carries_the_manager_and_the_image_name() {
+    fn versions_carries_the_manager_and_the_harness() {
         let v = versions(&h(r#"{"manager":{"name":"obeya","version":"v1.2.3"},
-                "rukas":{"image":"pi-rukas-01234567","imageVersion":"v0.14.1","targetVersion":"v0.14.2","behind":false}}"#));
+                "harness":{"name":"pi-rukas","version":"v0.14.1","commit":"0123456789abcdef0123456789abcdef01234567",
+                           "image":"tehas/pi-rukas:uid1000","latest":"v0.14.2","behind":false,"detail":{"follow":"release:0"}}}"#));
         assert_eq!(v.get("manager").get("name").as_str(), Some("obeya"));
         assert_eq!(v.get("manager").get("version").as_str(), Some("v1.2.3"));
         assert_eq!(
-            v.get("rukas").get("image").as_str(),
-            Some("pi-rukas-01234567")
+            v.get("harness").dump(),
+            r#"{"name":"pi-rukas","version":"v0.14.1","commit":"0123456789abcdef0123456789abcdef01234567","image":"tehas/pi-rukas:uid1000","latest":"v0.14.2","behind":false}"#
         );
         // Never left out: a reading that is not there is null (#1680).
         let v = versions(&h("{}"));
         assert!(v.get("manager").get("name").is_null());
         assert!(v.get("manager").get("version").is_null());
-        assert!(v.get("rukas").get("image").is_null());
+        assert_eq!(
+            v.get("harness").dump(),
+            r#"{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null}"#
+        );
+        // A value of another shape than the schema's is null.
+        let v = versions(&h(
+            r#"{"harness":{"name":"Pi Rukas","commit":"not hex","version":7,"behind":"yes"}}"#,
+        ));
+        assert_eq!(
+            v.get("harness").dump(),
+            r#"{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null}"#
+        );
     }
 
     #[test]
@@ -1754,32 +1782,32 @@ mod tests {
             h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z","checks":{}}"#);
         assert_eq!(
             status_json(&health, NOW, false).dump(),
-            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"capacity":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}}"#
+            r#"{"api":1,"time":"2026-10-17T14:00:00Z","age":20,"stale":false,"state":"pass","reasons":[],"paused":{"local":false,"label":false},"running":[],"planning":[],"demand":null,"hold":null,"held":[],"room":null,"capacity":null,"versions":{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"harness":{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}}"#
         );
     }
 
     #[test]
     fn the_versions_are_what_health_read_and_null_where_it_read_nothing() {
         let v = |checks: &str| versions(&h(checks)).dump();
-        let none = r#"{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#;
+        let none = r#"{"platform":{"release":null,"commit":null,"latest":null,"behind":null},"harness":{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#;
         assert_eq!(v("{}"), none);
-        assert_eq!(v(r#"{"platform":null,"rukas":null}"#), none);
+        assert_eq!(v(r#"{"platform":null,"harness":null}"#), none);
         assert_eq!(
             v(
                 r#"{"platform":{"release":"v0.24.0","newest":"v0.25.0","behind":0,"upstream":"releases"},
-                 "rukas":{"follow":"release:0","target":"abc1234","targetVersion":"v0.14.54",
-                          "image":"def5678","imageVersion":"v0.14.53","clone":"abc1234","behind":true}}"#
+                 "harness":{"name":"pi-rukas","version":"v0.14.53","commit":"def5678","image":null,
+                            "latest":"v0.14.54","behind":true,"detail":{"follow":"release:0","target":"abc1234","clone":"abc1234"}}}"#
             ),
-            r#"{"platform":{"release":"v0.24.0","commit":null,"latest":"v0.25.0","behind":true},"rukas":{"image":"def5678","version":"v0.14.53","latest":"v0.14.54","behind":true},"manager":{"name":null,"version":null}}"#
+            r#"{"platform":{"release":"v0.24.0","commit":null,"latest":"v0.25.0","behind":true},"harness":{"name":"pi-rukas","version":"v0.14.53","commit":"def5678","image":null,"latest":"v0.14.54","behind":true},"manager":{"name":null,"version":null}}"#
         );
         // A release with no newest known; a pi-rukas with commits and no
         // versions, as on a host that follows a branch.
         assert_eq!(
             v(
                 r#"{"platform":{"release":"v0.25.0","newest":null,"behind":0},
-                 "rukas":{"target":"abc1234","targetVersion":null,"image":"abc1234","imageVersion":null,"behind":false}}"#
+                 "harness":{"name":"pi-rukas","version":null,"commit":"abc1234","image":null,"latest":null,"behind":false,"detail":{"target":"abc1234"}}}"#
             ),
-            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"rukas":{"image":"abc1234","version":null,"latest":null,"behind":false},"manager":{"name":null,"version":null}}"#
+            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"harness":{"name":"pi-rukas","version":null,"commit":"abc1234","image":null,"latest":null,"behind":false},"manager":{"name":null,"version":null}}"#
         );
         // A prerelease ahead of the newest release is not behind, and the
         // commit it was built from is named.
@@ -1787,26 +1815,26 @@ mod tests {
             v(
                 r#"{"platform":{"release":"v1.0.0-alpha.1","commit":"0123456789abcdef0123456789abcdef01234567","newest":"v0.30.7"}}"#
             ),
-            r#"{"platform":{"release":"v1.0.0-alpha.1","commit":"0123456789abcdef0123456789abcdef01234567","latest":"v0.30.7","behind":false},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
+            r#"{"platform":{"release":"v1.0.0-alpha.1","commit":"0123456789abcdef0123456789abcdef01234567","latest":"v0.30.7","behind":false},"harness":{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         // A commit that is no text is null.
         assert_eq!(
             v(r#"{"platform":{"release":"v0.25.0","commit":7}}"#),
-            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
+            r#"{"platform":{"release":"v0.25.0","commit":null,"latest":null,"behind":null},"harness":{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         // A prerelease ahead of the newest release is not behind.
         assert_eq!(
             v(r#"{"platform":{"release":"v0.26.0-rc.1","newest":"v0.25.0"}}"#),
-            r#"{"platform":{"release":"v0.26.0-rc.1","commit":null,"latest":"v0.25.0","behind":false},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
+            r#"{"platform":{"release":"v0.26.0-rc.1","commit":null,"latest":"v0.25.0","behind":false},"harness":{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         // A checkout host: no release, behind by its commit count.
         assert_eq!(
             v(r#"{"platform":{"commit":"cb6912a0","behind":19,"upstream":"origin/main"}}"#),
-            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":true},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
+            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":true},"harness":{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
         assert_eq!(
             v(r#"{"platform":{"commit":"cb6912a0","behind":0,"upstream":"origin/main"}}"#),
-            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":false},"rukas":{"image":null,"version":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
+            r#"{"platform":{"release":null,"commit":"cb6912a0","latest":null,"behind":false},"harness":{"name":null,"version":null,"commit":null,"image":null,"latest":null,"behind":null},"manager":{"name":null,"version":null}}"#
         );
     }
 
