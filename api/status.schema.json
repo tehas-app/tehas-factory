@@ -110,6 +110,7 @@
           "updatedAt": {"description": "When the cycle last reported.", "type": "string", "format": "date-time"},
           "console": {"description": "The file of the cycle's console among the host's live files, by name; tehas console reads it.", "type": "string", "minLength": 1},
           "attempt": {"description": "The start's attempt, the second number of the cycle id. Left out when the view does not give it.", "type": "integer", "minimum": 1},
+          "workOrder": {"description": "The work order the cycle serves, given by the program that ordered the work, as api/work-order.schema.json says; left out when there is none. Feature work-orders, still being built: nothing fills it yet.", "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
           "progress": {
             "description": "Where the cycle's step is, as its driver reports it. Driver-specific and may change in a minor release: a program shows it, and does not decide on it. Left out when nothing of it is known.",
             "type": "object",
@@ -143,6 +144,7 @@
         "updatedAt": {"description": "When the cycle last reported.", "type": "string", "format": "date-time"},
         "console": {"description": "The file of the cycle's console among the host's live files, by name; tehas console reads it.", "type": "string", "minLength": 1},
         "attempt": {"description": "The start's attempt, the second number of the cycle id. Left out when the view does not give it.", "type": "integer", "minimum": 1},
+        "workOrder": {"description": "The work order the cycle serves, given by the program that ordered the work, as api/work-order.schema.json says; left out when there is none. Feature work-orders, still being built: nothing fills it yet.", "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
         "progress": {
           "description": "Where the cycle's step is, as its driver reports it. Driver-specific and may change in a minor release: a program shows it, and does not decide on it. Left out when nothing of it is known.",
           "type": "object",

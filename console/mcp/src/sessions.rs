@@ -156,6 +156,7 @@ fn summary_schema() -> Value {
     for (k, v) in links_props() {
         item["properties"][k] = v;
     }
+    item["properties"]["workOrder"] = json!({"type": "string", "pattern": tools::WORK_ORDER, "description": tools::WORK_ORDER_SAYS});
     item
 }
 
@@ -181,6 +182,7 @@ fn session_schema() -> Value {
     for (k, v) in links_props() {
         p[k] = v;
     }
+    p["workOrder"] = json!({"type": "string", "pattern": tools::WORK_ORDER, "description": tools::WORK_ORDER_SAYS});
     item
 }
 

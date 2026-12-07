@@ -152,6 +152,36 @@ fn args(name: &str) -> Value {
     }
 }
 
+// The answers a building feature reserves are each in its tool's schema,
+// and each work order copies api/work-order.schema.json.
+#[test]
+fn each_building_answer_is_in_its_tools_schema_and_a_work_order_is_the_apis() {
+    let file = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/work-order.schema.json"),
+    )
+    .unwrap();
+    let def: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(def["pattern"], mcp::tools::WORK_ORDER);
+    for (tool, path, feature) in mcp::tools::BUILDING_ANSWERS {
+        assert_eq!(*feature, "work-orders", "{tool} {path}");
+        let mut node = &schema_of(tool);
+        for part in path.split('.') {
+            let (key, each) = match part.strip_suffix("[]") {
+                Some(k) => (k, true),
+                None => (part, false),
+            };
+            node = &node["properties"][key];
+            if each {
+                node = &node["items"];
+            }
+        }
+        assert_eq!(node["type"], def["type"], "{tool} {path}");
+        assert_eq!(node["pattern"], def["pattern"], "{tool} {path}");
+        let d = node["description"].as_str().unwrap_or_default();
+        assert!(d.contains("nothing fills it yet"), "{tool} {path}: {d}");
+    }
+}
+
 #[test]
 fn the_tools_are_listed_in_order_with_their_schemas() {
     let tools = list_scoped(Scope::Full);
@@ -1036,6 +1066,9 @@ fn schema_matches_output() {
         }
         let mut want = BTreeSet::new();
         schema_paths(&schema_of(name), "", &mut want);
+        // A building feature's answer is in the schema alone: nothing is
+        // copied for it until a release fills it.
+        want.retain(|p| !mcp::tools::building_answer(name, p));
         assert_eq!(want, spec_paths_of(name), "{name}: schema and spec");
         want.remove("api");
         for p in &got {
