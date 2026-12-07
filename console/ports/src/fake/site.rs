@@ -924,6 +924,14 @@ impl Identity for Handle {
         })
     }
 
+    /// The code host's own fact, where this identity is the code host's.
+    fn public(&mut self) -> Got<bool> {
+        if self.realm != Realm::CodeHost {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        self.run(Pool::Calls, |s, _| Ok(s.public))
+    }
+
     fn assignable(&mut self, who: &crate::AccountId) -> Got<bool> {
         self.anonymous_may(IdentityOp::Assignable)?;
         self.run(Pool::Calls, |s, ctx| {

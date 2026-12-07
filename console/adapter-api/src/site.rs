@@ -1128,6 +1128,9 @@ impl p::Identity for Remote {
         // the socket.
         Err(p::Outcome::Refused(p::Refusal::Unsupported))
     }
+    fn public(&mut self) -> p::Got<bool> {
+        self.got("public", &())
+    }
 }
 
 impl p::Board for Remote {

@@ -636,6 +636,7 @@ fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
             let (state,): (p::SignInState,) = arg(a)?;
             out(&h.sign_in_link(&state))
         }
+        "public" => out(&h.public()),
         // `token`, `token_over` and `signed_in` carry a secret, which never
         // crosses the socket (10.2): they are no method of the wire.
         _ => reports(h, method),
