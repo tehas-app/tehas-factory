@@ -2136,9 +2136,8 @@ core in 2.0 and returns in 2.1 as the plugin `business`. `/business` is no
 longer served.
 
 The factory floor of 1.x, the 16-bit game view with its breakroom game
-Buzzword Buster, left core in 2.0. `/floor` sends a reader to `/` with a
-permanent redirect. The game lives on in its own repository,
-tehas-app/buzzword-buster.
+Buzzword Buster, left core in 2.0. `/floor` is no longer served. The game
+lives on in its own repository, tehas-app/buzzword-buster.
 
 The dashboard lists the open epics from `live/epics.json`, one row each with a
 block per sub-issue, filled when it is closed; a row opens to list the
