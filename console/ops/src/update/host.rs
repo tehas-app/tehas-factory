@@ -424,7 +424,6 @@ mod tests {
                 ("TEHAS_TEST_FEATURES", "plugins")
             ])),
             [
-                "program tehas-plugin",
                 "program tehas-plugin-gate",
                 "unit tehas-plugin-gate.service"
             ]

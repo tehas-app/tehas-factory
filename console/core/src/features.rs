@@ -47,8 +47,7 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
-    // docs/specs/2026-11-21-plugins.md: the gate's program and unit, and
-    // tehas-plugin, a legacy stub the release workflow still builds (#3312).
+    // docs/specs/2026-11-21-plugins.md: the gate's program and unit.
     Feature {
         name: "plugins",
         stage: Stage::Building,
@@ -60,7 +59,7 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_PLUGIN_GATE_ADDR",
         ],
         since: "v1.2.0",
-        programs: &["tehas-plugin", "tehas-plugin-gate"],
+        programs: &["tehas-plugin-gate"],
         units: &["tehas-plugin-gate.service"],
     },
     // The adapter of 2.1: the upstream it speaks to, its pinning and its
@@ -503,10 +502,7 @@ mod tests {
         assert!(flags().contains(&(name, false)));
         let tested = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, name)]);
         assert!(on_in(name, &tested));
-        assert_eq!(
-            installs_in(&tested).0,
-            ["tehas-plugin", "tehas-plugin-gate"]
-        );
+        assert_eq!(installs_in(&tested).0, ["tehas-plugin-gate"]);
         assert!(installs_in(&tested)
             .1
             .contains(&"tehas-plugin-gate.service"));
@@ -759,7 +755,7 @@ mod tests {
     fn plugins_install_their_gate_only_while_on() {
         let on = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
         let (programs, units) = installs_in(&on);
-        assert_eq!(programs, ["tehas-plugin", "tehas-plugin-gate"]);
+        assert_eq!(programs, ["tehas-plugin-gate"]);
         assert_eq!(units, ["tehas-plugin-gate.service"]);
         // The gate is a service of its own: neither a timer's nor a template.
         assert!(!timed("tehas-plugin-gate.service", &units));

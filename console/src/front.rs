@@ -141,7 +141,7 @@ fn tehasbot(words: &[String]) -> Go {
         None | Some("help" | "-h" | "--help") => Go::Usage,
         Some(
             "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "github-token"
-            | "cycle" | "plugin" | "plugin-gate",
+            | "cycle" | "plugin-gate",
         ) => Go::Run,
         Some("mcp") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
         Some("mcp" | "github-writes") => Go::Verb,
@@ -446,8 +446,8 @@ mod tests {
         // The Protolab is parked (docs/specs/parked-protolab.md), and so is its command.
         assert_eq!(b(&["protolab"]), Go::Unknown("protolab".into()));
         assert_eq!(b(&["mcp", "serve"]), Go::Run);
-        // The legacy stub of the 1.x plugin runner (#3312).
-        assert_eq!(b(&["plugin", "tick"]), Go::Run);
+        // The 1.x plugin runner and its stub are gone (#3312).
+        assert_eq!(b(&["plugin", "tick"]), Go::Unknown("plugin".into()));
         assert_eq!(b(&["plugin-gate"]), Go::Run);
         assert_eq!(t(&["plugin-gate"]), Go::Unknown("plugin-gate".into()));
         // Outsource was dropped in 2.0.

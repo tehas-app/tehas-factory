@@ -12,11 +12,6 @@ publish = false
 name = "tehas_plugin"
 path = "src/lib.rs"
 
-# A legacy stub (src/main.rs) that the release workflow still builds (#3312).
-[[bin]]
-name = "tehas-plugin"
-path = "src/main.rs"
-
 [dependencies]
 serde_json = "1"
 # The hashes of a page's inline blocks, and of the hand-off's nonce.
