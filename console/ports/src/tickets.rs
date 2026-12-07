@@ -78,9 +78,9 @@ pub struct TicketDigest {
     #[serde(default)]
     pub parent: Option<Ref<TicketKey>>,
     /// The item's own id on the site, which the adapter promises survives
-    /// a move of the item (GitHub: the node id). A law on it: no two items
-    /// give one. None where the site names none or the read did not ask;
-    /// absent is allowed and proves nothing. Missing, it reads as None.
+    /// a move of the item. A law on it: no two items give one. None where
+    /// the site names none or the read did not ask; absent is allowed and
+    /// proves nothing. Missing, it reads as None.
     #[serde(default)]
     pub stable_id: Option<StableId>,
     /// Where the site itself holds the item's page. None where the read
@@ -89,9 +89,9 @@ pub struct TicketDigest {
     #[serde(default)]
     pub url: Option<WebLink>,
     /// The stable id of the ticket this one is a part of, where the site
-    /// has one and the read took it (GitHub: a sub-issue's parent id).
-    /// None where it is a part of none, or where the parent's stable id is
-    /// unknown: `parent` says which of the two. Missing, it reads as None.
+    /// has one and the read took it. None where it is a part of none, or
+    /// where the parent's stable id is unknown: `parent` says which of the
+    /// two. Missing, it reads as None.
     #[serde(default)]
     pub parent_stable_id: Option<StableId>,
     /// When it was filed.
