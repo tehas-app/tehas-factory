@@ -451,8 +451,8 @@ mod tests {
     #[test]
     fn each_ticket_is_asked_in_its_own_slot() {
         let q = several_question();
-        assert!(q.contains(" s0: issue(number: $n0) @include(if: $use0) { id number title "));
-        assert!(q.contains(" s9: issue(number: $n9) @include(if: $use9) { id number title "));
+        assert!(q.contains(" s0: issue(number: $n0) @include(if: $use0) { number title "));
+        assert!(q.contains(" s9: issue(number: $n9) @include(if: $use9) { number title "));
         assert!(q.contains("closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1)"));
         assert!(q.ends_with(" } }"));
     }
