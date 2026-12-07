@@ -36,9 +36,21 @@ class Base {
   disconnect() { this.disconnectedCallback(); }
 }
 
-// Any listener on the window would hear a sibling frame's messages.
+// Every type the element ever listened to on the window, and the listeners it
+// holds there now. A message listener would hear a sibling frame's messages.
 const windowListeners = [];
-globalThis.addEventListener = (type) => windowListeners.push(type);
+let onWindow = [];
+globalThis.addEventListener = (type, f) => {
+  windowListeners.push(type);
+  onWindow.push({ type, f });
+};
+globalThis.removeEventListener = (type, f) => {
+  onWindow = onWindow.filter((l) => l.type !== type || l.f !== f);
+};
+// A pointer event in the window, heard in its capture phase.
+function inWindow(type, isTrusted = true) {
+  for (const l of onWindow.filter((x) => x.type === type)) l.f({ type, isTrusted });
+}
 const defined = new Map();
 globalThis.HTMLElement = Base;
 globalThis.customElements = { define: (n, c) => defined.set(n, c), get: (n) => defined.get(n) };
@@ -60,8 +72,15 @@ async function settle() {
 const frames = (el) => el.kids.filter((k) => k.tag === "iframe");
 const confirmBox = (el) => el.kids.find((k) => k.className === "tehas-plugin-view-confirm");
 const buttons = (box) => box.kids.filter((k) => k.tag === "button");
+// A person's click goes down, up and clicks in the window before the button
+// hears it; a script's click is a click alone.
 function click(button, isTrusted = true) {
-  for (const f of button.listeners.click) f({ isTrusted });
+  if (isTrusted) {
+    inWindow("pointerdown");
+    inWindow("pointerup");
+  }
+  inWindow("click", isTrusted);
+  for (const f of button.listeners.click) f({ type: "click", isTrusted });
 }
 
 function driver(over = {}) {
@@ -322,6 +341,75 @@ test("one press is in flight at a time: a second is busy and keeps nothing of th
   done(v);
 });
 
+test("one press is in flight across loads: a view that loads again mid run cannot press until the run ends", async () => {
+  let release;
+  const d = driver({ press: (p) => { d.calls.press.push(p); return new Promise((r) => { release = r; }); } });
+  const v = view(d);
+  const nonce = await ready(v);
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+  await settle();
+  const fresh = next(v.el);
+  const pushed = await ready(fresh);
+  fresh.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: pushed, args: {} });
+  await settle();
+  assert.deepEqual(fresh.got.at(-1), { type: "error", v: 1, code: "busy", text: CODES.busy });
+  const again = next(v.el);
+  const third = await ready(again);
+  again.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: third, args: {} });
+  await settle();
+  assert.equal(again.got.at(-1).code, "busy");
+  assert.equal(d.calls.press.length, 1, "exactly one run in flight");
+  release({ result: 1 });
+  await settle();
+  again.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: third, args: {} });
+  await settle();
+  assert.equal(d.calls.press.length, 2, "the busy press kept its nonce, and the run is over");
+  release({ result: 2 });
+  await settle();
+  assert.equal(again.got.at(-1).type, "answer");
+  assert.equal(again.got.at(-1).result, 2);
+  done(v);
+  fresh.port.close();
+  again.port.close();
+});
+
+test("an element given another plugin keeps nothing of the one before: no output, no driver", async () => {
+  const a = driver();
+  const v = view(a);
+  await ready(v);
+  v.el.output({ run: { id: "a-1", at: "2026-12-07T10:15:04Z" }, files: { "secret.txt": "plugin A only" } });
+  await settle();
+  for (const [attr, value] of [["src", "https://plugin-other.example.org/view/"], ["name", "other"]]) {
+    const before = v.el.getAttribute(attr);
+    v.el.setAttribute(attr, value);
+    v.el.attributeChangedCallback(attr, before, value);
+  }
+  assert.equal(v.el.driver, null);
+  const b = next(v.el);
+  const nonce = await ready(b);
+  assert.deepEqual({ ...b.got.at(-1), next: "" }, { type: "output", v: 1, run: null, files: {}, next: "" });
+  b.port.postMessage({ type: "press", v: 1, action: "refresh", nonce, args: {} });
+  await settle();
+  assert.deepEqual(b.got.at(-1).error, { code: "action", text: CODES.action }, "B's nonce presses nothing of A's");
+  assert.equal(a.calls.press.length, 0);
+  // A name changed alone resets too, and the page's own driver for B is kept.
+  const own = driver();
+  v.el.driver = own;
+  v.el.setAttribute("name", "third");
+  v.el.attributeChangedCallback("name", "other", "third");
+  assert.equal(v.el.driver, null);
+  v.el.driver = own;
+  const c = next(v.el);
+  const cn = await ready(c);
+  c.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: cn, args: {} });
+  await settle();
+  assert.equal(c.got.at(-1).result.hosts, 3);
+  assert.equal(own.calls.press.length, 1);
+  done(v);
+  b.port.close();
+  c.port.close();
+});
+
 test("a nonce is single use: a replay, a guess, a stale one and a press before ready are refused", async () => {
   const v = view();
   v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: "0".repeat(32), args: {} });
@@ -387,7 +475,7 @@ test("a sibling frame cannot speak on the channel: the element hears no window m
   const b = view();
   const nonceA = await ready(a);
   await ready(b);
-  assert.deepEqual(windowListeners, []);
+  assert.ok(!windowListeners.includes("message"));
   b.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: nonceA, args: {} });
   await settle();
   assert.equal(b.got.at(-1).code, "nonce");
@@ -428,7 +516,7 @@ test("a press of an action that acts as the person runs only after the element's
   }
 });
 
-test("a confirm takes no click in its first half second, and cancel refuses the press", async () => {
+test("a confirm takes no click in its first half second, a click too soon holds it off again, and cancel refuses the press", async () => {
   mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   try {
     const v = view();
@@ -443,10 +531,80 @@ test("a confirm takes no click in its first half second, and cancel refuses the 
     mock.timers.tick(1);
     click(cancel);
     await settle();
+    assert.ok(confirmBox(v.el), "nor one right after it");
+    mock.timers.tick(CONFIRM_MS);
+    click(cancel);
+    await settle();
     assert.equal(v.d.calls.press.length, 0);
     const answer = v.got.at(-1);
     assert.deepEqual(answer.error, { code: "refused", text: CODES.refused });
     assert.equal(answer.nonce, nonce);
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a click stream at the yes button's spot every 100 ms never runs the action; it runs only after a quiet half second", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    const nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    const [run] = buttons(confirmBox(v.el));
+    assert.equal(onWindow.length, 3, "the confirm hears the window's pointer events");
+    for (let i = 0; i < 50; i++) {
+      mock.timers.tick(100);
+      click(run);
+      await settle();
+    }
+    assert.ok(confirmBox(v.el), "five seconds of clicks confirm nothing");
+    assert.equal(v.d.calls.press.length, 0);
+    // A pointer event anywhere in the window holds it off as well.
+    mock.timers.tick(CONFIRM_MS - 1);
+    inWindow("pointerup");
+    mock.timers.tick(CONFIRM_MS - 1);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 0, "a click under half a second after any pointer event");
+    mock.timers.tick(CONFIRM_MS);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 1, "taken after a quiet half second");
+    assert.equal(confirmBox(v.el), undefined);
+    assert.equal(onWindow.length, 0, "the window is not listened to once the confirm is gone");
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a cancel holds off the next confirm: a press right after it is refused and draws none", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const v = view();
+    let nonce = await ready(v);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(confirmBox(v.el))[1]);
+    await settle();
+    nonce = v.got.at(-1).next;
+    mock.timers.tick(CONFIRM_MS - 1);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    assert.equal(confirmBox(v.el), undefined, "no fresh confirm right after a cancel");
+    assert.deepEqual(v.got.at(-1).error, { code: "refused", text: CODES.refused });
+    nonce = v.got.at(-1).next;
+    mock.timers.tick(1);
+    v.port.postMessage({ type: "press", v: 1, action: "star", nonce, args: {} });
+    await settle();
+    const [run] = buttons(confirmBox(v.el));
+    mock.timers.tick(CONFIRM_MS);
+    click(run);
+    await settle();
+    assert.equal(v.d.calls.press.length, 1);
     done(v);
   } finally {
     mock.timers.reset();

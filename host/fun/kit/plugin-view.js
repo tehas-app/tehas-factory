@@ -35,8 +35,9 @@ export const LOAD_MAX = 2000;
 export const HOST_MAX = 1048576;
 // The deepest a view's message nests arrays and objects.
 export const DEPTH_MAX = 32;
-// A confirm takes no click in its first half second, so a click meant for
-// the view cannot land on it.
+// A confirm takes a click only after half a second with no pointer event in
+// the window, and a cancel holds off the next confirm as long, so a click
+// meant for the view cannot land on it.
 export const CONFIRM_MS = 500;
 // The codes of `error`, and of an answer's error. Later releases may add
 // codes; a view reads one it does not know as a refusal.
@@ -260,8 +261,8 @@ function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// One load of the frame: its port, the one nonce it may press with, its
-// messages so far and their times, and whether a press is in flight.
+// One load of the frame: its port, the one nonce it may press with, and its
+// messages so far and their times.
 class Load {
   /** @param {MessagePort} port */
   constructor(port) {
@@ -271,7 +272,6 @@ class Load {
     this.count = 0;
     /** @type {number[]} */
     this.times = [];
-    this.flight = false;
     this.ready = false;
   }
 }
@@ -290,6 +290,13 @@ class PluginView extends HTMLElement {
   #output = { run: null, files: {} };
   /** @type {((yes: boolean) => void) | null} */
   #settle = null;
+  // A press in flight, on any load: a view that loads its frame again
+  // cannot press until the run ends.
+  #flight = false;
+  // The time of the last pointer event a confirm heard, and of the last
+  // cancel: a confirm takes a click only CONFIRM_MS after both.
+  #pointer = -Infinity;
+  #cancelled = -Infinity;
   // An upgrade tells the attributes before the connect; only the connect loads.
   #connected = false;
   /**
@@ -313,8 +320,14 @@ class PluginView extends HTMLElement {
    * @param {string | null} before
    * @param {string | null} after
    */
-  attributeChangedCallback(_attr, before, after) {
-    if (before !== after && this.#connected) this.#show();
+  attributeChangedCallback(attr, before, after) {
+    if (before === after) return;
+    // Another plugin in this element gets nothing of the one before it.
+    if (attr !== "off" && before !== null) {
+      this.#output = { run: null, files: {} };
+      this.driver = null;
+    }
+    if (this.#connected) this.#show();
   }
 
   /**
@@ -395,12 +408,12 @@ class PluginView extends HTMLElement {
       }
       return this.#push(load);
     }
-    if (load.flight) return this.#refuse(load, "busy");
+    if (this.#flight) return this.#refuse(load, "busy");
     if (load.nonce === null || m.nonce !== load.nonce) return this.#refuse(load, "nonce");
     load.nonce = null;
-    load.flight = true;
+    this.#flight = true;
     this.#press(load, m, name).finally(() => {
-      load.flight = false;
+      this.#flight = false;
     });
   }
 
@@ -454,6 +467,8 @@ class PluginView extends HTMLElement {
     const action = driver?.actions.find((a) => a.id === m.action);
     if (!driver || !action) return { error: "action" };
     if (action.person) {
+      // A press right after a cancel draws no new confirm.
+      if (Date.now() - this.#cancelled < CONFIRM_MS) return { error: "refused" };
       const yes = await this.#confirm(load, `${name} asks to act as you: ${action.label}.`, null, ["Run", "Cancel"]);
       if (!yes) return { error: "refused" };
     }
@@ -475,8 +490,10 @@ class PluginView extends HTMLElement {
   }
 
   // A confirm drawn by the element in this page, outside the frame, which is
-  // hidden while it shows. Only a person's click on its first button, after
-  // CONFIRM_MS, says yes; a new load or leaving the page says no.
+  // hidden while it shows. It hears every pointer event in the window while
+  // it shows, and takes a person's click only when the CONFIRM_MS before its
+  // gesture held no pointer event, no cancel and no drawing of the confirm.
+  // Only its first button says yes; a new load or leaving the page says no.
   /**
    * @param {Load} load
    * @param {string} text
@@ -504,11 +521,29 @@ class PluginView extends HTMLElement {
     const shown = Date.now();
     const frame = this.#frame;
     if (frame) frame.hidden = true;
+    // Whether the gesture under way began after a quiet CONFIRM_MS: set by its
+    // pointerdown, or by its click when no pointerdown came (a key).
+    let quiet = false;
+    let down = false;
+    /** @param {Event} e */
+    const hear = (e) => {
+      if (!e.isTrusted) return;
+      const now = Date.now();
+      if (e.type === "pointerdown" || (e.type === "click" && !down)) {
+        quiet = now - Math.max(shown, this.#pointer, this.#cancelled) >= CONFIRM_MS;
+      }
+      if (e.type === "pointerdown") down = true;
+      if (e.type === "click") down = false;
+      this.#pointer = now;
+    };
+    const events = ["pointerdown", "pointerup", "click"];
+    for (const type of events) globalThis.addEventListener(type, hear, true);
     return new Promise((resolve) => {
       /** @param {boolean} yes */
       const settle = (yes) => {
         if (this.#settle !== settle) return;
         this.#settle = null;
+        for (const type of events) globalThis.removeEventListener(type, hear, true);
         box.remove();
         if (frame) frame.hidden = false;
         resolve(yes);
@@ -519,7 +554,8 @@ class PluginView extends HTMLElement {
         button.setAttribute("type", "button");
         button.textContent = word;
         button.addEventListener("click", (e) => {
-          if (!e.isTrusted || Date.now() - shown < CONFIRM_MS) return;
+          if (!e.isTrusted || !quiet) return;
+          if (i !== 0) this.#cancelled = Date.now();
           settle(i === 0 && this.#load === load);
         });
         box.append(button);

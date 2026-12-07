@@ -778,7 +778,9 @@ boundary.
   element loads nothing. The frame is `sandbox="allow-scripts"`, without
   `allow-same-origin`, so the view has an opaque origin: no cookie, no
   storage, no popup, no form, no navigation of the page. It sends no
-  referrer.
+  referrer. When `name` or `src` changes to another, the element drops the
+  page's output and sets `driver` to null, so the next plugin gets nothing
+  of the one before; the page gives it its own.
 - **One port per load.** On each load of the frame the element makes a
   `MessageChannel` and posts `{type: "port", v: 1}` to the frame with one of
   its ports. A new load, the view's own navigation among them, closes the
@@ -802,7 +804,9 @@ boundary.
     refused with `nonce`.
   - Limits, `MESSAGE_MAX`, `RATE`, `LOAD_MAX` and `HOST_MAX` of the module: a
     view's message is at most 64 KiB as JSON, 20 a second and 2,000 a load,
-    and one press is in flight (`too-large`, `too-many`, `busy`). An `output`
+    and one press is in flight on the element, whatever load pressed it, so
+    a view that loads its frame again cannot press until the run ends
+    (`too-large`, `too-many`, `busy`). An `output`
     or an `answer` is at most 1 MiB: the page's output past it is refused,
     and an answer past it is `failed`.
   - Anything else is refused: a message that is not plain JSON data, nests
@@ -816,9 +820,13 @@ boundary.
   press whose run left a draft gets its answer, and then a confirm showing
   the plugin's name and the draft's exact title and body; `driver.file` files
   it only on that confirm. An output carries no draft, so a run no person
-  pressed files none. The frame is hidden while a confirm shows, a confirm
-  takes a person's click only (`isTrusted`) and none in its first half second
-  (`CONFIRM_MS`), and a new load takes it away as a no. No message of a view
+  pressed files none. The frame is hidden while a confirm shows. A confirm
+  takes a person's click only (`isTrusted`), and only when the half second
+  (`CONFIRM_MS`) before it held no pointer event anywhere in the window, so a
+  stream of clicks never lands on it; it listens to the window's pointer
+  events only while it shows. A press of an action that acts as the person
+  within half a second of a cancel is `refused` with no new confirm. A new
+  load takes a confirm away as a no. No message of a view
   confirms anything, and its text never enters the page; the label and the
   draft are set as `textContent`.
 - **States.** `data-tehas-state` is `loading` until the view is ready, then
