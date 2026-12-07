@@ -443,7 +443,7 @@ fn fs_write_past_the_run_issues_budget_is_budget() {
 }
 
 #[test]
-fn fs_write_past_the_state_quota_is_too_large() {
+fn fs_write_past_the_cap_of_one_file_is_too_large() {
     let answer = law(
         Bundle {
             files: Pool::arranged(|fake| {

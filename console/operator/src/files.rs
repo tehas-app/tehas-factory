@@ -26,8 +26,10 @@ use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::grant::{refused, Grants, Live, Name, Rel, Root, RunPath};
 use tehas_plugin_api::port::Fs;
 
-/// The cap on one file a run writes: the `/state` quota of the operator's
-/// limits (normative part 1.4), as the fakes cap a write.
+/// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
+/// It is one file's cap only: it holds no total of a root, so neither the
+/// `/state` quota of part 1.4 nor a total of `/out` or `/work` is kept
+/// here.
 pub const WRITE_CAP: usize = 256 << 20;
 
 /// Where the operator keeps one run's roots on its disk. A root with no
@@ -127,8 +129,9 @@ impl Files {
         }
     }
 
-    /// The cap on one written file, in bytes.
-    pub fn with_write_cap(mut self, bytes: usize) -> Files {
+    /// The cap on one written file, in bytes, lowered for a law.
+    #[cfg(test)]
+    fn with_write_cap(mut self, bytes: usize) -> Files {
         self.write_cap = bytes;
         self
     }
@@ -696,7 +699,14 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_is_the_state_quota_of_the_limits() {
+    fn the_cap_is_one_files_and_a_root_holds_more() {
         assert_eq!(WRITE_CAP, 256 << 20);
+        let (_keep, roots) = world();
+        let mut files = Files::new(roots).with_write_cap(4);
+        for name in ["/out/a", "/out/b", "/out/c"] {
+            files
+                .write(&path(name), b"1234".to_vec())
+                .expect("each file is under the cap");
+        }
     }
 }
