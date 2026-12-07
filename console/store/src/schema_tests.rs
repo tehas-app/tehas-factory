@@ -1608,7 +1608,7 @@ fn load_brings_a_copy_of_a_1_4_store_forward_as_migrate_does() {
 }
 
 /// The sources of the verbs, without their tests.
-const VERB_SOURCES: [(&str, &str); 23] = [
+const VERB_SOURCES: [(&str, &str); 24] = [
     ("answer.rs", include_str!("answer.rs")),
     ("approval.rs", include_str!("approval.rs")),
     ("batch.rs", include_str!("batch.rs")),
@@ -1625,6 +1625,7 @@ const VERB_SOURCES: [(&str, &str); 23] = [
     ("main.rs", include_str!("main.rs")),
     ("order.rs", include_str!("order.rs")),
     ("park.rs", include_str!("park.rs")),
+    ("pin.rs", include_str!("pin.rs")),
     ("plan.rs", include_str!("plan.rs")),
     ("plugin.rs", include_str!("plugin.rs")),
     ("poll.rs", include_str!("poll.rs")),

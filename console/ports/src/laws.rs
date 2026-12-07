@@ -3271,6 +3271,135 @@ pub mod anonymous {
     }
 }
 
+/// Laws of the pin: setup records the project's id, and a write handle of a
+/// site pinned to it asks the project's id before its first write and
+/// writes only where the two are one. A project renamed keeps its id; one
+/// deleted and made again under its name, or another reached by the same
+/// name, has another, and nothing is written to it.
+pub mod pin {
+    use super::{got, hold, Law};
+    use crate::{
+        Actor, BlueprintNo, Caller, ChangeNo, CodeHost, Depth, Mark, Outcome, Pool, ProjectId,
+        Scope, Site, TicketKey, Unread, ALL_MAX,
+    };
+
+    /// What the write laws of the pin write to: an open ticket, a mark it
+    /// does not carry, an open blueprint and an open change that carries
+    /// no `mark`.
+    pub struct Aimed<'a> {
+        /// The ticket a mark is put on.
+        pub ticket: &'a TicketKey,
+        /// The mark, carried by neither the ticket nor the change.
+        pub mark: &'a Mark,
+        /// The blueprint that is closed.
+        pub blueprint: BlueprintNo,
+        /// The change the mark is put on.
+        pub change: ChangeNo,
+    }
+
+    /// The writes the site counted against its budget of writes.
+    fn writes_sent(site: &dyn Site) -> u32 {
+        site.meter()
+            .iter()
+            .filter(|r| r.pool == Pool::Writes)
+            .map(|r| r.calls)
+            .sum()
+    }
+
+    /// The code host gives the project's own id, the one setup records.
+    pub fn facts_give_the_projects_id(h: &mut dyn CodeHost, id: &ProjectId) -> Law {
+        const LAW: &str = "pin::facts_give_the_projects_id";
+        let facts = got(LAW, "facts", h.facts())?;
+        hold(facts.id.as_ref() == Some(id), LAW, || {
+            format!("facts give the id {:?}, not {id:?}", facts.id)
+        })
+    }
+
+    /// A site pinned to its project's own id writes: a mark is put on the
+    /// ticket. `site` is pinned to the id its code host gives.
+    pub fn its_own_project_is_written(site: &dyn Site, caller: Caller, aimed: &Aimed) -> Law {
+        const LAW: &str = "pin::its_own_project_is_written";
+        let by = Actor::Ours(Scope::Full);
+        let mut h = got(
+            LAW,
+            "a tickets write handle",
+            site.ticket_writes(&by, caller),
+        )?;
+        got(LAW, "a mark", h.mark(aimed.ticket, aimed.mark))?;
+        let depth = Depth::Cut { notes: 0 };
+        let after = got(LAW, "the ticket", h.ticket(aimed.ticket, depth, None))?.digest;
+        hold(after.marks.contains(aimed.mark), LAW, || {
+            format!("the ticket carries {:?} after the mark", after.marks)
+        })
+    }
+
+    /// A site pinned to an id that is not its project's writes nothing: a
+    /// mark on a ticket, a close of a blueprint and a mark on a change are
+    /// each `Unread(Inconsistent)`, no write is sent, and each item reads
+    /// as it did. `site` is pinned to an id its code host does not give.
+    pub fn another_projects_id_writes_nothing(
+        site: &dyn Site,
+        caller: Caller,
+        aimed: &Aimed,
+    ) -> Law {
+        const LAW: &str = "pin::another_projects_id_writes_nothing";
+        let by = Actor::Ours(Scope::Full);
+        let refused = Err(Outcome::Unread(Unread::Inconsistent));
+        let sent = writes_sent(site);
+        let depth = Depth::Cut { notes: 0 };
+
+        let mut t = got(
+            LAW,
+            "a tickets write handle",
+            site.ticket_writes(&by, caller),
+        )?;
+        let before = got(LAW, "the ticket", t.ticket(aimed.ticket, depth, None))?.digest;
+        let marked = t.mark(aimed.ticket, aimed.mark);
+        hold(marked == refused, LAW, || {
+            format!("a mark of the ticket answered {marked:?}")
+        })?;
+        let after = got(LAW, "the ticket again", t.ticket(aimed.ticket, depth, None))?.digest;
+        hold(after == before, LAW, || {
+            format!("the refused mark left {after:?}, not {before:?}")
+        })?;
+
+        let mut b = got(
+            LAW,
+            "a blueprints write handle",
+            site.blueprint_writes(&by, caller),
+        )?;
+        let closed = b.close(aimed.blueprint, true);
+        hold(closed == refused, LAW, || {
+            format!("a close of the blueprint answered {closed:?}")
+        })?;
+        let open = got(LAW, "the blueprint", b.blueprint(aimed.blueprint, depth))?.open;
+        hold(open, LAW, || {
+            "the refused close closed the blueprint".to_string()
+        })?;
+
+        let mut c = got(
+            LAW,
+            "a code host write handle",
+            site.code_host_writes(&by, caller),
+        )?;
+        let on_change = c.mark_change(aimed.change, aimed.mark);
+        hold(on_change == refused, LAW, || {
+            format!("a mark of the change answered {on_change:?}")
+        })?;
+        let marks = got(LAW, "the change", c.change(aimed.change, ALL_MAX))?
+            .digest
+            .marks;
+        hold(!marks.contains(aimed.mark), LAW, || {
+            format!("the refused mark left the change carrying {marks:?}")
+        })?;
+
+        let now = writes_sent(site);
+        hold(now == sent, LAW, || {
+            format!("{} writes were sent past the pin", now.saturating_sub(sent))
+        })
+    }
+}
+
 /// Laws of identity and its tokens.
 pub mod identity {
     use super::{got, hold, Law, TokenLog};

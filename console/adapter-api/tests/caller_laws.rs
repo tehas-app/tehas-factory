@@ -1,0 +1,884 @@
+//! The caller's side laws of the adapter host's socket
+//! (docs/specs/2026-11-25-plugins-2.0.0-operator.md 10.2, 10.6): every
+//! law here runs a real `Connection` against a real listener that speaks
+//! the host's frames, the same codec the host itself answers with (the
+//! profile in `frame`, the words in `caller::read_end`). A caller is only
+//! ever as honest as these laws hold it: what a down, silent, closing or
+//! lying host reads as is decided here, and none of it reads as allow.
+
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use tehas_adapter_api::caller::{Connection, End, HOST_NOT_MERGEABLE};
+use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use tehas_adapter_api::site::AdapterSite;
+use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_ports::Site as _;
+use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Sent, Unread};
+
+/// A counter keeps the temporary directories apart, so the laws can run
+/// side by side under `RUST_TEST_THREADS`.
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// A socket directory of its own, with the listener bound at the name the
+/// socket table gives.
+fn listening(_tag: &str, socket: Socket) -> (PathBuf, UnixListener) {
+    let dir = std::env::temp_dir().join(format!(
+        "cl-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    let listener = UnixListener::bind(dir.join(socket.name())).expect("the laws may bind a socket");
+    (dir, listener)
+}
+
+/// One host over an accepted connection: it reads frames through the
+/// profile's own checks and answers with frames numbered on its own
+/// direction, the way `run` does.
+struct Host {
+    stream: UnixStream,
+    out: Direction,
+    in_bound: Direction,
+    calls: Calls,
+}
+
+impl Host {
+    fn accept(listener: &UnixListener) -> Host {
+        let (stream, _) = listener.accept().expect("the caller connects");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("the host reads with a clock too");
+        Host {
+            stream,
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            calls: Calls::new(),
+        }
+    }
+
+    /// One frame in, held to the profile: a law that cannot read the
+    /// caller's frame has failed the caller's law.
+    fn recv(&mut self) -> Frame {
+        let mut head = [0u8; 4];
+        self.stream
+            .read_exact(&mut head)
+            .expect("the caller sends its frame");
+        let len = u32::from_be_bytes(head) as usize;
+        let mut buffer = vec![0u8; 4 + len];
+        buffer[..4].copy_from_slice(&head);
+        self.stream
+            .read_exact(&mut buffer[4..])
+            .expect("the frame arrives whole");
+        let frame = frame::decode(&buffer).expect("the caller sends one frame");
+        self.in_bound
+            .take(&frame, &mut self.calls)
+            .expect("the caller keeps the profile");
+        frame
+    }
+
+    fn send(&mut self, kind: Kind, call: u64, body: Body) {
+        let frame = Frame {
+            v: frame::PROTOCOL_V,
+            seq: self.out.next_seq(),
+            call,
+            kind,
+            body,
+        };
+        self.out
+            .take(&frame, &mut self.calls)
+            .expect("the host keeps the profile");
+        self.stream
+            .write_all(&frame::encode(&frame))
+            .expect("the answer goes out");
+    }
+
+    /// A frame the profile forbids, sent anyway: the caller must close
+    /// rather than read it as an answer.
+    fn send_raw(&mut self, frame: &Frame) {
+        self.stream
+            .write_all(&frame::encode(frame))
+            .expect("the bad frame goes out");
+    }
+
+    fn end_ok(&mut self, call: u64, item: Item) {
+        self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]));
+    }
+
+    fn end_outcome(&mut self, call: u64, entries: Vec<(&str, Item)>) {
+        let entries = entries
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        self.send(Kind::End, call, Body::map(entries));
+    }
+}
+
+fn refused() -> impl FnMut(u64) -> Option<Item> {
+    // The caller mints no tokens while the keyring stays core's: the
+    // renewal question is answered refused (10.2).
+    |_id: u64| None
+}
+
+fn connect(dir: &Path) -> Connection {
+    Connection::connect(dir, Socket::Dispatch).expect("the laws' host answers its socket")
+}
+
+#[test]
+fn a_call_frame_names_its_port_and_method_and_the_end_carries_the_answer() {
+    let (dir, listener) = listening("call", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Tickets,
+            "list",
+            vec![("filter".to_string(), Item::Null)],
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    let frame = host.recv();
+    assert_eq!(frame.v, frame::PROTOCOL_V);
+    assert_eq!(frame.seq, 0, "this end numbers its direction from zero");
+    assert_eq!(frame.call, 0);
+    assert_eq!(frame.kind, Kind::Call);
+    assert_eq!(frame.body.text("port"), Some("tickets"));
+    assert_eq!(frame.body.text("method"), Some("list"));
+    assert!(
+        frame.body.has("filter"),
+        "the argument crosses with the call"
+    );
+    host.end_ok(0, Item::Text("a page of tickets".to_string()));
+    let got = answer.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Ok(End::Answer(Item::Text("a page of tickets".to_string())))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_outcome_word_crosses_back_as_the_ports_own() {
+    // The words are the ones `caller::end_of` writes: one table
+    // pins both ends against drift, and an unknown word is unread and
+    // never an answer.
+    let cases: Vec<(Vec<(&str, Item)>, Outcome)> = vec![
+        (
+            vec![("outcome", Item::Text("not-found".into()))],
+            Outcome::NotFound,
+        ),
+        (
+            vec![("outcome", Item::Text("conflict".into()))],
+            Outcome::Conflict(Lost::Changed),
+        ),
+        (
+            vec![("outcome", Item::Text("forbidden".into()))],
+            Outcome::Forbidden,
+        ),
+        (
+            vec![("outcome", Item::Text("signed-out".into()))],
+            Outcome::SignedOut,
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("refused".into())),
+                ("why", Item::Text("invalid".into())),
+            ],
+            Outcome::Refused(Refusal::Invalid),
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("refused".into())),
+                ("why", Item::Text("cycle".into())),
+            ],
+            Outcome::Refused(Refusal::Cycle),
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("refused".into())),
+                ("why", Item::Text(HOST_NOT_MERGEABLE.into())),
+            ],
+            Outcome::Refused(Refusal::NotMergeable),
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("refused".into())),
+                ("why", Item::Text("exists".into())),
+            ],
+            Outcome::Refused(Refusal::Exists),
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("refused".into())),
+                ("why", Item::Text("unsupported".into())),
+            ],
+            Outcome::Refused(Refusal::Unsupported),
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("refused".into())),
+                ("why", Item::Text("read-only".into())),
+            ],
+            Outcome::Refused(Refusal::ReadOnly),
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("spent".into())),
+                ("until", Item::Int(1234)),
+            ],
+            Outcome::Spent {
+                pool: Pool::Unknown,
+                until: At::new(1234),
+            },
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("unavailable".into())),
+                ("why", Item::Text("timeout".into())),
+                ("sent", Item::Text("no".into())),
+            ],
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("unavailable".into())),
+                ("why", Item::Text("broken".into())),
+                ("sent", Item::Text("maybe".into())),
+            ],
+            Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::Maybe,
+            },
+        ),
+        (
+            vec![
+                ("outcome", Item::Text("unread".into())),
+                ("why", Item::Text("malformed".into())),
+            ],
+            Outcome::Unread(Unread::Malformed),
+        ),
+        (
+            vec![("outcome", Item::Text("sunny".into()))],
+            Outcome::Unread(Unread::Inconsistent),
+        ),
+    ];
+    for (entries, want) in cases {
+        let (dir, listener) = listening("outcome", Socket::Dispatch);
+        let mut conn = connect(&dir);
+        let mut host = Host::accept(&listener);
+        let answer = std::thread::spawn(move || {
+            conn.call(
+                Port::Tickets,
+                "peek",
+                Vec::new(),
+                None,
+                None,
+                &mut refused(),
+            )
+        });
+        let frame = host.recv();
+        assert_eq!(frame.kind, Kind::Call);
+        host.end_outcome(frame.call, entries);
+        let got = answer.join().expect("the call returns");
+        match got {
+            Ok(End::Outcome(outcome, _)) => assert_eq!(outcome, want),
+            other => panic!("{want:?} must cross as itself, the end read {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn the_hosts_diagnostic_cause_is_kept_apart_from_the_outcome() {
+    let (dir, listener) = listening("cause", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Tickets,
+            "peek",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    let frame = host.recv();
+    host.end_outcome(
+        frame.call,
+        vec![
+            ("outcome", Item::Text("not-found".into())),
+            ("cause", Item::Text("the ticket was closed".into())),
+        ],
+    );
+    let got = answer.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Ok(End::Outcome(
+            Outcome::NotFound,
+            Some("the ticket was closed".to_string())
+        ))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_passed_deadline_stops_the_call_before_a_frame_is_sent() {
+    // The ports' deadline law on the plugin as on the built-in adapter:
+    // at or past the time, the call ends unsent (hard rule 2 for a write).
+    let (dir, listener) = listening("deadline", Socket::Dispatch);
+    let mut conn = Connection::connect_at(dir.as_path(), Socket::Dispatch, || 1000)
+        .expect("the laws' host answers its socket");
+    let mut host = Host::accept(&listener);
+    host.stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("a short wait for a byte that must not come");
+    for at in [Some(At::new(1000)), Some(At::new(999))] {
+        let mut renew = refused();
+        let got = conn.call(Port::Tickets, "close-at", Vec::new(), at, None, &mut renew);
+        assert_eq!(
+            got,
+            Err(Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            }),
+            "a call past its time must end unsent, it read {got:?}"
+        );
+    }
+    let mut head = [0u8; 1];
+    let read = host.stream.read(&mut head);
+    match read {
+        Err(why) if why.kind() == ErrorKind::TimedOut || why.kind() == ErrorKind::WouldBlock => {}
+        other => panic!("the deadline let bytes go out to the host: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_host_that_closes_mid_answer_is_broken_and_never_an_answer() {
+    let (dir, listener) = listening("closed", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let host_stream = listener.accept().expect("the caller connects").0;
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Tickets,
+            "list",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    drop(host_stream);
+    let got = answer.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::Maybe,
+        }),
+        "a closed host reads as broken, never as allow: {got:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_silent_host_is_a_timeout_and_never_an_answer() {
+    let (dir, listener) = listening("silent", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let host_stream = listener.accept().expect("the caller connects").0;
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Tickets,
+            "list",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    let got = answer
+        .join()
+        .expect("the caller stops at its own quiet limit");
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        }),
+        "a silent host is timeout with the call sent, never allow: {got:?}"
+    );
+    drop(host_stream);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_token_question_answered_refused_ends_the_call_signed_out() {
+    // The caller mints no tokens while the keyring stays core's (10.4):
+    // the renewal is refused on the call's own id, and the host ends the
+    // call signed out.
+    let (dir, listener) = listening("token", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Identity,
+            "who-am-i",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    let frame = host.recv();
+    assert_eq!(frame.body.text("port"), Some("identity"));
+    host.send(
+        Kind::Callback,
+        frame.call,
+        Body::map(vec![
+            ("why".to_string(), Item::Text("token".to_string())),
+            ("id".to_string(), Item::Int(7)),
+        ]),
+    );
+    let back = host.recv();
+    assert_eq!(back.kind, Kind::Callback);
+    assert_eq!(back.call, frame.call);
+    assert_eq!(
+        back.body.get("refused"),
+        Some(Item::Bool(true)),
+        "a caller that mints no tokens answers the renewal refused"
+    );
+    host.end_outcome(
+        frame.call,
+        vec![("outcome", Item::Text("signed-out".into()))],
+    );
+    let got = answer.join().expect("the call returns");
+    assert_eq!(got, Ok(End::Outcome(Outcome::SignedOut, None)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_chunk_is_acked_and_its_bytes_wait_for_the_end() {
+    let (dir, listener) = listening("chunk", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Tickets,
+            "list",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    let frame = host.recv();
+    host.send(Kind::Chunk, frame.call, Body::bytes(b"piece one ".to_vec()));
+    let ack = host.recv();
+    assert_eq!(ack.kind, Kind::Ack, "the credit is owed for every chunk");
+    host.send(Kind::Chunk, frame.call, Body::bytes(b"piece two".to_vec()));
+    let ack = host.recv();
+    assert_eq!(ack.kind, Kind::Ack);
+    host.end_ok(frame.call, Item::Text("done".to_string()));
+    let got = answer.join().expect("the call returns");
+    assert_eq!(got, Ok(End::Answer(Item::Text("done".to_string()))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_frame_for_another_call_closes_the_call_as_broken() {
+    let (dir, listener) = listening("wrong", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Tickets,
+            "list",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    let frame = host.recv();
+    assert_eq!(frame.call, 0);
+    // An end for a call this connection never opened: the profile closes,
+    // and the caller must read that as broken, not as an answer.
+    host.send_raw(&Frame {
+        v: frame::PROTOCOL_V,
+        seq: 1,
+        call: 7,
+        kind: Kind::End,
+        body: Body::map(vec![("ok".to_string(), Item::Bool(true))]),
+    });
+    let got = answer.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::Maybe,
+        }),
+        "a lying frame reads as broken: {got:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_a_listener_the_words_name_the_socket_that_does_not_answer() {
+    let dir = std::env::temp_dir().join(format!(
+        "tehas-caller-laws-down-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    let got = Connection::connect(&dir, Socket::PluginGate);
+    let Err(down) = got else {
+        panic!("no listener is down, never allow");
+    };
+    assert!(
+        down.why.contains("plugin-gate.sock"),
+        "the words must name the socket: {}",
+        down.why
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn both_directions_are_numbered_from_zero_and_the_calls_share_their_id() {
+    let (dir, listener) = listening("numbering", Socket::Dispatch);
+    let mut conn = Some(connect(&dir));
+    let mut host = Host::accept(&listener);
+    for call in 0..2u64 {
+        let mut c = conn.take().expect("the connection rides on between calls");
+        let answer = std::thread::spawn(move || {
+            let got = c.call(
+                Port::Tickets,
+                "peek",
+                Vec::new(),
+                None,
+                None,
+                &mut refused(),
+            );
+            (c, got)
+        });
+        let frame = host.recv();
+        assert_eq!(frame.kind, Kind::Call);
+        assert_eq!(
+            frame.seq, call,
+            "this end counts its direction without gaps"
+        );
+        assert_eq!(frame.call, call, "the calls are numbered in turn");
+        host.end_ok(call, Item::Int(1));
+        let (c_back, got) = answer.join().expect("the call answers");
+        assert_eq!(got, Ok(End::Answer(Item::Int(1))));
+        conn = Some(c_back);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_site_is_built_only_over_a_host_that_names_its_realms() {
+    let (dir, listener) = listening("site", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+    let mut host = Host::accept(&listener);
+    let frame = host.recv();
+    assert_eq!(frame.kind, Kind::Call);
+    assert_eq!(frame.body.text("port"), Some("site"));
+    assert_eq!(frame.body.text("method"), Some("realms"));
+    host.end_ok(
+        frame.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    let site = site
+        .join()
+        .expect("the preflight returns")
+        .expect("a realm host builds a site");
+    assert_eq!(site.realms(), &[Realm::Issues]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_host_that_serves_no_realm_stops_the_site_before_any_work() {
+    let (dir, listener) = listening("no-realm", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+    let mut host = Host::accept(&listener);
+    let frame = host.recv();
+    host.end_ok(frame.call, Item::List(Vec::new()));
+    let got = site.join().expect("the preflight returns");
+    assert!(got.is_err(), "no realm is no adapter to stand on");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_realm_answer_that_does_not_read_stops_the_site_before_any_work() {
+    for item in [
+        Item::Text("issues".to_string()),
+        Item::List(vec![Item::Int(1)]),
+    ] {
+        let (dir, listener) = listening("unread-realm", Socket::Dispatch);
+        let site_dir = dir.clone();
+        let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+        let mut host = Host::accept(&listener);
+        let frame = host.recv();
+        host.end_ok(frame.call, item.clone());
+        let got = site.join().expect("the preflight returns");
+        assert!(got.is_err(), "an unreadable realm answer is down");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_refused_realm_question_stops_the_site_with_the_hosts_words() {
+    let (dir, listener) = listening("refused-realm", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+    let mut host = Host::accept(&listener);
+    let frame = host.recv();
+    host.end_outcome(
+        frame.call,
+        vec![("outcome", Item::Text("forbidden".into()))],
+    );
+    let got = site.join().expect("the preflight returns");
+    let Err(down) = got else {
+        panic!("a forbidden realm question is no site");
+    };
+    assert!(
+        down.why.contains("refused the realm question"),
+        "the words tell the operator what the host refused: {}",
+        down.why
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_hosts_outcome_words_read_back_as_the_ports_own() {
+    use tehas_adapter_api::caller::{end_of, read_end};
+    let outcomes = [
+        Outcome::NotFound,
+        Outcome::Conflict(Lost::Changed),
+        Outcome::Forbidden,
+        Outcome::SignedOut,
+        Outcome::Refused(Refusal::Invalid),
+        Outcome::Refused(Refusal::Cycle),
+        Outcome::Refused(Refusal::NotMergeable),
+        Outcome::Refused(Refusal::Exists),
+        Outcome::Refused(Refusal::Unsupported),
+        Outcome::Refused(Refusal::ReadOnly),
+        Outcome::Spent {
+            pool: Pool::Unknown,
+            until: At::new(1_767_312_000),
+        },
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        },
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        },
+        Outcome::Unread(Unread::Cut),
+        Outcome::Unread(Unread::Inconsistent),
+        Outcome::Unread(Unread::TooLarge),
+        Outcome::Unread(Unread::Malformed),
+    ];
+    for outcome in outcomes {
+        assert_eq!(
+            read_end(&end_of(&outcome, Some("why"))),
+            End::Outcome(outcome.clone(), Some("why".to_string())),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn a_slow_answer_breaks_the_connection_and_no_later_call_reads_it() {
+    // An answer later than the caller's quiet limit: the call stays maybe
+    // sent, and its late end must never be read as a later call's answer.
+    // The connection is broken for good, and a later call on it goes out
+    // to nobody.
+    let (dir, listener) = listening("slow", Socket::Dispatch);
+    let conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let caller = std::thread::spawn(move || {
+        let mut conn = conn;
+        let first = conn.call(
+            Port::Tickets,
+            "peek",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        );
+        let broken = conn.is_broken();
+        let second = conn.call(
+            Port::Tickets,
+            "peek",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        );
+        // Kept open, so the late end below reaches it.
+        (first, broken, second, conn)
+    });
+    let frame = host.recv();
+    assert_eq!(frame.call, 0);
+    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    // The late end goes out; whoever reads it would read a stale answer.
+    host.end_ok(0, Item::Text("late".to_string()));
+    let (first, broken, second, _conn) = caller.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        }),
+        "the slow call stays maybe sent"
+    );
+    assert!(broken, "a timeout leaves the connection out of step");
+    assert_eq!(
+        second,
+        Err(Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::No,
+        }),
+        "a broken connection sends nothing and reads nothing"
+    );
+    host.stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("a short wait for a frame that must not come");
+    let mut byte = [0u8; 1];
+    match host.stream.read(&mut byte) {
+        Err(why) if why.kind() == ErrorKind::TimedOut || why.kind() == ErrorKind::WouldBlock => {}
+        Ok(0) => {}
+        other => panic!("a broken connection sent a frame: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
+    // The site drops the broken connection and connects anew; a handle of
+    // the old connection is opened again, for the same actor, before its
+    // next call, so its old number is never sent on the new connection.
+    let (dir, listener) = listening("again", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&site_dir, Socket::Dispatch).expect("a realm host");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let mut identity = site
+            .identity(&by, tehas_ports::Caller::new("test.again"))
+            .expect("the host opens identity");
+        let first = identity.is_organisation(&tehas_ports::Login::new("acme"));
+        let second = identity.is_organisation(&tehas_ports::Login::new("acme"));
+        (first, second)
+    });
+    let mut old = Host::accept(&listener);
+    let realms = old.recv();
+    old.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("code-host".to_string())]),
+    );
+    let open = old.recv();
+    assert_eq!(open.body.text("method"), Some("open"));
+    old.end_ok(open.call, Item::Int(0));
+    let slow = old.recv();
+    assert_eq!(slow.body.text("method"), Some("is-organisation"));
+    assert_eq!(slow.body.int("handle"), Some(0));
+    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    // The late answer of the old connection: a lie for any later call.
+    let late = tehas_adapter_api::typed::encode(&tehas_ports::Got::<bool>::Ok(false))
+        .expect("an answer in the subset");
+    let stale = Frame {
+        v: frame::PROTOCOL_V,
+        seq: old.out.next_seq(),
+        call: slow.call,
+        kind: Kind::End,
+        body: Body::map(vec![("ok".to_string(), late)]),
+    };
+    // The caller may have closed the old connection already.
+    let _ = old.stream.write_all(&frame::encode(&stale));
+    let mut new = Host::accept(&listener);
+    let reopen = new.recv();
+    assert_eq!(reopen.body.text("method"), Some("open"));
+    assert_eq!(reopen.body.text("port"), Some("identity"));
+    assert_eq!(
+        reopen.body.get("by"),
+        open.body.get("by"),
+        "the handle opens again for its own actor"
+    );
+    new.end_ok(reopen.call, Item::Int(5));
+    let call = new.recv();
+    assert_eq!(call.body.text("method"), Some("is-organisation"));
+    assert_eq!(
+        call.body.int("handle"),
+        Some(5),
+        "the new connection's number, never the old"
+    );
+    let own = tehas_adapter_api::typed::encode(&tehas_ports::Got::<bool>::Ok(true))
+        .expect("an answer in the subset");
+    new.end_ok(call.call, own);
+    let (first, second) = caller.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        }),
+        "the slow call stays maybe sent"
+    );
+    assert_eq!(second, Ok(true), "the second call reads its own answer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
+    let (dir, listener) = listening("big", Socket::Dispatch);
+    let conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let caller = std::thread::spawn(move || {
+        let mut conn = conn;
+        let big = vec![("blob".to_string(), Item::Bytes(vec![0u8; frame::MAX_FRAME]))];
+        let first = conn.call(
+            Port::CodeHostWrites,
+            "upload",
+            big,
+            None,
+            None,
+            &mut refused(),
+        );
+        let broken = conn.is_broken();
+        let second = conn.call(
+            Port::Tickets,
+            "peek",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        );
+        (first, broken, second)
+    });
+    let frame = host.recv();
+    assert_eq!(frame.seq, 0, "the refused frame took no number");
+    assert_eq!(frame.body.text("method"), Some("peek"));
+    host.end_ok(frame.call, Item::Int(1));
+    let (first, broken, second) = caller.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "a frame the host must refuse is refused here, unsent"
+    );
+    assert!(!broken, "nothing went out, so nothing is out of step");
+    assert_eq!(second, Ok(End::Answer(Item::Int(1))));
+    let _ = std::fs::remove_dir_all(&dir);
+}

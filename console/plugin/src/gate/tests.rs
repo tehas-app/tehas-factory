@@ -2254,7 +2254,15 @@ fn the_import_map_goes_first_in_the_head_and_before_any_other_tag() {
         ),
         ("<!-- x --><p>", format!("{m}<!-- x --><p>")),
         ("<head><html>", format!("<head>{m}<html>")),
-        ("<!doctype html", format!("<!doctype html{m}")),
+        ("<!doctype html", format!("{m}<!doctype html")),
+        (
+            "<html>x<head><title>t</title>",
+            format!("<html>{m}x<head><title>t</title>"),
+        ),
+        (
+            "<!doctype html><html a\"b=\">\"<head>\n<p>",
+            format!("<!doctype html><html a\"b=\">\"<head>{m}\n<p>"),
+        ),
         (
             "<script type=importmap>{\"imports\":{}}</script>",
             format!("{m}<script type=importmap>{{\"imports\":{{}}}}</script>"),
