@@ -127,9 +127,11 @@
       "latest": "v0.11.0",
       "behind": false
     },
-    "rukas": {
-      "image": "9b3e7d1",
+    "harness": {
+      "name": "pi-rukas",
       "version": "v0.14.53",
+      "commit": "9b3e7d1",
+      "image": "tehas/pi-rukas:uid1000",
       "latest": "v0.14.54",
       "behind": true
     },

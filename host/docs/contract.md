@@ -468,6 +468,24 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **`versions.harness` names the program the cycles run in, in place of
+  `versions.rukas`.** #4241, 2026-12-07.
+  `tehas status --json` carries `versions.harness`: `name` (`pi-rukas`
+  today), `version`, `commit`, `image` (the name of the image the sandbox
+  runs), `latest` and `behind`, each null when it cannot be read and never
+  left out. `versions.rukas` is removed, and so are `checks.rukas` of the
+  health file and the `rukas` answer of the MCP `factory_status`: the health
+  file says `checks.harness`, with what is pi-rukas's own under
+  `checks.harness.detail`, which is not contract, and `factory_status`
+  answers `harness` with the six values. The removed names are listed in
+  `api/frozen-2.x.txt`. No old name is kept beside the new one.
+  Readers: the industry UI layer, the consumer that runs many factories,
+  Obeya, MCP clients.
+  Adopter action: read `versions.harness`, `checks.harness` and the
+  `harness` answer: the old `image` (the commit the image runs) is
+  `commit`, `version` and `imageVersion` are `version`, `latest` and
+  `targetVersion` are `latest`, `behind` stays, and `image` is now the
+  image's name.
 - **`running[].since` is null when the start cannot be read (the schema
   now says so).** #4035, 2026-12-02.
   `tehas status --json` printed `running[].since` as null when the health
