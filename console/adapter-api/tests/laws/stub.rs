@@ -163,6 +163,15 @@ fn the_laws_break_for_the_stub() {
             "test",
         ),
     );
+    let at = w.head("main").unwrap();
+    let w = w.tag("v3.0.0", &at).tag("v3.0.1", &at);
+    let a = probe::stub(FakeSite::new(&w));
+    let mut code_host_writes = a.code_host_writes(&full(), C).unwrap();
+    broken(laws::code_host::a_release_gives_its_notes(
+        code_host_writes.as_mut(),
+        &TagName::new("v3.0.0").unwrap(),
+        &TagName::new("v3.0.1").unwrap(),
+    ));
 }
 
 /// The site's own answers break for the stub too: its `mark-name` and

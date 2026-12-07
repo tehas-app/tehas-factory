@@ -1,6 +1,6 @@
 //! The imports a component may declare (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
 //! 10.2: "Imports, what the host provides, and nothing else"): the world's
-//! own, `outcome`, `http` and `log`, each at the world's version, and
+//! own, `outcome`, `http`, `log` and `blobs`, each at the world's version, and
 //! `http` among them. No WASI crosses, clocks and random included, and no
 //! other interface of the world's package: 10.1 lists the imports of the
 //! built component with `wasm-tools component wit`, and the host is to hold the
@@ -9,9 +9,8 @@
 //! This module adds `check`, which the host's loader runs on a component
 //! before it makes the pass's instance (`Adapter::new`, whose linker
 //! answers the world's imports alone); the loader joins with the adapter
-//! host (#3339). More imports join as minors when their host side lands
-//! (`blobs` with the write calls given files): an older component imports
-//! less than the host links.
+//! host (#3339). More imports join as minors when their host side lands:
+//! an older component imports less than the host links.
 
 use wasmtime::component::Component;
 use wasmtime::Engine;
@@ -25,7 +24,7 @@ const PACKAGE: &str = "adapter";
 const VERSION: &str = "2.0.0";
 
 /// The interfaces of the world a component may import.
-pub const WORLD: &[&str] = &["outcome", "http", "log"];
+pub const WORLD: &[&str] = &["outcome", "http", "log", "blobs"];
 
 /// The one import a component cannot do without: an adapter that cannot
 /// reach its site answers nothing of its own.

@@ -3,12 +3,13 @@
 //! what the ports check when a value is made, `from` checks again, and an
 //! answer that does not keep the rule is `Unread(Malformed)`, never a value
 //! (10.2, "the shim checks every answer"). The ticket writes, the
-//! blueprints and the blueprint writes have a file each; their `to` and
-//! `from` join these so every crossing stays reachable as `cross::to` and
-//! `cross::from`.
+//! blueprints, the blueprint writes and the code host writes have a file
+//! each; their `to` and `from` join these so every crossing stays
+//! reachable as `cross::to` and `cross::from`.
 
 mod blueprint_writes;
 mod blueprints;
+mod code_host_writes;
 mod ticket_writes;
 
 /// The ports' types as the world writes them.
@@ -18,6 +19,7 @@ pub mod to {
 
     pub use super::blueprint_writes::to::*;
     pub use super::blueprints::to::*;
+    pub use super::code_host_writes::to::*;
     pub use super::ticket_writes::to::*;
 
     pub fn realm(r: p::Realm) -> w::Realm {
@@ -49,6 +51,13 @@ pub mod to {
             p::Actor::Deploy(k) => w::Actor::Deploy(k.as_str().to_string()),
             p::Actor::Given(k) => w::Actor::Given(k.as_str().to_string()),
             p::Actor::Anonymous => w::Actor::Anonymous,
+        }
+    }
+
+    pub fn access(a: p::Access) -> w::Access {
+        match a {
+            p::Access::Fetch => w::Access::Fetch,
+            p::Access::Push => w::Access::Push,
         }
     }
 
@@ -1145,6 +1154,7 @@ pub mod from {
 
     pub use super::blueprint_writes::from::*;
     pub use super::blueprints::from::*;
+    pub use super::code_host_writes::from::*;
     pub use super::ticket_writes::from::*;
 
     /// What an answer that does not keep a port's rule is.
@@ -1180,6 +1190,19 @@ pub mod from {
             w::Actor::Given(k) => p::Actor::Given(p::PersonKey::new(k)),
             w::Actor::Anonymous => p::Actor::Anonymous,
         }
+    }
+
+    pub fn access(a: w::Access) -> p::Access {
+        match a {
+            w::Access::Fetch => p::Access::Fetch,
+            w::Access::Push => p::Access::Push,
+        }
+    }
+
+    /// A remote's URL, which crosses alone: the host fills the credential
+    /// (10.2).
+    pub fn git_remote(text: String) -> p::Got<p::GitRemote> {
+        p::GitRemote::new(text).map_err(|_| MALFORMED)
     }
 
     pub fn account_kind(k: w::AccountKind) -> p::AccountKind {

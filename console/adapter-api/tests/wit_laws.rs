@@ -59,19 +59,19 @@ fn the_world_is_tehas_adapter_2_0_0() {
 }
 
 #[test]
-fn the_world_imports_its_type_owner_the_network_and_the_log_and_exports_the_site() {
+fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_exports_the_site() {
     let (resolve, package, world) = world();
     let w = &resolve.worlds[world];
     assert_eq!(
         names(&resolve, package, w.imports.keys().cloned()),
-        ["http", "log", "outcome"]
+        ["blobs", "http", "log", "outcome"]
     );
     assert_eq!(
         names(&resolve, package, w.exports.keys().cloned()),
         ["site"]
     );
     // Each import's functions: the type owner holds none, `http` its one
-    // request and `log` its one line.
+    // request, `log` its one line and `blobs` its one read.
     let mut functions: Vec<(String, Vec<String>)> = w
         .imports
         .values()
@@ -90,6 +90,7 @@ fn the_world_imports_its_type_owner_the_network_and_the_log_and_exports_the_site
     assert_eq!(
         functions,
         [
+            ("blobs".to_string(), vec!["read".to_string()]),
             ("http".to_string(), vec!["request".to_string()]),
             ("log".to_string(), vec!["log".to_string()]),
             ("outcome".to_string(), vec![]),
@@ -185,6 +186,8 @@ fn an_enum_that_may_grow_ends_in_unknown_and_an_outcome_is_closed() {
         "verdict",
         "conclusion",
         "overall",
+        "merge-how",
+        "takeover",
     ] {
         let cases: Vec<String> = match owner_type(&resolve, name) {
             TypeDefKind::Enum(e) => e.cases.iter().map(|c| c.name.clone()).collect(),
@@ -204,7 +207,7 @@ fn no_function_hands_a_secret_across() {
     let (resolve, _, _) = world();
     for (_, i) in resolve.interfaces.iter() {
         for (name, _) in i.functions.iter() {
-            for secret in ["token", "token-over", "signed-in", "secret", "remote"] {
+            for secret in ["token", "token-over", "signed-in", "secret"] {
                 assert!(
                     !name.ends_with(&format!(".{secret}")) && name != secret,
                     "{name} crosses"
@@ -246,6 +249,7 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
             "blueprint-writes",
             "blueprints",
             "code-host",
+            "code-host-writes",
             "identity",
             "ticket-writes",
             "tickets"
@@ -273,6 +277,7 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
 /// tuples and results spelled out.
 fn shape(resolve: &Resolve, ty: &Type) -> String {
     match ty {
+        Type::U8 => "u8".to_string(),
         Type::U32 => "u32".to_string(),
         Type::U64 => "u64".to_string(),
         Type::S64 => "s64".to_string(),
@@ -702,14 +707,215 @@ fn the_blueprint_writes_resource_holds_its_own_methods_in_the_designs_order() {
     );
 }
 
-#[test]
-fn a_stream_and_a_remote_are_not_in_the_world_yet() {
-    let (resolve, _, _) = world();
-    let site = site(&resolve);
-    for method in ["download", "archive", "remote"] {
-        let name = format!("[method]code-host.{method}");
-        assert!(!site.functions.contains_key(&name), "{name} crosses");
+/// The interface of the outcome type a function answers with: the type it
+/// uses, through its alias, and the interface that owns that.
+fn owner_of(resolve: &Resolve, ty: Type) -> (Option<String>, Option<String>) {
+    let Type::Id(mut id) = ty else {
+        panic!("a named type")
+    };
+    while let TypeDefKind::Type(Type::Id(used)) = resolve.types[id].kind {
+        id = used;
     }
+    let owner = match resolve.types[id].owner {
+        wit_parser::TypeOwner::Interface(i) => resolve.interfaces[i].name.clone(),
+        _ => None,
+    };
+    (owner, resolve.types[id].name.clone())
+}
+
+/// `blobs` reads a piece of a file the write call in flight was given, by
+/// its sum, and answers bytes or the outcome; its `sum` and `outcome` are
+/// the type owner's, and it defines no type of its own.
+#[test]
+fn the_blobs_interface_reads_a_piece_of_a_given_file_by_its_sum() {
+    let (resolve, _, _) = world();
+    let (_, blobs) = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("blobs"))
+        .expect("the blobs interface");
+    let read: Vec<Method> = blobs
+        .functions
+        .values()
+        .map(|f| {
+            (
+                f.name.clone(),
+                f.params
+                    .iter()
+                    .map(|p| (p.name.clone(), shape(&resolve, &p.ty)))
+                    .collect(),
+                f.result
+                    .as_ref()
+                    .map(|t| shape(&resolve, t))
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [m(
+            "read",
+            &[("file", "sum"), ("at", "u32"), ("len", "u32")],
+            "result<list<u8>, outcome>"
+        )]
+    );
+    let mut types: Vec<(Option<String>, Option<String>)> = blobs
+        .types
+        .values()
+        .map(|id| owner_of(&resolve, Type::Id(*id)))
+        .collect();
+    types.sort();
+    assert_eq!(
+        types,
+        [
+            (Some("outcome".into()), Some("outcome".into())),
+            (Some("outcome".into()), Some("sum".into())),
+        ]
+    );
+}
+
+/// The code host's sinks, `download` and `archive`, answer the request
+/// the host sends, `http`'s own `outbound`, in the argument names and
+/// orders of design 2.2, and `remote` answers the URL alone: `git-remote`
+/// is text, and no credential type crosses (10.2).
+#[test]
+fn the_code_host_streams_as_sinks_and_answers_its_remote_as_a_url() {
+    let (resolve, _, _) = world();
+    let r = "[method]code-host.";
+    let held = held(&resolve, "code-host");
+    for want in [
+        m(
+            r.to_string() + "download",
+            &[
+                ("tag", "tag-name"),
+                ("file", "file-name"),
+                ("limit", "string"),
+            ],
+            "result<outbound, outcome>",
+        ),
+        m(
+            r.to_string() + "archive",
+            &[("at", "commit-id"), ("limit", "string")],
+            "result<outbound, outcome>",
+        ),
+        m(
+            r.to_string() + "remote",
+            &[("access", "access")],
+            "result<git-remote, outcome>",
+        ),
+    ] {
+        assert!(held.contains(&want), "{want:?} is not in {held:#?}");
+    }
+    let site = site(&resolve);
+    for sink in ["download", "archive"] {
+        let f = &site.functions[&format!("{r}{sink}")];
+        let Some(Type::Id(answer)) = f.result else {
+            panic!("{sink} answers a result")
+        };
+        let TypeDefKind::Result(res) = &resolve.types[answer].kind else {
+            panic!("{sink} answers a result")
+        };
+        assert_eq!(
+            owner_of(&resolve, res.ok.expect("a request")),
+            (Some("http".into()), Some("outbound".into())),
+            "{sink}"
+        );
+    }
+    assert!(matches!(
+        owner_type(&resolve, "git-remote"),
+        TypeDefKind::Type(Type::String)
+    ));
+    let TypeDefKind::Enum(access) = owner_type(&resolve, "access") else {
+        panic!("access is not an enum")
+    };
+    let cases: Vec<&str> = access.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(cases, ["fetch", "push"]);
+}
+
+/// The code host's write resource holds its own trait's thirteen methods
+/// alone, in design 2.2's order, names, argument order and answers, and
+/// none of the reads (Q-12). `propose` keeps the ports' answer of how far
+/// it got; `propose` and `upload` take no files: those are read through
+/// `blobs`.
+#[test]
+fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
+    let (resolve, _, _) = world();
+    let w = "[method]code-host-writes.";
+    let no = ("no", "change-no");
+    let o = "result<_, outcome>";
+    assert_eq!(
+        held(&resolve, "code-host-writes"),
+        [
+            m(
+                "[static]code-host-writes.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<code-host-writes, outcome>"
+            ),
+            m(w.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                w.to_string() + "open-change",
+                &[("new", "new-change")],
+                "result<posted-change-no, outcome>"
+            ),
+            m(
+                w.to_string() + "edit-change",
+                &[
+                    no,
+                    ("title", "option<string>"),
+                    ("body", "option<string>"),
+                    ("markers", "marker-edit"),
+                ],
+                "result<web-link, outcome>"
+            ),
+            m(w.to_string() + "mark-change", &[no, ("mark", "mark")], o),
+            m(w.to_string() + "unmark-change", &[no, ("mark", "mark")], o),
+            m(
+                w.to_string() + "comment-change",
+                &[no, ("body", "string"), ("markers", "list<marker>")],
+                "result<posted-comment-id, outcome>"
+            ),
+            m(w.to_string() + "close-change", &[no], o),
+            m(
+                w.to_string() + "merge",
+                &[no, ("head", "commit-id"), ("how", "merge-how")],
+                o
+            ),
+            m(
+                w.to_string() + "propose",
+                &[("p", "proposal")],
+                "result<proposed, applied-proposal-part>"
+            ),
+            m(
+                w.to_string() + "tag",
+                &[("name", "tag-name"), ("at", "commit-id")],
+                o
+            ),
+            m(
+                w.to_string() + "set-status",
+                &[("at", "commit-id"), ("status", "status")],
+                o
+            ),
+            m(
+                w.to_string() + "new-release",
+                &[("new", "new-release")],
+                "result<posted-release-id, outcome>"
+            ),
+            m(
+                w.to_string() + "upload",
+                &[
+                    ("release", "release-id"),
+                    ("name", "file-name"),
+                    ("file", "sum"),
+                ],
+                o
+            ),
+            m(
+                w.to_string() + "publish-release",
+                &[("release", "release-id")],
+                o
+            ),
+        ]
+    );
 }
 
 /// The types a type holds, one level down.

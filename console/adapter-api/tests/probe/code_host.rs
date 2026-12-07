@@ -1,11 +1,16 @@
 //! The probe host's `code-host` resource: each method of the world's,
-//! asked of the site's code host handle.
+//! asked of the site's code host handle. `download` and `archive` are
+//! sinks, as `blueprints.fetch` is: the host's method reads the file from
+//! the fake, keeps its bytes against the request it answers, and the probe
+//! host's `http` gives them back when the shim sends that request.
+//! `remote` answers the URL alone: the fake's credential stays here.
 
+use tehas_adapter_api::bindings::tehas::adapter::http::Outbound;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
 use tehas_ports::{
-    At, Branch, ChangeNo, ChangeToken, CodeHost, CommitId, Cursor, Login, RepoPath, Review,
-    TagName, Verdict,
+    At, Branch, ChangeNo, ChangeToken, CodeHost, CommitId, Cursor, FileName, Login, RepoPath,
+    Review, TagName, Verdict,
 };
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
@@ -16,7 +21,35 @@ type Handles = Box<dyn CodeHost + Send>;
 type H = Resource<HeldCodeHost>;
 
 fn code_host<'a>(s: &'a mut Ctx<'_>, h: &H) -> wasmtime::Result<&'a mut Handles> {
+    super::peek(s.data_mut())?;
     s.data_mut().handle::<Handles>(h.rep())
+}
+
+/// The request the probe host answers for a release file: what the shim
+/// must send back, unchanged, to have the bytes.
+pub fn download(tag: &str, file: &str, limit: &str) -> Outbound {
+    Outbound {
+        origin: "files".into(),
+        method: "GET".into(),
+        path: "/releases/{tag}/{file}".into(),
+        args: vec![("tag".into(), tag.into()), ("file".into(), file.into())],
+        query: vec![("limit".into(), limit.into())],
+        headers: vec![("accept".into(), "application/octet-stream".into())],
+        body: None,
+    }
+}
+
+/// The request the probe host answers for a tarball of a commit.
+pub fn archive(at: &str, limit: &str) -> Outbound {
+    Outbound {
+        origin: "api".into(),
+        method: "GET".into(),
+        path: "/tarball/{commit}".into(),
+        args: vec![("commit".into(), at.into())],
+        query: vec![("limit".into(), limit.into())],
+        headers: vec![("accept".into(), "application/x-gzip".into())],
+        body: None,
+    }
 }
 
 fn no(text: &str) -> wasmtime::Result<ChangeNo> {
@@ -264,6 +297,37 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         },
     )?;
     i.func_wrap(
+        "[method]code-host.download",
+        |mut s: Ctx<'_>, (h, name, file, limit): (H, String, String, String)| {
+            let most = arg(from::decimal(&limit))?;
+            let tag_name = tag(name.clone())?;
+            let file_name = arg(FileName::new(file.clone()).map_err(|_| from::MALFORMED))?;
+            let mut bytes = Vec::new();
+            let answer = code_host(&mut s, &h)?.download(&tag_name, &file_name, most, &mut bytes);
+            let answer = answer.map(|()| {
+                let req = download(&name, &file, &limit);
+                s.data_mut().sunk.push((req.clone(), bytes));
+                req
+            });
+            Ok(got(answer, |req| req))
+        },
+    )?;
+    i.func_wrap(
+        "[method]code-host.archive",
+        |mut s: Ctx<'_>, (h, at, limit): (H, String, String)| {
+            let most = arg(from::decimal(&limit))?;
+            let commit_id = commit(at.clone())?;
+            let mut bytes = Vec::new();
+            let answer = code_host(&mut s, &h)?.archive(&commit_id, most, &mut bytes);
+            let answer = answer.map(|()| {
+                let req = archive(&at, &limit);
+                s.data_mut().sunk.push((req.clone(), bytes));
+                req
+            });
+            Ok(got(answer, |req| req))
+        },
+    )?;
+    i.func_wrap(
         "[method]code-host.changed",
         |mut s: Ctx<'_>, (h, since): (H, Option<String>)| {
             let since = since.map(ChangeToken::new);
@@ -285,6 +349,13 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
                 d
             });
             Ok(got(answer, |d| to::change_delta(&d)))
+        },
+    )?;
+    i.func_wrap(
+        "[method]code-host.remote",
+        |mut s: Ctx<'_>, (h, access): (H, w::Access)| {
+            let answer = code_host(&mut s, &h)?.remote(from::access(access));
+            Ok(got(answer, |r| r.url.as_str().to_string()))
         },
     )?;
     Ok(())
