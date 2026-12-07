@@ -3206,6 +3206,8 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 name = "tehas-adapter-api"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "tehas-ports",
  "url",
  "wasmtime",
@@ -3222,7 +3224,6 @@ dependencies = [
  "comrak",
  "cssparser",
  "html5ever",
- "libc",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -3249,6 +3250,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-github",
  "tehas-ports",
@@ -3272,6 +3274,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-github",
  "tehas-ports",
@@ -3322,6 +3325,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-github",
  "tehas-ports",
@@ -3354,6 +3358,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "store",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-cycle",
  "tehas-dispatch",
@@ -3364,11 +3369,10 @@ dependencies = [
 name = "tehas-plugin"
 version = "0.1.0"
 dependencies = [
- "rustix",
  "serde_json",
  "sha2 0.10.9",
+ "tehas-adapter-api",
  "tehas-core",
- "tehas-github",
  "tehas-ops",
  "tehas-ports",
 ]

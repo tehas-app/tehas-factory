@@ -164,7 +164,8 @@ name the host stops honouring keeps its line until 3.0 takes it out:
 `api/frozen-2.x.txt` holds those names, each with its why and when.
 `console/tests/surface.rs` fails when one of its names goes, and when
 the surface gains a name the list does not have yet. What a building feature
-adds is not in it.
+adds is not in it, save the fields of an adapter's route table, which ship in
+2.1 ([plugins](#plugins)).
 
 In `tehas status --json` the fields of `running[].progress` and of
 `last.progress` describe one driver's steps and may change. The `last` field
@@ -280,7 +281,7 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    refused by 1.4.0: `RETIRED` holds the same twelve names, and
    `api/renames-1.0.tsv` is unchanged. Every setting that left
    `api/settings-rules.json` since 1.4.0 is dropped with a warning, not
-   refused: twenty-seven of its instance settings and two of its host settings,
+   refused: thirty of its instance settings and two of its host settings,
    `TEHAS_ENERGY` and `TEHAS_ENERGY_URL`, which `~/.config/tehas/env`
    held. `api/settings-1.4.0.txt` lists every setting 1.4.0 accepted, 101
    instance and 10 host settings, and the test
@@ -1719,7 +1720,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
 A feature is `building` or `shipped` in a release (`console/core/src/features.rs`).
 Only a shipped feature can be on. A building feature leaves nothing on the
-frozen surface ([the rules for 2.x](#the-rules-for-2x)): its switch set to
+frozen surface ([the rules for 2.x](#the-rules-for-2x)), save the fields of
+an adapter's route table ([plugins](#plugins)): its switch set to
 `on`, or a line that gives one of its own settings a value, stops every
 command with exit 78 and names the feature; it adds no command, no label, no
 `--json` field and no MCP tool; and its settings, its key in `flags`, its
@@ -1788,8 +1790,9 @@ does once it ships.
 
 Building since v1.2.0, and off in 2.0. 2.1 builds the plugin
 specification that is current at 2.1. Plugins stay outside 2.0's frozen
-surface, and the mechanisms of the 1.x plugin specifications are not
-promised: a plugin's build and container, its settings, the gate, the
+surface, save the fields of an adapter's route table (below), and the
+mechanisms of the 1.x plugin specifications are not promised: a plugin's
+build and container, its settings, the gate, the
 manifest and its grants may change or go in 2.1. What 2.x promises plugins
 is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 2.1, below. Off by default; `TEHAS_PLUGIN=on` stops every command with exit 78 and says
@@ -1798,7 +1801,7 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 - `tehas api --json` has `"plugins": false` in `flags`, and no word `plugins`
   in `features`.
 - The settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
-  `TEHAS_PLUGIN_ACCESS`, `TEHAS_PLUGIN_LIMITS`, `TEHAS_PLUGIN_MODEL_DAY` and
+  `TEHAS_PLUGIN_ACCESS` and
   `TEHAS_PLUGIN_GATE_ADDR`
   are in `api/settings-rules.json`, but they are not contract: a line that
   gives one a value stops every command with exit 78 and names `plugins`.
@@ -1808,14 +1811,19 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
   `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json` and
-  `api/plugin-verdict.schema.json` and
-  their samples are not contract until the release that ships the feature.
+  `api/plugin-verdict.schema.json` and their samples are not contract until
+  the release that ships the feature.
+- `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
+  the shape is frozen at 2.1.0 and is only added to after it, and its 24
+  fields are on the surface list now. Its enums are closed and fail
+  closed, with no room for a value they do not name: a table with a new
+  value needs a newer factory, which an older one refuses.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu`, so a release writes none. Its
   shape is not contract until the release that ships the feature.
-- `tehas-plugin` and its units are not installed, `tehasbot plugin` runs
-  nothing, and no plugin container starts.
+- `tehas-plugin` and its units are not installed, and no plugin container
+  starts.
 - The gate's program `tehas-plugin-gate` and its unit
   `tehas-plugin-gate.service` are installed only while the feature is on, so
   a release installs neither. The edge router sends the names `plugin-*` and
@@ -1863,6 +1871,17 @@ What 2.0 holds for 2.1's plugins:
   `bodySha256` is the sha256 of the body with its carriage returns dropped,
   as `body_sum` in `console/core/src/approval.rs` takes it, so a reader that
   hashes the body itself drops them too.
+- **Where a feed is read.** From 2.1 a run granted `feed:<name>` reads
+  it with `fs.read` at `/feed/<name>.json`, read-only, as the feed stood
+  at the run's start; without the grant the path is refused. `/feed/` is
+  the feeds' alone: no other input is served there, and a product file
+  named `feed/x.json` is read at `/product/feed/x.json`, never as a feed.
+  A granted feed that is missing fails the run with exit 78, never read
+  as empty, and the run records which snapshot it read. Held by
+  `console/plugin-api/tests/grant_laws.rs` (`a_feed_is_read_only_at_its_own_path`,
+  `each_root_is_tied_to_its_grant`, `read_only_roots_refuse_writes` and
+  `a_path_outside_the_roots_is_refused`); the operator that places the
+  files and records the snapshot is still being built.
 - **A tool's typed blocks.** A tool's answer may carry typed blocks from
   2.1; their schema will live in `api/`, so the block vocabulary has one
   owner, as the events have.
@@ -1885,9 +1904,11 @@ The rest is library code that nothing in core calls yet:
 
 ### adapter
 
-Building, for 2.1. Nothing of the adapter is in 2.0: the registry only
-reserves its settings, so an instance written for 2.1 is refused here with
-78 rather than loaded and ignored. Off by default; `TEHAS_ADAPTER=on` stops
+Building, for 2.1. Nothing of the adapter is in 2.0 save the fields of its
+route table, which are on the surface list now and ship in 2.1
+([plugins](#plugins)). Beyond them the registry only reserves its settings,
+so an instance written for 2.1 is refused here with 78 rather than loaded
+and ignored. Off by default; `TEHAS_ADAPTER=on` stops
 every command with exit 78 and says `adapter` is still being built.
 
 - `tehas api --json` has `"adapter": false` in `flags`, and no word

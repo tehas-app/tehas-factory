@@ -91,6 +91,9 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_MCP_CHECKOUT",
     "TEHAS_PROC_DIR",
     "TEHAS_SETTINGS_CMD",
+    // The adapter host's socket directory, which the operator gives each
+    // program that takes its ports (adapter-api/src/operator.rs).
+    "TEHAS_ADAPTER_SOCK_DIR",
     // The tests' answers of the store (store/src/call.rs), which a release
     // build of the store never reads.
     "TEHAS_TEST_STORE_ANSWERS",
@@ -233,6 +236,16 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
     (
         "TEHAS_MILLWRIGHT_MAX_FEEDS",
         "the millwright's grant left in 2.0: a program starts work for a person only through tehas start",
+        REMOVED,
+    ),
+    (
+        "TEHAS_PLUGIN_LIMITS",
+        "the 1.x plugin container left in 2.1, and nothing reads its limits",
+        REMOVED,
+    ),
+    (
+        "TEHAS_PLUGIN_MODEL_DAY",
+        "the 1.x plugin run's day of model tokens left in 2.1, and nothing counts it",
         REMOVED,
     ),
     (
@@ -1554,8 +1567,6 @@ mod tests {
         // Off, with its figures at the defaults, and an empty grants line.
         let vars = loads(&["TEHAS_PLUGIN=off", "TEHAS_PLUGIN_GRANTS_X="]);
         assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
-        assert_eq!(vars.text("TEHAS_PLUGIN_LIMITS"), "memory=2 cpus=2 disk=4");
-        assert_eq!(vars.text("TEHAS_PLUGIN_MODEL_DAY"), "5000000");
         assert!(!vars.is_set("TEHAS_PLUGIN_GRANTS_X"));
         // A malformed line is named as such before the feature.
         assert!(refused(&["TEHAS_PLUGIN_GRANTS_X=view"])
@@ -1631,11 +1642,9 @@ mod tests {
             &grants,
             "TEHAS_PLUGIN_ACCESS=write",
             "TEHAS_DOMAIN=example.org",
-            "TEHAS_PLUGIN_LIMITS=memory=4 cpus=1 disk=8",
         ]);
         assert_eq!(got, Ok(()));
         assert_eq!(vars.text("TEHAS_PLUGIN"), "1");
-        assert_eq!(vars.text("TEHAS_PLUGIN_LIMITS"), "memory=4 cpus=1 disk=8");
         // A plugin with no grants line, or grants for another commit, loads:
         // it is refused at the update, not here.
         let other = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={} product", "f".repeat(40));

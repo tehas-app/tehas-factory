@@ -1619,8 +1619,12 @@ fn a_hooks_findings_are_shown_escaped() {
         result: result.into(),
         verdict,
     };
-    // The runner's own writer, so the page reads the file as it is written.
-    crate::run::write_end(&f.dir, "floorplan", &end(12, "done", Some(read)));
+    // An end as the verdict file holds it: its JSON and a newline.
+    let write_end = |e: &tehas_core::plugin::verdict::End| {
+        let path = tehas_ops::plugin::runs::verdict(&f.dir, "floorplan", e.pr);
+        std::fs::write(path, format!("{}\n", e.json())).unwrap();
+    };
+    write_end(&end(12, "done", Some(read)));
     let mut r = f.gate.answer(&nav(P, "/_hooks/12", &c), T0);
     assert_eq!(r.status, 200);
     let text = String::from_utf8(r.bytes()).unwrap();
@@ -1641,7 +1645,7 @@ fn a_hooks_findings_are_shown_escaped() {
     );
     assert!(!text.contains("<img") && !text.contains("<script>alert"));
     // A hook that did not finish says so, with its head and no verdict.
-    crate::run::write_end(&f.dir, "floorplan", &end(15, "timeout", None));
+    write_end(&end(15, "timeout", None));
     let mut r = f.gate.answer(&nav(P, "/_hooks/15", &c), T0);
     assert_eq!(r.status, 200);
     let text = String::from_utf8(r.bytes()).unwrap();
@@ -2254,7 +2258,15 @@ fn the_import_map_goes_first_in_the_head_and_before_any_other_tag() {
         ),
         ("<!-- x --><p>", format!("{m}<!-- x --><p>")),
         ("<head><html>", format!("<head>{m}<html>")),
-        ("<!doctype html", format!("<!doctype html{m}")),
+        ("<!doctype html", format!("{m}<!doctype html")),
+        (
+            "<html>x<head><title>t</title>",
+            format!("<html>{m}x<head><title>t</title>"),
+        ),
+        (
+            "<!doctype html><html a\"b=\">\"<head>\n<p>",
+            format!("<!doctype html><html a\"b=\">\"<head>{m}\n<p>"),
+        ),
         (
             "<script type=importmap>{\"imports\":{}}</script>",
             format!("{m}<script type=importmap>{{\"imports\":{{}}}}</script>"),

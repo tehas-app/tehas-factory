@@ -10,10 +10,6 @@ Usage:
   tehasbot clean                remove what the host can make again (the timer)
   tehasbot mcp serve            the read-only MCP server (the service)
   tehasbot mcp fetch            fetch the MCP server's shared checkout (tehas-mcp-fetch.socket)
-  tehasbot plugin tick          a refresh of each plugin whose default branch moved
-                                (the timer), while plugins are on
-  tehasbot plugin run <name> --kind refresh|hook
-                                one run of a plugin (its units)
   tehasbot plugin-gate          the gate of the plugins' views, while plugins
                                 are on (the service)
   tehasbot github-token [--cycle]

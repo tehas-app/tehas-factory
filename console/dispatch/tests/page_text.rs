@@ -1,9 +1,14 @@
-//! An issue of the queue's page and its text, to the decision.
+//! An issue of the queue's page and its text, to the decision. The open
+//! item comes through the dispatcher's own caller socket, as the poll takes
+//! its board from the operator, served from the ports' fake.
 
 #[path = "common/credits.rs"]
 mod case_credits;
 
 use serde_json::json;
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::sockets::Socket;
 use tehas_dispatch::read::board::{issue, Words};
 use tehas_dispatch::read::github::{self, Open};
 use tehas_dispatch::snapshot::{View, Work};
@@ -71,9 +76,12 @@ fn waits(d: &Decision) {
     assert_eq!(d.log, [line], "{:?}", d.log);
 }
 
-/// An open item of the ports' fake, its ticket and its blueprint one item.
+/// An open item of the ports' fake, its ticket and its blueprint one item,
+/// read over the dispatcher's socket.
 fn item() -> WorkItem {
-    let site = FakeSite::new(&World::new().ticket(7, |t| t.title("Faster search").text(READ)));
+    let fake = FakeSite::new(&World::new().ticket(7, |t| t.title("Faster search").text(READ)));
+    let served = Served::temp(Arc::new(fake)).expect("the sockets bind");
+    let site = served.site(Socket::Dispatch);
     let mut board = site
         .board(&Actor::Ours(Scope::Full), Caller::new("test"))
         .unwrap();

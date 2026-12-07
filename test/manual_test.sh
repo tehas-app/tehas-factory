@@ -239,13 +239,13 @@ t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
 t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 40
-t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 12
+t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 11
 t_lists_of tehas "$T/list-tehas"
 t_lists_of tehasbot "$T/list-tehasbot"
 [ "$(grep -c . "$T/list-tehas" | tr -d ' ')" -ge 25 ] ||
   t_bad "the command blocks name 25 tehas commands or fewer"
-[ "$(grep -c . "$T/list-tehasbot" | tr -d ' ')" -ge 12 ] ||
-  t_bad "the command blocks name 12 tehasbot commands or fewer"
+[ "$(grep -c . "$T/list-tehasbot" | tr -d ' ')" -ge 11 ] ||
+  t_bad "the command blocks name 11 tehasbot commands or fewer"
 
 # Every command the front routes is named in a command block of the pages, which
 # is where a person looks for it. A word the blocks name is matched as a whole

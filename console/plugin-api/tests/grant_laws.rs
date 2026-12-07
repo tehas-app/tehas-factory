@@ -485,6 +485,29 @@ fn each_root_is_tied_to_its_grant() {
     }
 }
 
+/// Law: a feed is read at `/feed/<name>.json` with its grant and at no
+/// other path, and that path holds nothing else: a product file named
+/// `feed/<name>.json` is the product's, never the feed (#3372).
+#[test]
+fn a_feed_is_read_only_at_its_own_path() {
+    let mut h = host([Grant::Feed(name("host"))]);
+    assert_eq!(answer(h.read("/feed/host.json".into())).map(drop), Ok(()));
+    for path in ["/product/feed/host.json", "/state/feed/host.json"] {
+        let result = answer(h.read(path.into()));
+        assert!(is_not_granted(&result), "{path}: {result:?}");
+    }
+    assert!(is_not_granted(&answer(h.read("/feed/mesh.json".into()))));
+    assert!(is_refused(&answer(
+        h.write("/feed/host.json".into(), Vec::new())
+    )));
+    let mut h = host([Grant::Product]);
+    assert_eq!(
+        answer(h.read("/product/feed/host.json".into())).map(drop),
+        Ok(())
+    );
+    assert!(is_not_granted(&answer(h.read("/feed/host.json".into()))));
+}
+
 /// Law: only `/out`, `/work` and `/state` take writes. The read-only roots refuse
 /// them even with their grant.
 #[test]

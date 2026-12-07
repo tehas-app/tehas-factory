@@ -28,9 +28,9 @@ pub const PATH_MAX: usize = 255;
 /// The most asks. The table is silent on a count, so 1.x's bound stands.
 pub const ASKS_MAX: usize = 32;
 
-/// Floating 1.6: the most `clock:` words, and times a day over them all.
+/// Floating 1.6: the most `clock:` words. The most times a day over them
+/// all is the grant module's.
 const CLOCK_WORDS_MAX: usize = 4;
-const CLOCK_TIMES_MAX: usize = 24;
 /// The most actions. The table is silent, so 1.x's bound stands.
 pub const ACTIONS_MAX: usize = 2;
 /// The most skills. The table is silent, so 1.x's bound stands.
@@ -295,16 +295,14 @@ pub struct Tool {
 /// and which this reader therefore never sets: each is refused as an unknown
 /// field before anything is read from it.
 ///
-/// They stay because the gate and the runner still read them. Taking the
-/// image build, `tehas plugin call` and the needs graph out is the contract
-/// step that follows this reader (R9), not a part of it, and pulling that
-/// forward would put several commands' output schemas into a manifest
-/// change. Nothing can reach these fields: a manifest that names one of them
-/// is refused for naming it.
+/// They stay because the gate still reads them. `tehas plugin call` went
+/// with the 1.x run path (#3312); taking the needs graph out is the
+/// contract step that follows this reader (R9), not a part of it. Nothing
+/// can reach these fields: a manifest that names one of them is refused for
+/// naming it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct V1 {
     pub license: Option<String>,
-    pub build: Option<String>,
     pub kit: bool,
     pub view: Option<String>,
     pub tools: Vec<Tool>,
@@ -1042,9 +1040,10 @@ fn schedules(asks: &[String], out: &mut Refusals) {
             .collect();
         times.sort_unstable();
         times.dedup();
-        if times.len() > CLOCK_TIMES_MAX {
+        if times.len() > grant::CLOCK_TIMES_MAX {
             out.say(format!(
-                "asks: clock: at most {CLOCK_TIMES_MAX} times a day, and {name} has {}",
+                "asks: clock: at most {} times a day, and {name} has {}",
+                grant::CLOCK_TIMES_MAX,
                 times.len()
             ));
             break;

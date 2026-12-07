@@ -3,7 +3,7 @@
 //! A tool asks for an argument by name and gets one of the few kinds a tool
 //! takes; the client's JSON goes no further than this module.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 /// What a client gave as the arguments of a call.
@@ -46,13 +46,6 @@ impl From<Value> for Args {
 impl<'de> Deserialize<'de> for Args {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Value::deserialize(d).map(Args::from)
-    }
-}
-
-/// Written as they were given: a plugin tool is passed them whole.
-impl Serialize for Args {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.given.serialize(s)
     }
 }
 

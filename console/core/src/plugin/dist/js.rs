@@ -66,6 +66,31 @@ pub fn read(text: &str) -> Result<Facts, String> {
     read_as(text, SourceType::mjs(), false, &REFUSED)
 }
 
+/// Read `text`, a file of the plugin's view, as [`read`] reads it, and
+/// again as a classic script, which a view's module can load with a
+/// `<script src>` at run time. A `/` after `await` starts a pattern in a
+/// module and divides in a script, so code one read takes for a pattern
+/// the other reads as code: each refusal, import and use of either read
+/// is held. A file that does not parse as a script runs as none.
+pub fn read_view(text: &str) -> Result<Facts, String> {
+    let mut facts = read(text)?;
+    let Ok(classic) = read_as(text, SourceType::script(), false, &REFUSED) else {
+        return Ok(facts);
+    };
+    for r in classic.refusals {
+        if !facts.refusals.contains(&r) {
+            facts.refusals.push(r);
+        }
+    }
+    for i in classic.imports {
+        if !facts.imports.contains(&i) {
+            facts.imports.push(i);
+        }
+    }
+    facts.uses.extend(classic.uses);
+    Ok(facts)
+}
+
 /// Read `text`, a file of a library the manifest lists: its imports as
 /// written and its uses of `tehas` as the plugin's own code, an `import()`
 /// of a computed name refused, and `eval`, `Function` and `constructor`
@@ -860,6 +885,29 @@ mod tests {
         ] {
             assert!(refused(code), "{code}: {:?}", read(code));
         }
+    }
+
+    /// A view's file is read as a module and as a classic script, which a
+    /// view's module can load by a `<script src>`: what the module read
+    /// takes for a pattern after `await` is a division and code in a
+    /// script.
+    #[test]
+    fn a_view_file_is_read_as_a_module_and_as_a_script() {
+        let code = "await /1; eval(\"globalThis.ran = 1\"); 1/g;\n";
+        assert_eq!(read(code).map(|f| f.refusals), Ok(vec![]));
+        assert_eq!(
+            read_view(code).map(|f| f.refusals),
+            Ok(vec!["line 1: eval".to_string()])
+        );
+        let code = "await /1; import(n); 1/g;\n";
+        assert_eq!(
+            read_view(code).map(|f| f.refusals),
+            Ok(vec![
+                "line 1: an import() of a computed name, which vetting cannot follow".to_string()
+            ])
+        );
+        let module = "import { fs } from \"tehas\";\nexport const a = await /x/g;\n";
+        assert_eq!(read_view(module), read(module));
     }
 
     /// The early errors of strict code, which the engine raises before it

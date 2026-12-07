@@ -366,156 +366,31 @@ cannot be used, which changes nothing.
 ```
 tehas plugin [--json]
 tehas plugin review <name> [<commit>] [--json]
-tehas plugin run <name>
-tehas plugin hook <name> <pr>
-tehas plugin log <name> [--hook <pr>]
 tehas plugin check <dir> [--json]
-tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]
 ```
 
 The plugins of this factory, as its settings set them: each one's pin, what
-is granted at the pin, its state: `unbuilt`, `building`, `ready` or
-`refused` with why, as the last `tehas update` left it, its last run and the
-model tokens its runs used today, from the state store, and why its hook's
-last commit status could not be written, when it could not. With the feature on,
+is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, and its last run and the
+model tokens its runs used today, from the state store. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
-checks its manifest, skills, Dockerfile and `dist/`, pulls its base images by digest
-and builds its image with no network, then prunes the repository to the pin's
-commit. A plugin that breaks a rule is refused and left off, and the update
-exits 1 at the end. A plugin taken out of `TEHAS_PLUGINS` loses its images
-and its directory.
+checks its manifest, skills and `dist/`, then prunes the repository to the
+pin's commit. It builds no image and runs no container. A plugin that
+breaks a rule is refused and left off, and the update exits 1 at the end. A
+plugin taken out of `TEHAS_PLUGINS` loses its directory.
 
 `review` fetches a commit, the pin by default, and prints what it asks, what
-each ask lets it do and whether it is granted, the base images and their
-ONBUILD triggers, where the model runs (the provider of
+each ask lets it do and whether it is granted, where the model runs (the provider of
 `PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), the hash of
-`dist/` (below), what changed since the pin and the lines to write. It writes nothing but the fetched objects and
-the base images.
+`dist/` (below), what changed since the pin and the lines to write. It
+writes nothing but the fetched objects.
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
 
-`run` asks for a refresh now and `hook` for the plugin's hook on an open pull
-request of the bot's, at its current head. The bot's means its author is the
-factory's account by the id `~/tehas/state/account-ids` records for the
-login in `~/tehas/state/github/login`, not by the login alone, and its head
-is in the repository itself. With no id recorded, `hook` stops with 78 and
-says so, before it asks GitHub anything: `console ids record` records the
-pair when the bot is the millwright login (`TEHAS_MILLWRIGHT_LOGIN`). Each
-writes a request under
-`~/tehas/plugins/<name>/` and starts a unit with `systemctl --user start
---no-block`, and waits for nothing: `tehas-plugin@<name>.service` for a
-refresh, `tehas-plugin-hook@<name>-<pr>.service` for a hook. Exit 0 asked; 3
-one is running, the plugin is not ready, or there is no such open bot pull
-request; 1 GitHub or systemd failed; 64; 78. A plugin refused because its
-`/state` passed the disk limit runs again only through `run`.
-
-`log` prints the last run's log, at most 1 MiB, as the plugin wrote it: the
-last refresh's, or with `--hook` the last hook's on that pull request.
-Exit 0; 3 none; 64; 78.
-
-A run is one container of the plugin's image, started by `tehas-plugin`:
-the arguments of [the security part of the
-spec](https://github.com/tehas-app/tehas-factory/blob/main/docs/specs/2026-11-21-plugins-security.md),
-a row in `plugin_runs`, a clone of the product's mirror at the run's head
-when `product` is granted, the model socket when `model` is (a refresh only:
-a hook gets no model in v1), `docker kill` at
-the manifest's timeout, then `/out` read through the tar reader: a refresh's
-view, with `view` or a `view:<id>` of its manifest granted, swapped into
-`~/tehas/plugins/<name>/view/` with one rename, carrying `_tehas/commit`,
-the plugin's commit it ran at, and not swapped in when `tehas update` moved
-the plugin's state to another commit while it ran; a hook's
-`/out/_tehas/verdict.json` (`api/plugin-verdict.schema.json`) kept as
-`hooks/<pr>.verdict.json` until the tick removes it. The volumes are measured against `disk`, and the
-container, its `/work` and `/out` and the run's files are removed. The row
-ends `done`, `failed`, `timeout` or `lost`, with the model's tokens. A hook
-waits for a refresh of the same plugin to end, at most one hook of a plugin
-and two in all run at once, and a request for the same pull request written
-while one runs, even at the same head, runs after it. A hook takes its
-request before it runs, and reads the plugin's pin, grants and state again
-before each run: a plugin no longer ready at its pin or no longer granted
-`hook:after:change.offered` runs nothing and posts nothing. With `product` granted the
-hook fetches the pull request's head into the mirror as
-`refs/tehas/plugin-pr/<name>/<pr>`, one ref for each plugin, and when that
-head moved since the request it asks GitHub for the head and base together
-and runs with both, or does not run when GitHub gives another head.
-
-A cycle asks for the hooks itself, on its event `change.offered`
-([Events](/api#events)). After its report the cycle raises the events of its
-history line; a line that names a pull request, was not stopped by a signal,
-and did not end `refused` or `merged` raises `change.offered`, a refresh's
-too. The plugins' bridge, a listener of the cycle's events while plugins are
-on, then reads that pull request from GitHub, as the factory's account. It
-is the bot's as for `hook` above: by the id `~/tehas/state/account-ids`
-records, with its head in the repository itself. For each plugin granted
-`hook:after:change.offered` and ready at its pin it writes
-`~/tehas/plugins/<name>/hooks/<pr>.json` (the pull request, its head as
-GitHub gave it, its base, the issue and the event's envelope) and starts
-`tehas-plugin-hook@<name>-<pr>.service`. It waits for none of them. A hook
-holds no slot, lock or label. A merged or closed pull request, or one not
-the bot's, gets no hook.
-The hook's `/run/context.json` has the envelope as `event`; a hook run by
-hand with `tehas plugin hook` has none.
-
-When a hook ends, `tehas-plugin` asks GitHub for the pull request's head and
-posts one commit status on the head the hook read, and nothing else, never
-a comment: context `tehas/plugin/<name>`; `success` for a `pass` or `note`
-verdict; `error` with "the plugin's hook did not finish" for a hook that
-failed, ran out of time or left a verdict that breaks its schema. The
-description is the verdict's summary, cleaned as a question comment is
-(check boxes, `<!--` markers and `@` mentions disarmed, secret-looking text
-masked) and cut at 140 characters. With `view` granted the status links to
-`https://plugin-<name>.<TEHAS_DOMAIN>/_hooks/<pr>`, or the one-level name
-when `TEHAS_EDGE_ONE_LEVEL` is on, where the gate shows the head the hook
-read and its findings, or that the hook did not finish. A post that fails is tried once more. GitHub
-refuses a status with 403 when the App lacks "Commit statuses: Read and
-write" ([the App's permissions](/github-app)): the refusal is kept in
-`~/tehas/plugins/<name>/status-unwritten`, and `tehas plugin` says "the
-status could not be written" (`status_unwritten` in `--json`) until a status
-is written. A head that moved while the hook ran gets the status on the
-commit the hook read, then a new request for the new head, which runs next.
-
-`call` runs one call of a tool of a ready plugin, granted `tool:<id>` at
-the pin, and prints its answer, one JSON object, or `{"api":1,"answer":...}`
-with `--json`. The arguments are checked against the tool's `params` and
-are at most 2 KiB. The image runs attached by the arguments of
-`test/fixtures/argv/plugin-call`: no network, no product, no model,
-`/state` read only, the arguments at `/run/call.json`, no log kept, killed
-at the tool's timeout. Its stdout is the answer, at most 16 KiB, and its
-stderr is dropped. At most two calls of a plugin run at once and one of
-each caller; one past that is refused as busy and leaves no row. A call
-with `--login` is that person's: the login must have `TEHAS_PLUGIN_ACCESS`
-on `TEHAS_REPO`, checked as the plugins' gate checks it, by GitHub user id,
-on every call, since a verdict kept for a login could pass for whoever holds
-that login next. No access, or GitHub not
-answering, is a refusal, and a person's lock is by their user id. The row,
-kind `call`, keeps the time, the result and the answer's size, and no
-login, and the run's files are removed. `tehas plugin` leaves calls out
-of its last run, in the store's query. With `--json` every outcome but
-78 is one object on stdout: the answer, or `{"api":1,"error":"..."}` with
-why. Exit 0 answered; 1 the tool did not answer; 3 refused, busy among
-them; 64 arguments the tool's `params` refuse; 78.
-
-`tehas-plugin.timer` runs `tehasbot plugin tick` every 10 minutes. It reads
-the head the poll fetched into the product's mirror, asks GitHub nothing,
-and asks for a refresh of each ready plugin whose last refresh began at
-another head. It starts nothing while the factory is paused by
-`state/pause.json`, drained, read-only, or while `tehas update` runs, and
-says why in `~/tehas/logs/plugins.log`, where the runs write too. It removes
-the containers, volumes and files a run that died left, and ends its row as
-`lost`, but not while a call of the plugin runs. It removes a hook's `hooks/<pr>.verdict.json`, and that pull
-request's request unless its hook runs, when the verdict's head is in the
-default branch of the mirror (merged), or when the verdict is older than 30
-days (closed or left). Each removal is logged with why. `install.sh` installs `tehas-plugin`, the two templates, the timer
-and its service only while the feature is on, and a first install enables
-the timer.
-
 `check` reads a plugin's folder on this machine as `review` reads a commit:
-the manifest, its skills' text and the Dockerfile's rules, each ask known and
-not reserved. It needs no instance settings, runs no git or docker and
-reaches no network, so a plugin's author runs it anywhere tehas unpacks, with
-the feature off too. It reads only the folder's regular files, through no
-link. The bases' ONBUILD triggers need a pull, so `check` leaves them to
-`review` and `tehas update` and says so. Exit 0 the folder keeps the rules;
-3 refused, with why, a folder with no manifest among them; 64.
+the manifest and its skills' text, each ask known and not reserved. It needs
+no instance settings, runs no git or docker and reaches no network, so a
+plugin's author runs it anywhere tehas unpacks, with the feature off too. It
+reads only the folder's regular files, through no link. Exit 0 the folder
+keeps the rules; 3 refused, with why, a folder with no manifest among them; 64.
 
 `check`, `review` and `tehas update` also vet the plugin's `dist/`, the code
 that runs, before anything runs it. Vetting is an aid to the person who
@@ -525,7 +400,11 @@ every call of a run are the boundary. It refuses what it cannot read for
 certain:
 
 - Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
-  `view_wasm` lists, and the files its `vendor` lists with their sha256.
+  `view_wasm` lists, the files its `vendor` lists with their sha256, and
+  for an adapter its route table at `dist/routes.json`, read as
+  `api/adapter-routes.schema.json` describes it, every object closed. The
+  plugin renders the table; tehas reads it only from the released
+  package, by its vetted hash.
   The files the manifest names (`driver`, each view's and hook's entry,
   each module) must be there. Nothing may sit in `dist/view/_kit/`, where
   the gate serves the kit. A file's name holds only ASCII letters, digits
@@ -538,7 +417,11 @@ certain:
   line over 1,000 characters. Each file is parsed as a module by oxc, a
   parser of JavaScript, with the early errors of strict code (a legacy
   octal, a parameter named twice, `delete` of a name), and a file with any
-  error the parser reports is refused. In the parsed code vetting refuses `eval`, `Function` and
+  error the parser reports is refused. A file of `dist/view/` is read
+  again as a classic script, which a view's module can load with a
+  `<script src>`, where it parses as one: a `/` after `await` divides
+  there, so what the module read takes for a pattern can be code, and
+  what either read refuses is refused. In the parsed code vetting refuses `eval`, `Function` and
   `constructor` as any name, property or string (the name of a class's own
   constructor is allowed), a `with` statement, an `import()` of anything
   but a plain string, `<!--` and `-->` outside strings, comments and
@@ -631,7 +514,7 @@ against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
 Plugins are still being built in this release, so every subcommand but
-`check` exits 78. [Plugins](/plugins) says how to set one up and run it. See the
+`check` exits 78. [Plugins](/plugins) says how to set one up. See the
 `TEHAS_PLUGIN` rows of
 [the settings table](/tools#instance-settings) and [what the feature leaves
 visible](/contract#plugins).
