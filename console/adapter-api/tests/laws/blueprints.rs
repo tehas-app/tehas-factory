@@ -10,7 +10,7 @@
 //! and writes the answer into the caller's writer.
 
 use crate::probe::{self, Lie};
-use tehas_adapter_api::bindings::tehas::adapter::http::Error as HttpError;
+use tehas_adapter_api::bindings::tehas::adapter::http::{Error as HttpError, Rule};
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_ports::fake::{FakeSite, World, FACTORY, OPERATOR};
 use tehas_ports::laws;
@@ -528,6 +528,13 @@ fn a_sinks_answer_is_read_by_the_host() {
                 sent: Sent::Maybe,
             },
         ),
+        (
+            599,
+            Outcome::Unavailable {
+                why: Passing::Server,
+                sent: Sent::Maybe,
+            },
+        ),
         (302, Outcome::Unread(Unread::Malformed)),
     ] {
         let (answer, into) = fetch(Lie::Sink(status, b"no file".to_vec()), 1 << 20);
@@ -535,6 +542,14 @@ fn a_sinks_answer_is_read_by_the_host() {
         assert!(into.is_empty(), "{status} wrote its body");
     }
     for (e, want) in [
+        (
+            HttpError::Refused(Rule::Route),
+            Outcome::Refused(Refusal::Invalid),
+        ),
+        (
+            HttpError::RefusedAfterSend(Rule::Writes),
+            Outcome::Refused(Refusal::Invalid),
+        ),
         (
             HttpError::Timeout(WSent::Maybe),
             Outcome::Unavailable {
@@ -571,6 +586,29 @@ fn a_sinks_answer_is_read_by_the_host() {
         h.fetch(&id, 1 << 20, &mut Full),
         Err(Outcome::Unread(Unread::Malformed))
     );
+}
+
+/// Only a 200 answer is the whole file. A 204 has no file and a 206 holds
+/// part of one, so each, as any other 2xx, is malformed and writes nothing.
+#[test]
+fn only_a_200_answer_is_a_sinks_whole_file() {
+    let (w, no) = with_files(World::split());
+    let id = {
+        let (_a, mut h) = reads(&w, Lie::None);
+        h.attachments(bp(no)).unwrap().into_items()[0].id.clone()
+    };
+    let fetch = |status: u16| {
+        let (_a, mut h) = reads(&w, Lie::Sink(status, b"part of a file".to_vec()));
+        let mut into = Vec::new();
+        let answer = h.fetch(&id, 1 << 20, &mut into);
+        (answer, into)
+    };
+    assert_eq!(fetch(200), (Ok(()), b"part of a file".to_vec()));
+    for status in [204, 206, 201, 299] {
+        let (answer, into) = fetch(status);
+        assert_eq!(answer, Err(Outcome::Unread(Unread::Malformed)), "{status}");
+        assert!(into.is_empty(), "{status} wrote its body");
+    }
 }
 
 /// Past its view's deadline a fetch is not asked and not sent.

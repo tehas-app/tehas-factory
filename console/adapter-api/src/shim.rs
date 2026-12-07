@@ -194,9 +194,11 @@ fn matched<K: Clone + PartialEq, W, R>(
         .collect()
 }
 
-/// What a sink's answer of `status` is where it brings no file. The
-/// adapter maps a status itself everywhere else; a sink's answer reaches
-/// the host alone, so the host reads it, in the ports' words.
+/// What a sink's answer of `status` is where it brings no file: any
+/// status but 200, the other 2xx among them (a 204 has no file, a 206
+/// only part of one). The adapter maps a status itself everywhere else;
+/// a sink's answer reaches the host alone, so the host reads it, in the
+/// ports' words.
 fn refused_status(status: u16) -> Outcome {
     match status {
         401 => Outcome::SignedOut,
@@ -614,7 +616,8 @@ impl<T: Http + Send + 'static> Handle<T> {
     /// A sink's request, sent through the store's `http`, the gate of the
     /// call in flight, on its routes, caps and deadline, and its answer
     /// written into `into` (10.2: the component never holds the bytes).
-    /// A body past `limit` is `Unread(TooLarge)` and writes nothing, as is
+    /// Only a 200 answer is the whole file; any other status is read by
+    /// `refused_status` and writes nothing. A body past `limit` is `Unread(TooLarge)` and writes nothing, as is
     /// one the gate cut at its cap; a writer that will not take the bytes
     /// is `Unread(Malformed)`, as the ports' fake answers. At or past the
     /// handle's deadline it is not sent.
@@ -625,7 +628,7 @@ impl<T: Http + Send + 'static> Handle<T> {
             pass.store.data_mut().request(req)
         };
         let answer = answer.map_err(sink_error)?;
-        if !(200..300).contains(&answer.status) {
+        if answer.status != 200 {
             return Err(refused_status(answer.status));
         }
         if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
