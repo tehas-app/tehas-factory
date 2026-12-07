@@ -1,23 +1,16 @@
-//! The plugins' program. A plugin is someone else's code: what it is given is
-//! in docs/specs/2026-11-21-plugins-security.md, and each part here keeps one
+//! The rules of the plugins' gate of the views, whose program is
+//! ../plugin-gate. A plugin is someone else's code: what it is given is in
+//! docs/specs/2026-11-21-plugins-security.md, and each part here keeps one
 //! rule of it.
 
-pub mod day;
 pub mod gate;
-pub mod host;
-pub mod model;
-pub mod run;
-pub mod status;
-pub mod tick;
-pub mod upstream;
 
 // One connection's reads and writes, each held to a deadline: the gate's TCP
-// connections and the model socket's unix ones. Private here so both modules
-// see them and nothing outside the crate does.
+// connections. Private here so the gate sees them and nothing outside the
+// crate does.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 /// A stream whose reads and writes can be given a time limit.
@@ -35,7 +28,9 @@ impl Conn for TcpStream {
     }
 }
 
-impl Conn for UnixStream {
+// A unix pair stands in for a connection in the tests below.
+#[cfg(test)]
+impl Conn for std::os::unix::net::UnixStream {
     fn read_limit(&self, d: Duration) -> io::Result<()> {
         self.set_read_timeout(Some(d))
     }
@@ -110,6 +105,7 @@ fn send(stream: &mut impl Conn, mut bytes: &[u8], deadline: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixStream;
 
     fn head_of(len: usize) -> Result<(Vec<u8>, Vec<u8>), u16> {
         let (mut a, mut b) = UnixStream::pair().unwrap();

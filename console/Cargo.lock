@@ -3224,7 +3224,6 @@ dependencies = [
  "comrak",
  "cssparser",
  "html5ever",
- "libc",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -3369,12 +3368,10 @@ dependencies = [
 name = "tehas-plugin"
 version = "0.1.0"
 dependencies = [
- "rustix",
  "serde_json",
  "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
- "tehas-github",
  "tehas-ops",
  "tehas-ports",
 ]

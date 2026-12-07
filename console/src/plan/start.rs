@@ -837,7 +837,7 @@ mod tests {
     /// names it, before any turn of filing runs (#3694, hard rule 2). The
     /// words of the stop are the Display of MissingShim, tested beside its
     /// source in ops/src/forge.rs; the command paths print it in the tests
-    /// of labels, tidy, plugin hook and tehas-plugin. The home goes into the
+    /// of labels and tidy. The home goes into the
     /// environment of a child of this test binary: a process-wide set_var in
     /// the parallel run would race any other test that reads TEHAS_HOME.
     #[test]

@@ -34,7 +34,6 @@ pub mod facts;
 pub mod finish;
 pub mod freeze;
 pub mod gives;
-pub mod hook;
 pub mod host;
 pub mod index;
 pub mod last_attempt;

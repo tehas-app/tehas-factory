@@ -212,12 +212,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "console" => console::main(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
-        "plugin" => tehas_ops::plugin::main(
-            rest,
-            &crate::wiring::board,
-            &crate::wiring::access,
-            crate::wiring::host_gh(),
-        ),
+        "plugin" => tehas_ops::plugin::main(rest),
         "host-message" => host_message::main(rest),
         "remote" => remote::main(rest),
         "resume" => holds::resume(rest),

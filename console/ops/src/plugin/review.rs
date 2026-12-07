@@ -1,18 +1,15 @@
 //! `tehas plugin review <name> [<commit>] [--json]`: a commit of a plugin
 //! fetched and read for a person to grant (docs/specs/2026-11-21-plugins.md,
 //! "Commands"; the security part, "Granting"), its `dist/` vetted (plugin
-//! spec 2.0.0, part 3). It writes nothing but the
-//! fetched objects and the base images it pulls to see their ONBUILD
-//! triggers. api/plugin-review.schema.json is its JSON.
+//! spec 2.0.0, part 3). It writes nothing but the fetched objects.
+//! api/plugin-review.schema.json is its JSON.
 
 use super::exec::Exec;
 use super::prepare::{self, Reading};
 use serde::Serialize;
 use std::path::Path;
 use tehas_core::models::ModelFile;
-use tehas_core::plugin::review::{
-    base_changes, changes, does, grants_line, is_here, url_host, warnings,
-};
+use tehas_core::plugin::review::{changes, does, grants_line, is_here, url_host, warnings};
 use tehas_core::plugin::{ask_v2, dist, Grants, Pin};
 
 /// Where a plugin's model runs: the product model's provider, the one the
@@ -32,8 +29,6 @@ pub struct Review {
     pub pin: Pin,
     pub commit: String,
     pub reading: Reading,
-    /// Each base image and its ONBUILD triggers.
-    pub bases: Vec<(String, Vec<String>)>,
     pub grants: Option<Grants>,
     /// What changed since the pin; None when the commit is the pin, or the
     /// pin's manifest could not be read.
@@ -55,11 +50,9 @@ struct Answer<'a> {
     dist_sha256: Option<&'a str>,
     label: Option<&'a str>,
     license: Option<&'a str>,
-    build: Option<&'a str>,
     asks: Vec<Asked<'a>>,
     unasked: Vec<String>,
     grants_commit: Option<&'a str>,
-    bases: Vec<Base<'a>>,
     model: Option<Model<'a>>,
     warnings: Vec<String>,
     changes: Option<&'a [String]>,
@@ -75,13 +68,6 @@ struct Asked<'a> {
     ask: &'a str,
     does: &'static str,
     granted: bool,
-}
-
-/// A base image and its ONBUILD triggers.
-#[derive(Debug, Serialize)]
-struct Base<'a> {
-    image: &'a str,
-    onbuild: &'a [String],
 }
 
 /// Where the plugin's model runs.
@@ -102,12 +88,10 @@ pub struct Given<'a> {
 }
 
 impl Review {
-    /// Each rule the commit breaks: its manifest, its skills, its
-    /// Dockerfile and its base images.
+    /// Each rule the commit breaks: its manifest, its skills and its
+    /// `dist/`.
     pub fn refusals(&self) -> Vec<String> {
-        let mut out = self.reading.refusals.clone();
-        out.extend(prepare::onbuild_refusals(&self.bases));
-        out
+        self.reading.refusals.clone()
     }
 
     fn asks(&self) -> &[String] {
@@ -178,7 +162,6 @@ impl Review {
             dist_sha256: self.reading.dist_sha256.as_deref(),
             label: m.map(|m| m.label.as_str()),
             license: m.and_then(|m| m.v1.license.as_deref()),
-            build: m.and_then(|m| m.v1.build.as_deref()),
             asks: self
                 .asks()
                 .iter()
@@ -190,11 +173,6 @@ impl Review {
                 .collect(),
             unasked: self.unasked(),
             grants_commit: self.grants.as_ref().map(|g| g.commit.as_str()),
-            bases: self
-                .bases
-                .iter()
-                .map(|(image, onbuild)| Base { image, onbuild })
-                .collect(),
             model: self.model.as_ref().map(|e| Model {
                 provider: &e.provider,
                 host: e.host.as_deref(),
@@ -257,19 +235,6 @@ impl Review {
                 "  {u} is granted and not asked for: it gives nothing"
             ));
         }
-        match m.and_then(|m| m.v1.build.as_deref()) {
-            None => out.push("build: none, so no image and no runs".to_string()),
-            Some(file) => {
-                out.push(format!("build: {file}, base images:"));
-                for (b, t) in &self.bases {
-                    if t.is_empty() {
-                        out.push(format!("  {b}"));
-                    } else {
-                        out.push(format!("  {b}, ONBUILD: {}", t.join("; ")));
-                    }
-                }
-            }
-        }
         if let Some(sha) = &self.reading.dist_sha256 {
             out.push(format!("dist/: sha256 {sha}"));
         }
@@ -323,21 +288,11 @@ fn endpoint(g: &Given) -> Endpoint {
 pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Review, String> {
     prepare::fetched(x, g.home, pin, commit)?;
     let reading = prepare::read(x, g.home, &pin.name, commit)?;
-    let bases = if reading.refusals.is_empty() {
-        prepare::bases(x, &reading.bases)?
-    } else {
-        reading
-            .bases
-            .iter()
-            .map(|b| (b.clone(), Vec::new()))
-            .collect()
-    };
     let changes = (commit != pin.commit)
         .then(|| {
             prepare::fetched(x, g.home, pin, &pin.commit).ok()?;
             let old = prepare::read(x, g.home, &pin.name, &pin.commit).ok()?;
             let mut c = changes(&old.raw, &reading.raw);
-            c.extend(base_changes(&old.bases, &reading.bases));
             if let (Some(was), Some(now)) = (&old.dist_sha256, &reading.dist_sha256) {
                 if was != now {
                     c.push(format!(
@@ -365,7 +320,6 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
         pin: pin.clone(),
         commit: commit.to_string(),
         reading,
-        bases,
         grants,
         changes,
         model,
@@ -437,7 +391,6 @@ mod tests {
         let typed = r.answer();
         assert_eq!(typed.label, Some("Floorplan"));
         assert_eq!(typed.license, None, "the 2.2 table carries no license");
-        assert!(typed.bases.is_empty(), "a 2.2 manifest has no build");
         assert_eq!(
             typed.asks.iter().map(|a| a.ask).collect::<Vec<_>>(),
             ["view", "product", "model:2000000", "action:refresh"]
@@ -463,7 +416,6 @@ mod tests {
         assert!(text
             .iter()
             .any(|l| l.starts_with("warning: view and product together")));
-        assert!(!x.ran_any("docker build"));
     }
 
     #[test]
@@ -544,9 +496,7 @@ mod tests {
     }
 
     /// The refused sample is what a commit that breaks a rule looks like:
-    /// a reason named, the other fields still there. The ONBUILD base is no
-    /// longer reachable, as a 2.2 manifest names no build (R9 takes the
-    /// bases out of the answer).
+    /// a reason named, the other fields still there.
     #[test]
     fn a_refused_commit_names_why_and_keeps_the_shape() {
         let m = manifest(r#""product", "weather""#);
@@ -564,9 +514,6 @@ mod tests {
             r.refusals(),
             [sample("refused")["refusals"][0].as_str().unwrap()]
         );
-        assert!(r.answer().bases.is_empty());
-        let j: Value = serde_json::from_str(&r.json().unwrap()).unwrap();
-        assert_eq!(j["bases"], json!([]));
         assert_eq!(
             sample("refused")["refusals"].as_array().map(Vec::len),
             Some(1)
@@ -645,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_or_a_pull_that_fails_is_no_review() {
+    fn a_fetch_that_fails_is_no_review() {
         let (home, mut x) = good("review-fail", &[]);
         x.on("cat-file -e", fails("missing"));
         x.on("fetch", fails("offline"));
