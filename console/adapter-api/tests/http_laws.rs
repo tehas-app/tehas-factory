@@ -6,9 +6,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tehas_adapter_api::bindings::tehas::adapter::http::{
-    Answer, Error, Host, Outbound, Rule,
-};
+use tehas_adapter_api::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::grant::{
     Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var,

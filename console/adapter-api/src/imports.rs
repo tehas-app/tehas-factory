@@ -66,5 +66,8 @@ pub fn check(component: &Component, engine: &Engine) -> wasmtime::Result<()> {
     if why.is_empty() {
         return Ok(());
     }
-    Err(wasmtime::format_err!("the adapter {} (10.2)", why.join(", and ")))
+    Err(wasmtime::format_err!(
+        "the adapter {} (10.2)",
+        why.join(", and ")
+    ))
 }
