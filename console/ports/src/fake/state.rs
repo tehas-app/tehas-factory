@@ -8,9 +8,9 @@ use crate::{
     Account, AccountKind, Actor, At, Attachment, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
     Edit, EventId, GrantId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker,
-    Mergeable, PersonKey, Priority, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
-    SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token,
-    WebLink,
+    Mergeable, PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath,
+    Review, Scope, SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketEvent,
+    TicketKey, Token, WebLink,
 };
 
 use super::world::{Wrote, FACTORY, KEY_PREFIX, OPERATOR};
@@ -174,11 +174,17 @@ pub(crate) struct ProposalRec {
     pub head: CommitId,
 }
 
+/// The id of a new world's project.
+pub(crate) const PROJECT_ID: &str = "project-1";
+
 /// Everything a world holds.
 #[derive(Debug)]
 pub(crate) struct State {
     pub layout: Layout,
     pub project: ProjectName,
+    /// The project's own id, which a rename keeps and a project made again
+    /// under its name does not.
+    pub project_id: ProjectId,
     pub public: bool,
     pub tracker_on: bool,
     pub archived: bool,
@@ -444,6 +450,7 @@ impl State {
         let mut state = State {
             layout,
             project: ProjectName::new("fake/project"),
+            project_id: ProjectId::new(PROJECT_ID),
             public: true,
             tracker_on: true,
             archived: false,
