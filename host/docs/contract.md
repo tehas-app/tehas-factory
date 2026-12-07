@@ -1719,17 +1719,24 @@ host](/tools-update#proving-a-building-feature-on-a-lab-host).
 
 **Shapes fixed for 2.1 (amendment, owner, 2026-12-07).** Three building
 features carry shapes that later 2.x releases build on: the runner commands
-(#4210, feature `remote-runner`), the event envelope and its read (#3167)
-and the work order field (#4290, feature `work-orders`). Their schemas,
-field names, command names and exit codes are fixed at the 2.1.0 release
-even while the feature stays building: from 2.1.0 on they only gain, as a
-shipped surface does, and the release that ships a feature adds its
-behaviour without changing its shape. Until 2.1.0 they may still change.
-The rest of this section holds for them: while building, the switch stays
-refused and nothing of them is on the frozen surface. The harness version
-shape (#4241) is not a building feature: it ships in 2.1 on the frozen
-surface, where `tehas status` and health always serve `versions.harness`,
-and its names are on the 2.0 surface list (`api/surface-2.0.txt`).
+(#4210, feature `remote-runner`), the event envelope and its read (#3167,
+feature `outbox`, setting `TEHAS_OUTBOX`) and the work order field (#4290,
+feature `work-orders`). Their schemas, field names, command names and exit
+codes are fixed at the 2.1.0 release even while the feature stays building:
+from 2.1.0 on they only gain, as a shipped surface does, and the release
+that ships a feature adds its behaviour without changing its shape. Until
+2.1.0 they may still change. The rest of this section holds for them: while
+building, the switch stays refused and nothing of them is on the frozen
+surface, save two parts of #3167 that the frozen Events row ([What is
+frozen and how](#what-is-frozen-and-how)) and the Events rule of [the rules
+for 2.x](#the-rules-for-2x) hold: the shape `<subject>.<what-happened>` of
+an event name not in `api/events.txt`, and a reader that passes such an
+event on whole, as `tehas-ports` reads it as `Event::Other`. Of #3167 only
+the envelope's `seq` and the page of `tehas events` are building. The
+harness version shape (#4241) is not a building feature: it ships in 2.1 on
+the frozen surface, where `tehas status` and health always serve
+`versions.harness`, and its names are on the 2.0 surface list
+(`api/surface-2.0.txt`).
 
 What each registered feature leaves visible while its flag is off:
 
