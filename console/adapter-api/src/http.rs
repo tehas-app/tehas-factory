@@ -270,12 +270,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
 
     /// Sends `b` and follows its redirects. Each hop is a request of its
     /// own: it counts against the call and the pass, and is recorded.
-    /// Once a hop went out, no exit says that nothing was sent.
+    /// Every hop is charged to the route it hit, a write to the call's
+    /// writes and a read to the pass's budget; a redirect never changes
+    /// that class. Once a hop went out, no exit says that nothing was sent.
     fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
         let mut method = req.method.clone();
         let mut body = b.body;
+        let mut route = b.route;
+        let mut write = b.write;
+        let mut idempotent = b.idempotent;
         let mut hops = 0;
         loop {
             let path = url.path().to_string();
@@ -284,7 +289,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             };
             let held = if f.made >= self.limits.call {
                 Some((Error::Cut, Rule::Paging))
-            } else if !b.write && self.left == 0 {
+            } else if !write && self.left == 0 {
                 Some((Error::Spent, Rule::Budget))
             } else {
                 None
@@ -299,9 +304,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return Err(e);
             }
             // The first hop was held to the call's writes before it left;
-            // each redirect hop of a write is held to them again, and one
-            // past them is not sent.
-            if hops > 0 && b.write && f.writes >= f.call.writes {
+            // each redirect hop onto a write route is held to them again,
+            // and to that route's last maybe, and one past them is not sent.
+            if hops > 0
+                && write
+                && (f.writes >= f.call.writes || (!idempotent && f.maybe.contains(&route)))
+            {
                 return Err(self.refusal(req, &path, hops, Rule::Writes, started));
             }
             let now = Instant::now();
@@ -354,7 +362,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);
             let got = self.wire.send(&out);
             f.made += 1;
-            if b.write {
+            if write {
                 f.writes += 1;
             } else {
                 self.left -= 1;
@@ -365,8 +373,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         fault,
                         Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe)
                     );
-                    if maybe && b.write && !b.idempotent {
-                        f.maybe.insert(b.route);
+                    if maybe && write && !idempotent {
+                        f.maybe.insert(route);
                     }
                     self.note(req, &path, Decision::Failed(fault), started);
                     return Err(match fault {
@@ -388,12 +396,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 hops += 1;
                 let next = (hops <= self.limits.redirects
                     && matches!(method.as_str(), "GET" | "HEAD"))
-                .then(|| self.redirect(&url, &method, &incoming.headers))
+                .then(|| self.redirect(&url, &method, &incoming.headers, b.write))
                 .flatten();
-                let Some(next) = next else {
+                let Some((next, hit)) = next else {
                     self.refuse_last(Rule::Redirect);
                     return Err(Error::RefusedAfterSend(Rule::Redirect));
                 };
+                if let Some(r) = self.call.as_ref().and_then(|f| f.call.routes.get(hit)) {
+                    write = r.write;
+                    idempotent = r.idempotent;
+                }
+                route = hit;
                 url = next;
                 method = if method == "HEAD" {
                     method
@@ -423,26 +436,34 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
-    /// Where a redirect from `url` goes, if it may: `https`, a granted
-    /// origin, the path rules, and a path on a route of the call in flight
-    /// for `method`.
-    fn redirect(&self, url: &Url, method: &str, headers: &[(String, String)]) -> Option<Url> {
+    /// Where a redirect from `url` goes, and the index of the route it
+    /// hits, if it may: `https`, a granted origin, the path rules, and a
+    /// path on a route of the call in flight for `method` whose class is
+    /// `write`. A path that any route of the other class also names is
+    /// refused: a redirect never changes what a request is charged to.
+    fn redirect(
+        &self,
+        url: &Url,
+        method: &str,
+        headers: &[(String, String)],
+        write: bool,
+    ) -> Option<(Url, usize)> {
         let to = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("location"))?;
         let next = url.join(&to.1).ok()?;
         let origin = self.grant.origin_of(&next)?;
         let f = self.call.as_ref()?;
-        let routed =
-            f.call.routes.iter().any(|r| {
-                r.origin == origin.id && r.method == method && matches(&r.path, next.path())
-            });
+        let mut hits = f.call.routes.iter().enumerate().filter(|(_, r)| {
+            r.origin == origin.id && r.method == method && matches(&r.path, next.path())
+        });
+        let (hit, _) = hits.clone().next()?;
         let ok = next.scheme() == "https"
             && next.username().is_empty()
             && next.password().is_none()
             && rules::path_ok(next.path())
-            && routed;
-        ok.then_some(next)
+            && hits.all(|(_, r)| r.write == write);
+        ok.then_some((next, hit))
     }
 
     /// Marks the last record, a request that went out, as refused after

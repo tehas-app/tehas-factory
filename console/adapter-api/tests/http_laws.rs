@@ -666,6 +666,112 @@ fn a_write_on_a_read_method_is_held_to_its_writes_at_every_redirect_hop() {
     assert_eq!(g.left(), 2);
 }
 
+/// A call of one write over a read route and a write route on the same
+/// read method.
+fn read_and_lock(writes: u32) -> Call {
+    call(
+        Credential::Factory,
+        vec![read_route(), lock_route()],
+        writes,
+    )
+}
+
+#[test]
+fn a_read_redirected_to_a_write_route_is_refused_and_not_followed_with_the_credential() {
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(read_and_lock(1), soon(), None).unwrap();
+    assert_eq!(g.left(), 4);
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/lock"),
+        redirect_to("/spaces/acme/widgets/items/9/lock"),
+    ]);
+    assert_eq!(after_send(g.request(item("7"))), Rule::Redirect);
+    let seen: Vec<&str> = g.wire().seen.iter().map(|w| w.url.as_str()).collect();
+    assert_eq!(
+        seen,
+        ["https://api.example.com/spaces/acme/widgets/items/7"],
+        "no hop onto the write route left the host"
+    );
+    assert_eq!(
+        g.records()[0].decision,
+        Decision::RefusedAfterSend(Rule::Redirect)
+    );
+    assert_eq!(g.left(), 3, "the read is charged to the pass");
+
+    // The second redirect of the proof was never asked for. The write the
+    // call holds is still its own, and only one.
+    assert_eq!(g.wire_mut().script.len(), 1);
+    g.wire_mut().script.clear();
+    g.request(lock("5")).unwrap();
+    assert_eq!(refused(g.request(lock("6"))), Rule::Writes);
+    let locks = g
+        .wire()
+        .seen
+        .iter()
+        .filter(|w| w.url.ends_with("/lock"))
+        .count();
+    assert_eq!(locks, 1, "write route requests never pass the cap of one");
+    g.end();
+    assert_eq!(g.left(), 3, "end hands back no write that was spent");
+
+    // A write redirected to a read route changes its class too: refused.
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(read_and_lock(2), soon(), None).unwrap();
+    g.wire_mut()
+        .script
+        .push_back(redirect_to("/spaces/acme/widgets/items/8"));
+    assert_eq!(after_send(g.request(lock("7"))), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(g.left(), 3, "the refused hop spends no read");
+    g.end();
+    assert_eq!(g.left(), 4, "the write made is spent, the other goes back");
+}
+
+#[test]
+fn a_redirect_to_a_path_both_classes_name_is_refused() {
+    let mut marked = lock_route();
+    marked.path = s("/spaces/{space}/{project}/items/marked");
+    marked.vars.retain(|(k, _)| k != "item");
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![read_route(), marked], 1),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut()
+        .script
+        .push_back(redirect_to("/spaces/acme/widgets/items/marked"));
+    assert_eq!(after_send(g.request(item("7"))), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn a_chain_of_write_redirects_never_passes_the_write_cap() {
+    let limits = Limits {
+        pass: 6,
+        redirects: 5,
+        ..Limits::default()
+    };
+    for cap in 1..=3u32 {
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(read_and_lock(cap), soon(), None).unwrap();
+        g.wire_mut()
+            .script
+            .extend((8..13).map(|n| redirect_to(&format!("/spaces/acme/widgets/items/{n}/lock"))));
+        assert_eq!(after_send(g.request(lock("7"))), Rule::Writes);
+        assert_eq!(g.wire().seen.len() as u32, cap, "cap {cap}");
+        assert_eq!(refused(g.request(lock("5"))), Rule::Writes);
+        assert_eq!(g.left(), 6 - cap, "no read is charged for a write hop");
+        g.end();
+        assert_eq!(g.left(), 6 - cap, "end hands back no write that was spent");
+    }
+}
+
 #[test]
 fn a_write_call_reserves_its_writes_or_sends_nothing() {
     let limits = Limits {

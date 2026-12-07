@@ -41,7 +41,9 @@ interface http {
   }
 
   /// The rule of the host a refused request broke. It names no value of
-  /// the request.
+  /// the request. From the 2.1.0 final on, a new case of this enum or of
+  /// `error` is appended at the end, never inserted, so the numbering of
+  /// the cases only grows.
   enum rule {
     /// No port call is in flight.
     no-call,
@@ -60,9 +62,13 @@ interface http {
     /// A body where none is allowed, or one past its cap.
     body,
     /// A write past the number the port call allows, or a write again on
-    /// a route whose last write may have gone out.
+    /// a route whose last write may have gone out. Every hop onto a write
+    /// route counts as one.
     writes,
-    /// A redirect off the granted origins, from `https`, or to no route.
+    /// A redirect off the granted origins, from `https`, to no route, or
+    /// onto a route not of the first route's class: a read onto a write
+    /// route or a write onto a read route, since a redirect never changes
+    /// what a request is charged to.
     redirect,
     /// The answer holds a secret the host keeps.
     secret,
@@ -75,6 +81,7 @@ interface http {
   }
 
   /// Why a request has no answer. Never a URL's query or a header value.
+  /// From the 2.1.0 final on, a new case is appended at the end only.
   variant error {
     /// The host refused it before its first byte: nothing left the host.
     refused(rule),
