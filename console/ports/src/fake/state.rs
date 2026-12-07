@@ -9,8 +9,8 @@ use crate::{
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
     Edit, EventId, GrantId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker,
     Mergeable, PersonKey, Priority, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
-    SignInCode, StableId, Standing, Status, Tag, TagName, Target, TargetId, TicketEvent,
-    TicketKey, Token, WebLink,
+    SignInCode, StableId, Standing, Status, Tag, TagName, Target, TargetId, TicketEvent, TicketKey,
+    Token, WebLink,
 };
 
 use super::world::{Wrote, FACTORY, KEY_PREFIX, OPERATOR};

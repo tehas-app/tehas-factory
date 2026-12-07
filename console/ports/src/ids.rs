@@ -261,9 +261,7 @@ fn work_order_id_ok(s: &str) -> bool {
         return false;
     }
     let hex = |i: usize| matches!(b[i], b'0'..=b'9' | b'a'..=b'f');
-    (0..36)
-        .filter(|i| !matches!(i, 8 | 13 | 18 | 23))
-        .all(hex)
+    (0..36).filter(|i| !matches!(i, 8 | 13 | 18 | 23)).all(hex)
         && b[14] == b'7'
         && matches!(b[19], b'8' | b'9' | b'a' | b'b')
 }
@@ -704,9 +702,7 @@ mod tests {
         assert_eq!(StableId::new(""), Err(NotValid { what: "stable id" }));
         assert_eq!(
             StableId::new("a".repeat(257)),
-            Err(NotValid {
-                what: "stable id"
-            })
+            Err(NotValid { what: "stable id" })
         );
     }
 }

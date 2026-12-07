@@ -726,10 +726,7 @@ impl GitHub {
     /// The ticket an issue is a part of, from an answer that asked it: one
     /// that left it out is `Unread(Malformed)`. With it the parent's
     /// stable id, where the answer gave its node id.
-    fn parent_of(
-        &self,
-        asked: Option<Option<Named>>,
-    ) -> Got<Parent> {
+    fn parent_of(&self, asked: Option<Option<Named>>) -> Got<Parent> {
         let Some(parent) = asked.ok_or(MALFORMED)? else {
             return Ok((None, None));
         };
@@ -743,10 +740,7 @@ impl GitHub {
     /// it, since REST leaves `parent_issue_url` out of an issue that is a
     /// part of none, so its absence cannot be told from an answer cut
     /// short.
-    pub(crate) fn parents(
-        &mut self,
-        numbers: &[u64],
-    ) -> Vec<Got<Parent>> {
+    pub(crate) fn parents(&mut self, numbers: &[u64]) -> Vec<Got<Parent>> {
         let mut got = Vec::with_capacity(numbers.len());
         // A spent budget spends the questions after it: they are not asked.
         let mut spent: Option<Outcome> = None;
@@ -1803,8 +1797,10 @@ mod tests {
         struct Repo;
         impl tehas_core::forge::GhRunner for Repo {
             fn run(&mut self, _: &[&str]) -> Result<String, String> {
-                Ok(r#"{"data":{"repository":{"databaseId":9,"nameWithOwner":"acme/widget"}}}"#
-                    .to_string())
+                Ok(
+                    r#"{"data":{"repository":{"databaseId":9,"nameWithOwner":"acme/widget"}}}"#
+                        .to_string(),
+                )
             }
             fn run_answer(&mut self, _: &[&str]) -> Result<String, tehas_core::forge::Failed> {
                 unreachable!()
@@ -1813,8 +1809,14 @@ mod tests {
         let mut gh = GitHub::new("acme/widget", Box::new(Repo));
         // One question of the corpus, answered with the repository's own
         // id, teaches the handle which repository is here.
-        gh.ask("the repository's id", &corpus()[0], &Vars::default(), None, None)
-            .expect("the stub answers");
+        gh.ask(
+            "the repository's id",
+            &corpus()[0],
+            &Vars::default(),
+            None,
+            None,
+        )
+        .expect("the stub answers");
         let answer = serde_json::json!({
             "id": "I_kwDOV9wUYc8AAAABi_XKUg",
             "number": 7,
@@ -1857,9 +1859,7 @@ mod tests {
             )))
         );
         assert_eq!(
-            d.parent_stable_id
-                .expect("the parent's node id")
-                .as_str(),
+            d.parent_stable_id.expect("the parent's node id").as_str(),
             "I_kwDOV9wUYc8AAAABi_XK7Q"
         );
     }
@@ -1868,8 +1868,8 @@ mod tests {
     /// parent names no id gives no parent stable id: absent is allowed.
     #[test]
     fn a_node_without_an_id_reads_without_a_stable_id() {
-        let n: Node = serde_json::from_str(&answer_from(&[] as &[serde_json::Value]))
-            .expect("a node");
+        let n: Node =
+            serde_json::from_str(&answer_from(&[] as &[serde_json::Value])).expect("a node");
         let d = GitHub::new("acme/widget", Box::new(NoAsk))
             .digest_from(n)
             .expect("the answer parses");

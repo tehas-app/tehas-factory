@@ -846,9 +846,7 @@ fn tickets_a_stable_id_survives_a_move() {
             .ticket(4, |t| t.title("the moved"));
         let (k2, k3) = (w.key(2), w.key(3));
         let w = w.ticket(1, |t| {
-            t.title("the whole")
-                .part(k2.clone())
-                .part(k4.clone())
+            t.title("the whole").part(k2.clone()).part(k4.clone())
         });
         let site = FakeSite::new(&w);
         let mut h = site.tickets(&full(), C).unwrap();
@@ -876,7 +874,11 @@ fn tickets_a_stable_id_survives_a_move() {
             &mut mover,
         ));
         let moved = h.several(&[w.key(7)]).remove(0).1.unwrap();
-        assert_eq!(moved.parent, Some(Ref::Here(w.key(1))), "the parts followed the move");
+        assert_eq!(
+            moved.parent,
+            Some(Ref::Here(w.key(1))),
+            "the parts followed the move"
+        );
     }
 }
 
@@ -887,7 +889,10 @@ fn tickets_a_stable_id_absent_is_allowed() {
         let key = w.key(1);
         let site = FakeSite::new(&w);
         let mut h = site.tickets(&full(), C).unwrap();
-        ok(laws::tickets::stable_ids_are_each_ones(h.as_mut(), std::slice::from_ref(&key)));
+        ok(laws::tickets::stable_ids_are_each_ones(
+            h.as_mut(),
+            std::slice::from_ref(&key),
+        ));
         let mut mover = |k: &TicketKey| {
             let to = w.key(9);
             assert!(w.move_ticket(k, to.clone()), "no move of {k:?}");

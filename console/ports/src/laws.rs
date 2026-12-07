@@ -453,16 +453,12 @@ pub mod tickets {
         let before = one(h, LAW, key)?;
         let to = move_it(key);
         let after = one(h, LAW, &to)?;
-        hold(
-            before.stable_id == after.stable_id,
-            LAW,
-            || {
-                format!(
-                    "{key:?} moved to {to:?} and its stable id went from {:?} to {:?}",
-                    before.stable_id, after.stable_id
-                )
-            },
-        )
+        hold(before.stable_id == after.stable_id, LAW, || {
+            format!(
+                "{key:?} moved to {to:?} and its stable id went from {:?} to {:?}",
+                before.stable_id, after.stable_id
+            )
+        })
     }
 
     /// No two tickets among `keys` answer one stable id: each is held by
