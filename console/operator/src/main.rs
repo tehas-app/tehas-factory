@@ -1,0 +1,151 @@
+//! tehas-operator: the program that runs plugins on wasmtime
+//! (docs/specs/2026-11-25-plugins-2.0.0-operator.md, part 1). So far it
+//! has one command, which `tehas plugin test` runs it for, so the console
+//! links no wasmtime of its own:
+//!
+//!   tehas-operator test <dir> [--filter <text>]
+//!
+//! `test` runs the built tests of the plugin in `dir` (`cases::folder`)
+//! and prints one object, api/plugin-test.schema.json, which `tehas plugin
+//! test` reads and says. Its error lines go to standard error.
+//!
+//! Exit, test: 0 every case passed; 1 a case failed, or a test did not
+//! run; 64 usage; 78 the folder holds no manifest that reads or no test.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use serde_json::json;
+use tehas_core::{exit, outln};
+use tehas_operator::cases::{self, Ran};
+
+const USAGE: &str = "usage: tehas-operator test <dir> [--filter <text>]";
+
+fn main() -> ExitCode {
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = given.iter().map(String::as_str).collect();
+    let code = match words[..] {
+        ["test", dir] if !dir.is_empty() => test(dir, None),
+        ["test", dir, "--filter", filter] if !dir.is_empty() && !filter.is_empty() => {
+            test(dir, Some(filter))
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            exit::USAGE
+        }
+    };
+    ExitCode::from(code)
+}
+
+/// `test`: the answer on standard output, and its exit.
+fn test(dir: &str, filter: Option<&str>) -> u8 {
+    let ran = match cases::folder(Path::new(dir), filter) {
+        Ok(ran) => ran,
+        Err(why) => {
+            eprintln!("tehas-operator: {why}");
+            return exit::SETTINGS;
+        }
+    };
+    let (text, failed) = answer(&ran);
+    outln!("{text}");
+    if failed == 0 {
+        exit::OK
+    } else {
+        exit::FAILED
+    }
+}
+
+/// The answer's JSON text, api/plugin-test.schema.json, and how many
+/// failed. A test that did not run counts as failed.
+fn answer(ran: &[Ran]) -> (String, usize) {
+    let failed: usize = ran
+        .iter()
+        .map(|r| {
+            usize::from(r.failure.is_some())
+                + r.cases.iter().filter(|c| c.failure.is_some()).count()
+        })
+        .sum();
+    let passed = ran
+        .iter()
+        .flat_map(|r| &r.cases)
+        .filter(|c| c.failure.is_none())
+        .count();
+    let tests: Vec<_> = ran
+        .iter()
+        .map(|r| {
+            let cases: Vec<_> = r
+                .cases
+                .iter()
+                .map(|c| match &c.failure {
+                    Some(why) => json!({"name": c.name, "failure": why}),
+                    None => json!({"name": c.name}),
+                })
+                .collect();
+            match &r.failure {
+                Some(why) => json!({"file": r.file, "cases": cases, "failure": why}),
+                None => json!({"file": r.file, "cases": cases}),
+            }
+        })
+        .collect();
+    let text = json!({"api": 1, "tests": tests, "passed": passed, "failed": failed}).to_string();
+    (text, failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_operator::cases::Case;
+
+    /// The answer's text and the sample `name` of api/, each as the JSON
+    /// it says.
+    fn same(text: &str, name: &str) {
+        let file = format!("{}/../../api/{name}", env!("CARGO_MANIFEST_DIR"));
+        let want: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let got: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(got, want, "{name}");
+    }
+
+    fn case(name: &str, failure: Option<&str>) -> Case {
+        Case {
+            name: name.into(),
+            failure: failure.map(str::to_string),
+        }
+    }
+
+    fn ran(file: &str, cases: Vec<Case>, failure: Option<&str>) -> Ran {
+        Ran {
+            file: format!("dist/test/{file}"),
+            cases,
+            failure: failure.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn every_case_passed_answers_the_pass_sample() {
+        let (text, failed) = answer(&[ran(
+            "map.wasm",
+            vec![case("draws the map", None), case("keeps the old map", None)],
+            None,
+        )]);
+        same(&text, "plugin-test.pass.json");
+        assert_eq!(failed, 0);
+    }
+
+    #[test]
+    fn a_failed_case_and_a_test_that_did_not_run_answer_the_fail_sample() {
+        let (text, failed) = answer(&[
+            ran(
+                "map.wasm",
+                vec![
+                    case("draws the map", None),
+                    case("keeps the old map", Some("expected 2 rooms, got 3")),
+                ],
+                None,
+            ),
+            ran("old.wasm", vec![], Some("not a component: a core module")),
+        ]);
+        same(&text, "plugin-test.fail.json");
+        assert_eq!(failed, 2);
+    }
+}

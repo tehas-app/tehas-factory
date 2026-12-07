@@ -483,6 +483,36 @@ The driver has made a first map with the factory's model, run by hand on
 2026-11-21, not in a plugin's container. That run is where the cost above
 comes from.
 
+## The run's context in 2.1
+
+A 2.1 plugin runs as a WebAssembly component of the `tehas:plugin` world
+(`api/wit/plugin.wit`), and its driver is called once a run as
+`driver.run(ctx)`. `ctx` is a JSON string, under
+`api/plugin-ctx.schema.json`. `trigger` is always there; every other
+member is left out when it is unknown or does not apply, never null. Its
+members only grow: a driver ignores a member it does not know, and reads a
+trigger word it does not know as unknown. Nothing fills `workOrder` yet.
+
+| Field | What it holds |
+| --- | --- |
+| `trigger` | Why the run started: `clock`, `press`, `once`, `hook`, `gate` or `call`. |
+| `clock` | With the trigger `clock`: the due time the run stands for. |
+| `clock.word` | The granted word, as `every:5m` or `clock:mon-fri@06:00`. |
+| `clock.due` | When the run was due, in UTC, as `2026-12-07T05:00:00Z`. |
+| `clock.local` | The same moment as the host's wall time, with no offset. |
+| `clock.zone` | The host's zone by its IANA name, or `UTC`. |
+| `clock.missed` | The due times this one run stands for, 1 to 1000. |
+| `viewer` | On a press, with the grant `viewer:login`: who pressed. |
+| `viewer.login` | The login of the person who pressed, and nothing else of the account. |
+| `commit` | The plugin's own commit, its pin's. |
+| `head` | The product's commit the run sees, with the grant `product`. |
+| `workOrder` | The work order the run serves, given by an industry: a version 7 UUID in lowercase. |
+| `item` | On a hook or a gate: the issue the run is about. |
+| `item.number` | The issue's key on the site, as text. |
+| `item.stableId` | The issue's own id on the site, which survives a move; 1 to 256 characters. |
+| `item.url` | Where the site itself holds the issue's page: `https`, with no user part and no space. |
+| `item.parentStableId` | The stable id of the issue this one is a part of. |
+
 ## Reference
 
 - [tehas plugin](/tools-control#tehas-plugin): the subcommands, runs, the
@@ -495,4 +525,5 @@ comes from.
 - [Features](/features): how far plugins are built and proven.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
-  `plugin-context.schema.json` and `plugin-verdict.schema.json`.
+  `plugin-context.schema.json`, `plugin-ctx.schema.json`,
+  `plugin-test.schema.json` and `plugin-verdict.schema.json`.

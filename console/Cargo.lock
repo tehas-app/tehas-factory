@@ -3337,6 +3337,7 @@ dependencies = [
 name = "tehas-operator"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tehas-core",
  "tehas-plugin-api",
  "wasmtime",
@@ -3378,6 +3379,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tehas-core",
+ "tehas-ports",
  "wasmtime",
  "wit-parser 0.263.0",
 ]

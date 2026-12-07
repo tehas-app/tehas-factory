@@ -171,9 +171,9 @@ of a manifest changes the table in the same commit.
 | --- | --- | --- |
 | tehas-describe | nothing of the workspace | |
 | tehas-ports | nothing of the workspace | |
-| tehas-plugin-api | nothing of the workspace | tehas-core |
 | tehas-wiki-render | nothing of the workspace | tehas-core |
 | tehas-adapter-api | tehas-ports | |
+| tehas-plugin-api | tehas-ports | tehas-core |
 | tehas-core | tehas-ports | attach |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
 | attach | tehas-core | tehas-core |
@@ -184,7 +184,7 @@ of a manifest changes the table in the same commit.
 | tehas-host-feed | tehas-core | tehas-core |
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
-| tehas-operator | tehas-core, tehas-plugin-api | |
+| tehas-operator | tehas-core, tehas-plugin-api | tehas-core |
 | tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
 | tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
 | tehas-mcp | tehas-core, tehas-github, tehas-ports | tehas-core |

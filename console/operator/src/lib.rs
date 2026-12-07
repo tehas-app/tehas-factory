@@ -10,9 +10,13 @@
 //! - `slots`: the cap on runs at once.
 //! - `run`: the operator itself, one store and one instance for each run,
 //!   and the exports a run's body calls.
+//! - `cases`: the runner of a plugin's tests on the world `plugin-test`
+//!   and the fakes, which the program's `test` (src/main.rs) runs for
+//!   `tehas plugin test`.
 //!
 //! The laws are in `tests/limits.rs`, on WAT components.
 
+pub mod cases;
 mod deadline;
 mod imports;
 mod limits;

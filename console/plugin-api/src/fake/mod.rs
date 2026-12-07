@@ -14,10 +14,13 @@
 //! - `git`: a history of commits, with the narrow view's left-out paths.
 //! - `rest`: the model's queued answers, `run.module`'s entries, the
 //!   WebAssembly modules and the log.
+//! - `test`: the test world over a `Host` of these: the world's imports,
+//!   the `fake` interface, and the reader of a test's grants.
 
 mod fs;
 mod git;
 mod rest;
+mod test;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -28,6 +31,7 @@ use crate::grant::{refused, EntryPath, Name, RunPath};
 
 pub use git::{CommitSpec, FileChange};
 pub use rest::{Export, Module, Ran};
+pub use test::{add_to_linker, AskReader, Asks, Case, WitCommitSpec, WitFileChange, FAKE};
 
 /// The functions a test may make fail, as `api/wit/functions.txt` names
 /// them.
@@ -56,6 +60,8 @@ pub struct Fake {
     asked: Vec<ChatRequest>,
     ran: Vec<Ran>,
     logged: Vec<String>,
+    /// How a test's grants are read, for `fake.grants`; none outside a test.
+    asks: Option<Asks>,
 }
 
 impl Default for Fake {
@@ -73,6 +79,7 @@ impl Default for Fake {
             asked: Vec::new(),
             ran: Vec::new(),
             logged: Vec::new(),
+            asks: None,
         }
     }
 }

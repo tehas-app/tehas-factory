@@ -645,6 +645,8 @@ const PINNED: &[(&str, &str, &str)] = &[
     ("answer", "console/tests/answer.rs", ""),
     ("question", "console/tests/answer.rs", ""),
     ("questions", "console/tests/answer.rs", ""),
+    ("plugin-ctx", "console/tests/json_contract.rs", ""),
+    ("plugin-test", "console/ops/src/plugin/test.rs", ""),
 ];
 
 /// Held by Rust tests of their own: console/tests/api.rs holds
@@ -1131,6 +1133,88 @@ fn the_samples_of_each_pinned_schema_between_them_hold_every_field_and_the_manua
             .collect();
         assert_eq!(lacking(&paths, &held), "", "{surface}");
         assert_eq!(unnamed(&paths, &manual), "", "{surface}");
+    }
+}
+
+/// The ctx of a plugin's run: a hook's sample, api/plugin-ctx.hook.json,
+/// names a work order and an issue with its ids, and fits; a work order of
+/// another UUID version, an upper case one, an empty stable id, one past
+/// 256 characters, an id that is null and a member the schema does not
+/// name are each refused.
+#[test]
+fn a_ctx_with_a_work_order_and_an_item_fits_and_a_v4_work_order_does_not() {
+    let hook: serde_json::Value =
+        serde_json::from_str(&read(&api("plugin-ctx.hook.json"))).unwrap();
+    assert_eq!(hook["trigger"], "hook");
+    assert!(hook["workOrder"].is_string() && hook["item"]["stableId"].is_string());
+    assert_eq!(schema_errors("plugin-ctx", &hook.to_string()), "");
+    let bent = |path: &[&str], v: serde_json::Value| {
+        let mut doc = hook.clone();
+        let (last, front) = path.split_last().unwrap();
+        let mut at = &mut doc;
+        for p in front {
+            at = &mut at[*p];
+        }
+        at[*last] = v;
+        schema_errors("plugin-ctx", &doc.to_string())
+    };
+    let v4 = "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b";
+    has(&bent(&["workOrder"], json!(v4)), "workOrder");
+    let upper = "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B";
+    has(&bent(&["workOrder"], json!(upper)), "workOrder");
+    has(&bent(&["item", "stableId"], json!("")), "shorter than 1");
+    let long = "a".repeat(257);
+    has(&bent(&["item", "stableId"], json!(long)), "longer than 256");
+    has(&bent(&["item", "url"], json!(null)), "null, not string");
+    has(&bent(&["item", "page"], json!("x")), "page");
+    has(&bent(&["ticket"], json!(1)), "ticket");
+    let at_the_edge = "a".repeat(256);
+    assert_eq!(bent(&["item", "parentStableId"], json!(at_the_edge)), "");
+    let unknown = bent(&["trigger"], json!("tide"));
+    assert_eq!(
+        unknown, "",
+        "a trigger word a later release adds still fits"
+    );
+}
+
+#[test]
+fn the_ctx_schema_refuses_the_links_and_due_times_its_reader_refuses() {
+    let errors = |sample: &str, at: &[&str], v: &str| {
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&read(&api(&format!("plugin-ctx.{sample}.json")))).unwrap();
+        doc[at[0]][at[1]] = json!(v);
+        schema_errors("plugin-ctx", &doc.to_string())
+    };
+    for good in [
+        "https://example.test/a?b=c#d",
+        "https://example.test",
+        "https://example.test/a@b",
+    ] {
+        assert_eq!(errors("hook", &["item", "url"], good), "", "{good}");
+    }
+    for bad in [
+        "https://user@example.test/",
+        "https://user:pass@example.test/",
+        "https://example.test/a b",
+        "https://example.test/a\u{7}",
+        "https://example.test/a\u{85}",
+        "https://",
+        "https:///path",
+        "http://example.test/",
+    ] {
+        has(&errors("hook", &["item", "url"], bad), "item.url");
+    }
+    assert_eq!(
+        errors("clock", &["clock", "due"], "2026-12-07T05:00:00Z"),
+        ""
+    );
+    for bad in [
+        "2026-12-07T05:00:00+00:00",
+        "2026-12-07T05:00:00.5Z",
+        "2026-12-07T05:00Z",
+        "2026-12-07 05:00:00Z",
+    ] {
+        has(&errors("clock", &["clock", "due"], bad), "clock.due");
     }
 }
 

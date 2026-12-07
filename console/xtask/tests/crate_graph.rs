@@ -15,13 +15,13 @@ use std::sync::OnceLock;
 // above tehas-core; step 5: tehas-host, below tehas-sandbox; step 7:
 // tehas-testkit, a dev edge of every crate.
 const LAYERS: &[&[&str]] = &[
+    &["tehas-ports", "tehas-wiki-render", "tehas-describe"],
     &[
-        "tehas-ports",
-        "tehas-wiki-render",
-        "tehas-describe",
+        "tehas-core",
+        "tehas-wiki-collect",
+        "tehas-adapter-api",
         "tehas-plugin-api",
     ],
-    &["tehas-core", "tehas-wiki-collect", "tehas-adapter-api"],
     &["attach"],
     &[
         "tehas-github",

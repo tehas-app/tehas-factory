@@ -36,8 +36,10 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
     ("plugin", "plugins"),
     ("plugin-manifest", "plugins"),
     ("plugin-context", "plugins"),
+    ("plugin-ctx", "plugins"),
     ("plugin-review", "plugins"),
     ("plugin-skills", "plugins"),
+    ("plugin-test", "plugins"),
     ("plugin-verdict", "plugins"),
 ];
 

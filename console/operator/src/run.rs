@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use tehas_core::plugin::gate::NoAnswer;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::ctx::Ctx;
 use wasmtime::component::{Component, ComponentNamedList, Instance, Lift, Lower};
 use wasmtime::{Config, Engine, Store, Trap};
 
 use crate::deadline;
-use crate::imports::Imports;
+use crate::imports::{interface, Imports};
 use crate::limits::{over_count, Cause, Limits, Memory, MAX_TIME};
 use crate::slots::{Slot, Slots};
 
@@ -127,6 +128,34 @@ impl<T: 'static> Exports<'_, T> {
             .instance
             .get_typed_func::<P, R>(&mut *self.store, name)?;
         f.call(&mut *self.store, params)
+    }
+
+    /// Calls the driver: `driver.run` of the world with the run's
+    /// context as its JSON text (api/plugin-ctx.schema.json). The outer
+    /// error is the run's failure, the inner the driver's own answer.
+    pub fn drive(&mut self, ctx: &Ctx) -> wasmtime::Result<Result<String, Error>> {
+        let driver = interface("driver").expect("the world names its package");
+        let text = ctx.text();
+        self.call_in::<(&str,), (Result<String, Error>,)>(&driver, "run", (text.as_str(),))
+            .map(|(answer,)| answer)
+    }
+
+    /// Calls the function `name` of the exported interface `face`, by its
+    /// full name (`tehas:plugin/driver@2.0.0`).
+    pub fn call_in<P, R>(&mut self, face: &str, name: &str, params: P) -> wasmtime::Result<R>
+    where
+        P: ComponentNamedList + Lower,
+        R: ComponentNamedList + Lift,
+    {
+        let store = &mut *self.store;
+        let Some(at) = self.instance.get_export_index(&mut *store, None, face) else {
+            wasmtime::bail!("the component exports no {face}");
+        };
+        let Some(f) = self.instance.get_export_index(&mut *store, Some(&at), name) else {
+            wasmtime::bail!("{face} has no {name}");
+        };
+        let f = self.instance.get_typed_func::<P, R>(&mut *store, &f)?;
+        f.call(&mut *store, params)
     }
 
     pub fn data(&self) -> &T {

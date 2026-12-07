@@ -131,7 +131,7 @@ fn tehas(words: &[String]) -> Go {
         "github" => Go::Verb,
         "mcp" if word(1) != Some("serve") => Go::Verb,
         // A plugin author's folder, on any machine: no instance settings.
-        "plugin" if word(1) == Some("check") => Go::Verb,
+        "plugin" if matches!(word(1), Some("check" | "test")) => Go::Verb,
         c => script("tehas", c).map_or(Go::Run, Go::Script),
     }
 }
@@ -317,6 +317,7 @@ mod tests {
         }
         assert_eq!(t(&["dev", "--issue", "7"]), Go::Verb);
         assert_eq!(t(&["plugin", "check", "."]), Go::Verb);
+        assert_eq!(t(&["plugin", "test", "."]), Go::Verb);
         assert_eq!(t(&["plugin", "review", "floorplan"]), Go::Run);
         assert_eq!(t(&["plugin"]), Go::Run);
         for c in ["dispatch", "github-token"] {
@@ -900,8 +901,10 @@ mod tests {
             "plugin",
             "plugin-manifest",
             "plugin-context",
+            "plugin-ctx",
             "plugin-review",
             "plugin-skills",
+            "plugin-test",
             "plugin-verdict",
         ]);
         let mut found = Vec::new();

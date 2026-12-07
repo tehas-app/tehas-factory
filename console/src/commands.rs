@@ -185,6 +185,14 @@ fn analytics_status(code: Option<i32>, signal: Option<i32>) -> u8 {
     }
 }
 
+/// The plugins' operator program that `tehas plugin test` runs, beside this
+/// one in the same directory, as the dispatcher finds the programs of
+/// libexec beside itself. None when this program cannot find itself.
+fn plugin_operator() -> Option<PathBuf> {
+    let me = env::current_exe().ok()?;
+    Some(me.parent()?.join(tehas_ops::plugin::OPERATOR))
+}
+
 pub fn tehas(given: &[String]) -> u8 {
     let Some((command, rest)) = given.split_first() else {
         eprintln!("console tehas: which command?");
@@ -216,6 +224,7 @@ pub fn tehas(given: &[String]) -> u8 {
             &crate::wiring::board,
             &crate::wiring::access,
             crate::wiring::host_gh(),
+            plugin_operator().as_deref(),
         ),
         "host-message" => host_message::main(rest),
         "resume" => holds::resume(rest),

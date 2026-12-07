@@ -2,8 +2,9 @@
 # (docs/specs/2026-11-25-plugins-2.0.0-operator.md, part 1). So far the
 # library of a run's limits: memory, time, fuel, the deadline of every
 # host call of the world, one instance for each run and the cap on runs at
-# once.
-# A library member of the workspace in ../Cargo.toml.
+# once; and the program's one command, `tehas-operator test`, which
+# `tehas plugin test` runs, so the console links no wasmtime.
+# A member of the workspace in ../Cargo.toml.
 [package]
 name = "tehas-operator"
 version = "0.1.0"
@@ -11,15 +12,28 @@ edition = "2021"
 rust-version.workspace = true
 publish = false
 
+[lib]
+name = "tehas_operator"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tehas-operator"
+path = "src/main.rs"
+
 [dependencies]
 # What a gate makes of a run that ended with no answer (part 1.2).
 tehas-core = { path = "../core" }
 # The world's named errors (a host call past its deadline is `timeout`).
 tehas-plugin-api = { path = "../plugin-api" }
+# The name a plugin's manifest gives itself, read before the manifest's
+# reader is asked (src/cases.rs).
+serde_json = "1"
 # The runtime and its compiler: the operator compiles every module itself
 # (part 1, H5). No cache, no WASI, no text format.
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
 
 [dev-dependencies]
+# The scratch folders of a plugin the test runner reads (tests/cases.rs).
+tehas-core = { path = "../core", features = ["testing"] }
 # The WAT components the limits are tested on (tests/limits.rs).
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }

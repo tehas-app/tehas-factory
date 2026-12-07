@@ -11,6 +11,7 @@ Usage: tehas plugin [--json]
        tehas plugin hook <name> <pr>
        tehas plugin log <name> [--hook <pr>]
        tehas plugin check <dir> [--json]
+       tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]
        tehas plugin -h|--help    print this text and exit 0
 
@@ -69,6 +70,19 @@ reserved. It needs no settings, runs no git or docker, reaches no network
 and works with the feature off. It reads only regular files of the folder,
 through no link. The bases' ONBUILD triggers are left to review and
 tehas update, which pull the bases.
+
+test runs the built tests of the plugin in a folder on this machine: each
+component of dist/test/*.wasm, in the order of their names, once, in the
+operator's program, tehas-operator beside tehas, against tehas's fakes of
+the host functions, under the manifest's grants and timeout. It needs no
+settings, runs no git or docker and reaches no network, but only with the
+feature on. It prints each case, pass or fail with why, a test that did
+not run with why, and the count; with --json one object
+(api/plugin-test.schema.json). --filter runs the cases whose names hold
+the text. Exit 0 every case passed; 1 a case failed or a test did not
+run, or tehas-operator is not there, does not run or gives no answer that
+reads; 78 the feature is off, or the folder holds no manifest that reads
+or no test.
 
 call runs one call of a tool of a ready plugin, granted tool:<id> at its
 pin, and prints its answer, one JSON object; with --json it prints
