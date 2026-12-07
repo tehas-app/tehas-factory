@@ -9,7 +9,8 @@
 //! - `imports`: the check the host's loader runs on a component's imports
 //!   before it is instantiated; the loader joins with the adapter host
 //!   (#3339).
-//! - `shim`: the ports' traits over one pass's instance of an adapter.
+//! - `shim`: the ports' `Site` and its handles over one pass's instance of
+//!   an adapter, and the view with a deadline `Site::until` makes.
 //! - `frame`: the wire profile, version 1 (10.2): a pure codec over bytes,
 //!   owned here so the host and the callers share one protocol owner.
 //! - `sockets`: the five sockets and the port-set table (10.5), owned here

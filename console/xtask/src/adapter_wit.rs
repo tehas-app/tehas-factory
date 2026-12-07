@@ -68,13 +68,16 @@ pub const PORTS: World = World {
         ("Tickets", "tickets"),
         ("CodeHost", "code_host"),
     ],
-    site: &["realms"],
+    site: &["realms", "meter", "mark_name", "marker_text"],
     // No secret crosses into the engine (10.2): core mints the tokens and
-    // keeps a person's sign-in, and answers these itself.
+    // keeps a person's sign-in, and answers these itself. A deadline is
+    // the host's too: the view `until` makes carries it, and the http gate
+    // refuses a request past it with `timeout(no)`.
     cores: &[
         ("Identity", "token"),
         ("Identity", "token_over"),
         ("Identity", "signed_in"),
+        ("Site", "until"),
     ],
     // A file's bytes into a writer cross as a stream, and a remote crosses
     // as its URL with the host's credential (10.2): both to come.

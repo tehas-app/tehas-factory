@@ -15,7 +15,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -673,23 +673,6 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
     }
 }
 
-/// The callers' names a host has seen, each kept once: `Caller` is a
-/// `&'static str`, so a name read off the wire is kept for the process.
-/// The set is small and bounded; a caller past the bound is `"caller"`.
-fn caller_named(name: &str) -> p::Caller {
-    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(known) = names.iter().find(|n| **n == name) {
-        return p::Caller::new(known);
-    }
-    if names.len() >= 64 || name.is_empty() || name.len() > 64 {
-        return p::Caller::new("caller");
-    }
-    let kept: &'static str = Box::leak(name.to_string().into_boxed_str());
-    names.push(kept);
-    p::Caller::new(kept)
-}
-
 /// One connection's state: the frames each way, the handles it opened.
 struct Peer<'a> {
     stream: UnixStream,
@@ -825,7 +808,7 @@ impl Peer<'_> {
             .get("by")
             .and_then(|by| decode(&by).ok())
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
-        let caller = caller_named(body.text("caller").unwrap_or_default());
+        let caller = crate::cross::from::caller(body.text("caller").unwrap_or_default());
         let view;
         let site: &dyn p::Site = match body.int("until") {
             Some(until) => {

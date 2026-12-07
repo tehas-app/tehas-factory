@@ -325,6 +325,28 @@ fn what_core_answers_and_what_the_world_does_not_hold_stay_out() {
     }
 }
 
+/// The world's site holds `Site`'s own answers, and its deadline is the
+/// host's: `until` is listed with what core answers, never written.
+#[test]
+fn the_ports_site_holds_its_meter_and_names_and_leaves_until_to_the_host() {
+    assert_eq!(
+        PORTS.site,
+        ["realms", "meter", "mark_name", "marker_text"],
+        "the site's own answers"
+    );
+    assert!(PORTS.cores.contains(&("Site", "until")));
+    let text = generate(&root()).unwrap();
+    let site = block(&text, "interface site {");
+    for line in [
+        "  meter: func() -> list<meter-row>;\n",
+        "  mark-name: func(mark: mark) -> string;\n",
+        "  marker-text: func(marker: marker) -> string;\n",
+    ] {
+        assert!(site.contains(line), "{line} is not in:\n{site}");
+    }
+    assert!(!site.contains("until"), "until is in:\n{site}");
+}
+
 #[test]
 fn the_site_uses_the_types_it_names_from_the_type_owner() {
     let text = small();

@@ -7,22 +7,29 @@
 //! a whole window that says more wait, and an answer past what the host
 //! copies of one (`ANSWER`). What core answers itself (a token, a person's
 //! sign-in) is answered here and never asked of the adapter, and so is
-//! what is not in the world yet (a stream, a git remote).
+//! what is not in the world yet (a stream, a git remote, a write handle).
+//! `Adapter` is the pass's `tehas_ports::Site`. A deadline is the host's
+//! too (10.2): the view `Site::until` makes carries it, and at or past it
+//! every call of its handles answers `Unavailable { why: Timeout, sent:
+//! No }` without entering the adapter, so no request leaves; before it,
+//! the host's `http` gate holds each request to the call's deadline.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
-    Access, Account, AccountId, Actor, At, Blocker, Bound, Branch, Caller, Change, ChangeDelta,
-    ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo, ChangeReview, ChangeToken, ChangedFile,
-    Checks, Cite, Cites, ClosedTicket, CodeHost, Comment, CommentId, CommitId, Compared, Cursor,
-    Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind,
-    Login, Mark, MarkHeld, MarkerKey, MarkerKind, Outcome, Part, Passing, PortName, ProjectName,
-    Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Scope, Secret,
-    Sent, SignInCode, SignInState, Standing, Tag, TagName, Target, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, Tickets, Token, Took, Unread, WebLink, Whole, Window,
-    WithCloser, Within,
+    Access, Account, AccountId, Actor, At, Blocker, BlueprintWrites, Blueprints, Board, Bound,
+    Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
+    ChangeReview, ChangeToken, ChangedFile, Checks, Cite, Cites, ClosedTicket, CodeHost,
+    CodeHostWrites, Comment, CommentId, CommitId, Compared, Cursor, Depth, Did, Edit, Facts,
+    FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Login, Mark, MarkHeld,
+    Marker, MarkerKey, MarkerKind, MeterRow, Outcome, Part, Passing, PortName, ProjectName, Realm,
+    Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Scope, Secret, Sent,
+    SignInCode, SignInState, Site, Standing, Tag, TagName, Target, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unread, WebLink,
+    Whole, Window, WithCloser, Within,
 };
 use wasmtime::component::{Component, Linker, ResourceAny};
 use wasmtime::{ResourceLimiter, Store};
@@ -49,6 +56,25 @@ const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
 
 /// What an answer past its bound, or past `ANSWER`, is.
 const CUT: Outcome = Outcome::Unread(Unread::Cut);
+
+/// What a call at or past its view's deadline answers: it never enters
+/// the adapter, so nothing was sent.
+const TIMEOUT: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::No,
+};
+
+/// `TIMEOUT` where `until` is at or past now, by the host's clock: the
+/// component has none (10.2, "time is call input").
+fn past(until: Option<At>) -> Got<()> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    match until {
+        Some(until) if until.secs() <= now => Err(TIMEOUT),
+        _ => Ok(()),
+    }
+}
 
 /// The most bytes the host holds of one answer as it reads it, save for
 /// a moment's slack: growing the last string may hold its old and its new
@@ -143,10 +169,12 @@ struct Pass<T: 'static> {
     world: bindings::Adapter,
 }
 
-/// One pass's instance of an adapter, which makes the handles of its site.
+/// One pass's instance of an adapter: its `Site`, which makes the
+/// handles of its site, or a view of it with a deadline (`Site::until`).
 pub struct Adapter<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     realms: Vec<Realm>,
+    until: Option<At>,
 }
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
@@ -191,12 +219,20 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
         Ok(Adapter {
             pass: Arc::new(Mutex::new(Pass { store, world })),
             realms,
+            until: None,
         })
     }
 
-    /// The realms it serves, as `Site::realms`.
-    pub fn realms(&self) -> &[Realm] {
-        &self.realms
+    /// A call of the site's own exports, or None where it gave no answer:
+    /// a trap, or an answer past `ANSWER`. No handle holds it, so neither
+    /// is counted.
+    fn site_call<A>(
+        &self,
+        call: impl FnOnce(&Guest, &mut Store<T>) -> wasmtime::Result<A>,
+    ) -> Option<A> {
+        let mut pass = lock(&self.pass);
+        let Pass { store, world } = &mut *pass;
+        call(world.tehas_adapter_site(), store).ok()
     }
 
     /// A handle of `port`, made by the resource's `open`.
@@ -225,6 +261,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
                 pass: Arc::clone(&self.pass),
                 port,
                 handle,
+                until: self.until,
                 trapped: Cell::new(0),
                 past: Cell::new(0),
             }),
@@ -232,40 +269,123 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
             Err(_) => Err(TRAPPED),
         }
     }
+}
 
-    /// An identity handle, as `Site::identity`.
-    pub fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
-        let h = self.open(PortName::Identity, by, caller, |g, s, by, caller| {
-            g.identity().call_open(s, by, caller)
-        })?;
-        Ok(Box::new(IdentityHandle(h)))
+impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Site for Adapter<T> {
+    /// Asked once, when the pass's instance was made.
+    fn realms(&self) -> &[Realm] {
+        &self.realms
     }
 
-    /// A tickets read handle, as `Site::tickets`.
-    pub fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
         let h = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
             g.tickets().call_open(s, by, caller)
         })?;
         Ok(Box::new(TicketsHandle(h)))
     }
 
-    /// A code host read handle, as `Site::code_host`.
-    pub fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+    /// Not in the world yet.
+    fn ticket_writes(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        Err(LATER)
+    }
+
+    /// Not in the world yet.
+    fn blueprints(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        Err(LATER)
+    }
+
+    /// Not in the world yet.
+    fn blueprint_writes(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+        Err(LATER)
+    }
+
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         let h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host().call_open(s, by, caller)
         })?;
         Ok(Box::new(CodeHostHandle(h)))
     }
+
+    /// Not in the world yet.
+    fn code_host_writes(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+        Err(LATER)
+    }
+
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        let h = self.open(PortName::Identity, by, caller, |g, s, by, caller| {
+            g.identity().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(IdentityHandle(h)))
+    }
+
+    /// Not in the world yet.
+    fn board(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn Board + Send>> {
+        Err(LATER)
+    }
+
+    /// The adapter's meter, each row read back; none where the call gave
+    /// no answer. A view shares its site's meter.
+    fn meter(&self) -> Vec<MeterRow> {
+        self.site_call(|g, s| g.call_meter(s))
+            .map(|rows| rows.into_iter().map(from::meter_row).collect())
+            .unwrap_or_default()
+    }
+
+    /// `Mark::Unknown`, and a call that gave no answer, name `""`: the
+    /// former is never asked.
+    fn mark_name(&self, mark: &Mark) -> String {
+        if matches!(mark, Mark::Unknown) {
+            return String::new();
+        }
+        let mark = to::mark(mark);
+        self.site_call(|g, s| g.call_mark_name(s, &mark))
+            .unwrap_or_default()
+    }
+
+    /// A marker that is not `Marker::writable`, and a call that gave no
+    /// answer, name `""`: the former is never asked.
+    fn marker_text(&self, marker: &Marker) -> String {
+        if !marker.writable() {
+            return String::new();
+        }
+        let marker = to::marker(marker);
+        self.site_call(|g, s| g.call_marker_text(s, &marker))
+            .unwrap_or_default()
+    }
+
+    /// The same pass, its meter and its realms, whose handles stop at
+    /// `until`: answered here, never asked of the adapter. A view of a
+    /// view keeps the earlier deadline; a handle made before keeps its own.
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        let until = match self.until {
+            Some(earlier) if earlier <= until => earlier,
+            _ => until,
+        };
+        Arc::new(Adapter {
+            pass: Arc::clone(&self.pass),
+            realms: self.realms.clone(),
+            until: Some(until),
+        })
+    }
 }
 
 /// A handle of the adapter's: its port, its resource in the pass's
-/// instance, and the calls of it that trapped, and that answered past
-/// `ANSWER`, since the last take. The counters are `Cell`s so that the
+/// instance, the deadline of the view that made it, and the calls of it
+/// that trapped, and that answered past `ANSWER`, since the last take. The counters are `Cell`s so that the
 /// methods of `Cites` (`&self`) count a fault as a `&mut self` method does.
 struct Handle<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     port: PortName,
     handle: ResourceAny,
+    until: Option<At>,
     trapped: Cell<u32>,
     past: Cell<u32>,
 }
@@ -281,8 +401,9 @@ impl<T> Drop for Handle<T> {
 
 impl<T: Send + 'static> Handle<T> {
     /// A call of the handle's resource. Its answer is read by `read`; a
-    /// trap is counted.
+    /// trap is counted. At or past the handle's deadline it is not made.
     fn ask<W, R>(&mut self, call: Call<'_, T, W>, read: impl FnOnce(W) -> Got<R>) -> Got<R> {
+        past(self.until)?;
         match self.raw(call) {
             Ok(Ok(value)) => read(value),
             Ok(Err(o)) => Err(from::outcome(o)),
@@ -313,13 +434,17 @@ impl<T: Send + 'static> Handle<T> {
 
     /// A call that answers a value of each key it was asked of. Each key
     /// asked has its answer: a key the adapter leaves out is `Unread`, one
-    /// it was not asked of is dropped, and a trap fails each key.
+    /// it was not asked of is dropped, and a trap fails each key. At or
+    /// past the handle's deadline it is not made, and each key times out.
     fn each<K: Clone + PartialEq, W, R>(
         &mut self,
         keys: &[K],
         call: Call<'_, T, Vec<W>>,
         read: impl FnMut(W) -> Got<(K, Got<R>)>,
     ) -> Vec<(K, Got<R>)> {
+        if let Err(o) = past(self.until) {
+            return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+        }
         let answered = match self.raw(call) {
             Ok(Ok(answered)) => answered,
             Ok(Err(o)) => {
@@ -460,13 +585,17 @@ impl<T: Send + 'static> Identity for IdentityHandle<T> {
         )
     }
 
-    /// Core mints the factory's tokens (10.2).
+    /// Core mints the factory's tokens (10.2). Past the deadline, a token
+    /// is not answered either.
     fn token(&mut self, _scope: Scope) -> Got<Token> {
+        past(self.0.until)?;
         Err(Outcome::Refused(Refusal::Unsupported))
     }
 
-    /// Core mints the factory's tokens (10.2).
+    /// Core mints the factory's tokens (10.2). Past the deadline, a token
+    /// is not answered either.
     fn token_over(&mut self, _scope: Scope, _projects: &[ProjectName]) -> Got<Token> {
+        past(self.0.until)?;
         Err(Outcome::Refused(Refusal::Unsupported))
     }
 
@@ -485,6 +614,7 @@ impl<T: Send + 'static> Identity for IdentityHandle<T> {
 
     /// Core keeps a person's sign-in (10.2, 10.10).
     fn signed_in(&mut self, _code: &SignInCode) -> Got<(Account, Secret)> {
+        past(self.0.until)?;
         Err(Outcome::Refused(Refusal::Unsupported))
     }
 }

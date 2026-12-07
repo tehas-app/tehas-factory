@@ -1101,6 +1101,20 @@ interface outcome {
     unknown,
   }
 
+  /// One line of the meter. `Serialize` only: `Caller` is a `&'static str`.
+  record meter-row {
+    /// Who made the calls.
+    caller: caller,
+    /// The port they were to.
+    port: port-name,
+    /// The budget they drew on.
+    pool: pool,
+    /// How many calls.
+    calls: u32,
+    /// How many points the site counted for them.
+    points: u32,
+  }
+
   /// What the millwright decides. A word outside this set does not read: it
   /// is `Unreadable { kind: Millwright }`, a millwright's marker and no
   /// decision. Not `#[non_exhaustive]`: a new word is a new row and a new
@@ -2067,11 +2081,29 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{account, account-id, actor, at, blocker, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, filed, filter, happened-kind, item, kind, login, mark, mark-held, marker-key, marker-kind, outcome, part, realm, release, repo-path, report, rev, review-comment, sign-in-state, standing, tag, tag-name, target, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, web-link, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
+  use outcome.{account, account-id, actor, at, blocker, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, filed, filter, happened-kind, item, kind, login, mark, mark-held, marker, marker-key, marker-kind, meter-row, outcome, part, realm, release, repo-path, report, rev, review-comment, sign-in-state, standing, tag, tag-name, target, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, web-link, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
 
   /// The realms this site serves: a code host serves all three where
   /// issues and tickets come from its own tracker.
   realms: func() -> list<realm>;
+
+  /// Calls and points by caller, port and pool, since the site was made.
+  meter: func() -> list<meter-row>;
+
+  /// A mark as this site spells it, for terminal, log and MCP text: no
+  /// handle and no request, so a caller never writes the site's word
+  /// itself. Every mark names a word but `Mark::Unknown`, and any word
+  /// this copy does not know, which name as `""`: they are never written.
+  /// In a body, `Cite::Mark` names it as the site shows it there.
+  mark-name: func(mark: mark) -> string;
+
+  /// The text a person types to make a marker on this site, for
+  /// terminal, log and MCP text: no handle and no request, so a caller
+  /// never writes the marker's syntax itself. Not quoted, unlike
+  /// `Cite::Marker` in a body. A marker that is not `Marker::writable`
+  /// names as `""`. The default names every marker `""`: an implementer
+  /// that writes no marker leaves it.
+  marker-text: func(marker: marker) -> string;
 
   /// Identity, for the realm of the site that made the handle.
   resource identity {
