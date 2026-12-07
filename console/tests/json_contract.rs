@@ -649,7 +649,8 @@ const PINNED: &[(&str, &str, &str)] = &[
 
 /// Held by Rust tests of their own: console/tests/api.rs holds
 /// api.schema.json; console/core/src/plugin/, console/ops/src/plugin.rs and
-/// console/tests/events_contract.rs the plugins and the events.
+/// console/tests/events_contract.rs the plugins and the events;
+/// console/tests/remote_contract.rs the runner commands' objects.
 const ELSEWHERE: &[&str] = &[
     "api",
     "plugin",
@@ -660,6 +661,13 @@ const ELSEWHERE: &[&str] = &[
     "plugin-verdict",
     "event",
     "gate-answer",
+    "remote-attempt",
+    "remote-check-in",
+    "remote-hold",
+    "remote-offers",
+    "remote-result",
+    "remote-state",
+    "remote-token",
 ];
 
 /// The keywords test/schema.jq knows.
