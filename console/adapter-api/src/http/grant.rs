@@ -179,7 +179,7 @@ pub enum Var {
 pub struct Route {
     pub origin: String,
     pub method: String,
-    /// Such as `/items/{item}/labels`.
+    /// Such as `/items/{item}/marks`.
     pub path: String,
     /// The source of each variable of `path`.
     pub vars: Vec<(String, Var)>,
@@ -352,7 +352,7 @@ mod tests {
         let route = Route {
             origin: "api".to_string(),
             method: "POST".to_string(),
-            path: "/items/{item}/labels".to_string(),
+            path: "/items/{item}/marks".to_string(),
             vars: vec![("item".to_string(), Var::Adapter(Type::Number))],
             query: vec![],
             body: Some(512),
@@ -377,11 +377,11 @@ mod tests {
                 ..route.clone()
             },
             Route {
-                path: "/items/{nope}/labels".to_string(),
+                path: "/items/{nope}/marks".to_string(),
                 ..route.clone()
             },
             Route {
-                path: "/items//labels".to_string(),
+                path: "/items//marks".to_string(),
                 ..route.clone()
             },
             Route {

@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn the_path_rules_hold_raw_and_decoded() {
-        assert!(path_ok("/items/7/labels"));
+        assert!(path_ok("/items/7/marks"));
         assert!(path_ok("/items/kind%3Abug"));
         for p in [
             "items",
@@ -405,15 +405,15 @@ mod tests {
             ("item".to_string(), Var::Intent("7".to_string())),
             ("mark".to_string(), Var::Adapter(Type::Label)),
         ];
-        let t = "/r/{space}/items/{item}/labels/{mark}";
+        let t = "/r/{space}/items/{item}/marks/{mark}";
         let arg = |k: &str, v: &str| (k.to_string(), v.to_string());
         assert_eq!(
             fill(t, &vars, &[arg("mark", "kind:bug")]).as_deref(),
-            Ok("/r/acme/items/7/labels/kind%3Abug")
+            Ok("/r/acme/items/7/marks/kind%3Abug")
         );
         assert_eq!(
             fill(t, &vars, &[arg("mark", "x"), arg("item", "7")]).as_deref(),
-            Ok("/r/acme/items/7/labels/x")
+            Ok("/r/acme/items/7/marks/x")
         );
         let cases = [
             (vec![arg("mark", "x"), arg("space", "acme")], Unfilled::Host),

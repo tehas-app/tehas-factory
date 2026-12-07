@@ -153,7 +153,7 @@ fn label_route() -> Route {
     Route {
         origin: s("api"),
         method: s("POST"),
-        path: s("/spaces/{space}/{project}/items/{item}/labels/{mark}"),
+        path: s("/spaces/{space}/{project}/items/{item}/marks/{mark}"),
         vars: vec![
             (s("space"), Var::Instance(s("acme"))),
             (s("project"), Var::Instance(s("widgets"))),
@@ -245,7 +245,7 @@ fn label(mark: &str) -> Outbound {
     Outbound {
         origin: s("api"),
         method: s("POST"),
-        path: s("/spaces/{space}/{project}/items/{item}/labels/{mark}"),
+        path: s("/spaces/{space}/{project}/items/{item}/marks/{mark}"),
         args: vec![(s("mark"), s(mark))],
         query: vec![],
         headers: vec![(s("Content-Type"), s("application/json"))],
@@ -416,7 +416,7 @@ fn the_instance_and_the_intent_fill_what_is_theirs() {
     g.request(same_item).unwrap();
     assert_eq!(
         g.wire().seen[0].url,
-        "https://api.example.com/spaces/acme/widgets/items/7/labels/kind%3Abug"
+        "https://api.example.com/spaces/acme/widgets/items/7/marks/kind%3Abug"
     );
 }
 
@@ -740,7 +740,7 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused() {
     .unwrap();
     g.wire_mut().script.push_back(Ok(answer(
         307,
-        &[("Location", "/spaces/acme/widgets/items/7/labels/x")],
+        &[("Location", "/spaces/acme/widgets/items/7/marks/x")],
         b"",
     )));
     assert_eq!(refused(g.request(label("x"))), Rule::Redirect);
