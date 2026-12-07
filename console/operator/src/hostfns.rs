@@ -1,0 +1,115 @@
+//! The `fs` and `log` host functions (spec part 1 and part 5), each
+//! linked through `Imports` under the deadline of its row of `HOST_CALLS`
+//! and none of its own choosing. Every rule of `tehas_plugin_api::grant`
+//! passes on the run's thread, in the prepare step, before the call is
+//! made: a call the grants do not cover, or a path that is not one,
+//! answers its named error and spends no call. The port work, which can
+//! block, runs inside the call, on a thread of its own and under the
+//! deadline: the checks that ask the port (no link on the way, the issue
+//! spent) share `tehas_plugin_api::host`, written once, and then the port
+//! answers.
+
+use tehas_plugin_api::bindings::tehas::plugin::fs::Entry;
+use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::budget::Budget;
+use tehas_plugin_api::grant::{Access, Grants, RunPath};
+use tehas_plugin_api::host::{granted_entries, open_path, Host};
+use tehas_plugin_api::port::{Fs, Log};
+
+use crate::imports::Imports;
+
+/// A call its rules let through: the port to run it on, the budgets to
+/// spend from, and the path it was granted.
+struct Prepared<P> {
+    path: RunPath,
+    ports: P,
+    budget: Budget,
+}
+
+impl<P: Fs> Prepared<P> {
+    /// The call, on the call's thread: the checks that ask the port, then
+    /// the port's answer.
+    fn run<R>(
+        mut self,
+        ask: impl FnOnce(&mut P, &RunPath) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        open_path(&mut self.ports, &self.budget, &self.path)?;
+        ask(&mut self.ports, &self.path)
+    }
+
+    /// The listing of a directory, its entries kept to what the run's
+    /// grants cover.
+    fn list(mut self, recursive: bool, grants: &Grants) -> Result<Vec<Entry>, Error> {
+        open_path(&mut self.ports, &self.budget, &self.path)?;
+        let entries = self.ports.list(&self.path, recursive)?;
+        Ok(granted_entries(grants, &self.path, entries))
+    }
+}
+
+/// The rules of a call, on the run's thread: the parse, the grants and
+/// the issue budget, all of `tehas_plugin_api::host::Host::path_rules`.
+/// Err answers the call with its named error and makes no call at all.
+fn rules<P: Fs + Clone>(
+    host: &mut Host<P>,
+    text: &str,
+    access: Access,
+) -> Result<Prepared<P>, Error> {
+    let path = host.path_rules(text, access)?;
+    Ok(Prepared {
+        path,
+        ports: host.ports().clone(),
+        budget: host.budget(),
+    })
+}
+
+/// Links every `fs.*` function of the world, answering from the run's
+/// port (the operator's real one reads the narrow view and the run's own
+/// directories, `crate::files`). The port is asked only after every rule
+/// of `tehas_plugin_api::grant` has passed.
+pub fn add_fs<P: Fs + Clone + Send + Sync + 'static>(
+    imports: &mut Imports<Host<P>>,
+) -> wasmtime::Result<()> {
+    imports.func("fs.read", |host: &mut Host<P>, (text,): (String,)| {
+        let call = rules(host, &text, Access::Read)?;
+        Ok(move || call.run(|ports, path| ports.read(path)))
+    })?;
+    imports.func(
+        "fs.list",
+        |host: &mut Host<P>, (text, recursive): (String, bool)| {
+            let call = rules(host, &text, Access::Read)?;
+            let grants = host.grants().clone();
+            Ok(move || call.list(recursive, &grants))
+        },
+    )?;
+    imports.func("fs.stat", |host: &mut Host<P>, (text,): (String,)| {
+        let call = rules(host, &text, Access::Read)?;
+        Ok(move || call.run(|ports, path| ports.stat(path)))
+    })?;
+    imports.func(
+        "fs.write",
+        |host: &mut Host<P>, (text, data): (String, Vec<u8>)| {
+            let call = rules(host, &text, Access::Write)?;
+            Ok(move || call.run(|ports, path| ports.write(path, data)))
+        },
+    )?;
+    imports.func("fs.remove", |host: &mut Host<P>, (text,): (String,)| {
+        let call = rules(host, &text, Access::Write)?;
+        Ok(move || call.run(|ports, path| ports.remove(path)))
+    })?;
+    Ok(())
+}
+
+/// Links `log.log`, which answers nothing: its line goes to the run's
+/// port (`crate::lines`), and an error or a timeout of the call is
+/// dropped as `Imports::quiet` drops it.
+pub fn add_log<P: Log + Clone + Send + Sync + 'static>(
+    imports: &mut Imports<Host<P>>,
+) -> wasmtime::Result<()> {
+    imports.quiet("log.log", |host: &mut Host<P>, (line,): (String,)| {
+        let mut ports = host.ports().clone();
+        Ok(move || {
+            ports.log(line);
+            Ok(())
+        })
+    })
+}

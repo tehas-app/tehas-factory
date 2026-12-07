@@ -23,8 +23,12 @@ pub trait Fs {
     fn write(&mut self, path: &RunPath, data: Vec<u8>) -> Result<(), Error>;
     fn remove(&mut self, path: &RunPath) -> Result<(), Error>;
     /// Whether this path itself is a symbolic link. `false` when it does
-    /// not exist.
-    fn is_link(&mut self, path: &RunPath) -> bool;
+    /// not exist. A port that cannot tell (a disk error other than "not
+    /// there") answers its error, and the call is refused: the check
+    /// fails closed. The check runs before the call and the port acts
+    /// after it, so a real port opens without following a link as well
+    /// and never relies on this answer alone.
+    fn is_link(&mut self, path: &RunPath) -> Result<bool, Error>;
 }
 
 /// The product's history, answered by core through the narrow view.
