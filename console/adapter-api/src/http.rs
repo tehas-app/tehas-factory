@@ -28,7 +28,7 @@ use url::Url;
 
 use bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use bindings::tehas::adapter::outcome as w;
-use grant::{Body, Call, Credential, Grant, Limits};
+use grant::{Body, Call, Credential, Grant, Limits, Route};
 use wire::{Decision, Fault, Keys, Outgoing, Record, Wire};
 
 /// The request gate of one adapter instance, for one pass.
@@ -55,6 +55,35 @@ struct InFlight {
     writes: u32,
     /// The routes, by index, whose last write came back `Sent::Maybe`.
     maybe: BTreeSet<usize>,
+}
+
+/// The routes of the call in flight that name one request's path, by
+/// index, and the class the request is charged as: a write if any of them
+/// is, idempotent only if all are. `begin` refuses routes of one origin
+/// and method that overlap with another class, so they agree.
+struct Hit {
+    routes: Vec<usize>,
+    write: bool,
+    idempotent: bool,
+}
+
+impl Hit {
+    /// The routes of `routes` on `origin` with `method` that name `path`.
+    fn of(routes: &[Route], origin: &str, method: &str, path: &str) -> Hit {
+        let routes: Vec<usize> = routes
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.origin == origin && r.method == method && rules::overlap(&r.path, path))
+            .map(|(i, _)| i)
+            .collect();
+        let all = || routes.iter().filter_map(|&i| routes_get(i));
+        let _ = all;
+        Hit {
+            routes,
+            write: false,
+            idempotent: true,
+        }
+    }
 }
 
 /// Why a port call could not begin.

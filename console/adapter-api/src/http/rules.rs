@@ -64,6 +64,21 @@ pub fn template_ok(template: &str) -> bool {
             .all(|s| variable(s).is_some() || !s.contains(['{', '}']))
 }
 
+/// Whether `a` and `b`, each a template or a filled path, can name one
+/// path: as many segments, and each pair the same once percent-decoded,
+/// or one of the two a variable and the other not empty. The one test of
+/// which routes a path is charged to, and of which routes overlap.
+pub fn overlap(a: &str, b: &str) -> bool {
+    let a: Vec<&str> = a.split('/').collect();
+    let b: Vec<&str> = b.split('/').collect();
+    let same = |x: &str, y: &str| x == y || decode(x).is_some_and(|d| Some(d) == decode(y));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(x, y)| match (variable(x), variable(y)) {
+            (None, None) => same(x, y),
+            _ => !x.is_empty() && !y.is_empty(),
+        })
+}
+
 /// Why a template could not be filled.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unfilled {
@@ -301,6 +316,19 @@ fn token(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_paths_overlap_where_one_path_fits_both() {
+        assert!(overlap("/items/{item}/{what}", "/items/{item}/lock"));
+        assert!(overlap("/items/{item}/lock", "/items/9/lock"));
+        assert!(overlap("/items/{item}", "/items/{other}"));
+        assert!(overlap("/items/9/lock", "/items/9/%6Cock"));
+        assert!(overlap("/items/kind:bug", "/items/kind%3Abug"));
+        assert!(!overlap("/items/{item}", "/items/{item}/lock"));
+        assert!(!overlap("/items/{item}/lock", "/items/{item}/unlock"));
+        assert!(!overlap("/items/{item}/lock", "/items/9/Lock"));
+        assert!(!overlap("/items/{item}", "/items/"));
+    }
 
     #[test]
     fn the_path_rules_hold_raw_and_decoded() {

@@ -218,10 +218,12 @@ pub struct Call {
 impl Call {
     /// Whether every route keeps its rules against `grant`: a granted
     /// origin, one of its methods, a template of whole-segment variables
-    /// each with a source, a segment type, no body on a read method and
-    /// no write in a call of no writes.
+    /// each with a source, a segment type, no body on a read method, no
+    /// write in a call of no writes, and no two routes of one origin and
+    /// method of another class (write or idempotent) that can name one
+    /// path, so a request is charged the same whichever route names it.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
-        for r in &self.routes {
+        for (n, r) in self.routes.iter().enumerate() {
             let at = format!("{} {} {}", self.method, r.method, r.path);
             let Some(o) = grant.origin(&r.origin) else {
                 return Err(format!("{at}: the origin is not granted"));
@@ -253,6 +255,15 @@ impl Call {
             }
             if r.write && self.writes == 0 {
                 return Err(format!("{at}: a write in a call of no writes"));
+            }
+            let other = self.routes[..n].iter().find(|p| {
+                p.origin == r.origin
+                    && p.method == r.method
+                    && (p.write, p.idempotent) != (r.write, r.idempotent)
+                    && rules::overlap(&p.path, &r.path)
+            });
+            if let Some(p) = other {
+                return Err(format!("{at}: names a path of {}, of another class", p.path));
             }
         }
         Ok(())
