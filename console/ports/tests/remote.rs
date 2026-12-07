@@ -1,11 +1,17 @@
-//! The two GitHub address readers: a git remote to its repository, and an
-//! issue or pull request page to its repository and number. Each table
-//! pins every input it takes with what it gives, and every input it
-//! refuses.
+//! The two address readers: a git remote to its repository, and an issue
+//! or pull request page to its repository and number. Each takes the host
+//! it reads from its caller; the tables pass GitHub's, and pin every input
+//! each takes with what it gives, and every input it refuses.
 
 use std::num::NonZeroU64;
 
 use tehas_ports::*;
+
+/// The host the tables read from, as a caller that trusts GitHub passes it.
+const HOST: &str = "github.com";
+
+/// GitHub's second ssh host, over port 443 or none.
+const SSH_HOST: Option<&str> = Some("ssh.github.com");
 
 #[test]
 fn a_github_remote_names_its_repository() {
@@ -123,7 +129,7 @@ fn a_github_remote_names_its_repository() {
         ("https://github.com/acme/\u{e4}pp", None),
     ];
     for (input, want) in table {
-        let got = github_remote_repo(input);
+        let got = remote_repo(input, HOST, SSH_HOST);
         assert_eq!(
             got.as_ref().map(RepoName::as_str),
             *want,
@@ -134,7 +140,7 @@ fn a_github_remote_names_its_repository() {
 
 #[test]
 fn a_repository_name_splits_into_owner_and_name() {
-    let repo = github_remote_repo("git@github.com:Acme/app.rs.git").unwrap();
+    let repo = remote_repo("git@github.com:Acme/app.rs.git", HOST, SSH_HOST).unwrap();
     assert_eq!(repo.owner(), "Acme");
     assert_eq!(repo.name(), "app.rs");
     assert_eq!(RepoName::new("acme/app"), Ok(repo_of("acme/app")));
@@ -250,7 +256,7 @@ fn a_github_issue_or_pull_page_names_its_item() {
         ("https://github.com/acme/app/pull/1,", None),
     ];
     for (input, want) in table {
-        let got = github_item_link(input);
+        let got = item_link(input, HOST);
         let want = want.map(|(repo, kind, n)| {
             let n = NonZeroU64::new(n).unwrap();
             let item = match kind {
@@ -261,5 +267,69 @@ fn a_github_issue_or_pull_page_names_its_item() {
             (repo_of(repo), item)
         });
         assert_eq!(got, want, "{input:?}");
+    }
+}
+
+#[test]
+fn the_readers_take_the_host_their_caller_names_and_no_other() {
+    let host = "code.example.org";
+    let ssh = Some("ssh.code.example.org");
+    let taken = [
+        "https://code.example.org/acme/app.git",
+        "git@code.example.org:acme/app",
+        "ssh://git@code.example.org/acme/app/",
+        "ssh://git@ssh.code.example.org:443/acme/app",
+        "ssh://git@ssh.code.example.org/acme/app.git",
+    ];
+    for input in taken {
+        assert_eq!(remote_repo(input, host, ssh), Some(repo_of("acme/app")), "{input:?}");
+    }
+    let refused = [
+        "https://github.com/acme/app",
+        "git@github.com:acme/app",
+        "ssh://git@ssh.github.com/acme/app",
+        "https://code.example.org.evil.example/acme/app",
+        "https://Code.Example.org/acme/app",
+        "git@ssh.code.example.org:acme/app",
+    ];
+    for input in refused {
+        assert_eq!(remote_repo(input, host, ssh), None, "{input:?}");
+    }
+    assert_eq!(
+        item_link("https://code.example.org/acme/app/pull/3", host),
+        Some((repo_of("acme/app"), Item::Change(ChangeNo::from(NonZeroU64::new(3).unwrap()))))
+    );
+    assert_eq!(item_link("https://github.com/acme/app/pull/3", host), None);
+}
+
+#[test]
+fn with_no_second_ssh_host_only_the_host_itself_is_read() {
+    assert_eq!(
+        remote_repo("ssh://git@github.com/acme/app", HOST, None),
+        Some(repo_of("acme/app"))
+    );
+    for input in [
+        "ssh://git@ssh.github.com/acme/app",
+        "ssh://git@ssh.github.com:443/acme/app",
+    ] {
+        assert_eq!(remote_repo(input, HOST, None), None, "{input:?}");
+    }
+}
+
+#[test]
+fn a_host_that_is_no_lower_case_host_name_reads_nothing() {
+    let remote = "https://github.com/acme/app";
+    let page = "https://github.com/acme/app/pull/1";
+    for host in ["", "GitHub.com", "github.com/", "github.com:443", "git@github.com", " github.com"] {
+        assert_eq!(remote_repo(remote, host, None), None, "{host:?}");
+        assert_eq!(item_link(page, host), None, "{host:?}");
+    }
+    for ssh in ["", "SSH.github.com", "ssh.github.com:443", "ssh.github.com/"] {
+        assert_eq!(
+            remote_repo("ssh://git@ssh.github.com/acme/app", HOST, Some(ssh)),
+            None,
+            "{ssh:?}"
+        );
+        assert_eq!(remote_repo(remote, HOST, Some(ssh)), None, "{ssh:?}");
     }
 }
