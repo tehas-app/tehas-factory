@@ -316,7 +316,7 @@ class PluginView extends HTMLElement {
   }
 
   /**
-   * @param {string} _attr
+   * @param {string} attr
    * @param {string | null} before
    * @param {string | null} after
    */
