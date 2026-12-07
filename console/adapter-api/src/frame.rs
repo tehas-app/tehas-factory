@@ -24,6 +24,11 @@ pub const MAX_UNACKED: usize = 4;
 /// of depth; past this the decoder says `Nesting` rather than recurse.
 const MAX_DEPTH: u32 = 8;
 
+/// Bytes that are not one value of the subset: the one word every reader
+/// maps to the frame's `Bad`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
 /// What a frame does, 10.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -170,11 +175,14 @@ impl Value {
     }
 
     /// The CBOR value at `at` of `bytes`, and the byte just past it. Pure:
-    /// it returns errors, never panics, and stops at `MAX_DEPTH`. The unit
+    /// it returns errors, never panics, and stops at `MAX_DEPTH`. One word of
     /// error is enough here: every reader maps it to the frame's `Bad`
     /// word.
-    #[allow(clippy::result_unit_err)]
-    pub fn read(bytes: &[u8], at: usize, depth: u32) -> Result<(Self, usize), ()> {
+    pub fn read(bytes: &[u8], at: usize, depth: u32) -> Result<(Self, usize), Unreadable> {
+        Self::read_at(bytes, at, depth).map_err(|()| Unreadable)
+    }
+
+    fn read_at(bytes: &[u8], at: usize, depth: u32) -> Result<(Self, usize), ()> {
         if depth > MAX_DEPTH {
             return Err(());
         }
@@ -226,7 +234,7 @@ impl Value {
                 let n = count(bytes, &mut at)?;
                 let mut items = Vec::with_capacity(n.min(64));
                 for _ in 0..n {
-                    let (v, next) = Self::read(bytes, at, depth + 1)?;
+                    let (v, next) = Self::read_at(bytes, at, depth + 1)?;
                     items.push(v);
                     at = next;
                 }
@@ -237,7 +245,7 @@ impl Value {
                 let mut entries: Vec<(String, Self)> = Vec::with_capacity(n.min(64));
                 let mut seen = BTreeSet::new();
                 for _ in 0..n {
-                    let (key, next) = Self::read(bytes, at, depth + 1)?;
+                    let (key, next) = Self::read_at(bytes, at, depth + 1)?;
                     let Self::Text(key) = key else {
                         return Err(());
                     };
@@ -245,7 +253,7 @@ impl Value {
                         return Err(()); // a key twice is not a map of the subset
                     }
                     at = next;
-                    let (v, next) = Self::read(bytes, at, depth + 1)?;
+                    let (v, next) = Self::read_at(bytes, at, depth + 1)?;
                     entries.push((key, v));
                     at = next;
                 }
@@ -438,8 +446,7 @@ impl Body {
     /// The body the subset's CBOR holds at `at` of `bytes`, and the byte
     /// just past it. The laws of the spool read a file whole against the
     /// second number.
-    #[allow(clippy::result_unit_err)]
-    pub fn read(bytes: &[u8], at: usize, depth: u32) -> Result<(Body, usize), ()> {
+    pub fn read(bytes: &[u8], at: usize, depth: u32) -> Result<(Body, usize), Unreadable> {
         let (value, read) = Value::read(bytes, at, depth)?;
         Ok((Body { value }, read))
     }
