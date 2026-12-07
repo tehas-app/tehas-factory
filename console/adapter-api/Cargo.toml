@@ -17,6 +17,10 @@ publish = false
 [dependencies]
 # The types and traits the world is written from, and the shim answers.
 tehas-ports = { path = "../ports" }
+# The typed values of a call cross as the ports' own serde shapes, written
+# into the wire profile's items (src/typed.rs).
+serde = "1"
+serde_json = "1"
 # The component bindings of api/adapter (src/bindings.rs). Only what
 # bindgen! needs: no compiler, no cache, no WASI.
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"] }

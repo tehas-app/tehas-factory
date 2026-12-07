@@ -116,6 +116,22 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<End, Outcome> {
+        self.streamed(port, method, args, until, deadline, renew)
+            .map(|(end, _)| end)
+    }
+
+    /// One call whose answer may come with a stream (10.2, typed
+    /// streams): the bytes of its `chunk` frames, in order, beside the
+    /// call's one `end`. Every chunk is acked for its credit as it comes.
+    pub fn streamed(
+        &mut self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Item)>,
+        until: Option<At>,
+        deadline: Option<At>,
+        renew: Renewer<'_>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
         let now = (self.now)();
         // The caller's own clock, read at this end as well as the host's:
         // at or past either, the call ends unsent (the ports' deadline law).
@@ -147,7 +163,7 @@ impl Connection {
                 return Err(broken("a frame names a call this end did not open"));
             }
             match frame.kind {
-                Kind::End => return Ok(read_end(&frame.body)),
+                Kind::End => return Ok((read_end(&frame.body), bytes)),
                 Kind::Callback => {
                     // Today the host's only question is a token renewal
                     // (10.2); a caller with nothing to renew refuses, and
@@ -170,7 +186,7 @@ impl Connection {
                 }
                 Kind::Chunk => {
                     // The credit is owed for every chunk (10.2); the bytes
-                    // wait until the typed answer crosses them.
+                    // are the stream's, handed back beside the end.
                     if let Some(chunk) = frame.body.item_of().bytes() {
                         bytes.extend_from_slice(chunk);
                     }
@@ -334,6 +350,69 @@ pub fn read_end(body: &Body) -> End {
         _ => unread(),
     };
     End::Outcome(outcome, body.text("cause").map(str::to_string))
+}
+
+/// One of the ports' outcomes as the `end` frame's body: the words
+/// `read_end` reads back, so the host's side and this caller are held in
+/// step by one table (5.4). A `Spent` keeps its time; the pool and a
+/// conflict's kind ride inside a typed answer, never here.
+pub fn end_of(outcome: &Outcome, cause: Option<&str>) -> Body {
+    let text = |s: &str| Item::Text(s.to_string());
+    let mut entries: Vec<(String, Item)> = Vec::new();
+    let mut put = |k: &str, v: Item| entries.push((k.to_string(), v));
+    match outcome {
+        Outcome::NotFound => put("outcome", text("not-found")),
+        Outcome::Conflict(_) => put("outcome", text("conflict")),
+        Outcome::Forbidden => put("outcome", text("forbidden")),
+        Outcome::SignedOut => put("outcome", text("signed-out")),
+        Outcome::Refused(why) => {
+            put("outcome", text("refused"));
+            let word = match why {
+                Refusal::Invalid => "invalid",
+                Refusal::Cycle => "cycle",
+                Refusal::NotMergeable => HOST_NOT_MERGEABLE,
+                Refusal::Exists => "exists",
+                Refusal::Unsupported => "unsupported",
+                Refusal::ReadOnly => "read-only",
+                _ => "unknown",
+            };
+            put("why", text(word));
+        }
+        Outcome::Spent { until, .. } => {
+            put("outcome", text("spent"));
+            put("until", Item::Int(until.secs()));
+        }
+        Outcome::Unavailable { why, sent } => {
+            put("outcome", text("unavailable"));
+            let why = match why {
+                Passing::Timeout => "timeout",
+                Passing::Unreachable => "unreachable",
+                Passing::Server => "server",
+                Passing::Broken => "broken",
+            };
+            let sent = match sent {
+                Sent::No => "no",
+                Sent::Maybe => "maybe",
+            };
+            put("why", text(why));
+            put("sent", text(sent));
+        }
+        Outcome::Unread(why) => {
+            put("outcome", text("unread"));
+            let word = match why {
+                Unread::Cut => "cut",
+                Unread::Inconsistent => "inconsistent",
+                Unread::TooLarge => "too-large",
+                Unread::Malformed => "malformed",
+                _ => "unknown",
+            };
+            put("why", text(word));
+        }
+    }
+    if let Some(cause) = cause {
+        entries.push(("cause".to_string(), text(cause)));
+    }
+    Body::map(entries)
 }
 
 /// The word of an outcome this end cannot read: fail closed, read as

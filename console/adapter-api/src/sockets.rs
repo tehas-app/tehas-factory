@@ -159,6 +159,12 @@ impl Listeners {
     pub fn listener(&self, at: usize) -> &std::os::unix::net::UnixListener {
         &self.bound[at].1
     }
+
+    /// Each socket with its listener, for a host that accepts on each
+    /// from a thread of its own.
+    pub fn into_bound(self) -> Vec<(Socket, std::os::unix::net::UnixListener)> {
+        self.bound
+    }
 }
 
 /// Binds the five sockets in `dir`, unlinking a stale one first. Each file

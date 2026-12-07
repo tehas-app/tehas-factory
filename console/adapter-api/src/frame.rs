@@ -20,9 +20,10 @@ pub const MAX_FRAME: usize = 1 << 20;
 pub const MAX_CHUNK: usize = 64 << 10;
 /// The most chunks that may wait for their `ack`, 10.2.
 pub const MAX_UNACKED: usize = 4;
-/// The deepest a body's maps and lists may nest. The profile has no need
-/// of depth; past this the decoder says `Nesting` rather than recurse.
-const MAX_DEPTH: u32 = 8;
+/// The deepest a body's maps and lists may nest: a call's typed values
+/// nest as the ports' records do, a few levels each. Past this the decoder
+/// says `Nesting` rather than recurse.
+pub const MAX_DEPTH: u32 = 32;
 
 /// Bytes that are not one value of the subset: the one word every reader
 /// maps to the frame's `Bad`.

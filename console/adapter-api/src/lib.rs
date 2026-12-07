@@ -13,9 +13,16 @@
 //!   for the same reason; the host binds them.
 //! - `caller`: the caller's side of a socket: the frames this end sends
 //!   and reads, with the host's questions answered as 10.2 asks.
+//! - `typed`: a call's arguments and answer as the profile's items, in the
+//!   ports' own shapes.
 //! - `site`: `tehas_ports::Site` over the adapter host's local socket
 //!   (10.6): the callers take their ports from the operator's adapter
 //!   (#3325).
+//! - `serve`: the host's side of a caller socket, answered from any
+//!   `tehas_ports::Site`: the adapter host's shim, or the ports' fake in a
+//!   test.
+//! - `operator`: where each program takes its `Site`: the operator's
+//!   socket directory, and its caller socket in it.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
@@ -25,8 +32,11 @@ pub mod bindings;
 pub mod caller;
 pub mod cross;
 pub mod frame;
+pub mod operator;
+pub mod serve;
 pub mod shim;
 pub mod site;
 pub mod sockets;
+pub mod typed;
 
 pub use shim::Adapter;
