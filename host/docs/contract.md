@@ -37,8 +37,9 @@ The amendment covers every place on this page that states the add-only
 promise: the opening of this page, [What is frozen and
 how](#what-is-frozen-and-how) with its surface list, [the rules for
 2.x](#the-rules-for-2x) and [Settings and the knob
-rule](#settings-and-the-knob-rule). Each of them reads, until the 2.1.0
-final, as this section says.
+rule](#settings-and-the-knob-rule), and the ignored settings promise of
+[What 2.0 does with a setting](#what-20-does-with-a-setting). Each of them
+reads, until the 2.1.0 final, as this section says.
 
 After the 2.1.0 final, for each of the three promises:
 
@@ -408,7 +409,8 @@ line is one of three:
 
 Settings of features removed in 2.0 stay dropped with a warning
 (`IGNORED`) through 2.x, never refused (`RETIRED`), so 2.1 can move them
-into plugin grants and a 2.0 `instance.env` loads under 2.1 unchanged.
+into plugin grants and a 2.0 `instance.env` loads under 2.1 unchanged,
+save what [Amended for 2.1](#amended-for-21) changes for 2.1.
 
 ## The commands of other parts
 
