@@ -1582,10 +1582,10 @@ mod tests {
         }
     }
 
-    fn after(live: &Path, issue: &str, lines: usize, cursor: &str) -> Value {
+    // The answer as text: a test parses it where it reads it.
+    fn after(live: &Path, issue: &str, lines: usize, cursor: &str) -> String {
         let c = Cursor::parse(cursor).expect("a cursor");
-        serde_json::from_str(&console_of(live, issue, lines, Some(&c)).expect("an answer"))
-            .expect("the answer prints")
+        console_of(live, issue, lines, Some(&c)).expect("an answer")
     }
 
     /// Reading on from `next` gives each whole line once: what the tail left
@@ -1603,11 +1603,13 @@ mod tests {
         assert_eq!(first["next"], "console-7.txt:8");
         assert!(first.get("continued").is_none(), "{first}");
         fs::write(&file, "one\ntwo\nthree\nfour\nfi").expect("write");
-        let on = after(live, "7", 10, "console-7.txt:8");
+        let on =
+            serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:8")).expect("json");
         assert_eq!(on["lines"], serde_json::json!(["three", "four"]));
         assert_eq!(on["next"], "console-7.txt:19");
         assert_eq!(on["continued"], true);
-        let end = after(live, "7", 10, "console-7.txt:19");
+        let end =
+            serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:19")).expect("json");
         assert_eq!(end["lines"], serde_json::json!([]));
         assert_eq!(end["next"], "console-7.txt:19");
         assert_eq!(end["continued"], true);
@@ -1620,10 +1622,12 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("snapshot-console-read-on-bound");
         let live = d.path();
         fs::write(live.join("console-7.txt"), "a\n\nb\nc\nd\n").expect("write");
-        let one = after(live, "7", 2, "console-7.txt:0");
+        let one =
+            serde_json::from_str::<Value>(&after(live, "7", 2, "console-7.txt:0")).expect("json");
         assert_eq!(one["lines"], serde_json::json!(["a", "b"]));
         assert_eq!(one["next"], "console-7.txt:5");
-        let two = after(live, "7", 2, "console-7.txt:5");
+        let two =
+            serde_json::from_str::<Value>(&after(live, "7", 2, "console-7.txt:5")).expect("json");
         assert_eq!(two["lines"], serde_json::json!(["c", "d"]));
         assert_eq!(two["next"], "console-7.txt:9");
     }
@@ -1637,7 +1641,7 @@ mod tests {
         let live = d.path();
         fs::write(live.join("console-7.txt"), "new one\nnew two\n").expect("write");
         for cursor in ["console-6.txt:8", "console-7.txt:900", "console-7.txt:3"] {
-            let a = after(live, "7", 10, cursor);
+            let a = serde_json::from_str::<Value>(&after(live, "7", 10, cursor)).expect("json");
             assert_eq!(
                 a["lines"],
                 serde_json::json!(["new one", "new two"]),
@@ -1665,7 +1669,13 @@ mod tests {
             ),
         )
         .expect("write");
-        let a = after(live, "7", 10, &format!("console-7.txt:{}", head.len()));
+        let a = serde_json::from_str::<Value>(&after(
+            live,
+            "7",
+            10,
+            &format!("console-7.txt:{}", head.len()),
+        ))
+        .expect("json");
         assert_eq!(a["continued"], true);
         let text = a["lines"].to_string();
         assert!(!text.contains("MHcCAQEE"), "{text}");
