@@ -6,6 +6,7 @@
 //! never read back); `/state` is the run's kept files,
 //! writable with `keep`; `/feed`, `/live` and `/given` are the files core
 //! placed for the run, read-only, and only their granted names answer
+//! (`/feed` as it stood at the run's start, [`Roots::place_feeds`])
 //! (the rules of `tehas_plugin_api::grant` run before a call reaches this
 //! port, so a path here holds no `..`, no empty part and no control
 //! character, and nothing joined under a root can leave it).
@@ -16,11 +17,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
-use tehas_plugin_api::grant::{refused, Live, Name, Rel, Root, RunPath};
+use tehas_plugin_api::grant::{refused, Grants, Live, Name, Rel, Root, RunPath};
 use tehas_plugin_api::port::Fs;
 
 /// The cap on one file a run writes: the `/state` quota of the operator's
@@ -62,6 +65,48 @@ impl Roots {
             live: None,
             given: None,
         }
+    }
+
+    /// Places the run's granted feeds at `/feed/<name>.json` as they stand
+    /// now, at the run's start (#3372): each `<name>.json` of core's feed
+    /// directory `source` that a `feed:<name>` of `grants` names is copied
+    /// into `into`, read-only, and `/feed` answers from that copy. A feed
+    /// core writes later reaches the next run, never this one. A name with
+    /// no grant, a link, a directory and any other file stay behind, and a
+    /// `source` that is not there places no feed. `into` must be new, so a
+    /// run never reads what an earlier one left.
+    pub fn place_feeds(
+        &mut self,
+        source: &Path,
+        into: impl Into<PathBuf>,
+        grants: &Grants,
+    ) -> io::Result<()> {
+        let into = into.into();
+        fs::create_dir(&into)?;
+        let read = match fs::read_dir(source) {
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.feed = Some(into);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        for child in read {
+            let child = child?;
+            let Some(name) = child.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let granted = json_name(&name)
+                .is_some_and(|stem| Name::parse(stem).is_ok() && grants.has_feed(stem));
+            if !granted || !child.file_type()?.is_file() {
+                continue;
+            }
+            let placed = into.join(&name);
+            fs::write(&placed, fs::read(child.path())?)?;
+            fs::set_permissions(&placed, fs::Permissions::from_mode(0o444))?;
+        }
+        self.feed = Some(into);
+        Ok(())
     }
 }
 
@@ -561,6 +606,93 @@ mod tests {
             files.read(&path("/given/12/a.txt")).expect("a given file"),
             b"given"
         );
+    }
+
+    /// Core's feed directory: two granted feeds' files, one with no
+    /// grant, and what is no feed (a link, a directory, a stray name).
+    fn feeds() -> (tempfile::TempDir, PathBuf, Grants) {
+        use tehas_plugin_api::grant::Grant;
+        let keep = tempfile::tempdir().expect("a place");
+        let source = keep.path().join("core-feeds");
+        fs::create_dir_all(source.join("inner.json")).expect("a directory with a feed's name");
+        fs::write(source.join("host.json"), b"host at start").expect("a feed");
+        fs::write(source.join("advisories.json"), b"advisories at start").expect("a feed");
+        fs::write(source.join("mesh.json"), b"no grant").expect("a feed with no grant");
+        fs::write(source.join("host.txt"), b"not a feed").expect("a stray file");
+        fs::write(keep.path().join("secret"), b"OUTSIDE").expect("a file outside");
+        std::os::unix::fs::symlink("../secret", source.join("link.json")).expect("a link");
+        let grants = Grants::new(
+            ["host", "advisories", "link", "inner"]
+                .map(|n| Grant::Feed(Name::parse(n).expect("a name"))),
+        );
+        (keep, source, grants)
+    }
+
+    #[test]
+    fn a_feed_reads_as_it_stood_at_the_runs_start() {
+        let (keep, source, grants) = feeds();
+        let mut roots = Roots::new(keep.path().join("once/out"));
+        roots
+            .place_feeds(&source, keep.path().join("once-feed"), &grants)
+            .expect("the feeds placed");
+        fs::write(source.join("host.json"), b"host later").expect("core writes again");
+        fs::write(source.join("late.json"), b"late").expect("a feed after the start");
+        let mut files = Files::new(roots);
+        assert_eq!(
+            files.read(&path("/feed/host.json")).expect("the feed"),
+            b"host at start"
+        );
+        assert_eq!(
+            files
+                .read(&path("/feed/advisories.json"))
+                .expect("the feed"),
+            b"advisories at start"
+        );
+        assert!(matches!(
+            files.read(&path("/feed/late.json")),
+            Err(Error::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn only_a_granted_feeds_file_is_placed_and_it_is_read_only() {
+        let (keep, source, grants) = feeds();
+        let into = keep.path().join("once-feed");
+        let mut roots = Roots::new(keep.path().join("once/out"));
+        roots
+            .place_feeds(&source, &into, &grants)
+            .expect("the feeds placed");
+        let mut placed: Vec<String> = fs::read_dir(&into)
+            .expect("the placed feeds")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        placed.sort();
+        assert_eq!(placed, ["advisories.json", "host.json"]);
+        let mode = fs::metadata(into.join("host.json"))
+            .expect("a placed feed")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o444);
+        assert_eq!(roots.feed.as_deref(), Some(into.as_path()));
+    }
+
+    #[test]
+    fn feeds_are_placed_only_into_a_new_directory_and_none_is_no_feed() {
+        let (keep, source, grants) = feeds();
+        let into = keep.path().join("once-feed");
+        let mut roots = Roots::new(keep.path().join("once/out"));
+        roots
+            .place_feeds(&keep.path().join("no-feeds"), &into, &grants)
+            .expect("no feeds is no error");
+        assert_eq!(fs::read_dir(&into).expect("the empty place").count(), 0);
+        let mut again = Roots::new(keep.path().join("once/out"));
+        assert!(again.place_feeds(&source, &into, &grants).is_err());
+        assert_eq!(again.feed, None);
     }
 
     #[test]
