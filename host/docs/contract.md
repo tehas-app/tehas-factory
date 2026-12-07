@@ -1790,6 +1790,17 @@ What 2.0 holds for 2.1's plugins:
   as `body_sum` in `console/core/src/approval.rs` takes it, so a reader that
   hashes the body itself drops them too.
 - **A tool's typed blocks.** A tool's answer may carry typed blocks from
+- **Where a feed is read.** From 2.1 a run granted `feed:<name>` reads
+  it with `fs.read` at `/feed/<name>.json`, read-only, as the feed stood
+  at the run's start; without the grant the path is refused. `/feed/` is
+  the feeds' alone: no other input is served there, and a product file
+  named `feed/x.json` is read at `/product/feed/x.json`, never as a feed.
+  A granted feed that is missing fails the run with exit 78, never read
+  as empty, and the run records which snapshot it read. Held by
+  `console/plugin-api/tests/grant_laws.rs` (`a_feed_is_read_only_at_its_own_path`,
+  `each_root_is_tied_to_its_grant`, `read_only_roots_refuse_writes` and
+  `a_path_outside_the_roots_is_refused`); the operator that places the
+  files and records the snapshot is still being built.
   2.1; their schema will live in `api/`, so the block vocabulary has one
   owner, as the events have.
 
