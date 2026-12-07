@@ -154,6 +154,8 @@ pub enum Rule {
     PluginGrants,
     /// `memory=<GiB> cpus=<n> disk=<GiB>`, all three in this order.
     PluginLimits,
+    /// Slots at once: the count grammar of [`is_count`], 0 included.
+    Slots,
     /// The plugins' gate: `address:<port>`, with a private or loopback
     /// address literal and a port that is not the dashboard's or the
     /// router's.
@@ -205,6 +207,7 @@ impl Rule {
             Rule::Plugins => "plugins",
             Rule::PluginGrants => "plugin-grants",
             Rule::PluginLimits => "plugin-limits",
+            Rule::Slots => "slots",
             Rule::GateAddress => "gate-address",
         }
     }
@@ -254,6 +257,7 @@ impl Rule {
             Rule::Plugins => "floorplan",
             Rule::PluginGrants => "view",
             Rule::PluginLimits => "memory=0",
+            Rule::Slots => "-1",
             Rule::GateAddress => "0.0.0.0:8095",
         }
     }
@@ -383,6 +387,20 @@ pub const TABLE: &[Setting] = &[
     given("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", Rule::Path),
     given("TEHAS_ADAPTER_EGRESS_DENY", Rule::EgressHosts),
     given("TEHAS_PLUGIN_ORIGINS_<NAME>", Rule::OneWord),
+    // The runner commands, being built for 2.1 (core/src/features.rs): the
+    // load refuses a line that sets one of these while it is building. An
+    // instance that sets no placement is local.
+    always("TEHAS_REMOTE_RUNNER", SWITCH, "0"),
+    given(
+        "TEHAS_PLACEMENT",
+        Rule::OneOf(
+            &["local", "remote", "local-then-remote"],
+            "expected local, remote or local-then-remote",
+        ),
+    ),
+    given("TEHAS_REMOTE_ROOM", Rule::Count),
+    given("TEHAS_LOCAL_SLOTS", Rule::Slots),
+    given("TEHAS_REMOTE_CHECKIN_S", Rule::Count),
     always("TEHAS_PREVIEW_MAX", Rule::PreviewMax, "5"),
     always("TEHAS_PREVIEW_MIN_FREE", Rule::FreeDisk, "5g"),
     always("TEHAS_CYCLE_MIN_FREE", Rule::FreeDisk, "10g"),
@@ -592,6 +610,7 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
             "expected a whole number of days of at least 1",
         ),
         Rule::CloneDepth => refuse(is_count(v), CLONE_DEPTH_WHY),
+        Rule::Slots => refuse(is_count(v), "expected a whole number of 0 or more"),
         Rule::PollBudget => poll_budget(v),
         Rule::PollSecs => {
             let n = if leading(v, 4) { v.parse().ok() } else { None };
@@ -1075,10 +1094,11 @@ mod tests {
             "TEHAS_LEAN",
             "TEHAS_PLUGIN",
             "TEHAS_ADAPTER",
+            "TEHAS_REMOTE_RUNNER",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 14);
+        assert_eq!(switches.len(), 15);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);
@@ -1195,6 +1215,35 @@ mod tests {
         ] {
             refuses("TEHAS_EGRESS_HOSTS", bad, why);
         }
+    }
+
+    #[test]
+    fn the_runner_commands_settings_hold_their_shapes() {
+        for v in ["local", "remote", "local-then-remote"] {
+            takes("TEHAS_PLACEMENT", v);
+        }
+        refuses(
+            "TEHAS_PLACEMENT",
+            "outside",
+            "expected local, remote or local-then-remote",
+        );
+        takes("TEHAS_REMOTE_ROOM", "1");
+        refuses("TEHAS_REMOTE_ROOM", "0", "expected a positive whole number");
+        takes("TEHAS_LOCAL_SLOTS", "0");
+        takes("TEHAS_LOCAL_SLOTS", "4");
+        for v in ["-1", "04", "1x"] {
+            refuses(
+                "TEHAS_LOCAL_SLOTS",
+                v,
+                "expected a whole number of 0 or more",
+            );
+        }
+        takes("TEHAS_REMOTE_CHECKIN_S", "90");
+        refuses(
+            "TEHAS_REMOTE_CHECKIN_S",
+            "0",
+            "expected a positive whole number",
+        );
     }
 
     #[test]

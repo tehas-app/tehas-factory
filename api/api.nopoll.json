@@ -42,7 +42,8 @@
   "flags": {
     "lean": false,
     "plugins": false,
-    "adapter": false
+    "adapter": false,
+    "remote-runner": false
   },
   "millwright": null,
   "poll": null,
