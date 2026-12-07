@@ -13,9 +13,15 @@ use tehas_plugin_api::bindings::tehas::plugin::run::{Exit, Host as _};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::bindings::tehas::plugin::wasm::{Host as _, HostModule as _};
 use tehas_plugin_api::budget::{Budget, MODULES};
-use tehas_plugin_api::grant::{EntryPath, Grant, Grants, Live, Name, RepoPath, Rev, RunPath, Sha};
-use tehas_plugin_api::host::Host;
+use tehas_plugin_api::grant::{
+    Access, EntryPath, Grant, Grants, Live, Name, RepoPath, Rev, RunPath, Sha,
+};
+use tehas_plugin_api::host::{open_path, Host};
 use tehas_plugin_api::port::{Fs, Git, Log, Model, Run, Wasm};
+
+use std::sync::Barrier;
+use std::thread;
+use std::time::Duration;
 
 /// Every port, answering each call and writing it down. `is_link` is a
 /// question, not work, so it is not written down.
@@ -28,6 +34,8 @@ struct Stub {
     tokens_per_answer: u32,
     /// The budget each `run.module` was handed, for its child instance.
     budgets: Vec<Budget>,
+    /// How long a `wasm.load` takes, so loads at once overlap.
+    load_takes: Duration,
 }
 
 impl Stub {
@@ -174,6 +182,7 @@ impl Wasm for Stub {
 
     fn load(&mut self, name: &Name) -> Result<String, Error> {
         self.did(format!("wasm.load {}", name.as_str()));
+        std::thread::sleep(self.load_takes);
         Ok(name.as_str().to_string())
     }
     fn call(
@@ -562,6 +571,79 @@ fn given_files_count_issues() {
     let second = answer(h.read("/given/8/manifest.json".into()));
     assert!(matches!(second, Err(Error::Budget(_))), "{second:?}");
     assert_eq!(h.ports().calls.len(), 2);
+}
+
+/// Law: calls that passed the rules together, before any spent an issue,
+/// still read at most the issues of `files:<n>`: the issue is checked and
+/// spent in one step, as the operator's call threads spend it.
+#[test]
+fn calls_at_once_cannot_pass_the_issue_budget() {
+    let grants = Grants::new([Grant::Files { issues: 3 }]);
+    let h = Host::new(grants, Stub::default());
+    let calls = 12;
+    let paths: Vec<RunPath> = (0..calls)
+        .map(|n| {
+            h.path_rules(&format!("/given/{}/manifest.json", n + 1), Access::Read)
+                .expect("no issue is spent yet")
+        })
+        .collect();
+    let at_once = Barrier::new(calls);
+    let through = thread::scope(|s| {
+        let runs: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let (budget, at_once) = (h.budget(), &at_once);
+                s.spawn(move || {
+                    at_once.wait();
+                    open_path(&mut Stub::default(), &budget, path)
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("the call ends"))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(through.iter().filter(|r| r.is_ok()).count(), 3);
+    assert!(through
+        .iter()
+        .all(|r| r.is_ok() || matches!(r, Err(Error::Budget(_)))));
+}
+
+/// Law: loads at once, in a run and its `run.module` children, load at
+/// most the run's modules, and a load past the cap asks no port.
+#[test]
+fn loads_at_once_cannot_pass_the_module_cap() {
+    let grants = || Grants::new([Grant::Module(name("calc"))]);
+    let budget = Budget::new(&grants());
+    let loads = 2 * MODULES as usize;
+    let at_once = Barrier::new(loads);
+    let asked: Vec<(bool, usize)> = thread::scope(|s| {
+        let runs: Vec<_> = (0..loads)
+            .map(|_| {
+                let (budget, at_once, grants) = (budget.clone(), &at_once, grants());
+                s.spawn(move || {
+                    let stub = Stub {
+                        load_takes: Duration::from_millis(20),
+                        ..Stub::default()
+                    };
+                    let mut child = Host::with_budget(grants, stub, budget);
+                    at_once.wait();
+                    let loaded = answer(child.load("calc".into())).is_ok();
+                    (loaded, child.ports().calls.len())
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("the load ends"))
+            .collect()
+    });
+    assert_eq!(
+        asked.iter().filter(|(loaded, _)| *loaded).count(),
+        MODULES as usize
+    );
+    assert!(asked
+        .iter()
+        .all(|&(loaded, calls)| calls == usize::from(loaded)));
 }
 
 /// Law: each model answer counts against `model:<tokens>`; a request asks

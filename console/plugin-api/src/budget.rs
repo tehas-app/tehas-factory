@@ -25,6 +25,8 @@ pub struct Budget(Arc<Mutex<Spent>>);
 pub(crate) struct Spent {
     pub(crate) tokens_left: u32,
     pub(crate) given: BTreeSet<u32>,
+    /// The `n` of `files:<n>`: the most issues `given` may hold.
+    pub(crate) given_max: u32,
     pub(crate) modules: u32,
 }
 
@@ -34,6 +36,7 @@ impl Budget {
         Budget(Arc::new(Mutex::new(Spent {
             tokens_left: grants.tokens().unwrap_or(0),
             given: BTreeSet::new(),
+            given_max: grants.given_issues().unwrap_or(0),
             modules: 0,
         })))
     }

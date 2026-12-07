@@ -6,13 +6,14 @@
 //! The rules are functions a caller may take in two steps, as the
 //! operator's host functions must (its link to the world runs the checks
 //! that touch no port on the run's thread and the rest inside the call,
-//! under the call's deadline): [`Host::path_rules`] and [`Host::open`],
-//! built from [`first_link`] and [`spend_issue`]. `path` is their whole.
+//! under the call's deadline): [`Host::path_rules`] and [`open_path`].
+//! `path` is their whole. A budget is checked and spent in one step under
+//! its one lock, so calls that run at once cannot pass its cap.
 
 use wasmtime::component::{Resource, ResourceTable};
 
 use crate::bindings::tehas::plugin::{fs, git, log, model, run, types, wasm};
-use crate::budget::{Budget, MODULES};
+use crate::budget::{Budget, Spent, MODULES};
 use crate::grant::{refused, Access, EntryPath, Grants, RepoPath, Rev, Root, RunPath, Sha};
 use crate::port::{Fs, Git, Log, Model, Run, Wasm};
 use types::Error;
@@ -76,25 +77,21 @@ impl<P: Fs> Host<P> {
     }
 
     /// The checks of `path` that touch no port: the parse, the grants and
-    /// the issue budget. `open` adds the rest, and `path` is their whole.
+    /// whether the issue budget has room. [`open_path`] adds the rest and
+    /// spends the issue, checking the budget again as it does, and `path`
+    /// is their whole.
     pub fn path_rules(&self, text: &str, access: Access) -> Result<RunPath, Error> {
         let path = RunPath::parse(text)?;
         self.grants.fs(&path, access)?;
         if let Root::Given(Some((issue, _))) = path.root() {
-            let max = self.grants.given_issues().unwrap_or(0);
-            let spent = self.budget.spent();
-            if !spent.given.contains(issue) && spent.given.len() as u64 >= u64::from(max) {
-                return Err(Error::Budget(format!(
-                    "files:{max}: the run has read its issues"
-                )));
-            }
+            issue_left(&self.budget.spent(), *issue)?;
         }
         Ok(path)
     }
 
     /// The checks of `path` that ask the port: no link on the way, and the
     /// issue spent against `files:<n>`.
-    pub fn open(&mut self, path: &RunPath) -> Result<(), Error> {
+    fn open(&mut self, path: &RunPath) -> Result<(), Error> {
         open_path(&mut self.ports, &self.budget, path)
     }
 
@@ -108,7 +105,9 @@ impl<P: Fs> Host<P> {
 
 /// The checks of `path` that ask the port, for a caller that holds the
 /// port and the budgets apart from a `Host`: no link on the way, and the
-/// issue spent.
+/// issue spent. The issue is checked and spent under one lock, so calls
+/// that passed [`Host::path_rules`] together still read at most the
+/// issues of `files:<n>`.
 pub fn open_path<P: Fs + ?Sized>(
     ports: &mut P,
     budget: &Budget,
@@ -117,14 +116,13 @@ pub fn open_path<P: Fs + ?Sized>(
     if let Some(link) = first_link(ports, path)? {
         return Err(refused(format!("{link} is a link")));
     }
-    spend_issue(budget, path);
-    Ok(())
+    take_issue(budget, path)
 }
 
 /// The first of `path`'s parts below the root that the port says is a
 /// link: no call may go through it. A part the port cannot answer for
 /// stops the call with the port's error.
-pub fn first_link<P: Fs + ?Sized>(ports: &mut P, path: &RunPath) -> Result<Option<RunPath>, Error> {
+fn first_link<P: Fs + ?Sized>(ports: &mut P, path: &RunPath) -> Result<Option<RunPath>, Error> {
     for part in path.below_root() {
         if ports.is_link(&part)? {
             return Ok(Some(part));
@@ -133,12 +131,28 @@ pub fn first_link<P: Fs + ?Sized>(ports: &mut P, path: &RunPath) -> Result<Optio
     Ok(None)
 }
 
-/// The issue of a `/given` path spent against `files:<n>`. Ask it only
-/// once the call is let through: a refused call has read no issue.
-pub fn spend_issue(budget: &Budget, path: &RunPath) {
-    if let Root::Given(Some((issue, _))) = path.root() {
-        budget.spent().given.insert(*issue);
+/// Whether the run may read `issue`: one it read already, or a new one
+/// while `files:<n>` has room.
+fn issue_left(spent: &Spent, issue: u32) -> Result<(), Error> {
+    if !spent.given.contains(&issue) && spent.given.len() as u64 >= u64::from(spent.given_max) {
+        return Err(Error::Budget(format!(
+            "files:{}: the run has read its issues",
+            spent.given_max
+        )));
     }
+    Ok(())
+}
+
+/// The issue of a `/given` path checked and spent against `files:<n>` in
+/// one step, under the budget's lock. Ask it only once the call is let
+/// through: a refused call has read no issue.
+fn take_issue(budget: &Budget, path: &RunPath) -> Result<(), Error> {
+    if let Root::Given(Some((issue, _))) = path.root() {
+        let mut spent = budget.spent();
+        issue_left(&spent, *issue)?;
+        spent.given.insert(*issue);
+    }
+    Ok(())
 }
 
 /// Only the granted names of `/feed` and `/live`, and of `/given` only
@@ -301,14 +315,11 @@ impl<P: Run> run::Host for Host<P> {
 impl<P: Wasm> wasm::Host for Host<P> {
     fn load(&mut self, name: String) -> Answer<Resource<wasm::Module>> {
         let loaded = self.grants.module(&name).and_then(|n| {
-            if self.budget.spent().modules >= MODULES {
-                return Err(Error::Budget(format!(
-                    "wasm.load: the run has loaded its {MODULES} modules"
-                )));
-            }
-            let instance = self.ports.load(&n)?;
-            self.budget.spent().modules += 1;
-            Ok(instance)
+            reserve_module(&self.budget)?;
+            self.ports.load(&n).inspect_err(|_| {
+                // A load that failed made no instance: its place goes back.
+                self.budget.spent().modules -= 1;
+            })
         });
         let instance = match loaded {
             Ok(instance) => instance,
@@ -317,6 +328,20 @@ impl<P: Wasm> wasm::Host for Host<P> {
         let held = self.table.push(instance)?;
         Ok(Ok(Resource::new_own(held.rep())))
     }
+}
+
+/// A place among the run's [`MODULES`], checked and taken in one step
+/// under the budget's lock, before the load: loads that run at once, in
+/// the run and its `run.module` children, cannot pass the cap.
+fn reserve_module(budget: &Budget) -> Result<(), Error> {
+    let mut spent = budget.spent();
+    if spent.modules >= MODULES {
+        return Err(Error::Budget(format!(
+            "wasm.load: the run has loaded its {MODULES} modules"
+        )));
+    }
+    spent.modules += 1;
+    Ok(())
 }
 
 impl<P: Wasm> Host<P> {
