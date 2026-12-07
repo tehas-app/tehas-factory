@@ -278,15 +278,12 @@ pub enum Socket {
     /// Where `tehas-mcp-fetch.socket` listens: a connection asks for a fetch
     /// of the MCP server's checkout.
     McpFetch,
-    /// Where the broker of plugin calls keeps its socket.
-    PluginCalls,
 }
 
 impl Socket {
     const fn relative(self) -> &'static str {
         match self {
             Socket::McpFetch => "run/mcp-fetch",
-            Socket::PluginCalls => "run/plugin-calls",
         }
     }
 }
@@ -588,10 +585,6 @@ mod tests {
     #[test]
     fn each_socket_has_its_directory() {
         assert_eq!(at(h().socket_dir(Socket::McpFetch)), "/h/run/mcp-fetch");
-        assert_eq!(
-            at(h().socket_dir(Socket::PluginCalls)),
-            "/h/run/plugin-calls"
-        );
         assert_eq!(at(h().code_copies()), "/h/run");
     }
 

@@ -1,5 +1,5 @@
-//! A plugin as a call or a chat takes it: pinned, granted at the pin, ready
-//! as `tehas update` left it, its image there when it has a build, and its
+//! A plugin as a chat's skills take it: pinned, granted at the pin, ready
+//! as `tehas update` left it, and its
 //! manifest read again from the commit and still the one update read.
 
 use super::exec::Exec;
@@ -13,8 +13,6 @@ pub(crate) struct Ready {
     pub pin: Pin,
     /// The grants, at the pin.
     pub grants: Grants,
-    /// The image, by id; None for a plugin with no build.
-    pub image: Option<String>,
     pub manifest: Manifest,
 }
 
@@ -52,13 +50,9 @@ pub(crate) fn ready(
         return Err(r.refusals.join("; "));
     }
     let manifest = r.manifest.ok_or("the manifest could not be read")?;
-    if manifest.v1.build.is_some() && state.image.is_none() {
-        return Err("it has a build and no image: run tehas update".into());
-    }
     Ok(Ready {
         pin,
         grants,
-        image: state.image,
         manifest,
     })
 }
@@ -93,9 +87,8 @@ mod tests {
         let mut s = State::new(Word::Ready, C);
         s.manifest_sha256 = Some(prepare::sha256(m.as_bytes()));
         prepare::write_state(&home, "floorplan", &s).unwrap();
-        // A 2.2 manifest has no build, so a ready state needs no image.
         let r = ready(&mut x, &home, &get, "floorplan").unwrap();
-        assert_eq!((r.pin.commit.as_str(), r.image.as_deref()), (C, None));
+        assert_eq!(r.pin.commit, C);
         assert_eq!(r.manifest.label, "Floorplan");
         assert_eq!(
             why(&mut x, &settings(&format!("{} product", "f".repeat(40)))),

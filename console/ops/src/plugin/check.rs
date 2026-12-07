@@ -1,9 +1,8 @@
 //! `tehas plugin check <dir>`: the rules `review` applies to a fetched commit,
 //! applied to a plugin's folder on this machine (plugin specification 1.0.0,
-//! "Commands"): the manifest, its skills' text and the Dockerfile's rules,
-//! each ask known and not reserved, and its `dist/` vetted (plugin spec
-//! 2.0.0, part 3). It reads no settings, runs no git or docker and reaches
-//! no network, so it runs on a laptop as well as a host. What it does not
+//! "Commands"): the manifest and its skills' text, each ask known and not
+//! reserved, and its `dist/` vetted (plugin spec 2.0.0, part 3). It reads
+//! no settings, runs no git and reaches no network, so it runs on a laptop as well as a host. What it does not
 //! check, it names as left.
 
 use super::prepare::{self, Reading};
@@ -13,11 +12,8 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
-use tehas_core::plugin::build::MANIFEST;
+use tehas_core::plugin::fetch::MANIFEST;
 use tehas_core::plugin::{dist, is_name};
-
-/// What a check cannot see, said with every answer.
-pub const LEFT: &str = "the bases' ONBUILD triggers: tehas plugin review and tehas update pull the bases and check them";
 
 #[derive(Debug)]
 pub struct Checked {
@@ -43,11 +39,10 @@ impl Checked {
             dir: &self.dir,
             name: m.map(|m| m.name.as_str()),
             asks: m.map_or(&[], |m| m.asks.as_slice()),
-            bases: &self.reading.bases,
             manifest_sha256: &self.reading.sha256,
             dist_sha256: self.reading.dist_sha256.as_deref(),
             refusals: &self.reading.refusals,
-            left: std::iter::once(LEFT).chain(dist::LEFT).collect(),
+            left: dist::LEFT.to_vec(),
         }
     }
 
@@ -67,25 +62,16 @@ impl Checked {
                 }
             ));
         }
-        for b in &self.reading.bases {
-            out.push(format!("  base: {b}"));
-        }
         if let Some(sha) = &self.reading.dist_sha256 {
             out.push(format!("  dist/: sha256 {sha}"));
         }
         if self.reading.refusals.is_empty() {
-            out.push(
-                "ok: the manifest, the skills, the Dockerfile and dist/ keep the rules".to_string(),
-            );
+            out.push("ok: the manifest, the skills and dist/ keep the rules".to_string());
         } else {
             out.push("refused:".to_string());
             out.extend(self.reading.refusals.iter().map(|r| format!("  {r}")));
         }
-        out.extend(
-            std::iter::once(LEFT)
-                .chain(dist::LEFT)
-                .map(|l| format!("not checked here: {l}")),
-        );
+        out.extend(dist::LEFT.iter().map(|l| format!("not checked here: {l}")));
         out
     }
 }
@@ -97,7 +83,6 @@ struct Answer<'a> {
     dir: &'a str,
     name: Option<&'a str>,
     asks: &'a [String],
-    bases: &'a [String],
     manifest_sha256: &'a str,
     dist_sha256: Option<&'a str>,
     refusals: &'a [String],
@@ -223,9 +208,8 @@ mod tests {
         d
     }
 
-    /// A manifest the 2.2 reader reads. The Dockerfile is gone from the
-    /// table, so a folder of 2.2 brings no build: what the check says now is
-    /// the manifest's rules, the links and the .gitattributes files.
+    /// A manifest the 2.2 reader reads: what the check says is the
+    /// manifest's rules, the links and the .gitattributes files.
     fn manifest(asks: &str) -> String {
         format!(
             r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo", "asks": [{asks}]}}"#
@@ -240,17 +224,16 @@ mod tests {
         let typed = c.answer();
         assert_eq!(typed.name, Some("demo"));
         assert_eq!(typed.asks, ["product"]);
-        assert!(typed.bases.is_empty(), "a 2.2 folder builds no image");
         let text = c.json().unwrap();
         let j: serde_json::Value = serde_json::from_str(&text).unwrap();
         // The keys are sorted, as the value of the answer writes them.
         assert_eq!(text, j.to_string());
         assert!(
-            text.starts_with(r#"{"api":1,"asks":["product"],"bases":[],"#),
+            text.starts_with(r#"{"api":1,"asks":["product"],"#),
             "{text}"
         );
         assert_eq!(j["name"], "demo");
-        assert_eq!(j["left"][0], json!(LEFT));
+        assert_eq!(j["left"][0], json!(dist::LEFT[0]));
         assert_eq!(
             j["dist_sha256"],
             tehas_core::plugin::dist::sha256(&[]),
@@ -265,13 +248,10 @@ mod tests {
     fn each_rule_a_folder_breaks_is_said() {
         let d = folder(
             "refused",
-            &[
-                (
-                    "tehas-plugin.json",
-                    &manifest(r#""product", "gate:before:work""#),
-                ),
-                ("Dockerfile", "FROM node:22\nADD https://example.com/x /x\n"),
-            ],
+            &[(
+                "tehas-plugin.json",
+                &manifest(r#""product", "gate:before:work""#),
+            )],
         );
         let r = check(&d).unwrap();
         let joined = r.refusals().join("\n");

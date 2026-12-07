@@ -152,8 +152,6 @@ pub enum Rule {
     Plugins,
     /// A commit and its grants, [`crate::plugin::grants`].
     PluginGrants,
-    /// `memory=<GiB> cpus=<n> disk=<GiB>`, all three in this order.
-    PluginLimits,
     /// The plugins' gate: `address:<port>`, with a private or loopback
     /// address literal and a port that is not the dashboard's or the
     /// router's.
@@ -204,7 +202,6 @@ impl Rule {
             Rule::Seconds(_) => "seconds",
             Rule::Plugins => "plugins",
             Rule::PluginGrants => "plugin-grants",
-            Rule::PluginLimits => "plugin-limits",
             Rule::GateAddress => "gate-address",
         }
     }
@@ -253,7 +250,6 @@ impl Rule {
             Rule::Seconds(_) => "-1",
             Rule::Plugins => "floorplan",
             Rule::PluginGrants => "view",
-            Rule::PluginLimits => "memory=0",
             Rule::GateAddress => "0.0.0.0:8095",
         }
     }
@@ -341,12 +337,6 @@ pub const TABLE: &[Setting] = &[
             "expected read, triage, write, maintain or admin",
         ),
     ),
-    always(
-        "TEHAS_PLUGIN_LIMITS",
-        Rule::PluginLimits,
-        "memory=2 cpus=2 disk=4",
-    ),
-    always("TEHAS_PLUGIN_MODEL_DAY", Rule::Count, "5000000"),
     // Without a line, TEHAS_HOST_ADDR's address on GATE_PORT (load.rs).
     row(
         "TEHAS_PLUGIN_GATE_ADDR",
@@ -638,10 +628,6 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
         ),
         Rule::Plugins => crate::plugin::pins(v).map(|_| ()),
         Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
-        Rule::PluginLimits => refuse(
-            crate::plugin::limits(v).is_some(),
-            "expected memory=<GiB> cpus=<n> disk=<GiB>, each a whole number from 1 to 999",
-        ),
         Rule::GateAddress => refuse(gate_address(v), GATE_WHY),
     }
 }
@@ -1725,27 +1711,6 @@ mod tests {
     }
 
     #[test]
-    fn the_plugins_limits_name_all_three_in_order() {
-        takes("TEHAS_PLUGIN_LIMITS", "memory=2 cpus=2 disk=4");
-        takes("TEHAS_PLUGIN_LIMITS", "memory=999 cpus=1 disk=100");
-        let why = "expected memory=<GiB> cpus=<n> disk=<GiB>, each a whole number from 1 to 999";
-        for bad in [
-            "",
-            "memory=2",
-            "cpus=2 memory=2 disk=4",
-            "memory=2 cpus=2 disk=4 net=1",
-            "memory=0 cpus=2 disk=4",
-            "memory=02 cpus=2 disk=4",
-            "memory=1000 cpus=2 disk=4",
-            "memory=2g cpus=2 disk=4",
-            "memory=2  cpus=2 disk=4",
-            "memory=2 cpus=2 disk=4 ",
-        ] {
-            refuses("TEHAS_PLUGIN_LIMITS", bad, why);
-        }
-    }
-
-    #[test]
     fn the_plugins_gate_listens_on_a_private_address_off_the_edges_ports() {
         // Private addresses are made from their parts: scripts/check-generic.sh
         // keeps their literals out of platform files.
@@ -1806,12 +1771,5 @@ mod tests {
         for host in ["127.0.0.1", private.as_str(), ula.as_str()] {
             assert!(gate_address(&gate_default(host)), "{host}");
         }
-    }
-
-    #[test]
-    fn the_plugins_day_of_tokens_is_a_count() {
-        takes("TEHAS_PLUGIN_MODEL_DAY", "5000000");
-        refuses("TEHAS_PLUGIN_MODEL_DAY", "0", POSITIVE);
-        refuses("TEHAS_PLUGIN_MODEL_DAY", "5m", POSITIVE);
     }
 }
