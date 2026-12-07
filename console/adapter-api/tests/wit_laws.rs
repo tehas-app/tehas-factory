@@ -259,6 +259,49 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
     }
 }
 
+/// The site's own functions, beside its handles: the realms, the meter,
+/// a mark's name and a marker's text. `Site::until` is not one of them:
+/// the host answers it (10.2).
+#[test]
+fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
+    let (resolve, _, _) = world();
+    let site = site(&resolve);
+    let mut own: Vec<&str> = site
+        .functions
+        .values()
+        .filter(|f| matches!(f.kind, wit_parser::FunctionKind::Freestanding))
+        .map(|f| f.name.as_str())
+        .collect();
+    own.sort();
+    assert_eq!(own, ["mark-name", "marker-text", "meter", "realms"]);
+    assert!(!site.functions.keys().any(|n| n.contains("until")));
+    let TypeDefKind::Record(row) = owner_type(&resolve, "meter-row") else {
+        panic!("meter-row is not a record");
+    };
+    let fields: Vec<(&str, String)> = row
+        .fields
+        .iter()
+        .map(|f| {
+            let ty = match f.ty {
+                Type::U32 => "u32".to_string(),
+                Type::Id(id) => resolve.types[id].name.clone().unwrap_or_default(),
+                other => format!("{other:?}"),
+            };
+            (f.name.as_str(), ty)
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("caller", "caller".to_string()),
+            ("port", "port-name".to_string()),
+            ("pool", "pool".to_string()),
+            ("calls", "u32".to_string()),
+            ("points", "u32".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn a_stream_and_a_remote_are_not_in_the_world_yet() {
     let (resolve, _, _) = world();

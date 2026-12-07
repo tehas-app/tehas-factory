@@ -746,6 +746,24 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             .collect();
         Ok((realms,))
     })?;
+    i.func_wrap("meter", |s: Ctx<'_>, (): ()| {
+        let rows: Vec<w::MeterRow> = s
+            .data()
+            .site
+            .meter()
+            .iter()
+            .map(cross::to::meter_row)
+            .collect();
+        Ok((rows,))
+    })?;
+    i.func_wrap("mark-name", |s: Ctx<'_>, (mark,): (w::Mark,)| {
+        let mark = arg(cross::from::mark(mark))?;
+        Ok((s.data().site.mark_name(&mark),))
+    })?;
+    i.func_wrap("marker-text", |s: Ctx<'_>, (marker,): (w::Marker,)| {
+        let marker = arg(cross::from::marker(marker))?;
+        Ok((s.data().site.marker_text(&marker),))
+    })?;
     i.func_wrap(
         "[static]identity.open",
         |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {

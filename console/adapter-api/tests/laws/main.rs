@@ -6,7 +6,8 @@
 //! component that answers nothing: they must break for it, so a passing
 //! law above says something about the adapter. `imports` holds the host's
 //! check of a component's imports, on the probe and on the components of
-//! `tests/imports`.
+//! `tests/imports`. `site` holds the site's own answers (the meter, the
+//! marks' names, the markers' text) and the deadline of a view.
 
 #[path = "../probe/mod.rs"]
 mod probe;
@@ -15,6 +16,7 @@ mod code_host;
 mod copy;
 mod identity;
 mod imports;
+mod site;
 mod stub;
 mod tickets;
 

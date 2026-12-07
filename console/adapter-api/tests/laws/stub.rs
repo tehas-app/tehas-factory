@@ -134,3 +134,24 @@ fn the_laws_break_for_the_stub() {
         ),
     );
 }
+
+/// The site's own answers break for the stub too: its `mark-name` and
+/// `marker-text` trap, so every mark names nothing and the marks' law
+/// breaks, and its `meter` traps, so the meter is empty after a call the
+/// fake counted.
+#[test]
+fn the_site_answers_break_for_the_stub() {
+    let w = world();
+    let fake = FakeSite::new(&w);
+    let a = probe::stub(fake.clone());
+    let law = laws::marks::every_mark_names_a_word(&a, &[]);
+    let e = law.expect_err("the stub names no mark");
+    assert!(e.what.contains("names nothing"), "{}", e.what);
+    let a = probe::stub(fake.clone());
+    assert_eq!(a.marker_text(&Marker::HoldCleared), "");
+    let a = probe::stub(fake.clone());
+    let mut direct = fake.tickets(&full(), C).unwrap();
+    direct.count(&Filter::default()).unwrap();
+    assert!(!fake.meter().is_empty(), "the fake counted the call");
+    assert!(a.meter().is_empty(), "the stub's meter answers nothing");
+}
