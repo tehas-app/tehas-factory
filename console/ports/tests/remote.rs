@@ -33,21 +33,33 @@ fn a_github_remote_names_its_repository() {
         ("ssh://git@github.com/acme/app.git/", Some("acme/app")),
         // ssh:// on ssh.github.com, over 443 or its own port.
         ("ssh://git@ssh.github.com:443/acme/app", Some("acme/app")),
-        ("ssh://git@ssh.github.com:443/acme/app.git", Some("acme/app")),
+        (
+            "ssh://git@ssh.github.com:443/acme/app.git",
+            Some("acme/app"),
+        ),
         ("ssh://git@ssh.github.com:443/acme/app/", Some("acme/app")),
-        ("ssh://git@ssh.github.com:443/acme/app.git/", Some("acme/app")),
+        (
+            "ssh://git@ssh.github.com:443/acme/app.git/",
+            Some("acme/app"),
+        ),
         ("ssh://git@ssh.github.com/acme/app", Some("acme/app")),
         ("ssh://git@ssh.github.com/acme/app.git", Some("acme/app")),
         ("ssh://git@ssh.github.com/acme/app.git/", Some("acme/app")),
         // Whitespace around the remote is trimmed.
         ("  https://github.com/acme/app  ", Some("acme/app")),
         ("git@github.com:acme/app.git\n", Some("acme/app")),
-        ("\tssh://git@ssh.github.com:443/acme/app\r\n", Some("acme/app")),
+        (
+            "\tssh://git@ssh.github.com:443/acme/app\r\n",
+            Some("acme/app"),
+        ),
         // The case of owner and name is kept.
         ("https://github.com/Acme/App", Some("Acme/App")),
         ("git@github.com:ACME/APP.git", Some("ACME/APP")),
         // Letters, digits, `-`, `_` and `.` in either part.
-        ("https://github.com/my-org_1/app.rs", Some("my-org_1/app.rs")),
+        (
+            "https://github.com/my-org_1/app.rs",
+            Some("my-org_1/app.rs"),
+        ),
         ("https://github.com/acme/.github", Some("acme/.github")),
         ("https://github.com/a/b", Some("a/b")),
         ("https://github.com/acme/..app", Some("acme/..app")),
@@ -144,7 +156,9 @@ fn a_repository_name_splits_into_owner_and_name() {
     assert_eq!(repo.owner(), "Acme");
     assert_eq!(repo.name(), "app.rs");
     assert_eq!(RepoName::new("acme/app"), Ok(repo_of("acme/app")));
-    for bad in ["", "acme", "acme/", "/app", "a/b/c", "../app", "acme/.", "a b/c"] {
+    for bad in [
+        "", "acme", "acme/", "/app", "a/b/c", "../app", "acme/.", "a b/c",
+    ] {
         assert!(RepoName::new(bad).is_err(), "{bad:?}");
     }
 }
@@ -159,10 +173,22 @@ type Link = Option<(&'static str, &'static str, u64)>;
 #[test]
 fn a_github_issue_or_pull_page_names_its_item() {
     let table: &[(&str, Link)] = &[
-        ("https://github.com/acme/app/pull/9", Some(("acme/app", "pull", 9))),
-        ("https://github.com/acme/app/issues/9", Some(("acme/app", "issues", 9))),
-        ("https://github.com/acme/app/pull/1", Some(("acme/app", "pull", 1))),
-        ("https://github.com/acme/app/issues/4321", Some(("acme/app", "issues", 4321))),
+        (
+            "https://github.com/acme/app/pull/9",
+            Some(("acme/app", "pull", 9)),
+        ),
+        (
+            "https://github.com/acme/app/issues/9",
+            Some(("acme/app", "issues", 9)),
+        ),
+        (
+            "https://github.com/acme/app/pull/1",
+            Some(("acme/app", "pull", 1)),
+        ),
+        (
+            "https://github.com/acme/app/issues/4321",
+            Some(("acme/app", "issues", 4321)),
+        ),
         // An anchor is set aside, whatever it holds.
         (
             "https://github.com/acme/app/pull/1#issuecomment-12",
@@ -172,7 +198,10 @@ fn a_github_issue_or_pull_page_names_its_item() {
             "https://github.com/acme/app/issues/7#event-3",
             Some(("acme/app", "issues", 7)),
         ),
-        ("https://github.com/acme/app/issues/7#", Some(("acme/app", "issues", 7))),
+        (
+            "https://github.com/acme/app/issues/7#",
+            Some(("acme/app", "issues", 7)),
+        ),
         // Any number that fits in 64 bits.
         (
             "https://github.com/acme/app/pull/1234567890",
@@ -183,12 +212,18 @@ fn a_github_issue_or_pull_page_names_its_item() {
             Some(("acme/app", "pull", u64::MAX)),
         ),
         // The case of owner and name is kept; the character set of a remote.
-        ("https://github.com/Acme/App/pull/3", Some(("Acme/App", "pull", 3))),
+        (
+            "https://github.com/Acme/App/pull/3",
+            Some(("Acme/App", "pull", 3)),
+        ),
         (
             "https://github.com/my-org_1/app.rs/issues/5",
             Some(("my-org_1/app.rs", "issues", 5)),
         ),
-        ("https://github.com/acme/.github/pull/2", Some(("acme/.github", "pull", 2))),
+        (
+            "https://github.com/acme/.github/pull/2",
+            Some(("acme/.github", "pull", 2)),
+        ),
         // Refused: no item.
         ("", None),
         ("https://github.com/acme/app", None),
@@ -214,7 +249,10 @@ fn a_github_issue_or_pull_page_names_its_item() {
         ("https://github.com/acme/app/pull/1.", None),
         ("https://github.com/acme/app/pull/1 ", None),
         ("https://github.com/acme/app/pull/\u{661}", None),
-        ("https://github.com/acme/app/pull/18446744073709551616", None),
+        (
+            "https://github.com/acme/app/pull/18446744073709551616",
+            None,
+        ),
         // Refused: another kind of page, or the kind in another case.
         ("https://github.com/acme/app/discussions/1", None),
         ("https://github.com/acme/app/pulls/1", None),
@@ -282,7 +320,11 @@ fn the_readers_take_the_host_their_caller_names_and_no_other() {
         "ssh://git@ssh.code.example.org/acme/app.git",
     ];
     for input in taken {
-        assert_eq!(remote_repo(input, host, ssh), Some(repo_of("acme/app")), "{input:?}");
+        assert_eq!(
+            remote_repo(input, host, ssh),
+            Some(repo_of("acme/app")),
+            "{input:?}"
+        );
     }
     let refused = [
         "https://github.com/acme/app",
@@ -297,7 +339,10 @@ fn the_readers_take_the_host_their_caller_names_and_no_other() {
     }
     assert_eq!(
         item_link("https://code.example.org/acme/app/pull/3", host),
-        Some((repo_of("acme/app"), Item::Change(ChangeNo::from(NonZeroU64::new(3).unwrap()))))
+        Some((
+            repo_of("acme/app"),
+            Item::Change(ChangeNo::from(NonZeroU64::new(3).unwrap()))
+        ))
     );
     assert_eq!(item_link("https://github.com/acme/app/pull/3", host), None);
 }
@@ -320,11 +365,23 @@ fn with_no_second_ssh_host_only_the_host_itself_is_read() {
 fn a_host_that_is_no_lower_case_host_name_reads_nothing() {
     let remote = "https://github.com/acme/app";
     let page = "https://github.com/acme/app/pull/1";
-    for host in ["", "GitHub.com", "github.com/", "github.com:443", "git@github.com", " github.com"] {
+    for host in [
+        "",
+        "GitHub.com",
+        "github.com/",
+        "github.com:443",
+        "git@github.com",
+        " github.com",
+    ] {
         assert_eq!(remote_repo(remote, host, None), None, "{host:?}");
         assert_eq!(item_link(page, host), None, "{host:?}");
     }
-    for ssh in ["", "SSH.github.com", "ssh.github.com:443", "ssh.github.com/"] {
+    for ssh in [
+        "",
+        "SSH.github.com",
+        "ssh.github.com:443",
+        "ssh.github.com/",
+    ] {
         assert_eq!(
             remote_repo("ssh://git@ssh.github.com/acme/app", HOST, Some(ssh)),
             None,
