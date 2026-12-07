@@ -2,6 +2,12 @@
 //! run's grants and the path rules of `crate::grant`, then handed to a port.
 //! A call that fails the rules returns its error before the port is asked
 //! anything, and the port sees only parsed, granted arguments.
+//!
+//! The rules are functions a caller may take in two steps, as the
+//! operator's host functions must (its link to the world runs the checks
+//! that touch no port on the run's thread and the rest inside the call,
+//! under the call's deadline): [`Host::path_rules`] and [`Host::open`],
+//! built from [`first_link`] and [`spend_issue`]. `path` is their whole.
 
 use wasmtime::component::{Resource, ResourceTable};
 
@@ -44,6 +50,16 @@ impl<P> Host<P> {
         &mut self.ports
     }
 
+    /// The run's grants.
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    /// The run's budgets. A clone is the same pool.
+    pub fn budget(&self) -> Budget {
+        self.budget.clone()
+    }
+
     /// The tokens of `model:<tokens>` the run has not spent.
     pub fn tokens_left(&self) -> u32 {
         self.budget.tokens_left()
@@ -54,6 +70,14 @@ impl<P: Fs> Host<P> {
     /// The path, once the grants cover it, it holds no link and, under
     /// `/given`, the run has issues left.
     fn path(&mut self, text: &str, access: Access) -> Result<RunPath, Error> {
+        let path = self.path_rules(text, access)?;
+        self.open(&path)?;
+        Ok(path)
+    }
+
+    /// The checks of `path` that touch no port: the parse, the grants and
+    /// the issue budget. `open` adds the rest, and `path` is their whole.
+    pub fn path_rules(&self, text: &str, access: Access) -> Result<RunPath, Error> {
         let path = RunPath::parse(text)?;
         self.grants.fs(&path, access)?;
         if let Root::Given(Some((issue, _))) = path.root() {
@@ -65,44 +89,75 @@ impl<P: Fs> Host<P> {
                 )));
             }
         }
-        if let Some(link) = path
-            .below_root()
-            .into_iter()
-            .find(|p| self.ports.is_link(p))
-        {
-            return Err(refused(format!("{link} is a link")));
-        }
-        if let Root::Given(Some((issue, _))) = path.root() {
-            self.budget.spent().given.insert(*issue);
-        }
         Ok(path)
+    }
+
+    /// The checks of `path` that ask the port: no link on the way, and the
+    /// issue spent against `files:<n>`.
+    pub fn open(&mut self, path: &RunPath) -> Result<(), Error> {
+        open_path(&mut self.ports, &self.budget, path)
     }
 
     /// Only the granted names of `/feed` and `/live`, and of `/given` only
     /// the issues: a file's name is read under its issue, which counts
     /// against `files:<n>`, so a listing of `/given` gets no further.
     fn granted_entries(&self, path: &RunPath, entries: Vec<fs::Entry>) -> Vec<fs::Entry> {
-        match path.root() {
-            Root::Given(None) => entries
-                .into_iter()
-                .filter(|e| {
-                    RunPath::parse(&e.path).is_ok_and(|p| {
-                        matches!(p.root(), Root::Given(Some((_, rel))) if rel.parts().is_empty())
-                    })
-                })
-                .collect(),
-            Root::Feed(None) | Root::Live(None) => entries
-                .into_iter()
-                .filter(
-                    |e| match RunPath::parse(&e.path).map(|p| p.root().clone()) {
-                        Ok(Root::Feed(Some(n))) => self.grants.has_feed(n.as_str()),
-                        Ok(Root::Live(Some(l))) => self.grants.has_live(l),
-                        _ => false,
-                    },
+        granted_entries(self.grants(), path, entries)
+    }
+}
+
+/// The checks of `path` that ask the port, for a caller that holds the
+/// port and the budgets apart from a `Host`: no link on the way, and the
+/// issue spent.
+pub fn open_path<P: Fs + ?Sized>(
+    ports: &mut P,
+    budget: &Budget,
+    path: &RunPath,
+) -> Result<(), Error> {
+    if let Some(link) = first_link(ports, path) {
+        return Err(refused(format!("{link} is a link")));
+    }
+    spend_issue(budget, path);
+    Ok(())
+}
+
+/// The first of `path`'s parts below the root that the port says is a
+/// link: no call may go through it.
+pub fn first_link<P: Fs + ?Sized>(ports: &mut P, path: &RunPath) -> Option<RunPath> {
+    path.below_root().into_iter().find(|p| ports.is_link(p))
+}
+
+/// The issue of a `/given` path spent against `files:<n>`. Ask it only
+/// once the call is let through: a refused call has read no issue.
+pub fn spend_issue(budget: &Budget, path: &RunPath) {
+    if let Root::Given(Some((issue, _))) = path.root() {
+        budget.spent().given.insert(*issue);
+    }
+}
+
+/// Only the granted names of `/feed` and `/live`, and of `/given` only
+/// the issues.
+pub fn granted_entries(grants: &Grants, path: &RunPath, entries: Vec<fs::Entry>) -> Vec<fs::Entry> {
+    match path.root() {
+        Root::Given(None) => entries
+            .into_iter()
+            .filter(|e| {
+                RunPath::parse(&e.path).is_ok_and(
+                    |p| matches!(p.root(), Root::Given(Some((_, rel))) if rel.parts().is_empty()),
                 )
-                .collect(),
-            _ => entries,
-        }
+            })
+            .collect(),
+        Root::Feed(None) | Root::Live(None) => entries
+            .into_iter()
+            .filter(
+                |e| match RunPath::parse(&e.path).map(|p| p.root().clone()) {
+                    Ok(Root::Feed(Some(n))) => grants.has_feed(n.as_str()),
+                    Ok(Root::Live(Some(l))) => grants.has_live(l),
+                    _ => false,
+                },
+            )
+            .collect(),
+        _ => entries,
     }
 }
 
