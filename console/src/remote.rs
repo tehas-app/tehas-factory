@@ -6,6 +6,7 @@
 //!
 //! Exit: 64 a bad argument; 78 the feature is off or still being built.
 
+use crate::commands::JSON_FLAG as JSON;
 use std::env;
 use tehas_core::{exit, features};
 
@@ -26,16 +27,16 @@ pub fn words(given: &[String]) -> Result<&'static str, u8> {
     // Each subcommand with the flags that take a value and the flag alone it
     // takes, and the flags it must have.
     let (name, valued, alone, needed): (&str, &[&str], &[&str], &[&str]) = match sub.as_str() {
-        "offers" => ("offers", &[], &["--json"], &[]),
-        "take" => ("take", &["--blueprint"], &["--json"], &["--blueprint"]),
+        "offers" => ("offers", &[], &[JSON], &[]),
+        "take" => ("take", &["--blueprint"], &[JSON], &["--blueprint"]),
         "download" => ("download", &["--cycle"], &[], &["--cycle"]),
-        "token" => ("token", &["--cycle"], &["--json"], &["--cycle"]),
-        "check-in" => ("check-in", &["--cycle"], &["--json"], &["--cycle"]),
-        "result" => ("result", &["--cycle"], &["--json"], &["--cycle"]),
+        "token" => ("token", &["--cycle"], &[JSON], &["--cycle"]),
+        "check-in" => ("check-in", &["--cycle"], &[JSON], &["--cycle"]),
+        "result" => ("result", &["--cycle"], &[JSON], &["--cycle"]),
         "stopped" => (
             "stopped",
             &["--cycle", "--outcome", "--reason"],
-            &["--json"],
+            &[JSON],
             &["--cycle", "--outcome"],
         ),
         _ => return Err(usage()),
@@ -109,12 +110,12 @@ mod tests {
     #[test]
     fn each_subcommand_takes_the_flags_of_its_row() {
         assert_eq!(w(&["offers"]), Ok("offers"));
-        assert_eq!(w(&["offers", "--json"]), Ok("offers"));
-        assert_eq!(w(&["take", "--blueprint", "12", "--json"]), Ok("take"));
+        assert_eq!(w(&["offers", JSON]), Ok("offers"));
+        assert_eq!(w(&["take", "--blueprint", "12", JSON]), Ok("take"));
         assert_eq!(w(&["download", "--cycle", "12-4"]), Ok("download"));
-        assert_eq!(w(&["token", "--json", "--cycle", "12-4"]), Ok("token"));
+        assert_eq!(w(&["token", JSON, "--cycle", "12-4"]), Ok("token"));
         assert_eq!(w(&["check-in", "--cycle", "12-4"]), Ok("check-in"));
-        assert_eq!(w(&["result", "--cycle", "12-4", "--json"]), Ok("result"));
+        assert_eq!(w(&["result", "--cycle", "12-4", JSON]), Ok("result"));
         assert_eq!(
             w(&[
                 "stopped",
@@ -124,7 +125,7 @@ mod tests {
                 "lost",
                 "--reason",
                 "the node went away",
-                "--json",
+                JSON,
             ]),
             Ok("stopped")
         );
@@ -139,8 +140,8 @@ mod tests {
             &["take"],
             &["take", "--blueprint", "012"],
             &["download", "--cycle", "12"],
-            &["download", "--cycle", "12-4", "--json"],
-            &["token", "--cycle", "12-4", "--json", "--json"],
+            &["download", "--cycle", "12-4", JSON],
+            &["token", "--cycle", "12-4", JSON, JSON],
             &["stopped", "--cycle", "12-4"],
             &["stopped", "--cycle", "12-4", "--outcome", "finished"],
             &[
@@ -159,7 +160,7 @@ mod tests {
 
     #[test]
     fn every_subcommand_stops_with_78_while_the_feature_is_building() {
-        let given: Vec<String> = ["offers", "--json"].iter().map(|s| s.to_string()).collect();
+        let given: Vec<String> = ["offers", JSON].iter().map(|s| s.to_string()).collect();
         assert_eq!(main(&given), exit::SETTINGS);
     }
 }
