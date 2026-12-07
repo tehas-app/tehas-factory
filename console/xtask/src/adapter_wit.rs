@@ -79,6 +79,9 @@ pub const PORTS: World = World {
         ("CodeHost", "download"),
         ("CodeHost", "archive"),
         ("CodeHost", "remote"),
+        // The code host's public fact, asked of identity by the plugin
+        // gate: answered by the adapter host until the world holds it.
+        ("Identity", "public"),
     ],
 };
 
