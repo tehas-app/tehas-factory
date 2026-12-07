@@ -1,0 +1,20 @@
+{
+  "status": "pass",
+  "time": "2026-10-17T13:59:40Z",
+  "output": "Idle, taking work.",
+  "checks": {
+    "queue": {"time": "2026-10-17T13:59:30Z", "paused": false, "inLine": 0, "building": 0, "review": 0, "stopped": 0},
+    "cycle": null,
+    "cycles": [],
+    "plans": [],
+    "failed": [],
+    "disk": null,
+    "slice": null,
+    "demand": null,
+    "limit": {"state": "none"},
+    "pause": {"flag": null},
+    "platform": null,
+    "harness": {"name": "Pi Rukas", "version": 14, "commit": "not a commit", "image": null, "latest": false, "behind": "yes",
+                "detail": {"follow": null, "target": null, "clone": null, "layer": null, "instanceLayer": null, "layerMoved": false}}
+  }
+}

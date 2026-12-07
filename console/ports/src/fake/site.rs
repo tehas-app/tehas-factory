@@ -1255,12 +1255,10 @@ pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<Ti
             due: held.and_then(|t| t.due),
         }
     });
-    let parent = s
-        .items
-        .iter()
-        .find(|i| i.parts.contains(&key))
-        .and_then(|i| i.ticket.clone())
-        .map(Ref::Here);
+    let holder = s.items.iter().find(|i| i.parts.contains(&key));
+    let parent = holder.and_then(|i| i.ticket.clone()).map(Ref::Here);
+    // The parent's own id where the holder has one: absent is allowed.
+    let parent_stable_id = holder.and_then(|i| i.stable.clone());
     let mut marks_held: Vec<MarkHeld> = Vec::new();
     for m in &item.marks {
         let name = mark_name(m);
@@ -1273,8 +1271,11 @@ pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<Ti
             None => {}
         }
     }
+    let link = s.ticket_link(&key);
     Ok(Some(TicketDigest {
-        link: s.ticket_link(&key),
+        url: Some(link.clone()),
+        stable_id: item.stable.clone(),
+        link,
         parent,
         key,
         title: item.title.clone(),
@@ -1286,6 +1287,7 @@ pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<Ti
         marks_held,
         target,
         author: item.author.clone(),
+        parent_stable_id,
         created: item.created,
         updated: item.updated,
         revision: revision(item.revision),
