@@ -1,8 +1,11 @@
 # tehas-adapter-api, the host side of the adapter's world, `tehas:adapter`
 # in ../../api/adapter (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
 # 10.2): the bindings, the crossing of each port type both ways, and a shim
-# that answers the ports' traits over an adapter component's instance. A
-# library member of the workspace in ../Cargo.toml.
+# that answers the ports' traits over an adapter component's instance. It
+# also owns the wire profile and the socket table (#3325), and holds the
+# caller's side: `Site` over the adapter host's socket of 10.6, so the
+# callers take their ports from the operator's adapter. A library member
+# of the workspace in ../Cargo.toml.
 [package]
 name = "tehas-adapter-api"
 version = "0.1.0"
