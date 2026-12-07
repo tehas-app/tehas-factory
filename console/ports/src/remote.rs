@@ -17,8 +17,9 @@ use crate::{ChangeNo, Item, RepoName, TicketKey};
 /// host or port, a user or password in an `https` remote, the host in
 /// another case, a path of more than owner and name, and an owner or name
 /// outside `RepoName`'s rule. The case of owner and name is kept. A
-/// `host` or `ssh_host` that is not a lower case host name (ASCII letters,
-/// digits, `-` and `.`) reads nothing.
+/// `host` or `ssh_host` that is not a lower case host name (dot separated
+/// labels, each 1 to 63 of ASCII lower case letters, digits and inner `-`)
+/// reads nothing.
 pub fn remote_repo(remote: &str, host: &str, ssh_host: Option<&str>) -> Option<RepoName> {
     if !host_ok(host) || !ssh_host.is_none_or(host_ok) {
         return None;
@@ -49,12 +50,13 @@ pub fn remote_repo(remote: &str, host: &str, ssh_host: Option<&str>) -> Option<R
 /// It takes `https://<host>/owner/name/issues/N`, an issue as
 /// `Item::Ticket` of `TicketKey::Number`, and
 /// `https://<host>/owner/name/pull/N`, a pull request as `Item::Change`.
-/// An anchor (`#...`) after the number is set aside. N is digits with no
+/// An anchor (`#...`) after the number is set aside when it is not empty
+/// and holds only ASCII letters, digits, `_` and `-`. N is digits with no
 /// leading zero, from 1 to `u64::MAX`. It refuses anything around the
-/// address, a trailing `/`, a query, more path after the number, another
-/// kind of page, scheme, host or port, and an owner or name outside
-/// `RepoName`'s rule. A caller that wants a pull request alone matches the
-/// kind itself. A `host` that is not a lower case host name reads nothing.
+/// address, a trailing `/`, a query, any other anchor, more path after the
+/// number, another kind of page, scheme, host or port, and an owner or
+/// name outside `RepoName`'s rule. A caller that wants a pull request
+/// alone matches the kind itself. A `host` that is not a lower case host name reads nothing.
 pub fn item_link(url: &str, host: &str) -> Option<(RepoName, Item)> {
     if !host_ok(host) {
         return None;
@@ -63,7 +65,11 @@ pub fn item_link(url: &str, host: &str) -> Option<(RepoName, Item)> {
         .strip_prefix("https://")?
         .strip_prefix(host)?
         .strip_prefix('/')?;
-    let path = rest.split_once('#').map_or(rest, |(path, _)| path);
+    let path = match rest.split_once('#') {
+        Some((path, anchor)) if anchor_ok(anchor) => path,
+        Some(_) => return None,
+        None => rest,
+    };
     let mut parts = path.split('/');
     let (Some(owner), Some(name), Some(kind), Some(number), None) = (
         parts.next(),
@@ -84,13 +90,26 @@ pub fn item_link(url: &str, host: &str) -> Option<(RepoName, Item)> {
     Some((repo, item))
 }
 
-/// A host name as a caller names it: not empty, lower case ASCII letters,
-/// digits, `-` and `.`.
+/// A host name as a caller names it: dot separated labels, each 1 to 63
+/// lower case ASCII letters, digits and `-`, a `-` neither first nor last.
 fn host_ok(host: &str) -> bool {
-    !host.is_empty()
-        && host
+    host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// An anchor a page may carry: not empty, ASCII letters, digits, `_` and
+/// `-`.
+fn anchor_ok(anchor: &str) -> bool {
+    !anchor.is_empty()
+        && anchor
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 /// An item's number as a page writes it: ASCII digits, no leading zero,
