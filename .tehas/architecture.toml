@@ -247,12 +247,8 @@ rule = "R1"
 what = "no supplier name, supplier path or query word, or label word in the ports' code, doc lines or manifest"
 pattern = '(?i:github|gitlab|jira|bitbucket|\bgh\b|graphql)|repos/|\bapi\.|tehas:[a-z]|\bneeds-human-attention\b|"epic"'
 files = ["console/ports/src/**", "console/ports/Cargo.toml"]
-allowed = [
-  # only the two readers of GitHub's addresses, a git remote to its owner and name and an issue or pull request page to its item, for the industry callers that fold onto them; no other supplier word may hide behind this
-  "console/ports/src/remote.rs",
-]
 max = 0
-why = "New at T4.1. The ports speak tehas's words alone; what each supplier does is the adapter's, and the strings of each word are the vendored host/labels.tsv and host/markers.tsv, read by no code of the crate. No comment prefix is set, so doc lines count too. Since the two GitHub address readers (the trio PM's ruling of 2026-12-07): console/ports/src/remote.rs is allowed, the one file of the crate that names a host, so the industry callers fold onto one reader of a remote and one of an item page; the count stays 0."
+why = "New at T4.1. The ports speak tehas's words alone; what each supplier does is the adapter's, and the strings of each word are the vendored host/labels.tsv and host/markers.tsv, read by no code of the crate. No comment prefix is set, so doc lines count too."
 
 [[check]]
 id = "ports-effects"
