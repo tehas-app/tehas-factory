@@ -19,7 +19,8 @@
       "properties": {
         "lean": {"type": "boolean"},
         "plugins": {"type": "boolean"},
-        "adapter": {"type": "boolean"}
+        "adapter": {"type": "boolean"},
+        "work-orders": {"type": "boolean"}
       }
     },
     "millwright": {"type": ["string", "null"], "minLength": 1},
