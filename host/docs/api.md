@@ -222,7 +222,7 @@ tehas status --json
   "room": {"cycles": 0, "slice": 2},
   "capacity": {"maxCycles": 2, "sliceContainers": 4, "ceilingBytes": 8589934592},
   "versions": {"platform": {"release": "v0.25.0", "commit": "0123456789abcdef0123456789abcdef01234567", "latest": "v0.26.0", "behind": true},
-               "rukas": {"image": "tehas-sandbox-01234567", "version": "v0.14.54", "latest": "v0.14.54", "behind": false},
+               "harness": {"name": "pi-rukas", "version": "v0.14.54", "commit": "9b3e7d1", "image": "tehas/pi-rukas:uid1000", "latest": "v0.14.54", "behind": false},
                "manager": {"name": "obeya", "version": "v1.2.3"}},
   "previews": [{"number": 31, "state": "serving", "url": "https://uat-31.example.org/"},
                {"number": 30, "state": "building"}]
@@ -304,17 +304,19 @@ tehas status --json
 | `capacity.sliceContainers` | `TEHAS_SLICE_CONTAINERS` as the last poll read it: the containers the slice's memory is shared out to |
 | `capacity.ceilingBytes` | One container's memory ceiling in bytes, the slice's memory over `capacity.sliceContainers` in whole MiB, as the last poll worked it out; `null` when the slice could not be used |
 | `capacity` | The counts the last poll ran under, so a program that changed them can see them taken. `null` when no poll said them in the last ten minutes, and from a release before them. A paused poll says nothing, so for the first ten minutes of a pause it holds the counts of the last poll before it, as `room` does, and then `null`. The feature `config-set` of [`tehas api`](#tehas-api) says a factory has the field |
-| `versions` | The platform, the pi-rukas and the managing program this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform`, `checks.rukas` and `checks.manager`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
+| `versions` | The platform, the harness and the managing program this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform`, `checks.harness` and `checks.manager`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
 | `versions.platform` | The tehas release: `release`, `commit`, `latest` and `behind` |
 | `versions.platform.release` | The release the host runs, such as `v0.25.0` or a prerelease such as `v1.0.0-alpha.1`; `null` on a host that runs a checkout, or with no platform reading |
 | `versions.platform.commit` | The commit the release was built from (its `COMMIT` file), or the commit of the checkout; `null` when it is not known |
 | `versions.platform.latest` | The newest published release, without prereleases; `null` when it is not known, and on a checkout host |
 | `versions.platform.behind` | `true` when `latest` is newer than `release`; on a checkout host, `true` when the checkout is behind its upstream. `null` when it cannot be told |
-| `versions.rukas` | The pi-rukas cycles run: `image`, `version`, `latest` and `behind`. All four `null` on a host with no pi-rukas reading |
-| `versions.rukas.image` | The name of the image the sandbox runs, as health read it; `null` when it is not known |
-| `versions.rukas.version` | The version the sandbox image's pi-rukas answers, such as `v0.14.53`; `null` when it is not known |
-| `versions.rukas.latest` | The version of the pi-rukas commit the host follows (`PI_RUKAS_FOLLOW`); `null` when that commit is no release, as when the host follows a branch |
-| `versions.rukas.behind` | `true` when the image is not on the commit the host follows, compared by commit, so it can be `true` while both versions are `null` |
+| `versions.harness` | The program the cycles run in, the harness: `name`, `version`, `commit`, `image`, `latest` and `behind`. All six `null` on a host with no harness reading. Today the harness is always pi-rukas |
+| `versions.harness.name` | The harness by name, such as `pi-rukas`; lower case letters, digits and `-`, `null` when it is not known |
+| `versions.harness.version` | The version the sandbox image's harness answers, such as `v0.14.53`; `null` when it is not known |
+| `versions.harness.commit` | The commit of the harness the sandbox image runs (for pi-rukas the image's `tehas.rukas` label), 7 to 64 hex digits; `null` when it is not known |
+| `versions.harness.image` | The name of the image the sandbox runs (`PI_ENSEMBLE_IMAGE`), as health read it; `null` when it is not known |
+| `versions.harness.latest` | The version of the commit the host follows (`PI_RUKAS_FOLLOW`); `null` when that commit is no release, as when the host follows a branch |
+| `versions.harness.behind` | `true` when the image is not on the commit the host follows, compared by commit, so it can be `true` while both versions are `null` |
 | `versions.manager` | The program that manages this factory, as health read it. Always there: a value that cannot be read is `null`, never left out |
 | `versions.manager.name` | Its own name, which the managing program writes as `TEHAS_MANAGER_NAME`; `null` when it has not written it |
 | `versions.manager.version` | Its version, from `TEHAS_MANAGER_VERSION`; `null` when it is unknown |
@@ -2097,7 +2099,7 @@ the site](/host#the-live-console-on-the-site)).
 | `demand.json` | `console/dispatch/src/poll.rs` of `tehas dispatch`, at every real poll | `console/ops/src/health.rs` |
 | `disk.json` | `console/ops/src/disk.rs` with `--publish`, run hourly by `tehasbot clean` ([`tehas disk`](#tehas-disk)) | the MCP server (`factory_disk`) |
 | `platform.json` | `console/src/platform.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.platform` |
-| `rukas.json` | `console/ops/src/rukas.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.rukas` |
+| `rukas.json` | `console/ops/src/rukas.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.harness` |
 | `previews.json` | `console/src/preview/list.rs` of `tehasbot preview` ([tehasbot preview](/tools-clean#tehasbot-preview)) | `host/fun/factory/tehas-factory-previews.*`; `console/ops/src/health.rs`, `console/src/status.rs`, which answers it as `previews` |
 | `cycles/<n>.json` | the store's `publish`, one file per running cycle and the last that finished | the pages that read `running.json` (the plain dashboard's console island, `host/fun/console-tabs.js`) draw the same view; no page asks for the file by its own path |
 | `console-<n>.txt` | `console` (`console/src/tail.rs`), started by the cycle's watch (`console/cycle/src/watch.rs`) | `host/fun/factory/tehas-factory-tail.js`, by the name in `running.json`, and the console of the MCP server (`factory_console`) |

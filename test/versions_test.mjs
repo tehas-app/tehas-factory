@@ -15,7 +15,7 @@ const health = (checks) => ({ status: "pass", checks });
 test("a release host run by a manager names all three", () => {
   const h = health({
     platform: { release: "v0.24.6", newest: "v0.24.6", behind: 0 },
-    rukas: { image: a, imageVersion: "v0.14.54", target: a, behind: false },
+    harness: { name: "pi-rukas", commit: a, version: "v0.14.54", behind: false, detail: { target: a } },
     manager: { version: "v0.9.0" },
   });
   assert.equal(line(h), "tehas v0.24.6 · pi-rukas v0.14.54 · manager v0.9.0");
@@ -46,24 +46,32 @@ test("a name of another shape falls back to manager", () => {
 });
 
 test("a standalone factory leaves the manager out", () => {
-  const h = health({ platform: { release: "v0.24.6" }, rukas: { imageVersion: "v0.14.54" } });
+  const h = health({ platform: { release: "v0.24.6" }, harness: { name: "pi-rukas", version: "v0.14.54" } });
   assert.equal(line(h), "tehas v0.24.6 · pi-rukas v0.14.54");
 });
 
 test("a checkout host and an image of no known version are named by commit", () => {
-  const h = health({ platform: { commit: "9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9", behind: 0 }, rukas: { image: a, imageVersion: null } });
+  const h = health({ platform: { commit: "9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9", behind: 0 }, harness: { name: "pi-rukas", commit: a, version: null } });
   assert.equal(line(h), "tehas 9b1b7dc · pi-rukas aaaaaaa");
 });
 
-test("the pi-rukas named is the image's, not the target's or the clone's", () => {
-  const h = health({ rukas: { imageVersion: "v0.14.49", targetVersion: "v0.14.53", clone: a, behind: true } });
+test("the harness named is the image's, not the target's or the clone's", () => {
+  const h = health({
+    harness: { name: "pi-rukas", version: "v0.14.49", latest: "v0.14.53", behind: true, detail: { clone: a } },
+  });
   assert.equal(line(h), "pi-rukas v0.14.49");
+});
+
+test("a harness name of another shape falls back to harness", () => {
+  for (const name of [9, "", null, undefined, "two words", "<b>x</b>"]) {
+    assert.equal(line(health({ harness: { name, version: "v0.14.54" } })), "harness v0.14.54");
+  }
 });
 
 test("values of another shape are left out, and no version at all is null", () => {
   const h = health({
     platform: { release: "<b>v1</b>" },
-    rukas: { imageVersion: "v0.14.54 x", image: "javascript:1" },
+    harness: { name: "pi-rukas", version: "v0.14.54 x", commit: "javascript:1" },
     manager: { version: 9 },
   });
   assert.equal(line(h), null);

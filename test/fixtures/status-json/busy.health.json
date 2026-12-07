@@ -34,7 +34,8 @@
     "order": {"state": "ok", "issues": [42, 40], "only": true, "until": "2026-10-18T00:00:00Z", "reason": "release queue"},
     "pause": {"flag": {"at": "2026-10-17T13:00:00Z", "reason": "weekend"}},
     "platform": {"release": "v0.11.0", "commit": "0123456789abcdef0123456789abcdef01234567", "newest": "v0.11.0", "behind": 0, "upstream": "releases", "fetchedAt": "2026-10-17T13:00:00Z"},
-    "rukas": {"follow": "release:0", "target": "4f1c2a9", "targetVersion": "v0.14.54", "image": "9b3e7d1",
-              "imageVersion": "v0.14.53", "clone": "4f1c2a9", "behind": true}
+    "harness": {"name": "pi-rukas", "version": "v0.14.53", "commit": "9b3e7d1", "image": "tehas/pi-rukas:uid1000",
+                "latest": "v0.14.54", "behind": true,
+                "detail": {"follow": "release:0", "target": "4f1c2a9", "clone": "4f1c2a9", "layer": null, "instanceLayer": null, "layerMoved": false}}
   }
 }

@@ -279,21 +279,17 @@ fn status_schema() -> Value {
             ),
         ),
         (
-            "rukas",
+            "harness",
             obj(
                 vec![
-                    ("follow", given("What the host follows of pi-rukas, such as release:0.")),
-                    ("target", given("The pi-rukas commit that names now.")),
-                    ("targetVersion", given("Its release, such as v0.14.54, or null.")),
-                    ("image", given("The pi-rukas commit the sandbox image runs: what cycles run.")),
-                    ("imageVersion", given("The version that image's pi-rukas answers, or null.")),
-                    ("clone", given("The commit of the host's pi-rukas clone.")),
-                    ("behind", given("true when the image is not on the target commit.")),
-                    ("layer", given("The sum of the instance layer the image was built from (its tehas.layer label), or null.")),
-                    ("instanceLayer", given("The sum of the instance's sandbox.Dockerfile now, or null.")),
-                    ("layerMoved", given("true when the two layer sums are not the same.")),
+                    ("name", given("The program the cycles run in, such as pi-rukas.")),
+                    ("version", given("The version it answers in the sandbox image, or null.")),
+                    ("commit", given("The commit of it the sandbox image runs, or null.")),
+                    ("image", given("The name of the image the sandbox runs, or null.")),
+                    ("latest", given("The release the host follows, such as v0.14.54, or null.")),
+                    ("behind", given("true when the image is not on the commit the host follows.")),
                 ],
-                "The pi-rukas the sandbox image runs against the one the host follows, and its instance layer against sandbox.Dockerfile. Left out when the host has none.",
+                "The program the cycles run in (the harness), as health read it. Left out when the host has none.",
             ),
         ),
         (
@@ -1155,19 +1151,8 @@ pub fn spec_of(name: &str) -> Option<Spec> {
             ]),
         )
         .with(
-            "rukas",
-            Spec::keys(&[
-                "follow",
-                "target",
-                "targetVersion",
-                "image",
-                "imageVersion",
-                "clone",
-                "behind",
-                "layer",
-                "instanceLayer",
-                "layerMoved",
-            ]),
+            "harness",
+            Spec::keys(&["name", "version", "commit", "image", "latest", "behind"]),
         )
         .with(
             "hostMessages",
@@ -1302,7 +1287,7 @@ struct StatusAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     platform: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rukas: Option<Value>,
+    harness: Option<Value>,
     #[serde(rename = "hostMessages", skip_serializing_if = "Option::is_none")]
     host_messages: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1374,7 +1359,7 @@ fn status(live: &Path) -> Result<StatusAnswer, ToolError> {
         cycles: cycle_rows(pick("cycles").and_then(|c| serde_json::from_value(c).ok())),
         demand: pick("demand"),
         platform: pick("platform"),
-        rukas: pick("rukas"),
+        harness: pick("harness"),
         host_messages: pick("hostMessages"),
         manager: pick("manager"),
         hold: report.as_ref().and_then(held).map(Held::into_value),

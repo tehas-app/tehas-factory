@@ -1,7 +1,9 @@
 //! The contract of tehas status --json. api/status.schema.json says what the
 //! object holds. The samples beside it, api/status.busy.json,
-//! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json
-//! and api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build), are what
+//! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json,
+//! api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
+//! api/status.harness-unknown.json (a harness none of whose values can be
+//! read: all six null, never left out), are what
 //! console status json (console/src/status.rs) makes of the health files in
 //! test/fixtures/status-json/, with the previews' list beside one of them, at
 //! a fixed time. A program that
@@ -25,7 +27,14 @@ use tehas_core::testdir::TestDir;
 
 /// 2026-10-17T14:00:20Z: forty seconds after the time in the health files.
 const NOW: &str = "1792245620";
-const SAMPLES: &[&str] = &["busy", "quiet", "readonly", "pushfault", "lab"];
+const SAMPLES: &[&str] = &[
+    "busy",
+    "quiet",
+    "readonly",
+    "pushfault",
+    "lab",
+    "harness-unknown",
+];
 
 fn api(name: &str) -> PathBuf {
     root().join("api").join(name)

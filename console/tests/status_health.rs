@@ -712,8 +712,11 @@ fn status_writes_the_pi_rukas_the_image_runs_and_health_warns_while_it_is_behind
         json!({"follow": format!("commit:{b}"), "target": b, "image": a, "imageVersion": "v0.14.53", "behind": true})
     );
     assert_eq!(
-        health_file(&w)["checks"]["rukas"]["imageVersion"],
-        "v0.14.53"
+        health_file(&w)["checks"]["harness"],
+        json!({"name": "pi-rukas", "version": "v0.14.53", "commit": a,
+               "image": format!("tehas/pi-rukas:uid{}", my_uid()), "latest": null, "behind": true,
+               "detail": {"follow": format!("commit:{b}"), "target": b, "clone": null,
+                          "layer": null, "instanceLayer": null, "layerMoved": false}})
     );
     assert_eq!(health_status(&w), "warn");
     assert_eq!(
@@ -758,7 +761,7 @@ fn status_compares_the_images_instance_layer_with_sandbox_dockerfile_and_health_
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
         "{sum}"
     );
-    let rk = &health_file(&w)["checks"]["rukas"];
+    let rk = &health_file(&w)["checks"]["harness"]["detail"];
     assert_eq!(
         json!([
             rk["layer"],
@@ -775,12 +778,18 @@ fn status_compares_the_images_instance_layer_with_sandbox_dockerfile_and_health_
     // The image built from that layer is current.
     docker(&w, &format!("sha256:1 {b} {sum}"), "0.14.54");
     w.status();
-    assert_eq!(health_file(&w)["checks"]["rukas"]["layerMoved"], false);
+    assert_eq!(
+        health_file(&w)["checks"]["harness"]["detail"]["layerMoved"],
+        false
+    );
     assert_eq!(health_status(&w), "pass");
     // A file the layer copies changed since the build.
     fs::write(inst.join("tools/pin"), "2\n").unwrap();
     w.status();
-    assert_eq!(health_file(&w)["checks"]["rukas"]["layerMoved"], true);
+    assert_eq!(
+        health_file(&w)["checks"]["harness"]["detail"]["layerMoved"],
+        true
+    );
 }
 
 #[test]
@@ -815,7 +824,7 @@ esac"#
         rukas_fields(&w, &["target", "targetVersion", "imageVersion", "behind"]),
         json!({"target": c, "targetVersion":"v0.14.55","imageVersion":"v0.14.55","behind":false})
     );
-    assert_eq!(health_file(&w)["checks"]["rukas"]["behind"], false);
+    assert_eq!(health_file(&w)["checks"]["harness"]["behind"], false);
     // An image a release older than the target is still behind it.
     docker(&w, &format!("sha256:1 {b}"), "0.14.54");
     w.status();
@@ -823,7 +832,7 @@ esac"#
         rukas_fields(&w, &["targetVersion", "imageVersion", "behind"]),
         json!({"targetVersion":"v0.14.55","imageVersion":"v0.14.54","behind":true})
     );
-    assert_eq!(health_file(&w)["checks"]["rukas"]["behind"], true);
+    assert_eq!(health_file(&w)["checks"]["harness"]["behind"], true);
 }
 
 #[test]

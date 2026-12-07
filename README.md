@@ -190,9 +190,11 @@ scripts/tag-release.sh              # tag the head of main as the next patch and
 scripts/tag-deploy.sh tehas-tehas   # run tehas update on that host, check it lands on the tag
 ```
 
-The first command checks that no branch ruleset names a bypass actor, and
-fails when no ruleset names the default branch. CI's token cannot read the
-bypass lists, so the repo-settings check in CI leaves them out, and the owner
+The first command checks that no branch ruleset names a bypass actor, that
+only the admin role may bypass the tag rulesets of the plugin engine's tags,
+and that the environment `engine` holds no secret, and fails when no ruleset
+names the default branch. CI's token cannot read the bypass lists or the
+secrets, so the repo-settings check in CI leaves them out, and the owner
 runs this with their own gh login before a release, from a clean checkout of
 main: the token goes to the checker in that tree, in the environment, not on
 the command line. Check that the ok line names this repository: in a fork, `gh repo view`
