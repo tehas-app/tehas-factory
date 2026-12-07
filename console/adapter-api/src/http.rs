@@ -270,6 +270,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
 
     /// Sends `b` and follows its redirects. Each hop is a request of its
     /// own: it counts against the call and the pass, and is recorded.
+    /// Once a hop went out, no exit says that nothing was sent.
     fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
@@ -282,21 +283,16 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return Err(self.refusal(req, &path, hops, Rule::NoCall, started));
             };
             let held = if f.made >= self.limits.call {
-                Some(Error::Cut)
+                Some((Error::Cut, Rule::Paging))
             } else if !b.write && self.left == 0 {
-                Some(Error::Spent)
+                Some((Error::Spent, Rule::Budget))
             } else {
                 None
             };
-            if let Some(e) = held {
+            if let Some((e, rule)) = held {
                 // Past the first hop a request already left: the limit
                 // refuses what came back, it does not say nothing went.
                 if hops > 0 {
-                    let rule = if e == Error::Cut {
-                        Rule::Paging
-                    } else {
-                        Rule::Budget
-                    };
                     return Err(self.refusal(req, &path, hops, rule, started));
                 }
                 self.note(req, &path, Decision::Held, started);
