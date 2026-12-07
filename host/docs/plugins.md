@@ -432,6 +432,36 @@ release ships the feature.
 [Plugins' views](/edge#plugins-views) has the matcher, the one-level form
 and the cache rule as you write them.
 
+### What the check reads of a manifest
+
+`tehas plugin check` reads the schedule and live-state asks of a version 2
+manifest by their grammar, and names the ask it refuses:
+
+- `live:<name>` is one of `status`, `running`, `analytics` and `plugins`.
+- `every:<n>m` or `every:<n>h` runs from 1m to 720h, written in its largest
+  whole unit: `every:1h`, not `every:60m`. With a `model:<tokens>` ask the
+  floor is 1h.
+- `clock:<days>@<times>` takes `daily` or a comma list of `mon` to `sun`
+  and forward ranges such as `mon-fri`, then a comma list of `HH:MM` from
+  00:00 to 23:59. At most 4 `clock:` words and 24 times a day, so one
+  word holds at most 24 times; the 64 characters of other asks' values
+  do not bound it.
+- A plugin asks `every:` or `clock:`, not both.
+
+It reads the version fields of a version 2 manifest too, each optional:
+
+- `version` is the plugin's own version, `<major>.<minor>.<patch>`, its
+  release tag without the `v`: `0.3.1`, not `v0.3.1` or `0.3.1-rc.1`.
+- `requires` names what the plugin needs, each part at a
+  `<major>.<minor>`: `{"tehas": "2.1", "industry": "2.1", "obeya": "1.1"}`.
+  A part tehas does not know, a range such as `>=2.1` and an empty
+  `requires` are refused. Nothing checks a need against a running version
+  yet.
+- A view's `area` (`top` or `bottom`), `group` and `order` place it in
+  industry's navigation, with the plugin's own `groups`, each
+  `{id, title, area, order}` and an optional parent `group`. A group named
+  must be one of the manifest's, and a menu is two levels at most.
+
 ## The reference plugin: Floorplan
 
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)
@@ -452,32 +482,6 @@ check its manifest and Dockerfile against tehas's rules:
 git clone https://github.com/tehas-app/tehas-plugin-floorplan
 tehas plugin check tehas-plugin-floorplan
 ```
-
-The check reads the schedule and live-state asks of a version 2 manifest
-by their grammar, and names the ask it refuses:
-
-- `live:<name>` is one of `status`, `running`, `analytics` and `plugins`.
-- `every:<n>m` or `every:<n>h` runs from 1m to 720h, written in its largest
-  whole unit: `every:1h`, not `every:60m`. With a `model:<tokens>` ask the
-  floor is 1h.
-- `clock:<days>@<times>` takes `daily` or a comma list of `mon` to `sun`
-  and forward ranges such as `mon-fri`, then a comma list of `HH:MM` from
-  00:00 to 23:59. At most 4 `clock:` words and 24 times a day.
-- A plugin asks `every:` or `clock:`, not both.
-
-It reads the version fields of a version 2 manifest too, each optional:
-
-- `version` is the plugin's own version, `<major>.<minor>.<patch>`, its
-  release tag without the `v`: `0.3.1`, not `v0.3.1` or `0.3.1-rc.1`.
-- `requires` names what the plugin needs, each part at a
-  `<major>.<minor>`: `{"tehas": "2.1", "industry": "2.1", "obeya": "1.1"}`.
-  A part tehas does not know, a range such as `>=2.1` and an empty
-  `requires` are refused. Nothing checks a need against a running version
-  yet.
-- A view's `area` (`top` or `bottom`), `group` and `order` place it in
-  industry's navigation, with the plugin's own `groups`, each
-  `{id, title, area, order}` and an optional parent `group`. A group named
-  must be one of the manifest's, and a menu is two levels at most.
 
 The driver has made a first map with the factory's model, run by hand on
 2026-11-21, not in a plugin's container. That run is where the cost above
