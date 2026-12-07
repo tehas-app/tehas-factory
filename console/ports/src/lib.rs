@@ -6,9 +6,10 @@
 //! realm of one project. A handle is made per pass, takes `&mut self`, owns
 //! what it uses and is `Send`, not `Sync`. The traits are synchronous.
 //!
-//! No supplier is named here. The crate has std and serde alone and no
-//! effects: no file, network, process, environment or clock. It is vendored
-//! at a tehas tag, which `VERSION` names.
+//! No supplier is named here outside `remote`, which reads the addresses
+//! of one host for the callers that fold onto it. The crate has std and
+//! serde alone and no effects: no file, network, process, environment or
+//! clock. It is vendored at a tehas tag, which `VERSION` names.
 //!
 //! An implementer builds a port's answer one of two ways, then sets the
 //! rest by name: a struct whose every field has an honest empty value
@@ -63,6 +64,7 @@ mod links;
 mod mark;
 mod marker;
 mod outcome;
+mod remote;
 mod report;
 mod site;
 mod tickets;
@@ -83,6 +85,7 @@ pub use links::*;
 pub use mark::*;
 pub use marker::*;
 pub use outcome::*;
+pub use remote::*;
 pub use report::*;
 pub use site::*;
 pub use tickets::*;

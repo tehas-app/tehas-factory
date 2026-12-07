@@ -1,5 +1,5 @@
 //! What names a thing: keys, numbers, references, opaque tokens, `Rev`,
-//! `Item`, `WebLink`, `GitRemote`, `At`.
+//! `Item`, `WebLink`, `GitRemote`, `RepoName`, `At`.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -421,6 +421,39 @@ fn git_remote_ok(s: &str) -> bool {
         }
         None => false,
     }
+}
+
+checked!(
+    /// A repository as its code host names it, `owner/name`. Checked when
+    /// made: two parts, each 1 or more of ASCII letters, digits, `-`, `_`
+    /// and `.`, and neither `.` nor `..`. The case is kept.
+    RepoName,
+    "repository name",
+    repo_name_ok
+);
+
+impl RepoName {
+    /// The owner, before the `/`.
+    pub fn owner(&self) -> &str {
+        self.0.split_once('/').map_or("", |(owner, _)| owner)
+    }
+
+    /// The name, after the `/`.
+    pub fn name(&self) -> &str {
+        self.0.split_once('/').map_or("", |(_, name)| name)
+    }
+}
+
+fn repo_name_ok(s: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    s.split_once('/')
+        .is_some_and(|(owner, name)| part(owner) && part(name))
 }
 
 /// Seconds since the epoch, UTC.
