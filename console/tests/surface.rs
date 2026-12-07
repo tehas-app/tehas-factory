@@ -51,6 +51,11 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
     ("plugin-review", "plugins"),
     ("plugin-skills", "plugins"),
     ("plugin-verdict", "plugins"),
+    ("plugin-view-answer", "plugins"),
+    ("plugin-view-error", "plugins"),
+    ("plugin-view-output", "plugins"),
+    ("plugin-view-press", "plugins"),
+    ("plugin-view-ready", "plugins"),
 ];
 
 /// Fields whose own fields may change: one driver's steps.
