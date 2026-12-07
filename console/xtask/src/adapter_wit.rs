@@ -25,7 +25,14 @@
 //! - a resource holds its own trait's methods and not a supertrait that
 //!   is another handle (the host pairs a write handle with the read
 //!   handle it opens for the same actor and caller), and `take-reports`
-//!   comes from `Reports` once for every resource.
+//!   comes from `Reports` once for every resource;
+//! - a method named `open`, the constructor's name, is written
+//!   `open-<item>`, its trait's name less `Writes` (`BlueprintWrites::open`
+//!   is `open-blueprint`);
+//! - a sink, a `&mut dyn Write` argument, is not written: the method
+//!   answers the request to make, `result<outbound, outcome>` with
+//!   `outbound` from `http`, and the host sends it and streams the answer
+//!   to the caller (10.2). Its answer in the ports is `Did`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +78,8 @@ pub const PORTS: World = World {
         ("Identity", "identity"),
         ("Tickets", "tickets"),
         ("TicketWrites", "ticket_writes"),
+        ("Blueprints", "blueprints"),
+        ("BlueprintWrites", "blueprint_writes"),
         ("CodeHost", "code_host"),
     ],
     site: &["realms", "meter", "mark_name", "marker_text"],
@@ -328,6 +337,37 @@ struct Writer<'a> {
     /// cases that hold it: WIT has no recursive type.
     writing: RefCell<String>,
     inner: RefCell<BTreeMap<String, String>>,
+    /// Whether a method of `site` is a sink, so `site` uses `outbound`.
+    sinks: RefCell<bool>,
+}
+
+/// The constructor's name, which no method of a resource may take.
+const OPEN: &str = "open";
+
+/// What a sink answers in place of the ports' `Did`.
+const SINK: &str = "result<outbound, outcome>";
+
+/// What the writer says of a sink, after the method's own docs.
+const SINK_DOCS: &str = "A sink: the adapter answers the request that fetches the bytes, and the\n\
+                         host sends it through the gate on the call's route and streams the\n\
+                         answer to the caller (10.2). The component never holds the bytes.";
+
+/// Whether `ty` is a sink: a `&mut dyn Write` the method writes into.
+fn sink(ty: &Type) -> bool {
+    let Type::Reference(r) = ty else { return false };
+    let Type::TraitObject(t) = &*r.elem else {
+        return false;
+    };
+    r.mutability.is_some()
+        && t.bounds.iter().any(|b| match b {
+            TypeParamBound::Trait(t) => last(&t.path).is_some_and(|s| s.ident == "Write"),
+            _ => false,
+        })
+}
+
+/// Each line of `text` as a `///` line at `indent`.
+fn doc_lines(text: &str, indent: &str) -> String {
+    text.lines().map(|l| format!("{indent}/// {l}\n")).collect()
 }
 
 fn last(path: &syn::Path) -> Option<&syn::PathSegment> {
@@ -533,11 +573,19 @@ impl Writer<'_> {
             return Err(format!("{name}: a generic method has no WIT"));
         }
         let mut params = Vec::new();
+        let mut sinks = false;
         for input in &sig.inputs {
             if let FnArg::Typed(t) = input {
                 let syn::Pat::Ident(id) = &*t.pat else {
                     return Err(format!("{name}: an argument without a name"));
                 };
+                if sink(&t.ty) {
+                    if sinks {
+                        return Err(format!("{name}: two sinks"));
+                    }
+                    sinks = true;
+                    continue;
+                }
                 let ty = self
                     .ty(&t.ty)
                     .map_err(|e| format!("{name}({}): {e}", id.ident))?;
@@ -545,9 +593,19 @@ impl Writer<'_> {
             }
         }
         let ret = match &sig.output {
+            ReturnType::Default if sinks => return Err(format!("{name}: a sink answers Did")),
             ReturnType::Default => String::new(),
             ReturnType::Type(_, t) => {
-                format!(" -> {}", self.ty(t).map_err(|e| format!("{name}: {e}"))?)
+                let ty = self.ty(t).map_err(|e| format!("{name}: {e}"))?;
+                if sinks {
+                    if ty != "result<_, outcome>" {
+                        return Err(format!("{name}: a sink answers Did, not {ty}"));
+                    }
+                    *self.sinks.borrow_mut() = true;
+                    format!(" -> {SINK}")
+                } else {
+                    format!(" -> {ty}")
+                }
             }
         };
         Ok(format!(
@@ -592,8 +650,20 @@ impl Writer<'_> {
             {
                 continue;
             }
+            // The constructor holds `open`: the method is named for what
+            // it opens.
+            let written = if method == OPEN {
+                format!("{OPEN}_{}", name.strip_suffix("Writes").unwrap_or(name))
+            } else {
+                method.clone()
+            };
+            let line = self.func(&written, &f.sig, "")?;
             out.push_str(&docs(&f.attrs, indent));
-            out.push_str(&format!("{indent}{}\n", self.func(&method, &f.sig, "")?));
+            if line.ends_with(&format!("-> {SINK};")) {
+                out.push_str(&format!("{indent}///\n"));
+                out.push_str(&doc_lines(SINK_DOCS, indent));
+            }
+            out.push_str(&format!("{indent}{line}\n"));
         }
         Ok(())
     }
@@ -642,10 +712,15 @@ impl Writer<'_> {
             body.push_str("  }\n");
         }
         let used: Vec<String> = self.used.borrow().iter().cloned().collect();
+        let http = if *self.sinks.borrow() {
+            "  use http.{outbound};\n"
+        } else {
+            ""
+        };
         Ok(format!(
             "/// What an adapter implements: the site's own answers, and one\n\
              /// resource for each handle it makes.\n\
-             interface site {{\n  use outcome.{{{}}};\n{body}}}\n",
+             interface site {{\n  use outcome.{{{}}};\n{http}{body}}}\n",
             used.join(", ")
         ))
     }
@@ -797,8 +872,12 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
         uses: RefCell::new(BTreeMap::new()),
         writing: RefCell::new(String::new()),
         inner: RefCell::new(BTreeMap::new()),
+        sinks: RefCell::new(false),
     };
     let site = w.site()?;
+    if *w.sinks.borrow() && !world.imports.contains(&"http") {
+        return Err("a sink answers an http outbound, and the world imports no http".into());
+    }
     let types = w.types()?;
     let imports: String = world
         .imports

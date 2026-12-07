@@ -94,6 +94,17 @@ fn the_stub_opens_its_handles_and_answers_nothing() {
         TRAPPED,
         "and of the code host"
     );
+    let a = probe::stub(FakeSite::new(&w));
+    let mut bl = a
+        .blueprints(&full(), C)
+        .expect("the stub opens a blueprints handle");
+    let mut into = Vec::new();
+    assert_eq!(
+        bl.fetch(&AttachmentId::new("a1"), 10, &mut into),
+        Err(TRAPPED),
+        "a sink answers no request, so none is sent"
+    );
+    assert!(into.is_empty());
 }
 
 #[test]
@@ -129,6 +140,18 @@ fn the_laws_break_for_the_stub() {
         writes.as_mut(),
         &w.key(1),
         &Mark::State(State::Running),
+    ));
+    let a = probe::stub(FakeSite::new(&w));
+    let mut blueprints = a.blueprints(&full(), C).unwrap();
+    broken(laws::blueprints::attachments_in_a_text_are_the_blueprints(
+        blueprints.as_mut(),
+        BlueprintNo::new(1).unwrap(),
+    ));
+    let a = probe::stub(FakeSite::new(&w));
+    let mut blueprint_writes = a.blueprint_writes(&full(), C).unwrap();
+    broken(laws::blueprints::an_edit_moves_the_revision(
+        blueprint_writes.as_mut(),
+        BlueprintNo::new(1).unwrap(),
     ));
     let a = probe::stub(FakeSite::new(&w));
     let mut code_host = a.code_host(&full(), C).unwrap();
