@@ -1242,9 +1242,11 @@ fn titled(said: &mut [(String, J)], q: &J) {
 
 /// The queue facts of the queue's own file beside the health file, as the
 /// dashboard draws them: the four lists, the links beside them, whether the
-/// last round found no resources, and the starts of a read-only instance.
-/// A list is there when the file names it as an array; the links and the
-/// word are left out when the file gives them incompletely, and all of it
+/// last round found no resources, the time the file was written
+/// (`queueTime`), and the starts of a read-only instance. A list is there
+/// when the file names it as an array; the links and the word are left out
+/// when the file gives them incompletely, the time when it does not read as
+/// one (it stands alone when the file gives nothing else), and all of it
 /// when the file is not there, cannot be read, or is not valid JSON, as on
 /// a host that never polled. `read_only` is what the health record says,
 /// and the starts follow it rather than the queue file's own word (#4080).
@@ -1448,9 +1450,18 @@ mod tests {
         let f = queue_fields(&q, false);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, [queue_lists::QUEUED]);
-        // A file that is none of these gives nothing, as on a host that
-        // never polled.
-        assert!(queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#), false).is_empty());
+        // A file that holds only its time gives that time as queueTime and
+        // nothing else: no lists, no links, no word (#3897).
+        let f = queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#), false);
+        assert_eq!(
+            f,
+            vec![("queueTime".to_string(), J::str("2026-10-17T13:58:00Z"))]
+        );
+        // A time that does not read as one gives nothing, and a file that
+        // is none of these gives nothing, as on a host that never polled.
+        assert!(queue_fields(&h(r#"{"generatedAt":"soon"}"#), false).is_empty());
+        assert!(queue_fields(&h(r#"{"generatedAt":7}"#), false).is_empty());
+        assert!(queue_fields(&h("{}"), false).is_empty());
     }
 
     #[test]
