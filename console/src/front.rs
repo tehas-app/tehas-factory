@@ -66,7 +66,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 38] = [
+const VERBS: [&str; 39] = [
     "work",
     "index",
     "dispatch",
@@ -99,6 +99,7 @@ const VERBS: [&str; 38] = [
     "refresh",
     "github",
     "plugin",
+    "remote",
     "wake",
     "blockers",
     "answer",
@@ -827,7 +828,7 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(marked, [("plugin", "plugins")]);
+        assert_eq!(marked, [("plugin", "plugins"), ("remote", "remote-runner")]);
         for (command, name) in marked {
             for r in pinned.iter().filter(|r| r.command == command) {
                 assert_eq!(r.building.as_deref(), Some(name), "{r:?}");
@@ -892,8 +893,9 @@ mod tests {
             assert!(fs::metadata(&file).is_ok(), "no {file}");
         }
         // Files the docs server serves or the release carries, no command's
-        // output, and those of plugins, which is still being built: its
-        // commands', its manifest's and its run's context.
+        // output, those of plugins, which is still being built: its
+        // commands', its manifest's and its run's context, and those of the
+        // runner commands, still being built too.
         named.extend([
             "host-bridge",
             "settings-rules",
@@ -903,6 +905,13 @@ mod tests {
             "plugin-review",
             "plugin-skills",
             "plugin-verdict",
+            "remote-attempt",
+            "remote-check-in",
+            "remote-hold",
+            "remote-offers",
+            "remote-result",
+            "remote-state",
+            "remote-token",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {

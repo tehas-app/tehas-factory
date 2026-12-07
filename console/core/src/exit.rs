@@ -64,6 +64,24 @@ pub mod config {
     pub const LATER: u8 = 75;
 }
 
+/// `tehas remote`, the runner commands of the feature `remote-runner`,
+/// still being built: while it builds every command of it ends 78. 0, 3
+/// (the attempt is not current: final, superseded or unknown), 64 and 78
+/// keep their common meanings.
+pub mod remote {
+    /// `take`: nothing to take.
+    pub const NOTHING: u8 = 4;
+    /// `token`: too early for a renewal.
+    pub const TOO_EARLY: u8 = 5;
+    /// The input on standard input does not fit its schema.
+    pub const INPUT: u8 = 65;
+    /// A service the factory needs is unavailable: the code host, for a
+    /// token.
+    pub const UNAVAILABLE: u8 = 69;
+    /// The attempt store is busy; the same command may pass later.
+    pub const BUSY: u8 = 75;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

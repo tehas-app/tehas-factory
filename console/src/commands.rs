@@ -27,6 +27,7 @@
 //!   console tehas dev-login "Name <email>" [-- <pi arguments>]
 //!   console tehas github writes
 //!   console tehas plugin [--json]
+//!   console tehas remote offers|take|download|token|check-in|result|stopped ...
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
@@ -47,8 +48,8 @@
 
 use crate::{
     answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
-    history, holds, host_message, labels, mcp, order, preview, question, queue, start, state,
-    status, stop, top, wake,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, remote, start,
+    state, status, stop, top, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -218,6 +219,7 @@ pub fn tehas(given: &[String]) -> u8 {
             crate::wiring::host_gh(),
         ),
         "host-message" => host_message::main(rest),
+        "remote" => remote::main(rest),
         "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
         "history" => history::main(rest),
@@ -351,6 +353,7 @@ pub fn check(given: &[String]) -> u8 {
         ["tehas", "epics"] => epics::words(rest).map(|_| ()),
         ["tehas", "labels"] => labels::words(rest),
         ["tehas", "plugin"] => tehas_ops::plugin::words(rest).map(|_| ()),
+        ["tehas", "remote"] => remote::words(rest).map(|_| ()),
         ["tehas", "host-message"] => host_message::words(rest).map(|_| ()),
         ["tehas", "resume"] => holds::resume_words(rest),
         ["tehas", "drain"] => holds::drain_words(rest).map(|_| ()),
@@ -470,6 +473,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "preview" => include_str!("usage/preview.txt"),
         // The dispatcher's own text, which `tehasbot refresh --help` prints.
         "refresh" => include_str!("../dispatch/src/usage/refresh.txt"),
+        "remote" => include_str!("usage/remote.txt"),
         "resume" => include_str!("usage/resume.txt"),
         "setup" => include_str!("usage/setup.txt"),
         "state" => include_str!("usage/state.txt"),
