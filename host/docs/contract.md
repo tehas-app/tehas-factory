@@ -14,6 +14,22 @@ it does not name public is internal and may change in any release.
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
 adopter does.
 
+## Amended for 2.1
+
+Amended by the owner, 2026-12-07. For 2.1 a working upgrade replaces three
+promises of this page: that a public name is only added, never renamed,
+removed or given a new meaning ([the rules for 2.x](#the-rules-for-2x));
+that a setting of a feature 2.0 took out of core stays ignored through 2.x
+([What 2.0 does with a setting](#what-20-does-with-a-setting)); and the
+freeze of `tehas-ports` for callers and implementers (ports spec, Decided
+81). In their place, a host running 2.0 (factory 2.0.x, industry 2.0.x,
+Obeya 1.x) upgrades to the release candidates of factory 2.1, industry 2.1
+and Obeya 2.0 and works afterwards: the upgrade carries its settings, data,
+stores and pins across, and nothing keeps serving an old shape, API or
+settings reader beside the new. The 2.1 alphas and betas owe no
+compatibility, with 2.0 or with each other. The add-only rule binds again
+within 2.1.x, after the 2.1.0 final.
+
 ## Public and internal
 
 Public:
