@@ -912,7 +912,7 @@ impl Served {
     pub fn temp(site: Arc<dyn p::Site>) -> io::Result<Served> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "tehas-ad-{}-{}",
+            "ad-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

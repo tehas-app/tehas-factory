@@ -25,9 +25,9 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// A socket directory of its own, with the listener bound at the name the
 /// socket table gives.
-fn listening(tag: &str, socket: Socket) -> (PathBuf, UnixListener) {
+fn listening(_tag: &str, socket: Socket) -> (PathBuf, UnixListener) {
     let dir = std::env::temp_dir().join(format!(
-        "tehas-caller-laws-{tag}-{}-{}",
+        "cl-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

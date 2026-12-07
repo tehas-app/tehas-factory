@@ -303,5 +303,6 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
     // A directory with no host in it is the same.
     let empty = dir();
     assert!(AdapterSite::connect(&empty, Socket::Dispatch).is_err());
+    let _ = std::fs::remove_dir(&empty);
     let _: &dyn Site = &Unreached { why: String::new() };
 }
