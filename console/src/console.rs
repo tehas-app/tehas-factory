@@ -3,20 +3,23 @@
 //! name and the sanitizing stand in src/snapshot.rs, the one owner; this
 //! module only reads the arguments and prints.
 //!
-//!   console tehas console <issue> [--json]
-//!     The last lines of the issue's console file, masked as a log is.
+//!   console tehas console <issue> [--after CURSOR] [--json]
+//!     The last lines of the issue's console file, masked as a log is, or
+//!     with --after the lines that follow an earlier answer's `next`.
 //!     Loads no settings.
 
+use crate::snapshot::Cursor;
 use tehas_core::home::Home;
 
 // How many of the last non-empty lines the answer keeps.
 const LINES: usize = 200;
 
-const USAGE: &str = "tehas console: usage: tehas console <issue> [--json]";
+const USAGE: &str = "tehas console: usage: tehas console <issue> [--after CURSOR] [--json]";
 
 struct Asked {
     issue: String,
     json: bool,
+    after: Option<Cursor>,
 }
 
 fn bad(why: &str) -> u8 {
@@ -37,11 +40,29 @@ fn words(given: &[String]) -> Result<Asked, u8> {
     if number.is_none() {
         return Err(bad("<issue> is a number"));
     }
-    let json = crate::commands::json_only(&given[1..])
-        .map_err(|_| bad("--json, once, is all else it takes"))?;
+    let (mut json, mut after) = (false, None);
+    let mut rest = given[1..].iter();
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            crate::commands::JSON_FLAG if !json => json = true,
+            "--after" if after.is_none() => {
+                let cursor = rest
+                    .next()
+                    .and_then(|c| Cursor::parse(c))
+                    .ok_or_else(|| bad("--after takes the next of an earlier answer"))?;
+                after = Some(cursor);
+            }
+            _ => {
+                return Err(bad(
+                    "--after CURSOR and --json, each once, are all else it takes",
+                ))
+            }
+        }
+    }
     Ok(Asked {
         issue: issue.clone(),
         json,
+        after,
     })
 }
 
@@ -69,7 +90,8 @@ pub fn main(given: &[String]) -> u8 {
         return 64;
     };
     let live = Home::new(&here).live_dir();
-    let Some(body) = crate::snapshot::console_of(&live, &asked.issue, LINES) else {
+    let Some(body) = crate::snapshot::console_of(&live, &asked.issue, LINES, asked.after.as_ref())
+    else {
         eprintln!("tehas console: no console file of issue {}", asked.issue);
         return 1;
     };
@@ -86,7 +108,7 @@ pub fn main(given: &[String]) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::words;
+    use super::{words, Cursor};
     use crate::commands::JSON_FLAG;
 
     fn words_of(given: &[&str]) -> Vec<String> {
@@ -96,9 +118,23 @@ mod tests {
     #[test]
     fn the_issue_is_a_number_and_json_is_all_else() {
         let a = words(&words_of(&["7"])).expect("a number");
-        assert_eq!((a.issue.as_str(), a.json), ("7", false));
+        assert_eq!((a.issue.as_str(), a.json, a.after), ("7", false, None));
         let a = words(&words_of(&["12", JSON_FLAG])).expect("the flag");
         assert_eq!((a.issue.as_str(), a.json), ("12", true));
+        let a = words(&words_of(&[
+            "12",
+            "--after",
+            "console-12.txt:40",
+            JSON_FLAG,
+        ]))
+        .expect("a cursor");
+        assert_eq!(
+            (a.json, a.after),
+            (true, Cursor::parse("console-12.txt:40"))
+        );
+        let a = words(&words_of(&["12", JSON_FLAG, "--after", "console-12.txt:0"]))
+            .expect("either order");
+        assert_eq!((a.json, a.after), (true, Cursor::parse("console-12.txt:0")));
         for bad in [
             &words_of(&[])[..],
             &words_of(&[""])[..],
@@ -111,6 +147,10 @@ mod tests {
             &words_of(&["7", JSON_FLAG, JSON_FLAG])[..],
             &words_of(&["7", JSON_FLAG, "9"])[..],
             &words_of(&["7", "--lines", "5"])[..],
+            &words_of(&["7", "--after"])[..],
+            &words_of(&["7", "--after", "console-7.txt"])[..],
+            &words_of(&["7", "--after", "../x:1"])[..],
+            &words_of(&["7", "--after", "a:1", "--after", "a:2"])[..],
         ] {
             assert_eq!(words(bad).err(), Some(64), "{bad:?}");
         }

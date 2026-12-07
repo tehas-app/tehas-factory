@@ -8,14 +8,20 @@ the screen's tail sanitizes them, each kept line is masked as a log is
 (`DB_PASSWORD=***`), and the last 200 non-empty lines are kept. It writes nothing, calls no GitHub, no model and no Docker, and loads
 no instance settings.
 
-Usage: tehas console <issue> [--json]
+Usage: tehas console <issue> [--after CURSOR] [--json]
 
-  --json    the object as JSON, then exit
+  --after CURSOR  the whole lines after the place an earlier answer's
+                  `next` names, at most 200 non-empty ones, read forward
+  --json          the object as JSON, then exit
 
 Without `--json` the lines print one per line. With it, one object:
 {"api": 1, "ended": false, "issue": "7", "lines": ["one", "two"],
-"name": "console-7.txt"}: the file's name, whether its cycle has ended, and
-its kept lines. host/docs/api.md says what each field means.
+"name": "console-7.txt", "next": "console-7.txt:8"}: the file's name,
+whether its cycle has ended, its kept lines, and where to read on from.
+Pass `next` as `--after` to get each line once; with `--after` the object
+says `continued`, false when the place was not one of this file, as when a
+new cycle wrote the file again, and the lines start it over.
+host/docs/api.md says what each field means.
 
 Exit: 0 the lines printed; 1 there is no console file of that issue; 64 an
 argument it does not know, or neither TEHAS_HOME nor HOME is set.

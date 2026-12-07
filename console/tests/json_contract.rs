@@ -571,17 +571,18 @@ const SURFACES: &[Surface] = &[
     // one rule `tehas top` takes its screen's section from (src/snapshot.rs).
     // The two samples are the two readings of running.json: `sample` is a
     // cycle of issue 7 running now, `ended` the last one, of issue 9, which
-    // has ended. A file that is not there is no answer at all: the command
-    // exits 1, so no sample prints it. The surface prints no state of its
-    // own.
+    // has ended. `after` reads issue 7 on from after its first line, as a
+    // program that kept an earlier answer's `next` does. A file that is not
+    // there is no answer at all: the command exits 1, so no sample prints
+    // it. The surface prints no state of its own.
     Surface {
         name: "console",
-        samples: &["sample", "ended"],
+        samples: &["sample", "ended", "after"],
         states: &[],
         state_path: "state",
         owner: None,
         first: None,
-        required: r#"["api","ended","issue","lines","name"]"#,
+        required: r#"["api","ended","issue","lines","name","next"]"#,
         checks: &[
             c(
                 r#"del(.lines) | .zz = 1 | .name = 5"#,
@@ -620,6 +621,12 @@ const SURFACES: &[Surface] = &[
                 r#".lines[0] = "a""#,
                 r#".lines[0] = """#,
                 "shorter than 1",
+            ),
+            b(
+                "next",
+                r#".next = "a:0""#,
+                r#".next = "a:01""#,
+                "does not match",
             ),
         ],
     },
@@ -1562,16 +1569,19 @@ fn console_world(w: &World) {
 }
 
 /// <name>: the reading a console sample holds: `sample` is issue 7 of the
-/// running row, `ended` issue 9 of the last one. Run as a host runs it,
+/// running row, `ended` issue 9 of the last one, `after` issue 7 read on
+/// from after its first line. Run as a host runs it,
 /// through bin/tehas: the verb loads no settings, as the screen's does.
 fn console_run(w: &World, name: &str) -> String {
     console_world(w);
-    let issue = match name {
-        "sample" => "7",
-        "ended" => "9",
+    let args: &[&str] = match name {
+        "sample" => &["7", "--json"],
+        "ended" => &["9", "--json"],
+        // The first line of console-7.txt is 25 bytes, its newline among them.
+        "after" => &["7", "--after", "console-7.txt:25", "--json"],
         _ => panic!("no world for the console sample {name}"),
     };
-    let r = w.tehas("console", &[issue, "--json"]);
+    let r = w.tehas("console", args);
     assert_eq!(r.rc, 0, "console exited {}: {}", r.rc, r.out);
     assert!(!r.out.trim().is_empty(), "console printed nothing");
     jq_checked(&["."], &r.out)

@@ -1798,13 +1798,13 @@ or malformed, before any `df`,
 ## tehas console
 
 ```
-tehas console <issue> [--json]
+tehas console <issue> [--after CURSOR] [--json]
 ```
 
 ```json
 {"api": 1, "ended": false, "issue": "7",
  "lines": ["cycle for issue 7 begins", "build: 3 of 5 checks pass"],
- "name": "console-7.txt"}
+ "name": "console-7.txt", "next": "console-7.txt:51"}
 ```
 
 The tail of the console file of one issue: the same file `tehas top` shows
@@ -1818,10 +1818,25 @@ console program masks the file's bytes as it writes them. It writes
 nothing, calls no GitHub, no model and no Docker, and loads no instance
 settings. Without `--json` the lines print one per line.
 
+The dashboard follows a console from its start; a program follows it with
+`next`. Keep `next` and pass it as `--after` to read the whole lines that
+came after it, read forward from there, at most 200 non-empty ones, each
+once: the next answer's `next` takes up where those lines stop. A last line
+still without its newline is in the tail but not yet past `next`, so it
+comes again, whole, in the answer that reads on. Each line read on is
+masked with the lines just before the place in view, so a key opened above
+it stays masked. A cursor that is no place of the file read now, because a
+new cycle wrote the file again, the issue's file has another name, or the
+place is not right after a newline, starts the file over, and the answer
+says so with `continued` false. Pass `--after <name>:0` to read a file from
+its start.
+
 `api/console.schema.json` in the source says what the object holds, and
-`api/console.sample.json` and `api/console.ended.json` are samples of it:
-one reading of a running cycle, one of the cycle that ended last. A file
-that is not there is no answer: the command exits 1.
+`api/console.sample.json`, `api/console.ended.json` and
+`api/console.after.json` are samples of it: one reading of a running cycle,
+one of the cycle that ended last, and one read on from after the first line
+of the running one. A file that is not there is no answer: the command
+exits 1.
 
 | Field | Meaning |
 | --- | --- |
@@ -1829,6 +1844,8 @@ that is not there is no answer: the command exits 1.
 | `issue` | The number given, as words: digits, no leading zero |
 | `lines` | The kept lines, oldest first: at most 200, none empty, each masked as a log is |
 | `name` | The file the answer came from, as `live/` names it |
+| `next` | Where to read on from: the file's name and the byte after the last whole line given, as `<name>:<byte>`. Keep it as it is and give it back as `--after` |
+| `continued` | With `--after` only: `true` when the lines follow the place the cursor named, `false` when they start the file over |
 
 Exit 0 when it printed; 1 when there is no console file of that issue; 64 on
 an argument it does not know, or when neither `TEHAS_HOME` nor `HOME` is
