@@ -185,11 +185,11 @@ of a manifest changes the table in the same commit.
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | |
-| tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
-| tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
-| tehas-mcp | tehas-core, tehas-github, tehas-ports | tehas-core |
-| tehas-ops | store, tehas-core, tehas-cycle, tehas-ports | tehas-core, tehas-dispatch |
-| tehas-plugin | tehas-core, tehas-github, tehas-ops, tehas-ports | tehas-ops |
+| tehas-cycle | attach, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-mcp | tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-ops | store, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
+| tehas-plugin | tehas-core, tehas-github, tehas-ops, tehas-ports | tehas-adapter-api, tehas-ops |
 | tehas-xtask | tehas-core, tehas-github, tehas-ops, tehas-ports | |
 | console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
 | tehas-plugin-gate | tehas-core, tehas-github, tehas-ops, tehas-plugin, tehas-ports | |

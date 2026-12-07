@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
@@ -22,6 +23,7 @@ use tehas_ports as p;
 
 use crate::caller::end_of;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use crate::operator;
 use crate::site::realm_name;
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
@@ -904,6 +906,39 @@ impl Served {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// For a test: `site` served in a directory of its own under the
+    /// temporary directory, short enough for a socket's path.
+    pub fn temp(site: Arc<dyn p::Site>) -> io::Result<Served> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tehas-ad-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir)?;
+        Served::start(&dir, site)
+    }
+
+    /// The name and value a program under test is given, so it takes its
+    /// ports from this directory by the one path it takes them on a host.
+    pub fn env(&self) -> (&'static str, &Path) {
+        (operator::SOCK_DIR, &self.dir)
+    }
+
+    /// The site of `socket`'s caller here, reached as a program reaches it.
+    pub fn site(&self, socket: Socket) -> Arc<dyn p::Site> {
+        operator::site_at(&self.dir, socket)
+    }
+
+    /// The site of `socket`'s caller, holding the served directory for as
+    /// long as the site lives: what a test hands logic that takes a site.
+    pub fn into_site(self, socket: Socket) -> ServedSite {
+        ServedSite {
+            site: self.site(socket),
+            _served: self,
+        }
+    }
 }
 
 impl Drop for Served {
@@ -911,6 +946,68 @@ impl Drop for Served {
         for name in sockets::NAMES {
             let _ = std::fs::remove_file(self.dir.join(name));
         }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+/// A caller's site over a served directory it holds: every method is the
+/// caller's site's own.
+pub struct ServedSite {
+    site: Arc<dyn p::Site>,
+    _served: Served,
+}
+
+impl p::Site for ServedSite {
+    fn realms(&self) -> &[p::Realm] {
+        self.site.realms()
+    }
+    fn tickets(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Tickets + Send>> {
+        self.site.tickets(by, c)
+    }
+    fn ticket_writes(
+        &self,
+        by: &p::Actor,
+        c: p::Caller,
+    ) -> p::Got<Box<dyn p::TicketWrites + Send>> {
+        self.site.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Blueprints + Send>> {
+        self.site.blueprints(by, c)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &p::Actor,
+        c: p::Caller,
+    ) -> p::Got<Box<dyn p::BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, c)
+    }
+    fn code_host(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::CodeHost + Send>> {
+        self.site.code_host(by, c)
+    }
+    fn code_host_writes(
+        &self,
+        by: &p::Actor,
+        c: p::Caller,
+    ) -> p::Got<Box<dyn p::CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, c)
+    }
+    fn identity(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Identity + Send>> {
+        self.site.identity(by, c)
+    }
+    fn board(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
+        self.site.board(by, c)
+    }
+    fn meter(&self) -> Vec<p::MeterRow> {
+        self.site.meter()
+    }
+    fn mark_name(&self, mark: &p::Mark) -> String {
+        self.site.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &p::Marker) -> String {
+        self.site.marker_text(marker)
+    }
+    fn until(&self, until: p::At) -> Arc<dyn p::Site> {
+        self.site.until(until)
     }
 }
 

@@ -1189,6 +1189,31 @@ fn a_hooks_end_posts_one_status_on_the_head_it_read() {
     assert!(!runs::unwritten(&w.home, "demo").exists());
 }
 
+/// The hook's end through the console's own caller socket, as the
+/// plugins' host takes its code host from the operator: the status it
+/// posts is the same as on the fake asked directly.
+#[test]
+fn a_hooks_end_posts_its_status_through_the_consoles_socket() {
+    let mut h = Fake::new();
+    let (w, head) = on_github(
+        "plugin-run-status-socket",
+        &mut h,
+        "view hook:after:change.offered",
+    );
+    let served = tehas_adapter_api::serve::Served::temp(Arc::new(FakeSite::new(&h.code)))
+        .expect("the sockets bind");
+    h.site = served.site(tehas_adapter_api::sockets::Socket::Console);
+    ask_hook_on(&w, &mut h, &head);
+    assert_eq!(go(&mut h, &w, &hook_ask()), 0);
+    let status = Status {
+        name: "tehas/plugin/demo".into(),
+        state: StatusState::Passed,
+        about: "One new finding at @\u{200b}octocat.".into(),
+        link: Some(WebLink::new("https://plugin-demo.example.org/_hooks/42").unwrap()),
+    };
+    assert_eq!(statuses(&h.code), [(head, status)]);
+}
+
 #[test]
 fn a_hook_that_did_not_finish_is_an_error_with_no_target_without_a_view() {
     let mut h = Fake::new();
