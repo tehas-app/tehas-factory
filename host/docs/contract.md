@@ -1727,16 +1727,17 @@ from 2.1.0 on they only gain, as a shipped surface does, and the release
 that ships a feature adds its behaviour without changing its shape. Until
 2.1.0 they may still change. The rest of this section holds for them: while
 building, the switch stays refused and nothing of them is on the frozen
-surface, save two parts of #3167 that the frozen Events row ([What is
-frozen and how](#what-is-frozen-and-how)) and the Events rule of [the rules
-for 2.x](#the-rules-for-2x) hold: the shape `<subject>.<what-happened>` of
-an event name not in `api/events.txt`, and a reader that passes such an
-event on whole, as `tehas-ports` reads it as `Event::Other`. Of #3167 only
-the envelope's `seq` and the page of the events read are building. The
-harness version shape (#4241) is not a building feature: it ships in 2.1 on
-the frozen surface, where `tehas status` and health always serve
-`versions.harness`, and its names are on the 2.0 surface list
-(`api/surface-2.0.txt`).
+surface. Two parts of #3167 join the frozen Events row ([What is frozen
+and how](#what-is-frozen-and-how)) and the Events rule of [the rules for
+2.x](#the-rules-for-2x) when #3167 lands: the shape
+`<subject>.<what-happened>` of an event name not in `api/events.txt`, and a
+reader that skips such an event or passes it on whole. Of #3167 only the
+envelope's `seq` and the page of the events read are building. The harness
+version shape (#4241) is not a building feature: it ships in 2.1 on the
+frozen surface. The health file says `checks.harness`, `tehas status`
+always serves `versions.harness` and the MCP `factory_status` answers
+`harness` on a host with a harness; the names of the last two are on the
+2.0 surface list (`api/surface-2.0.txt`).
 
 What each registered feature leaves visible while its flag is off:
 
