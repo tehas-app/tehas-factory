@@ -1,6 +1,6 @@
 //! The grants a plugin may ask for, and nothing else.
 //!
-//! The standard's §5 says it plainly (`tehas-standard` `std4/plugins.md:493-494`):
+//! The standard's §5 says it plainly (`tehas-standard` `std4/plugins.md:493-495`):
 //! "A plugin **asks** by name in `asks`; a grant gives a value only on a
 //! host. Names are `name` or `name:<value>`. A host refuses a name it does
 //! not know." Its conformance rule (`:20-23`) reads a plain statement of what
