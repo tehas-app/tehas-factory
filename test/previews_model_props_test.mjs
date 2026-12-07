@@ -18,11 +18,19 @@ const LABELS = {
 const ADDRESS = /^https:\/\/uat-([1-9][0-9]{0,8}|main)[.-][a-z0-9.-]+\/$/;
 
 const nowMs = fc.integer({ min: 0, max: 4102444800000 });
-const state = fc.oneof(fc.constantFrom("serving", ...Object.keys(LABELS), "toString", "__proto__"), fc.string(), fc.constant(undefined));
+// "serving" is drawn often, so a serving row meets each kind of address at
+// 100 cases: of the preview shape, and not.
+const state = fc.oneof(
+  { weight: 3, arbitrary: fc.constant("serving") },
+  fc.constantFrom(...Object.keys(LABELS), "toString", "__proto__"),
+  fc.string(),
+  fc.constant(undefined),
+);
 const reason = fc.oneof(fc.string(), fc.constantFrom("  ", "volume refused\n"), fc.integer(), fc.constant(null), fc.constant(undefined));
+const shaped = fc.tuple(fc.oneof(fc.integer({ min: 1, max: 999999999 }).map(String), fc.constant("main")), fc.constantFrom(".", "-"), fc.stringMatching(/^[a-z0-9.-]{1,20}$/))
+  .map(([n, sep, rest]) => `https://uat-${n}${sep}${rest}/`);
 const address = fc.oneof(
-  fc.tuple(fc.oneof(fc.integer({ min: 1, max: 999999999 }).map(String), fc.constant("main")), fc.constantFrom(".", "-"), fc.stringMatching(/^[a-z0-9.-]{1,20}$/))
-    .map(([n, sep, rest]) => `https://uat-${n}${sep}${rest}/`),
+  { weight: 3, arbitrary: shaped },
   fc.webUrl(),
   fc.constantFrom("javascript:alert(1)", "https://uat-0.example.com/", "http://uat-1.example.com/", "https://uat-1.example.com"),
   fc.string(),

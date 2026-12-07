@@ -14,6 +14,13 @@ const SAFE_NAME = /^[\w-][\w.-]*$/;
 
 const nowMs = fc.integer({ min: 0, max: 4102444800000 });
 const secs = fc.integer({ min: 0, max: 4102444800 });
+// Times within a few hours, and the edges of a minute and of the first two
+// hours, which a draw up to the year 2100 almost never meets.
+const short = fc.oneof(
+  fc.integer({ min: 0, max: 3 * 3600 }),
+  fc.constantFrom(59, 60, 3599, 3600, 3659, 7199, 7200),
+  fc.double({ min: 3540, max: 7260, noNaN: true }),
+);
 // Few issue numbers, so tabs repeat, a selection meets a tab and a status
 // issue meets a cycle.
 const number = fc.integer({ min: 1, max: 12 });
@@ -46,11 +53,19 @@ const running = fc.oneof(
 );
 const issue = fc.record({ number, title: fc.string() });
 const item = fc.oneof({ weight: 4, arbitrary: issue }, fc.constant(null), fc.integer(), fc.string());
+// The lists from list k on hold every issue number, each with a title of
+// its own, and those before it are empty, so the shown issue is in more than
+// one list and the order the lists are read in decides its title.
+const full = fc.tuple(
+  fc.nat(LISTS.length - 1),
+  fc.array(fc.array(fc.string(), { minLength: 12, maxLength: 12 }), { minLength: LISTS.length, maxLength: LISTS.length }),
+).map(([k, ts]) => Object.fromEntries(LISTS.map((l, j) => [l, j < k ? [] : ts[j].map((title, i) => ({ number: i + 1, title }))])));
 const status = fc.oneof(
   { weight: 6, arbitrary: fc.record(
     Object.fromEntries(LISTS.map((l) => [l, fc.oneof({ weight: 4, arbitrary: fc.array(item, { maxLength: 4 }) }, fc.constant(undefined), fc.string())])),
     { requiredKeys: [] },
   ) },
+  { weight: 4, arbitrary: full },
   fc.constant(null),
   fc.constant(undefined),
   fc.string(),
@@ -65,16 +80,14 @@ const deepFreeze = (v) => {
 };
 
 test("duration: whole minutes under an hour, else hours and the minutes past them, and reading it back gives the time to the minute below", () => {
-  check(fc.property(fc.oneof(secs, fc.double({ min: 0, max: 4102444800, noNaN: true })), (t) => {
+  check(fc.property(fc.oneof(secs, fc.double({ min: 0, max: 4102444800, noNaN: true }), { weight: 2, arbitrary: short }), (t) => {
     const d = duration(t);
     const m = /^(?:(\d+) h )?(\d+) min$/.exec(d);
     assert.ok(m, d);
     const h = m[1] === undefined ? 0 : Number(m[1]);
     const min = Number(m[2]);
-    if (m[1] !== undefined) {
-      assert.ok(h > 0);
-      assert.ok(min < 60);
-    }
+    if (m[1] !== undefined) assert.ok(h > 0);
+    assert.ok(min < 60, d);
     const back = h * 3600 + min * 60;
     assert.ok(back <= t && t < back + 60, d + " for " + t);
   }), 10_000);

@@ -17,11 +17,14 @@ const nowMs = fc.integer({ min: 0, max: 4102444800000 });
 const stamp = fc.date({ min: new Date(0), max: new Date(4102444800000), noInvalidDate: true }).map((d) => d.toISOString());
 const link = fc.oneof(fc.constant(null), fc.constant(""), fc.webUrl(), fc.string().map((s) => "/host/" + s), fc.string());
 const notes = fc.array(fc.record({ text: fc.oneof(fc.string(), fc.integer()), link }, { requiredKeys: ["text"] }), { maxLength: 5 });
+// The falsy values a file may hold (0, false, "") are drawn often enough to
+// meet at 100 cases.
+const falsy = fc.constantFrom(0, false, "");
 const change = fc.record(
   {
-    title: fc.oneof(fc.string(), fc.integer(), fc.constant(null), fc.constant(undefined)),
-    branch: fc.oneof(fc.string(), fc.constant(undefined)),
-    body: fc.oneof(fc.string(), fc.integer(), fc.constant(null), fc.constant(undefined)),
+    title: fc.oneof(fc.string(), fc.integer(), falsy, fc.constant(null), fc.constant(undefined)),
+    branch: fc.oneof(fc.string(), fc.constant(""), fc.constant(undefined)),
+    body: fc.oneof(fc.string(), fc.integer(), falsy, fc.constant(null), fc.constant(undefined)),
   },
   { requiredKeys: [] },
 );

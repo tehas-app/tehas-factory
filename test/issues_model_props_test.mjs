@@ -9,8 +9,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc, { check } from "./fast_check.mjs";
 import { MAX, chips, emptyText, issuesModel } from "../host/fun/factory/tehas-factory-issues.model.js";
+import { ago, webHref } from "../host/fun/page-data.js";
 
 const LISTS = ["queued", "awaiting", "stopped", "completed"];
+const WHEN = { queued: "updatedAt", awaiting: "updatedAt", stopped: "updatedAt", completed: "closedAt" };
 const TITLES = { queued: "In line", awaiting: "Waiting for your review", stopped: "Stopped, needs attention", completed: "Completed" };
 const EMPTY = {
   queued: "Nothing is waiting. Run tehas start <issue>.",
@@ -25,11 +27,16 @@ const stamp = fc.oneof(
   fc.string(),
   fc.constant(undefined),
 );
+// Addresses no link may take, and paths that only look like a host page's,
+// are drawn often enough to meet at 100 cases.
+const notWeb = fc.constantFrom("javascript:alert(1)", "data:text/html,x", "ftp://example.com/");
 const link = fc.oneof(
   fc.constant(null),
   fc.constant(""),
   fc.webUrl(),
   fc.string().map((s) => "/host/" + s),
+  fc.constantFrom("/host", "/hostX", "/hosts/a"),
+  notWeb,
   fc.string(),
 );
 const note = fc.record({ text: fc.oneof(fc.string(), fc.integer()), link }, { requiredKeys: ["text"] });
@@ -38,7 +45,7 @@ const issue = fc.record(
   {
     number: fc.integer({ min: 1, max: 1e6 }),
     title: fc.oneof(fc.string(), fc.constant(null)),
-    url: fc.oneof(fc.webUrl(), fc.string()),
+    url: fc.oneof(fc.webUrl(), notWeb, fc.integer(), fc.string()),
     updatedAt: stamp,
     closedAt: stamp,
   },
@@ -47,12 +54,19 @@ const issue = fc.record(
 // An item of a list: an issue, or what a list may hold that is not one.
 const item = fc.oneof({ weight: 4, arbitrary: issue }, fc.constant(null), fc.integer(), fc.string(), fc.array(fc.integer(), { maxLength: 2 }));
 // size "max": by default fast-check draws at most 10 items, so a list would
-// never pass MAX and the row cap would go untested.
-const list = fc.oneof({ weight: 4, arbitrary: fc.array(item, { maxLength: 3 * MAX, size: "max" }) }, fc.constant(undefined), fc.string(), fc.constant({}));
+// never pass MAX and the row cap would go untested. A list of MAX or MAX + 1
+// issues meets the cap's edge.
+const list = fc.oneof(
+  { weight: 4, arbitrary: fc.array(item, { maxLength: 3 * MAX, size: "max" }) },
+  fc.array(issue, { minLength: MAX, maxLength: MAX + 1 }),
+  fc.constant(undefined),
+  fc.string(),
+  fc.constant({}),
+);
 const status = fc.oneof(
   { weight: 6, arbitrary: fc.record({
     repo: fc.string(),
-    links: fc.oneof(fc.record(Object.fromEntries(LISTS.map((l) => [l, link])), { requiredKeys: [] }), fc.constant(null)),
+    links: fc.oneof(fc.record(Object.fromEntries(LISTS.map((l) => [l, fc.oneof(link, fc.integer())])), { requiredKeys: [] }), fc.constant(null)),
     ...Object.fromEntries(LISTS.map((l) => [l, list])),
   }, { requiredKeys: [] }) },
   fc.constant(null),
@@ -61,10 +75,12 @@ const status = fc.oneof(
   fc.string(),
 );
 const listName = fc.oneof(fc.constantFrom(...LISTS), fc.constantFrom("__proto__", "toString", "running", ""), fc.string(), fc.constant(undefined));
-// A host bridge whose notes are a function of the issue number.
+// A host bridge whose ticket links are a function of the repository and the
+// issue's address, and whose notes are a function of the issue number.
 const host = fc.oneof(
   fc.constant(undefined),
-  fc.func(notes).map((f) => ({ ticket: () => null, notes: (n) => f(n) })),
+  fc.tuple(fc.func(fc.oneof(fc.constant(null), fc.constant(""), fc.webUrl())), fc.func(notes))
+    .map(([t, f]) => ({ ticket: (repo, url) => t(repo, url), notes: (n) => f(n) })),
 );
 const objects = (s, name) => {
   const l = s && typeof s === "object" && !Array.isArray(s) ? s[name] : null;
@@ -122,6 +138,20 @@ test("issuesModel: never throws, and its rows are the first MAX items of the lis
       assert.equal(typeof r.when, "string");
       assert.deepEqual(r.notes, chips(h ? h.notes(items[i].number) : []));
     });
+  }), 10_000);
+});
+
+test("issuesModel: a row links where the host bridge says, else to the issue's address as a link may take it, and the link to the rest to the list's address the same way; a row's time is the list's own stamp, else the last update", () => {
+  check(fc.property(status, listName, nowMs, host, (s, name, now, h) => {
+    const m = issuesModel(deepFreeze(s), { list: name }, now, h);
+    const items = objects(s, m.name);
+    m.rows.forEach((r, i) => {
+      const it = items[i];
+      assert.equal(r.href, (h ? h.ticket(s.repo, it.url) : null) || webHref(it.url));
+      assert.equal(r.when, ago(it[WHEN[m.name]] || it.updatedAt, now));
+    });
+    const links = s && typeof s === "object" && s.links && typeof s.links === "object" ? s.links : {};
+    if (m.more) assert.equal(m.more.href, webHref(links[m.name]));
   }), 10_000);
 });
 
