@@ -703,4 +703,5 @@ factory, of the feature `remote-runner`, still being built
 this release: each subcommand reads its arguments, 64 for a bad one, and
 exits 78, and nothing offers, takes or runs an attempt. The objects they will
 print and read are `api/remote-*.schema.json`, and their exit statuses are in
-[the contract](/contract#tehas-remote).
+[the contract](/contract#tehas-remote). A `--reason` that starts with `--` is
+refused with 64, so a flag is never taken for the reason.

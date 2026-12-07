@@ -58,7 +58,8 @@ pub fn words(given: &[String]) -> Result<&'static str, u8> {
                     .split_once('-')
                     .is_some_and(|(b, a)| number(b) && number(a)),
                 "--outcome" => OUTCOMES.contains(&value.as_str()),
-                _ => !value.is_empty(),
+                // A flag is never the reason.
+                _ => !value.is_empty() && !value.starts_with("--"),
             };
             if !fits {
                 return Err(usage());
@@ -153,6 +154,24 @@ mod tests {
                 "--reason",
             ],
             &["result", "--job", "12", "--attempt", "4"],
+            &[
+                "stopped",
+                "--cycle",
+                "12-4",
+                "--outcome",
+                "lost",
+                "--reason",
+                JSON,
+            ],
+            &[
+                "stopped",
+                "--cycle",
+                "12-4",
+                "--outcome",
+                "lost",
+                "--reason",
+                "--anything",
+            ],
         ] {
             assert_eq!(w(bad), Err(exit::USAGE), "{bad:?}");
         }
