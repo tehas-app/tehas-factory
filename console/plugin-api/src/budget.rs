@@ -7,8 +7,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::grant::Grants;
 
-/// The tokens left of `model:<tokens>` and the issues of `files:<n>` read.
-/// A clone is the same pool.
+/// The modules a run may load through `wasm.load` (part 1.1), its top
+/// instance and its `run.module` children together. A loaded module is an
+/// instance of the run's store until the run ends, so a dropped handle
+/// gives no place back. Part 1.1 caps the modules' bytes, not their
+/// number; the operator's limiter counts the same instances
+/// (`tehas_operator`'s limits take this number), and this cap answers the
+/// call with `budget` before the limiter would trap the run.
+pub const MODULES: u32 = 16;
+
+/// The tokens left of `model:<tokens>`, the issues of `files:<n>` read and
+/// the modules loaded. A clone is the same pool.
 #[derive(Clone, Debug)]
 pub struct Budget(Arc<Mutex<Spent>>);
 
@@ -16,6 +25,7 @@ pub struct Budget(Arc<Mutex<Spent>>);
 pub(crate) struct Spent {
     pub(crate) tokens_left: u32,
     pub(crate) given: BTreeSet<u32>,
+    pub(crate) modules: u32,
 }
 
 impl Budget {
@@ -24,6 +34,7 @@ impl Budget {
         Budget(Arc::new(Mutex::new(Spent {
             tokens_left: grants.tokens().unwrap_or(0),
             given: BTreeSet::new(),
+            modules: 0,
         })))
     }
 

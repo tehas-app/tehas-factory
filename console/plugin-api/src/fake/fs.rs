@@ -141,7 +141,7 @@ impl Fs for Fake {
         }
     }
 
-    fn is_link(&mut self, path: &RunPath) -> bool {
-        self.links.contains(path.as_str())
+    fn is_link(&mut self, path: &RunPath) -> Result<bool, Error> {
+        Ok(self.links.contains(path.as_str()))
     }
 }

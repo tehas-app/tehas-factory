@@ -57,8 +57,8 @@ impl<L: Log + Clone> Fs for Ports<L> {
         Err(Error::Missing("the log laws call no fs function".into()))
     }
 
-    fn is_link(&mut self, _path: &RunPath) -> bool {
-        false
+    fn is_link(&mut self, _path: &RunPath) -> Result<bool, Error> {
+        Ok(false)
     }
 }
 

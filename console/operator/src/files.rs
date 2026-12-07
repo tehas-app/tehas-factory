@@ -272,9 +272,17 @@ impl Fs for Files {
         }
     }
 
-    fn is_link(&mut self, path: &RunPath) -> bool {
-        self.disk(path)
-            .is_some_and(|d| fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()))
+    fn is_link(&mut self, path: &RunPath) -> Result<bool, Error> {
+        let Some(disk) = self.disk(path) else {
+            return Ok(false);
+        };
+        match fs::symlink_metadata(disk) {
+            Ok(meta) => Ok(meta.file_type().is_symlink()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(Error::Unavailable(format!(
+                "{path}: the operator could not look: {e}"
+            ))),
+        }
     }
 }
 
@@ -369,7 +377,9 @@ mod tests {
     fn the_view_never_reads_a_link_or_what_hides_behind_one() {
         let (_keep, roots) = world();
         let mut files = Files::new(roots);
-        assert!(files.is_link(&path("/product/escape")));
+        assert_eq!(files.is_link(&path("/product/escape")), Ok(true));
+        assert_eq!(files.is_link(&path("/product/README")), Ok(false));
+        assert_eq!(files.is_link(&path("/product/nope")), Ok(false));
         assert!(matches!(
             files.read(&path("/product/escape")),
             Err(Error::Missing(_))
@@ -384,6 +394,23 @@ mod tests {
             .find(|e| e.path == "/product/escape")
             .expect("the link is listed");
         assert_eq!(escape.kind, Kind::Other);
+    }
+
+    #[test]
+    fn a_link_check_the_disk_cannot_answer_is_an_error_not_a_no() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_keep, roots) = world();
+        let shut = roots.out.join("shut");
+        fs::create_dir_all(&shut).expect("a directory");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).expect("shut it");
+        let looked = fs::symlink_metadata(shut.join("x"));
+        let mut files = Files::new(roots);
+        let answer = files.is_link(&path("/out/shut/x"));
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).expect("open it again");
+        // A user the mode does not stop (root) sees no error to answer.
+        if looked.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+            assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
+        }
     }
 
     #[test]

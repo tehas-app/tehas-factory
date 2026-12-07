@@ -12,7 +12,7 @@
 use wasmtime::component::{Resource, ResourceTable};
 
 use crate::bindings::tehas::plugin::{fs, git, log, model, run, types, wasm};
-use crate::budget::Budget;
+use crate::budget::{Budget, MODULES};
 use crate::grant::{refused, Access, EntryPath, Grants, RepoPath, Rev, Root, RunPath, Sha};
 use crate::port::{Fs, Git, Log, Model, Run, Wasm};
 use types::Error;
@@ -114,7 +114,7 @@ pub fn open_path<P: Fs + ?Sized>(
     budget: &Budget,
     path: &RunPath,
 ) -> Result<(), Error> {
-    if let Some(link) = first_link(ports, path) {
+    if let Some(link) = first_link(ports, path)? {
         return Err(refused(format!("{link} is a link")));
     }
     spend_issue(budget, path);
@@ -122,9 +122,15 @@ pub fn open_path<P: Fs + ?Sized>(
 }
 
 /// The first of `path`'s parts below the root that the port says is a
-/// link: no call may go through it.
-pub fn first_link<P: Fs + ?Sized>(ports: &mut P, path: &RunPath) -> Option<RunPath> {
-    path.below_root().into_iter().find(|p| ports.is_link(p))
+/// link: no call may go through it. A part the port cannot answer for
+/// stops the call with the port's error.
+pub fn first_link<P: Fs + ?Sized>(ports: &mut P, path: &RunPath) -> Result<Option<RunPath>, Error> {
+    for part in path.below_root() {
+        if ports.is_link(&part)? {
+            return Ok(Some(part));
+        }
+    }
+    Ok(None)
 }
 
 /// The issue of a `/given` path spent against `files:<n>`. Ask it only
@@ -294,7 +300,17 @@ impl<P: Run> run::Host for Host<P> {
 
 impl<P: Wasm> wasm::Host for Host<P> {
     fn load(&mut self, name: String) -> Answer<Resource<wasm::Module>> {
-        let instance = match self.grants.module(&name).and_then(|n| self.ports.load(&n)) {
+        let loaded = self.grants.module(&name).and_then(|n| {
+            if self.budget.spent().modules >= MODULES {
+                return Err(Error::Budget(format!(
+                    "wasm.load: the run has loaded its {MODULES} modules"
+                )));
+            }
+            let instance = self.ports.load(&n)?;
+            self.budget.spent().modules += 1;
+            Ok(instance)
+        });
+        let instance = match loaded {
             Ok(instance) => instance,
             Err(e) => return Ok(Err(e)),
         };

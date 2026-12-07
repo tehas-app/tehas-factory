@@ -68,7 +68,7 @@ impl Fs for Pool {
         self.fake().remove(path)
     }
 
-    fn is_link(&mut self, path: &RunPath) -> bool {
+    fn is_link(&mut self, path: &RunPath) -> Result<bool, Error> {
         self.fake().is_link(path)
     }
 }
@@ -119,8 +119,8 @@ impl Fs for Slow {
         Ok(())
     }
 
-    fn is_link(&mut self, _path: &RunPath) -> bool {
-        false
+    fn is_link(&mut self, _path: &RunPath) -> Result<bool, Error> {
+        Ok(false)
     }
 }
 
@@ -158,7 +158,7 @@ impl<P: Fs, L: Log> Fs for Bundle<P, L> {
         self.files.remove(path)
     }
 
-    fn is_link(&mut self, path: &RunPath) -> bool {
+    fn is_link(&mut self, path: &RunPath) -> Result<bool, Error> {
         self.files.is_link(path)
     }
 }

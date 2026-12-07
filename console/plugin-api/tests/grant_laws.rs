@@ -12,7 +12,7 @@ use tehas_plugin_api::bindings::tehas::plugin::model::{
 use tehas_plugin_api::bindings::tehas::plugin::run::{Exit, Host as _};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::bindings::tehas::plugin::wasm::{Host as _, HostModule as _};
-use tehas_plugin_api::budget::Budget;
+use tehas_plugin_api::budget::{Budget, MODULES};
 use tehas_plugin_api::grant::{EntryPath, Grant, Grants, Live, Name, RepoPath, Rev, RunPath, Sha};
 use tehas_plugin_api::host::Host;
 use tehas_plugin_api::port::{Fs, Git, Log, Model, Run, Wasm};
@@ -23,6 +23,8 @@ use tehas_plugin_api::port::{Fs, Git, Log, Model, Run, Wasm};
 struct Stub {
     calls: Vec<String>,
     links: Vec<String>,
+    /// Paths whose link check fails, as a disk error would.
+    unreadable: Vec<String>,
     tokens_per_answer: u32,
     /// The budget each `run.module` was handed, for its child instance.
     budgets: Vec<Budget>,
@@ -70,8 +72,13 @@ impl Fs for Stub {
         self.did(format!("fs.remove {path}"));
         Ok(())
     }
-    fn is_link(&mut self, path: &RunPath) -> bool {
-        self.links.iter().any(|l| l == path.as_str())
+    fn is_link(&mut self, path: &RunPath) -> Result<bool, Error> {
+        if self.unreadable.iter().any(|l| l == path.as_str()) {
+            return Err(Error::Unavailable(format!(
+                "{path}: the disk did not answer"
+            )));
+        }
+        Ok(self.links.iter().any(|l| l == path.as_str()))
     }
 }
 
@@ -420,6 +427,23 @@ fn a_path_through_a_link_is_refused() {
     assert_eq!(answer(h.write("/out/m".into(), Vec::new())), Ok(()));
 }
 
+/// Law: a link check the port cannot answer stops the call with the
+/// port's error before the call: the check fails closed.
+#[test]
+fn a_link_check_that_fails_stops_the_call() {
+    let mut h = host(every_grant());
+    h.ports_mut().unreadable = vec!["/out/dark".into()];
+    for path in ["/out/dark", "/out/dark/x"] {
+        for result in every_fs_call(&mut h, path) {
+            assert!(
+                matches!(result, Err(Error::Unavailable(_))),
+                "{path}: {result:?}"
+            );
+        }
+    }
+    assert_eq!(h.ports().calls, Vec::<String>::new());
+}
+
 /// Law: each 1.x root reads with its own grant and with no other, and `/out`
 /// with none at all.
 #[test]
@@ -653,6 +677,32 @@ fn wasm_loads_only_listed_modules() {
         )
         .is_err());
     assert_eq!(h.ports().calls, ["wasm.load calc", "wasm.call calc add"]);
+}
+
+/// Law: a run loads at most `MODULES` modules, 16, its `run.module`
+/// children with it; a dropped handle gives no place back, and the load
+/// past the cap answers `budget` without asking the port.
+#[test]
+fn a_run_loads_at_most_its_modules() {
+    assert_eq!(MODULES, 16);
+    let mut h = host([Grant::Module(name("calc"))]);
+    for n in 0..MODULES {
+        let module = answer(h.load("calc".into())).expect("within the cap");
+        if n % 2 == 0 {
+            h.drop(module).expect("drops");
+        }
+    }
+    let past = answer(h.load("calc".into())).map(drop);
+    assert!(matches!(past, Err(Error::Budget(_))), "{past:?}");
+    assert_eq!(h.ports().calls.len(), MODULES as usize);
+    let mut child = Host::with_budget(
+        Grants::new([Grant::Module(name("calc"))]),
+        Stub::default(),
+        h.budget(),
+    );
+    let past = answer(child.load("calc".into())).map(drop);
+    assert!(matches!(past, Err(Error::Budget(_))), "{past:?}");
+    assert_eq!(child.ports().calls, Vec::<String>::new());
 }
 
 /// Law: `log` and `run.module` are always granted, and `run.module` runs
