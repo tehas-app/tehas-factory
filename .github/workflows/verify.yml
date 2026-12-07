@@ -43,7 +43,7 @@ jobs:
     # label: the backlog run's merge train adds no labels.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ startsWith(github.event.pull_request.title, 'Express Lane') && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     # The runners keep their checkout between jobs, and a pull request's code
     # runs on them: a pass kept there by one run is not trusted by another.
     env:

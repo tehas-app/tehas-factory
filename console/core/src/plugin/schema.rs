@@ -433,3 +433,100 @@ fn the_keywords_of_the_manifest_schema_are_checked_both_ways() {
         "over the bound"
     );
 }
+
+/// The messages of a plugin's view (host/fun/kit/plugin-view.js): each
+/// sample fits its schema, a view's messages are closed, and each bound a
+/// schema states refuses one step past it.
+#[test]
+fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
+    let id = |n: &str| format!("https://github.com/tehas-app/tehas-factory/api/{n}.schema.json");
+    let samples: [(&str, &[&str]); 5] = [
+        ("plugin-view-ready", &["sample"]),
+        ("plugin-view-press", &["sample"]),
+        ("plugin-view-output", &["sample", "empty"]),
+        ("plugin-view-answer", &["result", "refused"]),
+        ("plugin-view-error", &["sample"]),
+    ];
+    for (name, of) in samples {
+        let s = api(&format!("{name}.schema.json"));
+        assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+        assert_eq!(s["$id"], id(name));
+        for sample in of {
+            let v = api(&format!("{name}.{sample}.json"));
+            assert!(fits(&v, &s), "{name}.{sample}");
+            assert_eq!(v["v"], 1, "{name}.{sample}");
+        }
+        let mut later = api(&format!("{name}.{}.json", of[0]));
+        later["v"] = json!(2);
+        assert!(!fits(&later, &s), "{name}: a later version");
+        let mut other = api(&format!("{name}.{}.json", of[0]));
+        other["type"] = json!("module");
+        assert!(!fits(&other, &s), "{name}: another type");
+    }
+    // A view's messages are closed: a field of its own, a confirm among
+    // them, is refused.
+    let ready = api("plugin-view-ready.schema.json");
+    closed(&ready);
+    let press = api("plugin-view-press.schema.json");
+    assert_eq!(press["additionalProperties"], json!(false));
+    let sample = api("plugin-view-press.sample.json");
+    let mut confirmed = sample.clone();
+    confirmed["confirmed"] = json!(true);
+    assert!(!fits(&confirmed, &press));
+    let mut extra = api("plugin-view-ready.sample.json");
+    extra["at"] = json!(1);
+    assert!(!fits(&extra, &ready));
+    let broken: [(&str, Value); 7] = [
+        ("action", json!("Refresh")),
+        ("action", json!("a".repeat(17))),
+        ("nonce", json!("5F0C2A9E4B7D13C86A2E9F01D4B3C7A8")),
+        ("nonce", json!("5f0c2a9e4b7d13c86a2e9f01d4b3c7a")),
+        ("args", json!([])),
+        ("args", json!(null)),
+        ("v", json!("1")),
+    ];
+    for (field, v) in broken {
+        let mut b = sample.clone();
+        b[field] = v.clone();
+        assert!(!fits(&b, &press), "{field} {v}");
+    }
+    let mut long = sample.clone();
+    long["action"] = json!("a".repeat(16));
+    assert!(fits(&long, &press));
+    // An answer has a result or an error, never both and never neither.
+    let answer = api("plugin-view-answer.schema.json");
+    let mut both = api("plugin-view-answer.result.json");
+    both["error"] = json!({"code": "failed", "text": "The run failed."});
+    assert!(!fits(&both, &answer));
+    let mut neither = api("plugin-view-answer.result.json");
+    neither.as_object_mut().unwrap().remove("result");
+    assert!(!fits(&neither, &answer));
+    // A null result is a result.
+    let mut null = api("plugin-view-answer.result.json");
+    null["result"] = Value::Null;
+    assert!(fits(&null, &answer));
+    // A later release may add an error code: the schema takes a word it
+    // does not list, so a reader reads it as a refusal, not a misfit.
+    let error = api("plugin-view-error.schema.json");
+    let mut code = api("plugin-view-error.sample.json");
+    code["code"] = json!("later-code");
+    assert!(fits(&code, &error));
+    code["code"] = json!("Later");
+    assert!(!fits(&code, &error));
+    let mut text = api("plugin-view-error.sample.json");
+    text["text"] = json!("x".repeat(140));
+    assert!(fits(&text, &error));
+    text["text"] = json!("x".repeat(141));
+    assert!(!fits(&text, &error));
+    // A host's message may gain a field in a later release.
+    let output = api("plugin-view-output.schema.json");
+    let mut more = api("plugin-view-output.sample.json");
+    more["later"] = json!(1);
+    assert!(fits(&more, &output));
+    let mut file = api("plugin-view-output.sample.json");
+    file["files"]["a.txt"] = json!(1);
+    assert!(!fits(&file, &output));
+    let mut at = api("plugin-view-output.sample.json");
+    at["run"]["at"] = json!("yesterday");
+    assert!(!fits(&at, &output));
+}

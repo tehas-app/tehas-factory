@@ -895,9 +895,10 @@ mod tests {
         }
         // Files the docs server serves or the release carries, no command's
         // output, those of plugins, which is still being built: its
-        // commands', its manifest's, its run's context and an adapter's
-        // route table; the work order id that the outputs above name by its
-        // pattern; and those of the runner commands, still being built too.
+        // commands', its manifest's, its run's context and its view's messages,
+        // and an adapter's route table; the work order id that the outputs
+        // above name by its pattern; and those of the runner commands, still
+        // being built too.
         named.extend([
             "work-order",
             "adapter-routes",
@@ -909,6 +910,11 @@ mod tests {
             "plugin-review",
             "plugin-skills",
             "plugin-verdict",
+            "plugin-view-answer",
+            "plugin-view-error",
+            "plugin-view-output",
+            "plugin-view-press",
+            "plugin-view-ready",
             "remote-attempt",
             "remote-check-in",
             "remote-hold",

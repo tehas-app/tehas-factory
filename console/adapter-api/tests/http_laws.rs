@@ -6,10 +6,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tehas_adapter_api::http::bindings::tehas::adapter::http::{
-    Answer, Error, Host, Outbound, Rule,
-};
-use tehas_adapter_api::http::bindings::tehas::adapter::outcome::Sent as WSent;
+use tehas_adapter_api::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
+use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::grant::{
     Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var,
 };
@@ -1467,7 +1465,7 @@ fn a_call_that_breaks_a_route_rule_never_begins() {
 
 #[test]
 fn the_gate_links_as_the_http_import() {
-    use tehas_adapter_api::http::bindings::tehas::adapter::http;
+    use tehas_adapter_api::bindings::tehas::adapter::http;
     use wasmtime::component::{HasSelf, Linker};
     let engine = wasmtime::Engine::default();
     let mut linker: Linker<Gate<FakeWire, FakeKeys>> = Linker::new(&engine);

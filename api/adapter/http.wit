@@ -110,9 +110,3 @@ interface http {
   /// Sends `req` for the port call in flight.
   request: func(req: outbound) -> result<answer, error>;
 }
-
-/// The host's side of `http` alone, for its bindings until the world
-/// `adapter` imports it.
-world http-host {
-  import http;
-}
