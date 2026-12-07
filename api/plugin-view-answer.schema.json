@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-answer.schema.json",
   "title": "The host's answer",
-  "description": "The answer to one press, sent only to the load that pressed, with its result or a refusal, and the nonce the next press uses. A result is never the shared output other viewers see. At most 1048576 bytes as JSON. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_plugin_view_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "description": "The answer to one press, sent only to the load that pressed, with its result or a refusal, and the nonce the next press uses. A result is never the shared output other viewers see. At most 1048576 bytes as JSON. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
   "type": "object",
   "required": [
     "type",
