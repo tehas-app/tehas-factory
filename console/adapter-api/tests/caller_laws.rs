@@ -164,7 +164,7 @@ fn a_call_frame_names_its_port_and_method_and_the_end_carries_the_answer() {
 
 #[test]
 fn every_outcome_word_crosses_back_as_the_ports_own() {
-    // The words are the ones `run::encode_outcome` writes: one table
+    // The words are the ones `caller::end_of` writes: one table
     // pins both ends against drift, and an unknown word is unread and
     // never an answer.
     let cases: Vec<(Vec<(&str, Item)>, Outcome)> = vec![
@@ -658,4 +658,44 @@ fn a_refused_realm_question_stops_the_site_with_the_hosts_words() {
         down.why
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_hosts_outcome_words_read_back_as_the_ports_own() {
+    use tehas_adapter_api::caller::{end_of, read_end};
+    let outcomes = [
+        Outcome::NotFound,
+        Outcome::Conflict(Lost::Changed),
+        Outcome::Forbidden,
+        Outcome::SignedOut,
+        Outcome::Refused(Refusal::Invalid),
+        Outcome::Refused(Refusal::Cycle),
+        Outcome::Refused(Refusal::NotMergeable),
+        Outcome::Refused(Refusal::Exists),
+        Outcome::Refused(Refusal::Unsupported),
+        Outcome::Refused(Refusal::ReadOnly),
+        Outcome::Spent {
+            pool: Pool::Unknown,
+            until: At::new(1_767_312_000),
+        },
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        },
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        },
+        Outcome::Unread(Unread::Cut),
+        Outcome::Unread(Unread::Inconsistent),
+        Outcome::Unread(Unread::TooLarge),
+        Outcome::Unread(Unread::Malformed),
+    ];
+    for outcome in outcomes {
+        assert_eq!(
+            read_end(&end_of(&outcome, Some("why"))),
+            End::Outcome(outcome.clone(), Some("why".to_string())),
+            "{outcome:?}"
+        );
+    }
 }

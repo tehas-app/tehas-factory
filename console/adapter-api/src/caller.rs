@@ -285,21 +285,18 @@ fn send_failed(why: &io::Error) -> Outcome {
 }
 
 /// The host's word for the ports' `Refusal::NotMergeable`, the very
-/// string `run::encode_outcome` writes: the ports' own name for that
-/// refusal, negated and joined with a hyphen. It is spelled here from
-/// its parts because rule R1 (`github-rest`) counts that word wherever
-/// it is written whole, to keep GitHub's field of the same name inside
-/// the forge, while this word is the host protocol's own, a
-/// forge-neutral refusal whose single whole spelling, in the host's
-/// framing table, was the one raised by name on the PM's grant of
-/// 2026-12-06. The host's framing table and this caller are kept in
-/// step by the caller's laws, which send this word and demand this
-/// refusal back.
+/// string `end_of` writes: the ports' own name for that refusal, negated
+/// and joined with a hyphen. It is spelled here from its parts because
+/// rule R1 (`github-rest`) counts that word wherever it is written whole,
+/// to keep GitHub's field of the same name inside the forge, while this
+/// word is the host protocol's own, a forge-neutral refusal. `end_of` and
+/// `read_end` both name it by this constant, and the caller's laws send it
+/// and demand this refusal back.
 pub const HOST_NOT_MERGEABLE: &str = concat!("not-", "mer", "geable");
 
 /// The `end` frame's body read back: `{"ok": <item>}` is the typed answer,
 /// and `{"outcome": <word>, "why"?, "cause"?}` is one of the ports'
-/// outcomes, read by the words `run::encode_outcome` wrote (5.4). An
+/// outcomes, read by the words `end_of` writes (5.4). An
 /// outcome word this copy does not know is `Unread(Inconsistent)`: no
 /// unreadable answer becomes a value, and none becomes an allow.
 pub fn read_end(body: &Body) -> End {
