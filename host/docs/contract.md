@@ -29,9 +29,10 @@ and Obeya 2.0 and works afterwards: the upgrade carries its settings, data,
 stores and pins across, and nothing keeps serving, beside the new, a shape,
 API or settings reader of 2.0 that the upgrade replaces. The promises of
 [the rules for 2.x](#the-rules-for-2x) that keep an old name accepted, the
-MCP protocol revisions, the pi-rukas names and the driver labels and words,
-are not such shapes and stand. The 2.1 alphas and betas owe no
-compatibility, with 2.0 or with each other.
+MCP protocol revisions, the names of the `PI_ENSEMBLE_*` cycle inputs (a
+name pi-rukas renames is taken under the old and the new name through 2.x)
+and the driver labels and words, are not such shapes and stand. The 2.1
+alphas and betas owe no compatibility, with 2.0 or with each other.
 
 The amendment covers every place on this page that states the add-only
 promise: the opening of this page, [What is frozen and
@@ -1716,17 +1717,19 @@ proves a building feature on a build that reads `TEHAS_TEST_FEATURES`, which
 no release does: see [proving a building feature on a lab
 host](/tools-update#proving-a-building-feature-on-a-lab-host).
 
-**Shapes fixed for 2.1 (amendment, owner, 2026-12-07).** Four building
-features carry shapes that later 2.x releases build on: the harness in
-`tehas status` and health (#4241), the runner commands (#4210, feature
-`remote-runner`), the event envelope and its read (#3167) and the work order
-field (#4290, feature `work-orders`). Their schemas, field names, command
-names and exit codes are fixed at the 2.1.0 release even while the feature
-stays building: from 2.1.0 on they only gain, as a shipped surface does,
-and the release that ships a feature adds its behaviour without changing
-its shape. Until 2.1.0 they may still change. The rest of this section
-holds for them: while building, the switch stays refused and nothing of
-them is on the frozen surface.
+**Shapes fixed for 2.1 (amendment, owner, 2026-12-07).** Three building
+features carry shapes that later 2.x releases build on: the runner commands
+(#4210, feature `remote-runner`), the event envelope and its read (#3167)
+and the work order field (#4290, feature `work-orders`). Their schemas,
+field names, command names and exit codes are fixed at the 2.1.0 release
+even while the feature stays building: from 2.1.0 on they only gain, as a
+shipped surface does, and the release that ships a feature adds its
+behaviour without changing its shape. Until 2.1.0 they may still change.
+The rest of this section holds for them: while building, the switch stays
+refused and nothing of them is on the frozen surface. The harness version
+shape (#4241) is not a building feature: it ships in 2.1 on the frozen
+surface, where `tehas status` and health always serve `versions.harness`,
+and its names are on the 2.0 surface list (`api/surface-2.0.txt`).
 
 What each registered feature leaves visible while its flag is off:
 
