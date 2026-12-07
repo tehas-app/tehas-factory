@@ -59,26 +59,53 @@ fn the_world_is_tehas_adapter_2_0_0() {
 }
 
 #[test]
-fn the_world_imports_its_type_owner_and_exports_the_site() {
+fn the_world_imports_its_type_owner_the_network_and_the_log_and_exports_the_site() {
     let (resolve, package, world) = world();
     let w = &resolve.worlds[world];
     assert_eq!(
         names(&resolve, package, w.imports.keys().cloned()),
-        ["outcome"]
+        ["http", "log", "outcome"]
     );
     assert_eq!(
         names(&resolve, package, w.exports.keys().cloned()),
         ["site"]
     );
-    for item in w.imports.values() {
-        let WorldItem::Interface { id, .. } = item else {
-            panic!("the world imports a function or a type of its own");
-        };
-        assert!(
-            resolve.interfaces[*id].functions.is_empty(),
-            "the type owner holds a function"
-        );
-    }
+    // Each import's functions: the type owner holds none, `http` its one
+    // request and `log` its one line.
+    let mut functions: Vec<(String, Vec<String>)> = w
+        .imports
+        .values()
+        .map(|item| {
+            let WorldItem::Interface { id, .. } = item else {
+                panic!("the world imports a function or a type of its own");
+            };
+            let i = &resolve.interfaces[*id];
+            (
+                i.name.clone().unwrap_or_default(),
+                i.functions.keys().cloned().collect(),
+            )
+        })
+        .collect();
+    functions.sort();
+    assert_eq!(
+        functions,
+        [
+            ("http".to_string(), vec!["request".to_string()]),
+            ("log".to_string(), vec!["log".to_string()]),
+            ("outcome".to_string(), vec![]),
+        ]
+    );
+}
+
+#[test]
+fn the_package_holds_one_world() {
+    let (resolve, package, _) = world();
+    let worlds: Vec<&str> = resolve.packages[package]
+        .worlds
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(worlds, ["adapter"], "a second world beside the adapter's");
 }
 
 #[test]

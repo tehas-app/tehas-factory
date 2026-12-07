@@ -6,6 +6,9 @@
 //! - `bindings`: what wasmtime generates from the WIT.
 //! - `cross`: each port type to the world's and back, every answer held to
 //!   the ports' rules on the way in.
+//! - `imports`: the check the host's loader runs on a component's imports
+//!   before it is instantiated; the loader joins with the adapter host
+//!   (#3339).
 //! - `shim`: the ports' traits over one pass's instance of an adapter.
 //! - `frame`: the wire profile, version 1 (10.2): a pure codec over bytes,
 //!   owned here so the host and the callers share one protocol owner.
@@ -28,13 +31,15 @@
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
-//! caller's in `tests/caller_laws.rs`.
+//! import check's in `tests/laws/imports.rs`; the caller's in
+//! `tests/caller_laws.rs`.
 
 pub mod bindings;
 pub mod caller;
 pub mod cross;
 pub mod frame;
 pub mod http;
+pub mod imports;
 pub mod operator;
 pub mod serve;
 pub mod shim;

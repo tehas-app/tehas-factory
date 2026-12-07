@@ -101,6 +101,7 @@
         "additionalProperties": false,
         "properties": {
           "issue": {"type": "integer", "minimum": 1},
+          "title": {"description": "The issue's title, as the queue's own file beside the health file last wrote it in one of its lists. Left out when no list of that file names the issue, and when the file is not there, cannot be read, or is not valid JSON.", "type": "string", "minLength": 1},
           "cycle": {"description": "The cycle id, <issue>-<attempt>: the cycle's line in tehas history has the same. Unique within one store (store in tehas api). With the feature cycle-ids.", "type": "string", "pattern": "^[1-9][0-9]{0,8}-[1-9][0-9]{0,8}$"},
           "since": {"type": ["string", "null"], "format": "date-time"},
           "how": {"description": "How the cycle was asked for, in the words of tehas history. With the feature cycle-ids.", "type": "string", "minLength": 1, "maxLength": 40},
@@ -135,6 +136,7 @@
       "additionalProperties": false,
       "properties": {
         "issue": {"type": "integer", "minimum": 1},
+        "title": {"description": "The issue's title, as the queue's own file beside the health file last wrote it in one of its lists. Left out when no list of that file names the issue, and when the file is not there, cannot be read, or is not valid JSON.", "type": "string", "minLength": 1},
         "cycle": {"description": "The cycle id, <issue>-<attempt>: the cycle's line in tehas history has the same. Unique within one store (store in tehas api). With the feature cycle-ids.", "type": "string", "pattern": "^[1-9][0-9]{0,8}-[1-9][0-9]{0,8}$"},
         "since": {"type": ["string", "null"], "format": "date-time"},
         "how": {"description": "How the cycle was asked for, in the words of tehas history. With the feature cycle-ids.", "type": "string", "minLength": 1, "maxLength": 40},
@@ -299,6 +301,11 @@
     "noResources": {
       "description": "True when the last round of the queue found no resources for a cycle. Left out when the queue's file is not there, cannot be read, or is not valid JSON.",
       "type": "boolean"
+    },
+    "queueTime": {
+      "description": "When the queue's own file beside the health file was last written: the time the four lists, their links, noResources, starts and the titles of the cycles are as of. Left out when the file is not there, cannot be read, is not valid JSON, or gives no time that reads as one.",
+      "type": "string",
+      "format": "date-time"
     },
     "room": {
       "description": "Free places as the last poll counted them.",

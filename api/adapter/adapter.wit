@@ -2339,5 +2339,7 @@ interface site {
 /// what the host gives it.
 world adapter {
   import outcome;
+  import http;
+  import log;
   export site;
 }

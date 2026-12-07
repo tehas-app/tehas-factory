@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tehas_ports::{Sent, Token};
 use url::Url;
 
-use super::bindings::tehas::adapter::http::Rule;
+use crate::bindings::tehas::adapter::http::Rule;
 
 /// A request the gate built, ready for the wire. Its `Debug` names no
 /// credential, and the URL holds the query, so neither is ever logged.

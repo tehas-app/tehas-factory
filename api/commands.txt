@@ -17,7 +17,7 @@ blockers --json
 check-product --sandbox
 config
 config set
-console --json
+console --after --json
 dev --author --disposable --issue --login
 disk --cycles --full --json --publish internal=--publish
 dispatch --dry-run --soon

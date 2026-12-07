@@ -5,7 +5,6 @@
 //! paging limit, its writes and the pass's request budget. It records every
 //! request, refused ones too.
 //!
-//! - `bindings`: the WIT of `http`, as wasmtime generates it.
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
 //! - `wire`: the gate's edges, the wire and the keys, and its records.
@@ -15,7 +14,6 @@
 //! from `routes.json` and the signed entry; the persisted GraphQL
 //! operations; streamed downloads; the records' store.
 
-pub mod bindings;
 pub mod grant;
 mod rules;
 pub mod wire;
@@ -26,8 +24,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tehas_ports::{Sent, Token};
 use url::Url;
 
-use bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
-use bindings::tehas::adapter::outcome as w;
+use crate::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
+use crate::bindings::tehas::adapter::outcome as w;
 use grant::{Body, Call, Credential, Grant, Limits, Route};
 use wire::{Decision, Fault, Keys, Outgoing, Record, Wire};
 

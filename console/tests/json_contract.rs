@@ -571,17 +571,18 @@ const SURFACES: &[Surface] = &[
     // one rule `tehas top` takes its screen's section from (src/snapshot.rs).
     // The two samples are the two readings of running.json: `sample` is a
     // cycle of issue 7 running now, `ended` the last one, of issue 9, which
-    // has ended. A file that is not there is no answer at all: the command
-    // exits 1, so no sample prints it. The surface prints no state of its
-    // own.
+    // has ended. `after` reads issue 7 on from after its first line, as a
+    // program that kept an earlier answer's `next` does. A file that is not
+    // there is no answer at all: the command exits 1, so no sample prints
+    // it. The surface prints no state of its own.
     Surface {
         name: "console",
-        samples: &["sample", "ended"],
+        samples: &["sample", "ended", "after"],
         states: &[],
         state_path: "state",
         owner: None,
         first: None,
-        required: r#"["api","ended","issue","lines","name"]"#,
+        required: r#"["api","ended","issue","lines","name","next"]"#,
         checks: &[
             c(
                 r#"del(.lines) | .zz = 1 | .name = 5"#,
@@ -621,6 +622,24 @@ const SURFACES: &[Surface] = &[
                 r#".lines[0] = """#,
                 "shorter than 1",
             ),
+            b(
+                "next",
+                r#".next = "a:0:0""#,
+                r#".next = "a:0:01""#,
+                "does not match",
+            ),
+            b(
+                "next",
+                r#".next = "a:999999999:0""#,
+                r#".next = "a:1000000000:0""#,
+                "does not match",
+            ),
+            b(
+                "next",
+                r#".next = "a:1:0""#,
+                r#".next = "a:0""#,
+                "does not match",
+            ),
         ],
     },
 ];
@@ -652,7 +671,8 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// Held by Rust tests of their own: console/tests/api.rs holds
 /// api.schema.json; console/core/src/plugin/, console/ops/src/plugin.rs and
 /// console/tests/events_contract.rs the plugins, the adapter's route table
-/// and the events, and the last the work order id every surface names.
+/// and the events, console/core/src/plugin/schema.rs the messages of a
+/// plugin's view, and the last the work order id every surface names.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
@@ -663,6 +683,11 @@ const ELSEWHERE: &[&str] = &[
     "plugin-review",
     "plugin-skills",
     "plugin-verdict",
+    "plugin-view-answer",
+    "plugin-view-error",
+    "plugin-view-output",
+    "plugin-view-press",
+    "plugin-view-ready",
     "event",
     "gate-answer",
 ];
@@ -1660,7 +1685,7 @@ fn console_world(w: &World) {
     fs::create_dir_all(&w.live).unwrap();
     fs::write(
         w.live_file("running.json"),
-        r#"{"cycles":[{"issue":7,"running":true,"console":"console-7.txt","status":"working","step":"build"}],"last":{"issue":9,"running":false,"console":"console-9.txt"}}"#,
+        r#"{"cycles":[{"issue":7,"running":true,"console":"console-7.txt","attempt":2,"status":"working","step":"build"}],"last":{"issue":9,"running":false,"console":"console-9.txt","attempt":1}}"#,
     )
     .unwrap();
     fs::write(
@@ -1676,16 +1701,20 @@ fn console_world(w: &World) {
 }
 
 /// <name>: the reading a console sample holds: `sample` is issue 7 of the
-/// running row, `ended` issue 9 of the last one. Run as a host runs it,
+/// running row, `ended` issue 9 of the last one, `after` issue 7 read on
+/// from after its first line. Run as a host runs it,
 /// through bin/tehas: the verb loads no settings, as the screen's does.
 fn console_run(w: &World, name: &str) -> String {
     console_world(w);
-    let issue = match name {
-        "sample" => "7",
-        "ended" => "9",
+    let args: &[&str] = match name {
+        "sample" => &["7", "--json"],
+        "ended" => &["9", "--json"],
+        // The first line of console-7.txt is 25 bytes, its newline among
+        // them, and its cycle is attempt 2.
+        "after" => &["7", "--after", "console-7.txt:2:25", "--json"],
         _ => panic!("no world for the console sample {name}"),
     };
-    let r = w.tehas("console", &[issue, "--json"]);
+    let r = w.tehas("console", args);
     assert_eq!(r.rc, 0, "console exited {}: {}", r.rc, r.out);
     assert!(!r.out.trim().is_empty(), "console printed nothing");
     jq_checked(&["."], &r.out)

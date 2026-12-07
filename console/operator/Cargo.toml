@@ -37,3 +37,5 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 tehas-core = { path = "../core", features = ["testing"] }
 # The WAT components the limits are tested on (tests/limits.rs).
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }
+# The run's directories in the file and log laws (tests/fs_laws.rs).
+tempfile = "3"

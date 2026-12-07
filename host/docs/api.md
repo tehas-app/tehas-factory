@@ -250,7 +250,7 @@ tehas status --json
 | `pushFault.line` | git's first line of why the push was refused |
 | `limit` | The limit, as [`tehas limit --json`](#tehas-limit) prints it without `api` and `reason`: `{"state": "none"}` when none is set |
 | `order` | The start order, as [`tehas order --json`](#tehas-order) prints it without `api` and `starts`, or `{"state": "unreadable"}` when the store did not answer. Left out by a factory that predates `start-order` |
-| `running` | The running cycles: `issue`, `cycle` (the cycle id, `<issue>-<attempt>` such as `12-3`, which the cycle's line in [`tehas history`](#tehas-history) carries too, unique within one `store` of [`tehas api`](#tehas-api)), `since` (when it started, the second the cycle's history line prints as `started`; null when the health file's start does not read as a time), `how` and `by` (how and by whom it was asked for, in the words of `tehas history`; `by` is left out for a cycle run by hand), `status` (the word the cycle's view reports for it, when it reports one; the word of a cycle still at work says it is not an end), `statusText` (that word in a line), `updatedAt` (when the cycle last reported), `console` (the file of the cycle's console among the host's live files, by name; `tehas console` reads it), `attempt` (the start's attempt, the second number of the cycle id) and `workOrder` (the work order the cycle serves, given by the program that ordered the work, as `api/work-order.schema.json` says: the feature `work-orders` is still being built and nothing fills it yet, so it is left out), and `progress`, where the cycle is as its driver reports it: `step`, `stepNumber` (the step the cycle is on, from 1, as the driver counts it), `stepTotal` (how many steps the cycle has), `round` (the round of a step that has run before in this cycle, from 2, or the round the driver gave), `roundLimit` (the most rounds the step may run, when the driver gives a limit) and `stepSince` (when the step started). Each is left out when not known yet, and `progress` is left out when none is known. `stepNumber`, `stepTotal` and `roundLimit` are there only when the driver puts them on its `step-started` lines. `progress` is driver-specific and may change in a minor release: show it, do not decide on it. A row whose `issue` is not a whole number of at least 1 is left out |
+| `running` | The running cycles: `issue`, `title` (the issue's title, as the queue's own file `live/status.json` last wrote it in the first of its lists that names the issue, running, queued, stopped, awaiting, completed, then planned; left out when none names it or the file is not there, cannot be read, or is not valid JSON), `cycle` (the cycle id, `<issue>-<attempt>` such as `12-3`, which the cycle's line in [`tehas history`](#tehas-history) carries too, unique within one `store` of [`tehas api`](#tehas-api)), `since` (when it started, the second the cycle's history line prints as `started`; null when the health file's start does not read as a time), `how` and `by` (how and by whom it was asked for, in the words of `tehas history`; `by` is left out for a cycle run by hand), `status` (the word the cycle's view reports for it, when it reports one; the word of a cycle still at work says it is not an end), `statusText` (that word in a line), `updatedAt` (when the cycle last reported), `console` (the file of the cycle's console among the host's live files, by name; `tehas console` reads it), `attempt` (the start's attempt, the second number of the cycle id) and `workOrder` (the work order the cycle serves, given by the program that ordered the work, as `api/work-order.schema.json` says: the feature `work-orders` is still being built and nothing fills it yet, so it is left out), and `progress`, where the cycle is as its driver reports it: `step`, `stepNumber` (the step the cycle is on, from 1, as the driver counts it), `stepTotal` (how many steps the cycle has), `round` (the round of a step that has run before in this cycle, from 2, or the round the driver gave), `roundLimit` (the most rounds the step may run, when the driver gives a limit) and `stepSince` (when the step started). Each is left out when not known yet, and `progress` is left out when none is known. `stepNumber`, `stepTotal` and `roundLimit` are there only when the driver puts them on its `step-started` lines. `progress` is driver-specific and may change in a minor release: show it, do not decide on it. A row whose `issue` is not a whole number of at least 1 is left out |
 | `last` | The factory's last start, its ending once the cycle ended, in a running cycle's row shape: the same fields as one of the `running` rows. Left out when the health file names no last, as the files written before tehas 2.1 did, and when its number is not a whole number of at least 1 |
 | `planning` | The planning turns in flight: `issue`, `turn` (the session's turn that runs, from 1) and `since` (when it started; left out for a turn started before this was kept). A session whose last turn ended in error and waits for a person is not in flight and is not here; the text summary has a line for it |
 | `demand.waiting` | Open issues that would start if there were room: `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
@@ -294,6 +294,7 @@ tehas status --json
 | `links.completed` | The closed issues on GitHub |
 | `links.all` | All issues of the repository on GitHub |
 | `noResources` | `true` when the last round of the queue found no resources for a cycle: the pill's word. Left out when the queue's file is not there, cannot be read, or is not valid JSON |
+| `queueTime` | When the queue's own file, `live/status.json`, was last written: the time the four lists, their `links`, `noResources`, `starts` and the cycles' `title` are as of, which the dashboard shows as when the queue was read. Not the health file's `time`: the two files are written apart. Left out when the queue's file is not there, cannot be read, or is not valid JSON, or gives no time that reads as one |
 | `room.cycles` | Free slots under `TEHAS_MAX_CYCLES`. Below 0 when more cycles run than it allows, as after it was lowered |
 | `room.refreshes` | Free slots of the refresh lane, `TEHAS_REFRESH_SLOTS`; left out when no lane is kept: `TEHAS_REFRESH_SLOTS=0`, or no refresh request waiting and no refresh running |
 | `room.maxAwaiting` | Room under `TEHAS_MAX_AWAITING`, the cycles running and pull requests waiting for review together. Below 0 when more wait than it allows. Left out when the last poll did not need to read it |
@@ -343,8 +344,8 @@ them in step, and a program can copy the samples into its own tests.
 
 It reads `~/tehas/live/health.json`, and `protolab.json`, `previews.json` and
 `status.json` beside it when they are there, and nothing else: no network, no
-instance settings, and it writes nothing. The four lists, their `links` and
-`noResources` are then as the queue's own file, `live/status.json`, last
+instance settings, and it writes nothing. The four lists, their `links`,
+`noResources`, `queueTime` and the cycles' `title` are then as the queue's own file, `live/status.json`, last
 wrote them: `tehasbot status` rewrites it in each round of the queue. Without a health file it prints nothing on
 standard output and exits 3. Exit 0 on `pass` and `warn`; 3 on `fail`, a stale
 file or no file; 64 on an argument other than `--json`.
@@ -1800,13 +1801,13 @@ or malformed, before any `df`,
 ## tehas console
 
 ```
-tehas console <issue> [--json]
+tehas console <issue> [--after CURSOR] [--json]
 ```
 
 ```json
 {"api": 1, "ended": false, "issue": "7",
  "lines": ["cycle for issue 7 begins", "build: 3 of 5 checks pass"],
- "name": "console-7.txt"}
+ "name": "console-7.txt", "next": "console-7.txt:2:51"}
 ```
 
 The tail of the console file of one issue: the same file `tehas top` shows
@@ -1820,10 +1821,29 @@ console program masks the file's bytes as it writes them. It writes
 nothing, calls no GitHub, no model and no Docker, and loads no instance
 settings. Without `--json` the lines print one per line.
 
+The dashboard follows a console from its start; a program follows it with
+`next`. Keep `next` and pass it as `--after` to read the whole lines that
+came after it, read forward from there, at most 200 non-empty ones, each
+once: the next answer's `next` takes up where those lines stop. A last line
+still without its newline is in the tail but not yet past `next`, so it
+comes again, whole, in the answer that reads on. Each line read on is
+masked with the lines just before the place in view, so a key opened above
+it stays masked. A cursor that is no place of the file read now starts the
+file over, and the answer says so with `continued` false: a cursor from
+another cycle of the issue, whose attempt is not the one the file is of now
+because a new cycle wrote the file again, one whose file has another name,
+one past the end, or one not right after a newline. When `running.json`
+has no row of the issue, the attempt reads 0 on both sides, so a cycle that
+began and ended between two such reads is not told from the one before.
+Pass the cursor of an answer with its byte as 0 to read the file from its
+start.
+
 `api/console.schema.json` in the source says what the object holds, and
-`api/console.sample.json` and `api/console.ended.json` are samples of it:
-one reading of a running cycle, one of the cycle that ended last. A file
-that is not there is no answer: the command exits 1.
+`api/console.sample.json`, `api/console.ended.json` and
+`api/console.after.json` are samples of it: one reading of a running cycle,
+one of the cycle that ended last, and one read on from after the first line
+of the running one. A file that is not there is no answer: the command
+exits 1.
 
 | Field | Meaning |
 | --- | --- |
@@ -1831,6 +1851,8 @@ that is not there is no answer: the command exits 1.
 | `issue` | The number given, as words: digits, no leading zero |
 | `lines` | The kept lines, oldest first: at most 200, none empty, each masked as a log is |
 | `name` | The file the answer came from, as `live/` names it |
+| `next` | Where to read on from: the file's name, the attempt of the cycle the file is of (the `attempt` of the issue's row in `live/running.json`, running or last, and 0 when no row gives one) and the byte after the last whole line given, as `<name>:<attempt>:<byte>`. Keep it as it is and give it back as `--after` |
+| `continued` | With `--after` only: `true` when the lines follow the place the cursor named, `false` when they start the file over |
 
 Exit 0 when it printed; 1 when there is no console file of that issue; 64 on
 an argument it does not know, or when neither `TEHAS_HOME` nor `HOME` is

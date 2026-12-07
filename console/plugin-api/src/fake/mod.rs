@@ -41,8 +41,8 @@ const FUNCTIONS: &str = include_str!("../../../../api/wit/functions.txt");
 /// arranged for them could never reach the run.
 const NO_ERROR: &[&str] = &["log.log"];
 
-/// The cap on one file a run writes: the `/state` quota of the operator's
-/// limits (normative part 1.4), which `cap` lowers for a test.
+/// The cap on one file a run writes, which `cap` lowers for a test. It
+/// is one file's cap, not the `/state` quota of part 1.4.
 const WRITE_CAP: usize = 256 << 20;
 
 /// The host as a test arranges it, and what the run did to it.
