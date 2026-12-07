@@ -108,9 +108,9 @@ look=$(sed -n '/handle @look {/,/file_server/p' "$T_ROOT/host/edge/router.Caddyf
 t_contains "$look" 'uri strip_prefix /fun'
 t_eq "$(grep -c 'rewrite' <<<"$look")" 0
 
-t_case "the docs server sends /floor to the front page, and has no business page"
+t_case "the docs server serves no /floor and has no business page"
 caddy=$(cat "$T_ROOT/host/edge/docs.Caddyfile")
-t_contains "$caddy" 'redir /floor / permanent'
+t_lacks "$caddy" '/floor'
 t_eq "$(grep -c 'index.html' <<<"$caddy")" 0
 t_eq "$(grep -ciE 'business|TEHAS_DESIGN:' <<<"$caddy")" 0
 

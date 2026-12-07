@@ -89,11 +89,9 @@
             file_server
         }
         # The front page is the plain dashboard, which the layout draws for /
-        # as for /dashboard. The factory floor left in 2.0: its address sends
-        # a link to the front page. Assets stay under /fun/.
+        # as for /dashboard. Assets stay under /fun/.
         redir /fun /
         redir /fun/ /
-        redir /floor / permanent
         # Browsers and crawlers ask for /favicon.ico whatever a page links.
         # They get the icon the pages link, as the SVG it is.
         handle /favicon.ico {
