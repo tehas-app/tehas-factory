@@ -207,6 +207,67 @@ pub fn parts_within(doc: &str, scripting: bool, budget: &Budget) -> Vec<Part> {
     out
 }
 
+/// Where an import map goes in `doc`, a byte offset: just after the
+/// doctype, the `<html>` start tag and the `<head>` start tag that come
+/// first, with comments and white space between them passed over, and
+/// before any other tag or text, so the map is the page's first script.
+/// The page is read by the tokenizer [`parts`] reads with, a character at
+/// a time, so each place is where a browser's tokenizer ends that tag;
+/// the read stops at the first token past them. A page that is not UTF-8
+/// is read to its first byte that is not.
+pub fn import_map_at(doc: &[u8]) -> usize {
+    READS.with(|r| r.set(r.get() + 1));
+    let text = match std::str::from_utf8(doc) {
+        Ok(t) => t,
+        Err(e) => std::str::from_utf8(&doc[..e.valid_up_to()]).unwrap_or_default(),
+    };
+    let tok = Tokenizer::new(Place::default(), TokenizerOpts::default());
+    let input = BufferQueue::default();
+    for (i, c) in text.char_indices() {
+        tok.sink.end.set(i + c.len_utf8());
+        input.push_back(StrTendril::from_char(c));
+        while !matches!(tok.feed(&input), TokenizerResult::Done) {}
+        if tok.sink.done.get() {
+            break;
+        }
+    }
+    tok.sink.at.get()
+}
+
+/// What [`import_map_at`] has read: the place so far, the end of the
+/// character last fed, and whether the read is past the tags it places
+/// after.
+#[derive(Default)]
+struct Place {
+    at: Cell<usize>,
+    end: Cell<usize>,
+    done: Cell<bool>,
+}
+
+impl TokenSink for Place {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        if self.done.get() {
+            return TokenSinkResult::Continue;
+        }
+        match token {
+            Token::ParseError(_) | Token::CommentToken(_) => {}
+            Token::CharacterTokens(t) if t.chars().all(|c| c.is_ascii_whitespace()) => {}
+            Token::DoctypeToken(_) => self.at.set(self.end.get()),
+            Token::TagToken(t) if t.kind == TagKind::StartTag && &*t.name == "html" => {
+                self.at.set(self.end.get());
+            }
+            Token::TagToken(t) if t.kind == TagKind::StartTag && &*t.name == "head" => {
+                self.at.set(self.end.get());
+                self.done.set(true);
+            }
+            _ => self.done.set(true),
+        }
+        TokenSinkResult::Continue
+    }
+}
+
 /// Where the HTML standard's tokenizer is inside a tag, from its name to
 /// its `>`.
 #[derive(Clone, Copy)]
@@ -838,6 +899,26 @@ impl TreeSink for Sink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The import map's place is where the tokenizer ends each tag: a `>`
+    /// in a quoted value ends none, text ends the head's start, and a
+    /// page that is not UTF-8 is read to its first byte that is not.
+    #[test]
+    fn the_import_map_goes_where_the_tokenizer_ends_the_first_tags() {
+        for (doc, at) in [
+            (&b""[..], 0),
+            (b"<p>x", 0),
+            (b"<!doctype html>\n<html>\n<head>\n<p>", 29),
+            (b"<html title='>'><head title=\"<p>\">", 34),
+            (b"<html><!-- <p> -->\n<head>", 25),
+            (b"<html>x<head>", 6),
+            (b"<html></head><head>", 6),
+            (b"<html>\xff<head>", 6),
+            (b"<!doctype html", 0),
+        ] {
+            assert_eq!(import_map_at(doc), at, "{:?}", String::from_utf8_lossy(doc));
+        }
+    }
 
     fn tag(name: &str, attrs: &[(&str, &str)], line: usize, body: Option<&str>) -> Part {
         Part::Tag {

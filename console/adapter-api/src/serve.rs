@@ -1,0 +1,1029 @@
+//! The host's side of a caller socket (10.2, 10.5, 10.6): one connection
+//! answered from a `tehas_ports::Site`, the same frames `site` sends read
+//! back into the ports' calls. The adapter host answers each caller this
+//! way from the shim over its adapter's instance; a test answers it from
+//! the ports' `FakeSite`. Either way the caller reaches its ports through
+//! the one path, `site::AdapterSite`, and nothing else.
+//!
+//! The socket decides the port set, never the frame text: a port the
+//! socket does not serve is `Forbidden` before any handle opens (10.5). A
+//! handle answers only on its own port. Arguments that do not read are
+//! `Refused(Invalid)`; a method no port has is `Refused(Unsupported)`.
+
+use std::collections::HashMap;
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use tehas_ports as p;
+
+use crate::caller::end_of;
+use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use crate::operator;
+use crate::site::realm_name;
+use crate::sockets::{self, Port, Socket};
+use crate::typed::{decode, encode};
+
+/// One handle a connection opened, by its port.
+enum Open {
+    Tickets(Box<dyn p::Tickets + Send>),
+    TicketWrites(Box<dyn p::TicketWrites + Send>),
+    Blueprints(Box<dyn p::Blueprints + Send>),
+    BlueprintWrites(Box<dyn p::BlueprintWrites + Send>),
+    CodeHost(Box<dyn p::CodeHost + Send>),
+    CodeHostWrites(Box<dyn p::CodeHostWrites + Send>),
+    Identity(Box<dyn p::Identity + Send>),
+    Board(Box<dyn p::Board + Send>),
+}
+
+impl Open {
+    fn port(&self) -> Port {
+        match self {
+            Open::Tickets(_) => Port::Tickets,
+            Open::TicketWrites(_) => Port::TicketWrites,
+            Open::Blueprints(_) => Port::Blueprints,
+            Open::BlueprintWrites(_) => Port::BlueprintWrites,
+            Open::CodeHost(_) => Port::CodeHost,
+            Open::CodeHostWrites(_) => Port::CodeHostWrites,
+            Open::Identity(_) => Port::Identity,
+            Open::Board(_) => Port::Board,
+        }
+    }
+}
+
+/// A call's answer: the end's item, and the bytes of a stream sent before
+/// it as `chunk` frames.
+type Answer = Result<(Item, Vec<u8>), p::Outcome>;
+
+/// The arguments of a call as the method's own types.
+fn arg<T: DeserializeOwned>(args: &Item) -> Result<T, p::Outcome> {
+    decode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))
+}
+
+/// A method's own return, whole, as the end's item.
+fn out<R: Serialize>(answer: &R) -> Answer {
+    encode(answer)
+        .map(|item| (item, Vec::new()))
+        .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+}
+
+/// A stream's method: the bytes it wrote, and its own answer.
+fn streamed(run: impl FnOnce(&mut Vec<u8>) -> p::Did) -> Answer {
+    let mut bytes = Vec::new();
+    let did = run(&mut bytes);
+    let (item, _) = out(&did)?;
+    Ok((item, bytes))
+}
+
+/// The files a write sent with its call, by sum: the adapter's `Blobs`.
+struct Held(Vec<(p::Sum, Vec<u8>)>);
+
+impl Held {
+    fn of(blobs: Option<&Item>) -> Held {
+        let mut held = Vec::new();
+        for entry in blobs.and_then(Item::list).unwrap_or_default() {
+            let sum = entry.get("sum").and_then(|s| decode::<p::Sum>(s).ok());
+            let bytes = entry.get("bytes").and_then(Item::bytes);
+            if let (Some(sum), Some(bytes)) = (sum, bytes) {
+                held.push((sum, bytes.to_vec()));
+            }
+        }
+        Held(held)
+    }
+}
+
+impl p::Blobs for Held {
+    fn open(&self, sum: &p::Sum) -> Option<Box<dyn Read + '_>> {
+        self.0
+            .iter()
+            .find(|(s, _)| s == sum)
+            .map(|(_, bytes)| Box::new(bytes.as_slice()) as Box<dyn Read + '_>)
+    }
+}
+
+fn reports(h: &mut dyn p::Reports, method: &str) -> Answer {
+    match method {
+        "take-reports" => out(&h.take_reports()),
+        _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+    }
+}
+
+fn cites<H: p::Cites + p::Reports + ?Sized>(h: &mut H, method: &str, a: &Item) -> Answer {
+    match method {
+        "cite" => {
+            let (what,): (p::Cite,) = arg(a)?;
+            out(&h.cite(&what))
+        }
+        "link" => {
+            let (what,): (p::Cite,) = arg(a)?;
+            out(&h.link(&what))
+        }
+        "take-reports" => out(&h.take_reports()),
+        _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+    }
+}
+
+fn tickets(h: &mut dyn p::Tickets, method: &str, a: &Item) -> Answer {
+    match method {
+        "ticket" => {
+            let (key, depth, history): (p::TicketKey, p::Depth, Option<p::Window>) = arg(a)?;
+            out(&h.ticket(&key, depth, history))
+        }
+        "what-is" => {
+            let (number,) = arg(a)?;
+            out(&h.what_is(number))
+        }
+        "what-are" => {
+            let (numbers,): (Vec<_>,) = arg(a)?;
+            out(&h.what_are(&numbers))
+        }
+        "list" => {
+            let (filter, bound): (p::Filter, p::Bound) = arg(a)?;
+            out(&h.list(&filter, bound))
+        }
+        "recent" => {
+            let (filter, first): (p::Filter, _) = arg(a)?;
+            out(&h.recent(&filter, first))
+        }
+        "recently-closed" => {
+            let (first,) = arg(a)?;
+            out(&h.recently_closed(first))
+        }
+        "count" => {
+            let (filter,): (p::Filter,) = arg(a)?;
+            out(&h.count(&filter))
+        }
+        "several" => {
+            let (keys,): (Vec<p::TicketKey>,) = arg(a)?;
+            out(&h.several(&keys))
+        }
+        "several-with-closers" => {
+            let (keys,): (Vec<p::TicketKey>,) = arg(a)?;
+            out(&h.several_with_closers(&keys))
+        }
+        "history" => {
+            let (key, window, only): (p::TicketKey, p::Window, Option<Vec<p::HappenedKind>>) =
+                arg(a)?;
+            out(&h.history(&key, window, only.as_deref()))
+        }
+        "notes" => {
+            let (key, window): (p::TicketKey, p::Window) = arg(a)?;
+            out(&h.notes(&key, window))
+        }
+        "note-edits" => {
+            let (id, bound): (p::CommentId, p::Bound) = arg(a)?;
+            out(&h.note_edits(&id, bound))
+        }
+        "blockers" => {
+            let (key,): (p::TicketKey,) = arg(a)?;
+            out(&h.blockers(&key))
+        }
+        "parts" => {
+            let (key,): (p::TicketKey,) = arg(a)?;
+            out(&h.parts(&key))
+        }
+        "closed-since" => {
+            let (filter, since, bound): (p::Filter, p::At, p::Bound) = arg(a)?;
+            out(&h.closed_since(&filter, since, bound))
+        }
+        "search" => {
+            let (words, within, open, first): (String, p::Within, Option<bool>, _) = arg(a)?;
+            out(&p::Tickets::search(h, &words, within, open, first))
+        }
+        "filed-by" => {
+            let (by, since, bound): (p::AccountId, p::At, p::Bound) = arg(a)?;
+            out(&h.filed_by(&by, since, bound))
+        }
+        "find-marked" => {
+            let (mark, kind, key, open): (p::Mark, p::MarkerKind, p::MarkerKey, Option<bool>) =
+                arg(a)?;
+            out(&h.find_marked(&mark, &kind, &key, open))
+        }
+        "kinds" => out(&h.kinds()),
+        "marks" => {
+            let (bound,) = arg(a)?;
+            out(&h.marks(bound))
+        }
+        "targets" => {
+            let (bound,) = arg(a)?;
+            out(&h.targets(bound))
+        }
+        "members" => {
+            let (target, bound): (p::TargetId, p::Bound) = arg(a)?;
+            out(&h.members(&target, bound))
+        }
+        "changed" => {
+            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
+            out(&p::Tickets::changed(h, since.as_ref()))
+        }
+        "delta" => {
+            let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
+            out(&p::Tickets::delta(h, from.as_ref(), bound))
+        }
+        "new-ticket-link" => {
+            let (title, text): (String, String) = arg(a)?;
+            out(&h.new_ticket_link(&title, &text))
+        }
+        _ => cites(h, method, a),
+    }
+}
+
+fn ticket_writes(h: &mut dyn p::TicketWrites, method: &str, a: &Item) -> Answer {
+    match method {
+        "apply" => {
+            let (key, step): (p::TicketKey, p::Step) = arg(a)?;
+            out(&h.apply(&key, &step))
+        }
+        "prepare" => {
+            let answer = h.prepare().map_err(|u| (u.mark, u.why));
+            out(&answer)
+        }
+        "prepare-one" => {
+            let (mark,): (p::Mark,) = arg(a)?;
+            out(&h.prepare_one(&mark))
+        }
+        "ensure-mark" => {
+            let (spec,): (p::MarkSpec,) = arg(a)?;
+            out(&h.ensure_mark(&spec))
+        }
+        "mark" => {
+            let (key, mark): (p::TicketKey, p::Mark) = arg(a)?;
+            out(&h.mark(&key, &mark))
+        }
+        "unmark" => {
+            let (key, mark): (p::TicketKey, p::Mark) = arg(a)?;
+            out(&h.unmark(&key, &mark))
+        }
+        "close" => {
+            let (key, reason): (p::TicketKey, p::CloseReason) = arg(a)?;
+            out(&h.close(&key, &reason))
+        }
+        "close-at" => {
+            let (key, reason): (p::TicketKey, p::CloseReason) = arg(a)?;
+            out(&h.close_at(&key, &reason))
+        }
+        "note" => {
+            let (key, body, markers): (p::TicketKey, String, Vec<p::Marker>) = arg(a)?;
+            out(&h.note(&key, &body, &markers))
+        }
+        "file" => {
+            let (new,): (p::NewTicket,) = arg(a)?;
+            out(&h.file(&new))
+        }
+        "edit" => {
+            let (key, title, text, markers, since): (
+                p::TicketKey,
+                Option<String>,
+                Option<String>,
+                p::MarkerEdit,
+                p::Revision,
+            ) = arg(a)?;
+            out(&h.edit(&key, title.as_deref(), text.as_deref(), &markers, &since))
+        }
+        "reopen" => {
+            let (key,): (p::TicketKey,) = arg(a)?;
+            out(&h.reopen(&key))
+        }
+        "set-kind" => {
+            let (key, kind): (p::TicketKey, Option<p::Kind>) = arg(a)?;
+            out(&h.set_kind(&key, kind.as_ref()))
+        }
+        "set-priority" => {
+            let (key, priority): (p::TicketKey, p::Priority) = arg(a)?;
+            out(&h.set_priority(&key, priority))
+        }
+        "wait-on" => {
+            let (key, on): (p::TicketKey, p::Item) = arg(a)?;
+            out(&h.wait_on(&key, &on))
+        }
+        "stop-waiting" => {
+            let (key, on): (p::TicketKey, p::Item) = arg(a)?;
+            out(&h.stop_waiting(&key, &on))
+        }
+        "assign" => {
+            let (key, who): (p::TicketKey, p::AccountId) = arg(a)?;
+            out(&h.assign(&key, &who))
+        }
+        "add-part" => {
+            let (parent, child): (p::TicketKey, p::TicketKey) = arg(a)?;
+            out(&h.add_part(&parent, &child))
+        }
+        "remove-part" => {
+            let (parent, child): (p::TicketKey, p::TicketKey) = arg(a)?;
+            out(&h.remove_part(&parent, &child))
+        }
+        "new-target" => {
+            let (title, due): (String, Option<p::At>) = arg(a)?;
+            out(&h.new_target(&title, due))
+        }
+        "edit-target" => {
+            let (id, edit): (p::TargetId, p::TargetEdit) = arg(a)?;
+            out(&h.edit_target(&id, &edit))
+        }
+        "set-target" => {
+            let (key, target): (p::TicketKey, Option<p::TargetId>) = arg(a)?;
+            out(&h.set_target(&key, target.as_ref()))
+        }
+        _ => tickets(h, method, a),
+    }
+}
+
+fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
+    match method {
+        "blueprint" => {
+            let (no, depth): (p::BlueprintNo, p::Depth) = arg(a)?;
+            out(&h.blueprint(no, depth))
+        }
+        "several" => {
+            let (nos, depth): (Vec<p::BlueprintNo>, p::Depth) = arg(a)?;
+            out(&p::Blueprints::several(h, &nos, depth))
+        }
+        "comments" => {
+            let (no, bound): (p::BlueprintNo, p::Bound) = arg(a)?;
+            out(&h.comments(no, bound))
+        }
+        "comments-by-id" => {
+            let (ids,): (Vec<p::CommentId>,) = arg(a)?;
+            out(&h.comments_by_id(&ids))
+        }
+        "body-edits" => {
+            let (no, bound): (p::BlueprintNo, p::Bound) = arg(a)?;
+            out(&h.body_edits(no, bound))
+        }
+        "comment-edits" => {
+            let (id, bound): (p::CommentId, p::Bound) = arg(a)?;
+            out(&h.comment_edits(&id, bound))
+        }
+        "body-edits-of" => {
+            let (nos, bound): (Vec<p::BlueprintNo>, p::Bound) = arg(a)?;
+            out(&h.body_edits_of(&nos, bound))
+        }
+        "body-edits-together" => {
+            let (nos, bound): (Vec<p::BlueprintNo>, p::Bound) = arg(a)?;
+            out(&h.body_edits_together(&nos, bound))
+        }
+        "comment-edits-of" => {
+            let (ids, bound): (Vec<p::CommentId>, p::Bound) = arg(a)?;
+            out(&h.comment_edits_of(&ids, bound))
+        }
+        "search" => {
+            let (words, within, open, first): (String, p::Within, Option<bool>, _) = arg(a)?;
+            out(&p::Blueprints::search(h, &words, within, open, first))
+        }
+        "attachments" => {
+            let (no,): (p::BlueprintNo,) = arg(a)?;
+            out(&h.attachments(no))
+        }
+        "attachments-in" => {
+            let (text,): (String,) = arg(a)?;
+            out(&h.attachments_in(&text))
+        }
+        "fetch" => {
+            let (id, limit): (p::AttachmentId, u64) = arg(a)?;
+            streamed(|into| h.fetch(&id, limit, into))
+        }
+        "changed" => {
+            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
+            out(&p::Blueprints::changed(h, since.as_ref()))
+        }
+        "delta" => {
+            let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
+            out(&p::Blueprints::delta(h, from.as_ref(), bound))
+        }
+        _ => cites(h, method, a),
+    }
+}
+
+fn blueprint_writes(h: &mut dyn p::BlueprintWrites, method: &str, a: &Item) -> Answer {
+    match method {
+        "open" => {
+            let (new,): (p::NewBlueprint,) = arg(a)?;
+            out(&h.open(&new))
+        }
+        "edit" => {
+            let (no, title, body, markers, since): (
+                p::BlueprintNo,
+                Option<String>,
+                Option<String>,
+                p::MarkerEdit,
+                p::Revision,
+            ) = arg(a)?;
+            out(&h.edit(no, title.as_deref(), body.as_deref(), &markers, &since))
+        }
+        "comment" => {
+            let (no, body, markers): (p::BlueprintNo, String, Vec<p::Marker>) = arg(a)?;
+            out(&h.comment(no, &body, &markers))
+        }
+        "edit-comment" => {
+            let (id, body, markers, since): (p::CommentId, String, p::MarkerEdit, p::Revision) =
+                arg(a)?;
+            out(&h.edit_comment(&id, &body, &markers, &since))
+        }
+        "close" => {
+            let (no, done): (p::BlueprintNo, bool) = arg(a)?;
+            out(&h.close(no, done))
+        }
+        _ => blueprints(h, method, a),
+    }
+}
+
+fn code_host(h: &mut dyn p::CodeHost, method: &str, a: &Item) -> Answer {
+    match method {
+        "facts" => out(&h.facts()),
+        "branch" => {
+            let (name,): (p::Branch,) = arg(a)?;
+            out(&h.branch(&name))
+        }
+        "compare" => {
+            let (base, head): (p::CommitId, p::CommitId) = arg(a)?;
+            out(&h.compare(&base, &head))
+        }
+        "file" => {
+            let (path, at, limit): (p::RepoPath, p::Rev, u64) = arg(a)?;
+            streamed(|into| {
+                let bytes = h.file(&path, &at, limit)?;
+                into.extend_from_slice(&bytes);
+                Ok(())
+            })
+        }
+        "changes" => {
+            let (filter, bound): (p::ChangeFilter, p::Bound) = arg(a)?;
+            out(&h.changes(&filter, bound))
+        }
+        "change" => {
+            let (no, bound): (p::ChangeNo, p::Bound) = arg(a)?;
+            out(&h.change(no, bound))
+        }
+        "changed-files" => {
+            let (no, bound): (p::ChangeNo, p::Bound) = arg(a)?;
+            out(&h.changed_files(no, bound))
+        }
+        "activity" => {
+            let (no, window): (p::ChangeNo, p::Window) = arg(a)?;
+            out(&h.activity(no, window))
+        }
+        "reviews" => {
+            let (no, bound): (p::ChangeNo, p::Bound) = arg(a)?;
+            out(&h.reviews(no, bound))
+        }
+        "review-comments" => {
+            let (no, bound): (p::ChangeNo, p::Bound) = arg(a)?;
+            out(&h.review_comments(no, bound))
+        }
+        "conversation" => {
+            let (no, bound): (p::ChangeNo, p::Bound) = arg(a)?;
+            out(&h.conversation(no, bound))
+        }
+        "may-write" => {
+            let (who,): (p::Login,) = arg(a)?;
+            out(&h.may_write(&who))
+        }
+        "checks" => {
+            let (at, name): (p::CommitId, Option<String>) = arg(a)?;
+            out(&h.checks(&at, name.as_deref()))
+        }
+        "branch-checks" => {
+            let (branch, name): (p::Branch, Option<String>) = arg(a)?;
+            out(&h.branch_checks(&branch, name.as_deref()))
+        }
+        "tags" => {
+            let (bound,) = arg(a)?;
+            out(&h.tags(bound))
+        }
+        "recent-tags" => {
+            let (first,) = arg(a)?;
+            out(&h.recent_tags(first))
+        }
+        "resolve-tag" => {
+            let (name,): (p::TagName,) = arg(a)?;
+            out(&h.resolve_tag(&name))
+        }
+        "releases" => {
+            let (bound,) = arg(a)?;
+            out(&h.releases(bound))
+        }
+        "recent-releases" => {
+            let (first,) = arg(a)?;
+            out(&h.recent_releases(first))
+        }
+        "latest-release" => out(&h.latest_release()),
+        "release" => {
+            let (tag,): (p::TagName,) = arg(a)?;
+            out(&h.release(&tag))
+        }
+        "download" => {
+            let (tag, file, limit): (p::TagName, p::FileName, u64) = arg(a)?;
+            streamed(|into| h.download(&tag, &file, limit, into))
+        }
+        "archive" => {
+            let (at, limit): (p::CommitId, u64) = arg(a)?;
+            streamed(|into| h.archive(&at, limit, into))
+        }
+        "changed" => {
+            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
+            out(&p::CodeHost::changed(h, since.as_ref()))
+        }
+        "delta" => {
+            let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
+            out(&p::CodeHost::delta(h, from.as_ref(), bound))
+        }
+        "remote" => {
+            let (access,): (p::Access,) = arg(a)?;
+            // The URL alone crosses: the credential is core's to fill in
+            // (10.2), and no secret crosses the socket.
+            out(&h.remote(access).map(|remote| remote.url))
+        }
+        _ => cites(h, method, a),
+    }
+}
+
+fn code_host_writes(
+    h: &mut dyn p::CodeHostWrites,
+    method: &str,
+    a: &Item,
+    blobs: Option<&Item>,
+) -> Answer {
+    match method {
+        "open-change" => {
+            let (new,): (p::NewChange,) = arg(a)?;
+            out(&h.open_change(&new))
+        }
+        "edit-change" => {
+            let (no, title, body, markers): (
+                p::ChangeNo,
+                Option<String>,
+                Option<String>,
+                p::MarkerEdit,
+            ) = arg(a)?;
+            out(&h.edit_change(no, title.as_deref(), body.as_deref(), &markers))
+        }
+        "mark-change" => {
+            let (no, mark): (p::ChangeNo, p::Mark) = arg(a)?;
+            out(&h.mark_change(no, &mark))
+        }
+        "unmark-change" => {
+            let (no, mark): (p::ChangeNo, p::Mark) = arg(a)?;
+            out(&h.unmark_change(no, &mark))
+        }
+        "comment-change" => {
+            let (no, body, markers): (p::ChangeNo, String, Vec<p::Marker>) = arg(a)?;
+            out(&h.comment_change(no, &body, &markers))
+        }
+        "close-change" => {
+            let (no,): (p::ChangeNo,) = arg(a)?;
+            out(&h.close_change(no))
+        }
+        "merge" => {
+            let (no, head, how): (p::ChangeNo, p::CommitId, p::MergeHow) = arg(a)?;
+            out(&h.merge(no, &head, how))
+        }
+        "propose" => {
+            let (proposal,): (p::Proposal,) = arg(a)?;
+            out(&h.propose(&proposal, &Held::of(blobs)))
+        }
+        "tag" => {
+            let (name, at): (p::TagName, p::CommitId) = arg(a)?;
+            out(&h.tag(&name, &at))
+        }
+        "set-status" => {
+            let (at, status): (p::CommitId, p::Status) = arg(a)?;
+            out(&h.set_status(&at, &status))
+        }
+        "new-release" => {
+            let (new,): (p::NewRelease,) = arg(a)?;
+            out(&h.new_release(&new))
+        }
+        "upload" => {
+            let (release, name, file): (p::ReleaseId, p::FileName, p::Sum) = arg(a)?;
+            out(&h.upload(&release, &name, &file, &Held::of(blobs)))
+        }
+        "publish-release" => {
+            let (release,): (p::ReleaseId,) = arg(a)?;
+            out(&h.publish_release(&release))
+        }
+        _ => code_host(h, method, a),
+    }
+}
+
+fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
+    match method {
+        "me" => out(&h.me()),
+        "standing" => {
+            let (who,): (p::AccountId,) = arg(a)?;
+            out(&h.standing(&who))
+        }
+        "account" => {
+            let (who,): (p::AccountId,) = arg(a)?;
+            out(&h.account(&who))
+        }
+        "account-by-login" => {
+            let (login,): (p::Login,) = arg(a)?;
+            out(&h.account_by_login(&login))
+        }
+        "is-organisation" => {
+            let (name,): (p::Login,) = arg(a)?;
+            out(&h.is_organisation(&name))
+        }
+        "assignable" => {
+            let (who,): (p::AccountId,) = arg(a)?;
+            out(&h.assignable(&who))
+        }
+        "sign-in-link" => {
+            let (state,): (p::SignInState,) = arg(a)?;
+            out(&h.sign_in_link(&state))
+        }
+        "public" => out(&h.public()),
+        // `token`, `token_over` and `signed_in` carry a secret, which never
+        // crosses the socket (10.2): they are no method of the wire.
+        _ => reports(h, method),
+    }
+}
+
+fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
+    match method {
+        "open-work" => {
+            let (ask, bound): (p::BoardAsk, p::Bound) = arg(a)?;
+            out(&h.open_work(&ask, bound))
+        }
+        "work-item" => {
+            let (key, ask): (p::TicketKey, p::BoardAsk) = arg(a)?;
+            out(&h.work_item(&key, &ask))
+        }
+        "closed-work" => {
+            let (ask, since, bound): (p::BoardAsk, p::At, p::Bound) = arg(a)?;
+            out(&h.closed_work(&ask, since, bound))
+        }
+        "target-work" => {
+            let (ask, target, bound): (p::BoardAsk, p::TargetId, p::Bound) = arg(a)?;
+            out(&h.target_work(&ask, &target, bound))
+        }
+        "open-changes" => {
+            let (ask, bound): (p::ChangeAsk, p::Bound) = arg(a)?;
+            out(&h.open_changes(&ask, bound))
+        }
+        "as-blockers" => {
+            let (numbers,): (Vec<_>,) = arg(a)?;
+            out(&h.as_blockers(&numbers))
+        }
+        _ => reports(h, method),
+    }
+}
+
+/// The callers' names a host has seen, each kept once: `Caller` is a
+/// `&'static str`, so a name read off the wire is kept for the process.
+/// The set is small and bounded; a caller past the bound is `"caller"`.
+fn caller_named(name: &str) -> p::Caller {
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = names.iter().find(|n| **n == name) {
+        return p::Caller::new(known);
+    }
+    if names.len() >= 64 || name.is_empty() || name.len() > 64 {
+        return p::Caller::new("caller");
+    }
+    let kept: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.push(kept);
+    p::Caller::new(kept)
+}
+
+/// One connection's state: the frames each way, the handles it opened.
+struct Peer<'a> {
+    stream: UnixStream,
+    out: Direction,
+    in_bound: Direction,
+    calls: Calls,
+    socket: Socket,
+    site: &'a dyn p::Site,
+    open: HashMap<u64, Open>,
+    next: u64,
+}
+
+impl Peer<'_> {
+    fn recv(&mut self) -> Option<Frame> {
+        let mut head = [0u8; 4];
+        self.stream.read_exact(&mut head).ok()?;
+        let len = u32::from_be_bytes(head) as usize;
+        if len > frame::MAX_FRAME {
+            return None;
+        }
+        let mut buffer = vec![0u8; 4 + len];
+        buffer[..4].copy_from_slice(&head);
+        self.stream.read_exact(&mut buffer[4..]).ok()?;
+        let frame = frame::decode(&buffer).ok()?;
+        self.in_bound.take(&frame, &mut self.calls).ok()?;
+        Some(frame)
+    }
+
+    fn send(&mut self, kind: Kind, call: u64, body: Body) -> Option<()> {
+        let frame = Frame {
+            v: frame::PROTOCOL_V,
+            seq: self.out.next_seq(),
+            call,
+            kind,
+            body,
+        };
+        self.out.take(&frame, &mut self.calls).ok()?;
+        self.stream.write_all(&frame::encode(&frame)).ok()
+    }
+
+    /// The bytes of a stream as `chunk` frames, each within the profile's
+    /// bound, waiting for the caller's `ack` when the credit is spent.
+    fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
+        for chunk in bytes.chunks(frame::MAX_CHUNK) {
+            while self.out.send_chunk(chunk.len()).is_err() {
+                let ack = self.recv()?;
+                if ack.kind != Kind::Ack || ack.call != call {
+                    return None;
+                }
+                self.out.ack();
+            }
+            self.send(Kind::Chunk, call, Body::bytes(chunk.to_vec()))?;
+        }
+        // The last credit is owed before the end: every chunk is acked.
+        while self.out.unacked() > 0 {
+            let ack = self.recv()?;
+            if ack.kind != Kind::Ack || ack.call != call {
+                return None;
+            }
+            self.out.ack();
+        }
+        Some(())
+    }
+
+    /// One call: its answer, from the site or the handle it names.
+    fn answer(&mut self, body: &Body) -> Answer {
+        let port = body
+            .text("port")
+            .and_then(Port::parse)
+            .ok_or(p::Outcome::Refused(p::Refusal::Unsupported))?;
+        if !sockets::serves(self.socket, port) {
+            return Err(p::Outcome::Forbidden);
+        }
+        let method = body.text("method").unwrap_or_default().to_string();
+        let args = body.get("args").unwrap_or(Item::Null);
+        if port == Port::Site {
+            return self.site_call(&method, &args);
+        }
+        if method == "open" {
+            return self.open(port, body);
+        }
+        let handle = body
+            .int("handle")
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        let Some(open) = self.open.get_mut(&handle) else {
+            return Err(p::Outcome::Refused(p::Refusal::Invalid));
+        };
+        if open.port() != port {
+            // A handle answers on its own port alone.
+            return Err(p::Outcome::Forbidden);
+        }
+        let blobs = body.get("blobs");
+        match open {
+            Open::Tickets(h) => tickets(h.as_mut(), &method, &args),
+            Open::TicketWrites(h) => ticket_writes(h.as_mut(), &method, &args),
+            Open::Blueprints(h) => blueprints(h.as_mut(), &method, &args),
+            Open::BlueprintWrites(h) => blueprint_writes(h.as_mut(), &method, &args),
+            Open::CodeHost(h) => code_host(h.as_mut(), &method, &args),
+            Open::CodeHostWrites(h) => code_host_writes(h.as_mut(), &method, &args, blobs.as_ref()),
+            Open::Identity(h) => identity(h.as_mut(), &method, &args),
+            Open::Board(h) => board(h.as_mut(), &method, &args),
+        }
+    }
+
+    fn site_call(&self, method: &str, args: &Item) -> Answer {
+        match method {
+            "realms" => {
+                let words = self
+                    .site
+                    .realms()
+                    .iter()
+                    .map(|r| Item::Text(realm_name(*r).to_string()))
+                    .collect();
+                Ok((Item::List(words), Vec::new()))
+            }
+            "mark-name" => {
+                let (mark,): (p::Mark,) = arg(args)?;
+                Ok((Item::Text(self.site.mark_name(&mark)), Vec::new()))
+            }
+            "marker-text" => {
+                let (marker,): (p::Marker,) = arg(args)?;
+                Ok((Item::Text(self.site.marker_text(&marker)), Vec::new()))
+            }
+            _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+        }
+    }
+
+    /// A handle opened on the site, or on the view `until` names when the
+    /// call carries one, so the deadline holds on the host's side too.
+    fn open(&mut self, port: Port, body: &Body) -> Answer {
+        let by: p::Actor = body
+            .get("by")
+            .and_then(|by| decode(&by).ok())
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        let caller = caller_named(body.text("caller").unwrap_or_default());
+        let view;
+        let site: &dyn p::Site = match body.int("until") {
+            Some(until) => {
+                view = self.site.until(p::At::new(until));
+                view.as_ref()
+            }
+            None => self.site,
+        };
+        let open = match port {
+            Port::Tickets => Open::Tickets(site.tickets(&by, caller)?),
+            Port::TicketWrites => Open::TicketWrites(site.ticket_writes(&by, caller)?),
+            Port::Blueprints => Open::Blueprints(site.blueprints(&by, caller)?),
+            Port::BlueprintWrites => Open::BlueprintWrites(site.blueprint_writes(&by, caller)?),
+            Port::CodeHost => Open::CodeHost(site.code_host(&by, caller)?),
+            Port::CodeHostWrites => Open::CodeHostWrites(site.code_host_writes(&by, caller)?),
+            Port::Identity => Open::Identity(site.identity(&by, caller)?),
+            Port::Board => Open::Board(site.board(&by, caller)?),
+            Port::Site => return Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+        };
+        let handle = self.next;
+        self.next += 1;
+        self.open.insert(handle, open);
+        Ok((Item::Int(handle as i64), Vec::new()))
+    }
+}
+
+/// Answer one caller's connection on `socket` from `site` until the caller
+/// closes it or breaks the profile, which closes it from this end.
+pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
+    let mut peer = Peer {
+        stream,
+        out: Direction::new(),
+        in_bound: Direction::new(),
+        calls: Calls::new(),
+        socket,
+        site,
+        open: HashMap::new(),
+        next: 0,
+    };
+    while let Some(frame) = peer.recv() {
+        if frame.kind != Kind::Call {
+            // Nothing but a call opens an exchange from the caller's end.
+            return;
+        }
+        let call = frame.call;
+        let sent = match peer.answer(&frame.body) {
+            Ok((item, bytes)) => peer.stream(call, &bytes).and_then(|()| {
+                peer.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
+            }),
+            Err(outcome) => peer.send(Kind::End, call, end_of(&outcome, None)),
+        };
+        if sent.is_none() {
+            return;
+        }
+    }
+}
+
+/// The five caller sockets of one directory, each answered from one site:
+/// what the adapter host serves, and what a test hands a program under
+/// test as its operator-given source. The sockets go when it is dropped.
+pub struct Served {
+    dir: PathBuf,
+}
+
+impl Served {
+    /// Bind the five sockets in `dir` and answer every connection on its
+    /// own thread from `site`.
+    pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
+        for (socket, listener) in sockets::bind(dir)?.into_bound() {
+            let site = site.clone();
+            std::thread::spawn(move || accept(&listener, socket, &site));
+        }
+        Ok(Served {
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    /// The directory the sockets are in: the address a caller is given.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// For a test: `site` served in a directory of its own under the
+    /// temporary directory, short enough for a socket's path.
+    pub fn temp(site: Arc<dyn p::Site>) -> io::Result<Served> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ad-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The host's own directory: no group or other may write to it,
+        // whatever the umask.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)?;
+        Served::start(&dir, site)
+    }
+
+    /// The name and value a program under test is given, so it takes its
+    /// ports from this directory by the one path it takes them on a host.
+    pub fn env(&self) -> (&'static str, &Path) {
+        (operator::SOCK_DIR, &self.dir)
+    }
+
+    /// The site of `socket`'s caller here, reached as a program reaches it.
+    pub fn site(&self, socket: Socket) -> Arc<dyn p::Site> {
+        operator::site_at(&self.dir, socket)
+    }
+
+    /// The site of `socket`'s caller, holding the served directory for as
+    /// long as the site lives: what a test hands logic that takes a site.
+    pub fn into_site(self, socket: Socket) -> ServedSite {
+        ServedSite {
+            site: self.site(socket),
+            _served: self,
+        }
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        for name in sockets::NAMES {
+            let _ = std::fs::remove_file(self.dir.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+/// A caller's site over a served directory it holds: every method is the
+/// caller's site's own.
+pub struct ServedSite {
+    site: Arc<dyn p::Site>,
+    _served: Served,
+}
+
+impl p::Site for ServedSite {
+    fn realms(&self) -> &[p::Realm] {
+        self.site.realms()
+    }
+    fn tickets(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Tickets + Send>> {
+        self.site.tickets(by, c)
+    }
+    fn ticket_writes(
+        &self,
+        by: &p::Actor,
+        c: p::Caller,
+    ) -> p::Got<Box<dyn p::TicketWrites + Send>> {
+        self.site.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Blueprints + Send>> {
+        self.site.blueprints(by, c)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &p::Actor,
+        c: p::Caller,
+    ) -> p::Got<Box<dyn p::BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, c)
+    }
+    fn code_host(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::CodeHost + Send>> {
+        self.site.code_host(by, c)
+    }
+    fn code_host_writes(
+        &self,
+        by: &p::Actor,
+        c: p::Caller,
+    ) -> p::Got<Box<dyn p::CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, c)
+    }
+    fn identity(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Identity + Send>> {
+        self.site.identity(by, c)
+    }
+    fn board(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
+        self.site.board(by, c)
+    }
+    fn meter(&self) -> Vec<p::MeterRow> {
+        self.site.meter()
+    }
+    fn mark_name(&self, mark: &p::Mark) -> String {
+        self.site.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &p::Marker) -> String {
+        self.site.marker_text(marker)
+    }
+    fn until(&self, until: p::At) -> Arc<dyn p::Site> {
+        self.site.until(until)
+    }
+}
+
+fn accept(listener: &UnixListener, socket: Socket, site: &Arc<dyn p::Site>) {
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let site = site.clone();
+                std::thread::spawn(move || answer(stream, socket, site.as_ref()));
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+    }
+}

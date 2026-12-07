@@ -28,7 +28,19 @@ const BASELINE: &str = "api/surface-2.0.txt";
 
 /// Fields of a building feature's `--json` output, with the feature. When the
 /// feature ships its row goes and the field joins the surface.
-const BUILDING_FIELDS: &[(&str, &str)] = &[];
+const BUILDING_FIELDS: &[(&str, &str)] = &[
+    ("event-cycle-started.workOrder", "work-orders"),
+    ("event-cycle-parked.workOrder", "work-orders"),
+    ("event-question-asked.workOrder", "work-orders"),
+    ("event-cycle-ended.workOrder", "work-orders"),
+    ("event-change-offered.workOrder", "work-orders"),
+    ("event-change-merged.workOrder", "work-orders"),
+    ("event-cycle-started-before.workOrder", "work-orders"),
+    ("status.running[].workOrder", "work-orders"),
+    ("status.last.workOrder", "work-orders"),
+    ("history.runs[].workOrder", "work-orders"),
+    ("export.runs[].workOrder", "work-orders"),
+];
 
 /// Schemas of api/ that are a building feature's whole, with the feature:
 /// none of their fields is on the surface until it ships.
@@ -241,7 +253,16 @@ fn surface() -> BTreeSet<String> {
         for arg in &tool.args {
             out.insert(format!("tool {} arg {arg}", tool.name));
         }
-        out.extend(tool.answers);
+        // The answers of a building feature (mcp::tools::BUILDING_ANSWERS)
+        // join the surface when it ships.
+        let prefix = format!("tool {} answer ", tool.name);
+        out.extend(tool.answers.into_iter().filter(|a| {
+            !a.strip_prefix(&prefix).is_some_and(|path| {
+                mcp::tools::BUILDING_ANSWERS
+                    .iter()
+                    .any(|(t, p, f)| *t == tool.name && *p == path && building(f))
+            })
+        }));
     }
     for (object, schema) in schemas() {
         let whole = BUILDING_SCHEMAS
@@ -387,6 +408,12 @@ fn each_building_field_is_of_a_building_feature() {
         assert!(
             building(feature),
             "{field}: {feature} is not building; take the row out of BUILDING_FIELDS"
+        );
+    }
+    for (tool, path, feature) in mcp::tools::BUILDING_ANSWERS {
+        assert!(
+            building(feature),
+            "tool {tool} answer {path}: {feature} is not building; take the row out of BUILDING_ANSWERS"
         );
     }
     for (object, feature) in BUILDING_SCHEMAS {

@@ -35,7 +35,12 @@ const VALUE_MAX: usize = 64;
 const LIVE: [&str; 4] = ["status", "running", "analytics", "plugins"];
 
 /// The days of `clock:`, from `mon`.
-pub const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+pub(super) const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/// The most times of day a plugin's `clock:` words may name (floating 1.6),
+/// and so the most one word may name: its grammar bounds the word, not
+/// [`VALUE_MAX`].
+pub(super) const CLOCK_TIMES_MAX: usize = 24;
 
 /// The longest `every:` period, 720h, in minutes.
 const EVERY_MAX: u64 = 720 * 60;
@@ -87,7 +92,7 @@ pub fn check(word: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("{front}: wants a value after the colon"));
     }
-    if value.len() > VALUE_MAX {
+    if value.len() > VALUE_MAX && front != "clock" {
         return Err(format!("{front}: its value is over {VALUE_MAX} characters"));
     }
     match front {
@@ -144,21 +149,21 @@ fn is_number(s: &str) -> bool {
 
 /// Whether `word` is a token budget, `model:<tokens>`: the ask the 1h floor
 /// of `every:` follows.
-pub fn is_model_budget(word: &str) -> bool {
+pub(super) fn is_model_budget(word: &str) -> bool {
     word.strip_prefix("model:").is_some_and(is_number)
 }
 
 /// A schedule word, read: `every:` in minutes, or `clock:` as a set of days
 /// (bit 0 `mon` to bit 6 `sun`) and minutes of the day.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Schedule {
+pub(super) enum Schedule {
     Every(u32),
     Clock { days: u8, times: Vec<u16> },
 }
 
 /// The schedule `word` asks, or `None` when it is not a well formed
 /// `every:` or `clock:` word.
-pub fn schedule(word: &str) -> Option<Schedule> {
+pub(super) fn schedule(word: &str) -> Option<Schedule> {
     match word.split_once(':')? {
         ("every", v) => every(v).ok().map(Schedule::Every),
         ("clock", v) => clock(v)
@@ -231,6 +236,11 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
         }
     }
     let mut minutes = Vec::new();
+    if times.split(',').count() > CLOCK_TIMES_MAX {
+        return Err(format!(
+            "clock: at most {CLOCK_TIMES_MAX} times, the most a day may hold"
+        ));
+    }
     for t in times.split(',') {
         let m = time(t).ok_or_else(|| format!("clock: {t} is not a time of 00:00 to 23:59"))?;
         if minutes.contains(&m) {
@@ -268,7 +278,8 @@ pub struct FramePage {
     /// The menu label and the route's last part, `/_outside/<id>`.
     pub id: String,
     pub url: String,
-    /// Scheme, host and port: what the wrapper's `frame-src` names.
+    /// Scheme, host and port as a browser writes them, the port as its number
+    /// and left out when it is 443: what the wrapper's `frame-src` names.
     pub origin: String,
 }
 
@@ -290,9 +301,11 @@ pub fn frame_pages(words: &[&str], domain: &str) -> Result<Vec<FramePage>, Strin
 }
 
 /// One admin `frame:<id>=<url>` word, by floating 6.5's rules. `domain` is
-/// `TEHAS_DOMAIN`. Where 6.5 leaves a choice open this takes the narrower
-/// one: printable ASCII only, lower-case `https://`, no backslash, and every name
-/// under `localhost` refused with it.
+/// `TEHAS_DOMAIN`, compared as a name: one trailing dot and its case do not
+/// count, and an empty one refuses every page. Where 6.5 leaves a choice
+/// open this takes the narrower one: printable ASCII only, lower-case
+/// `https://`, no backslash and no quote, backtick, `<` or `>`, and every
+/// name under `localhost` refused with it.
 pub fn frame_page(word: &str, domain: &str) -> Result<FramePage, String> {
     let Some((id, url)) = word
         .strip_prefix("frame:")
@@ -321,6 +334,11 @@ fn frame_origin(url: &str, domain: &str) -> Result<String, String> {
             "the URL is printable ASCII, with no space, control character or \\".to_string(),
         );
     }
+    if url.bytes().any(|b| b"\"'<>`".contains(&b)) {
+        return Err(
+            "the URL holds no quote, backtick, < or >, which an attribute could end at".to_string(),
+        );
+    }
     let Some(rest) = url.strip_prefix("https://") else {
         return Err("the URL starts https://".to_string());
     };
@@ -328,20 +346,22 @@ fn frame_origin(url: &str, domain: &str) -> Result<String, String> {
     if authority.contains('@') {
         return Err("the URL names no user or password".to_string());
     }
-    if authority.starts_with('[') {
+    // `::1` splits at its first colon into an empty host and a port of
+    // `:1`: a second colon is an IPv6 literal without its brackets.
+    if authority.starts_with('[') || authority.matches(':').count() > 1 {
         return Err("the host is a name, not a literal IP".to_string());
     }
     let (host, port) = match authority.split_once(':') {
         Some((host, port)) => (host, Some(port)),
         None => (authority, None),
     };
-    if let Some(port) = port {
-        let ok =
-            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0);
-        if !ok {
-            return Err("the port is a number from 1 to 65535".to_string());
-        }
-    }
+    let port = match port {
+        None => None,
+        Some(p) => match p.parse::<u16>() {
+            Ok(n) if n > 0 && p.bytes().all(|b| b.is_ascii_digit()) => Some(n),
+            _ => return Err("the port is a number from 1 to 65535".to_string()),
+        },
+    };
     if !is_a_label_name(host) {
         return Err("the host is a lower-case ASCII A-label name with no trailing dot".to_string());
     }
@@ -351,7 +371,13 @@ fn frame_origin(url: &str, domain: &str) -> Result<String, String> {
     if host == "localhost" || host.ends_with(".localhost") {
         return Err("the host is not localhost".to_string());
     }
-    let domain = domain.to_ascii_lowercase();
+    let domain = domain
+        .strip_suffix('.')
+        .unwrap_or(domain)
+        .to_ascii_lowercase();
+    if domain.is_empty() {
+        return Err("TEHAS_DOMAIN is not set, and the host is compared with it".to_string());
+    }
     if host == domain
         || host.ends_with(&format!(".{domain}"))
         || domain.ends_with(&format!(".{host}"))
@@ -360,7 +386,12 @@ fn frame_origin(url: &str, domain: &str) -> Result<String, String> {
             "the host is not TEHAS_DOMAIN, a name under it or a name it sits under".to_string(),
         );
     }
-    Ok(format!("https://{authority}"))
+    // As a browser writes the origin: the port as its number, and none
+    // when it is https's own.
+    Ok(match port {
+        Some(n) if n != 443 => format!("https://{host}:{n}"),
+        _ => format!("https://{host}"),
+    })
 }
 
 /// Labels of a-z, 0-9 and `-`, 1 to 63 each and not starting or ending
@@ -651,6 +682,26 @@ mod tests {
         }
     }
 
+    /// A `clock:` word is bounded by its grammar, at most 24 times, not by
+    /// the 64 characters of other values: 24 runs a day fit in one word.
+    #[test]
+    fn a_clock_word_holds_up_to_24_times() {
+        let times = |n: usize| {
+            (0..n)
+                .map(|h| format!("{:02}:{:02}", h % 24, h / 24))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let day = format!("clock:daily@{}", times(24));
+        assert!(day.len() > 64 + "clock:".len());
+        ok(&day);
+        assert_eq!(
+            refused(&format!("clock:daily@{}", times(25))),
+            "clock: at most 24 times, the most a day may hold"
+        );
+        assert!(refused(&format!("model:{}", "1".repeat(65))).contains("over 64 characters"));
+    }
+
     /// The typed reading the manifest's laws count with.
     #[test]
     fn a_schedule_word_reads_as_its_schedule() {
@@ -707,6 +758,13 @@ mod tests {
         assert_eq!(p.origin, "https://chat.example");
         let p = frame_page("frame:help-desk=https://intra:8443/q?a=b#c", DOMAIN).unwrap();
         assert_eq!(p.origin, "https://intra:8443");
+        // The origin as a browser writes it: the port as its number, and
+        // none for 443.
+        let p = frame_page("frame:a=https://intra:08443/", DOMAIN).unwrap();
+        assert_eq!(p.origin, "https://intra:8443");
+        assert_eq!(p.url, "https://intra:08443/");
+        let p = frame_page("frame:a=https://chat.example:443/x", DOMAIN).unwrap();
+        assert_eq!(p.origin, "https://chat.example");
         let p = frame_page("frame:x=https://xn--bcher-kva.example", DOMAIN).unwrap();
         assert_eq!(p.origin, "https://xn--bcher-kva.example");
         // The other names of the same site are allowed; only the dashboard's
@@ -774,6 +832,14 @@ mod tests {
         ] {
             assert!(page_refused(word).contains("user or password"), "{word}");
         }
+        for word in [
+            "frame:a=https://chat.example/\"onload=\"x",
+            "frame:a=https://chat.example/'x",
+            "frame:a=https://chat.example/?q=<x>",
+            "frame:a=https://chat.example/#`x`",
+        ] {
+            assert!(page_refused(word).contains("no quote, backtick"), "{word}");
+        }
     }
 
     /// The host is a lower-case A-label name: no IP, no localhost, no
@@ -787,6 +853,9 @@ mod tests {
             "frame:a=https://chat.1/",
             "frame:a=https://[::1]/",
             "frame:a=https://[2001:db8::1]:443/",
+            "frame:a=https://::1/",
+            "frame:a=https://::1:8443/",
+            "frame:a=https://2001:db8::1/",
         ] {
             assert!(page_refused(word).contains("literal IP"), "{word}");
         }
@@ -833,8 +902,17 @@ mod tests {
         ] {
             assert!(page_refused(word).contains("TEHAS_DOMAIN"), "{word}");
         }
-        // The domain is compared as a name, whatever its case.
+        // The domain is compared as a name, whatever its case and a
+        // trailing dot, and with none set no page is granted.
         assert!(frame_page("frame:a=https://example.org/", "Tehas.Example.Org").is_err());
+        for domain in ["tehas.example.org.", "Tehas.Example.Org."] {
+            let why = frame_page("frame:a=https://tehas.example.org/", domain).unwrap_err();
+            assert!(why.contains("TEHAS_DOMAIN"), "{domain}: {why}");
+        }
+        for domain in ["", "."] {
+            let why = frame_page("frame:a=https://anything.example/", domain).unwrap_err();
+            assert!(why.contains("TEHAS_DOMAIN is not set"), "{domain:?}: {why}");
+        }
     }
 
     /// At most 4 pages, each id once. Words of other grants pass by.

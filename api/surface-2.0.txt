@@ -1291,3 +1291,27 @@ tool factory_status answer harness.image
 tool factory_status answer harness.latest
 tool factory_status answer harness.name
 tool factory_status answer harness.version
+field adapter-routes.mapping
+field adapter-routes.origins
+field adapter-routes.origins[].credential
+field adapter-routes.origins[].host
+field adapter-routes.origins[].id
+field adapter-routes.routes
+field adapter-routes.routes[].accept
+field adapter-routes.routes[].credential
+field adapter-routes.routes[].expect_size
+field adapter-routes.routes[].keys
+field adapter-routes.routes[].kind
+field adapter-routes.routes[].limit
+field adapter-routes.routes[].method
+field adapter-routes.routes[].operation
+field adapter-routes.routes[].origin
+field adapter-routes.routes[].path
+field adapter-routes.routes[].pools
+field adapter-routes.routes[].variables
+field adapter-routes.routes[].variables[].name
+field adapter-routes.routes[].variables[].source
+field adapter-routes.routes[].variables[].ty
+field adapter-routes.routes[].when
+field adapter-routes.routes[].when.after
+field adapter-routes.routes[].when.status

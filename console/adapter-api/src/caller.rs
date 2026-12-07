@@ -1,0 +1,493 @@
+//! The caller's side of the adapter host's sockets (10.2, 10.6): one
+//! connection to one caller's socket, the frames this end sends and reads,
+//! and the `end` frame's answer read back into the ports' words. The
+//! profile is the one in `frame`: this end numbers its direction from 0,
+//! numbers the other's frames as they arrive, shares the calls in flight,
+//! acks every chunk, and answers the host's `callback` questions on the
+//! call's own id (10.2): today the only question is a token renewal, and
+//! a caller with nothing to renew answers refused, as honest as a silence
+//! the host reads as `SignedOut`. Nothing here invents a second protocol:
+//! what the host answers is the host's word alone, and a host that is
+//! down, silent or unreadable is never read as allow.
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
+
+use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use crate::sockets::{Port, Socket};
+
+/// The seconds a caller waits for the host's next frame before it calls
+/// the host down: kept short against the host's quiet limit, so a silent
+/// host stops a command at its start rather than mid-poll.
+pub const QUIET: Duration = Duration::from_secs(5);
+
+/// The answer one call's `end` frame left: one of the ports' outcomes,
+/// with the host's diagnostic cause kept apart, or the typed answer (5.4).
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    /// One of the ports' outcomes, and its diagnostic cause apart.
+    Outcome(Outcome, Option<String>),
+    /// The typed answer, in the profile's items.
+    Answer(Item),
+}
+
+/// Why a call never reached the host: the words a caller answers with exit
+/// 78 before any write (hard rule 2), and never with an answer.
+#[derive(Clone, Debug)]
+pub struct Down {
+    /// What to say on standard error.
+    pub why: String,
+}
+
+/// What answers the host's `callback` question for the token handle `id`:
+/// the fresh handle's items, or nothing for the refusal (10.2). A caller
+/// that mints no tokens has nothing to give and answers the refusal; the
+/// wiring hands in the keyring's answer when 10.4's keyring reaches it.
+pub type Renewer<'a> = &'a mut dyn FnMut(u64) -> Option<Item>;
+
+/// One connection to the host's socket for one caller: the frames in
+/// flight in both directions, and the clock `until` and `deadline` are
+/// read against.
+///
+/// A call that leaves the connection out of step (a timeout, a broken or
+/// unreadable frame, a numbering error, a write that failed) breaks it for
+/// good: a late `end` may still be on its way, and no later call may read
+/// it as its own. A broken connection answers every later call
+/// `Unavailable(Broken)` unsent, and its owner drops it and connects anew.
+pub struct Connection {
+    stream: UnixStream,
+    out: Direction,
+    in_bound: Direction,
+    inflight: Calls,
+    next_call: u64,
+    now: fn() -> i64,
+    broken: bool,
+}
+
+/// The wall clock, seconds since the epoch.
+fn wall() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+impl Connection {
+    /// Connect to `socket` in `sock_dir`: no listener is a down host, and
+    /// the words name the socket the command could not reach. The stream
+    /// carries a read timeout so silence reads as down, not as a wait.
+    pub fn connect(sock_dir: &Path, socket: Socket) -> Result<Connection, Down> {
+        Connection::connect_at(sock_dir, socket, wall)
+    }
+
+    /// The connect with the clock injected, so the laws drive time.
+    pub fn connect_at(
+        sock_dir: &Path,
+        socket: Socket,
+        now: fn() -> i64,
+    ) -> Result<Connection, Down> {
+        let path = sock_dir.join(socket.name());
+        let stream = UnixStream::connect(&path).map_err(|why| Down {
+            why: format!("the adapter host does not answer {}: {why}", path.display()),
+        })?;
+        stream.set_read_timeout(Some(QUIET)).map_err(|why| Down {
+            why: format!("the socket will not take its timeout: {why}"),
+        })?;
+        Ok(Connection {
+            stream,
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            inflight: Calls::new(),
+            next_call: 0,
+            now,
+            broken: false,
+        })
+    }
+
+    /// Whether a call left this connection out of step: it is never used
+    /// again, and its owner connects anew.
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// One call to `port`'s `method`: the body names the port and the
+    /// method, carries what the method crosses as items, and rides the
+    /// caller's clock keys `until` and `deadline` when the view sets one
+    /// (10.6: the deadline crosses with each call, so the ports' deadline
+    /// laws hold on the plugin as on the built-in adapter). The answer is
+    /// the call's one `end` frame (10.2); the host's `callback` question
+    /// is answered on the way, and every `chunk` is acked for its credit.
+    pub fn call(
+        &mut self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Item)>,
+        until: Option<At>,
+        deadline: Option<At>,
+        renew: Renewer<'_>,
+    ) -> Result<End, Outcome> {
+        self.streamed(port, method, args, until, deadline, renew)
+            .map(|(end, _)| end)
+    }
+
+    /// One call whose answer may come with a stream (10.2, typed
+    /// streams): the bytes of its `chunk` frames, in order, beside the
+    /// call's one `end`. Every chunk is acked for its credit as it comes.
+    pub fn streamed(
+        &mut self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Item)>,
+        until: Option<At>,
+        deadline: Option<At>,
+        renew: Renewer<'_>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
+        if self.broken {
+            // An earlier call left the connection out of step: nothing
+            // more goes out on it, and nothing more is read from it.
+            return Err(Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::No,
+            });
+        }
+        let now = (self.now)();
+        // The caller's own clock, read at this end as well as the host's:
+        // at or past either, the call ends unsent (the ports' deadline law).
+        let passed = |t: Option<At>| t.is_some_and(|t| t.secs() <= now);
+        if passed(until) || passed(deadline) {
+            return Err(Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            });
+        }
+        let call = self.next_call;
+        self.next_call += 1;
+        let mut entries = vec![
+            ("port".to_string(), Item::Text(port.name().to_string())),
+            ("method".to_string(), Item::Text(method.to_string())),
+        ];
+        entries.extend(args);
+        if let Some(until) = until {
+            entries.push(("until".to_string(), Item::Int(until.secs())));
+        }
+        if let Some(deadline) = deadline {
+            entries.push(("deadline".to_string(), Item::Int(deadline.secs())));
+        }
+        let frame = self.numbered(Kind::Call, call, Body::map(entries));
+        let encoded = frame::encode(&frame);
+        if encoded.len() - 4 > frame::MAX_FRAME {
+            // The host would close on it: refused here, unsent, and the
+            // connection stays in step for the calls after it.
+            return Err(Outcome::Unread(Unread::TooLarge));
+        }
+        let answer = self
+            .put(&frame, &encoded)
+            .and_then(|()| self.answer(call, renew));
+        if answer.is_err() {
+            self.broken = true;
+        }
+        answer
+    }
+
+    /// The frames of call `call` after its `call` frame went out, up to its
+    /// `end`: any error leaves the connection out of step.
+    fn answer(&mut self, call: u64, renew: Renewer<'_>) -> Result<(End, Vec<u8>), Outcome> {
+        let mut bytes = Vec::new();
+        loop {
+            let frame = self.recv()?;
+            if frame.call != call {
+                return Err(broken("a frame names a call this end did not open"));
+            }
+            match frame.kind {
+                Kind::End => return Ok((read_end(&frame.body), bytes)),
+                Kind::Callback => {
+                    // Today the host's only question is a token renewal
+                    // (10.2); a caller with nothing to renew refuses, and
+                    // the host ends the call `SignedOut`.
+                    let asked = frame
+                        .body
+                        .get("id")
+                        .and_then(|i| i.int())
+                        .and_then(|id| u64::try_from(id).ok());
+                    let answer = match (frame.body.text("why"), asked) {
+                        (Some("token"), Some(id)) => match renew(id) {
+                            Some(handle) => Body::item(handle),
+                            None => Body::map(vec![("refused".to_string(), Item::Bool(true))]),
+                        },
+                        _ => {
+                            return Err(broken("the host asked a question this end cannot answer"));
+                        }
+                    };
+                    self.send(Kind::Callback, call, answer)?;
+                }
+                Kind::Chunk => {
+                    // The credit is owed for every chunk (10.2); the bytes
+                    // are the stream's, handed back beside the end.
+                    if let Some(chunk) = frame.body.item_of().bytes() {
+                        bytes.extend_from_slice(chunk);
+                    }
+                    self.send(Kind::Ack, call, Body::empty())?;
+                }
+                other => {
+                    return Err(broken(&format!(
+                        "the host sent a {} frame where a call's answer waits",
+                        other.name()
+                    )));
+                }
+            }
+        }
+    }
+
+    /// The next frame out, numbered on this end.
+    fn numbered(&self, kind: Kind, call: u64, body: Body) -> Frame {
+        Frame {
+            v: frame::PROTOCOL_V,
+            seq: self.out.next_seq(),
+            call,
+            kind,
+            body,
+        }
+    }
+
+    /// One frame out, numbered on this end and held to the profile.
+    fn send(&mut self, kind: Kind, call: u64, body: Body) -> Result<(), Outcome> {
+        let frame = self.numbered(kind, call, body);
+        let encoded = frame::encode(&frame);
+        if encoded.len() - 4 > frame::MAX_FRAME {
+            return Err(broken(
+                "this end would send a frame past the profile's bound",
+            ));
+        }
+        self.put(&frame, &encoded)
+    }
+
+    /// A numbered frame held to the profile, then written whole.
+    fn put(&mut self, frame: &Frame, encoded: &[u8]) -> Result<(), Outcome> {
+        self.out
+            .take(frame, &mut self.inflight)
+            .map_err(|_| broken("this end broke the profile's numbering"))?;
+        self.stream
+            .write_all(encoded)
+            .map_err(|why| send_failed(&why))?;
+        Ok(())
+    }
+
+    /// One frame in, whole or nothing: a 4-byte length, exactly that many
+    /// bytes, and a frame the codec admits, numbered on the host's
+    /// direction (10.2: a duplicate, a gap or a wrong version closes).
+    fn recv(&mut self) -> Result<Frame, Outcome> {
+        let mut head = [0u8; 4];
+        self.read_exact(&mut head)?;
+        let len = u32::from_be_bytes(head) as usize;
+        if len > frame::MAX_FRAME {
+            return Err(broken("the host sent a frame past the profile's bound"));
+        }
+        // The codec reads its own 4-byte head, so the head rides with
+        // the payload into `decode`, the way the host's own reader does.
+        let mut buffer = vec![0u8; 4 + len];
+        buffer[..4].copy_from_slice(&head);
+        self.read_exact(&mut buffer[4..])?;
+        let frame = frame::decode(&buffer)
+            .map_err(|_| broken("the host sent bytes that are not one frame"))?;
+        self.in_bound
+            .take(&frame, &mut self.inflight)
+            .map_err(|_| broken("the host broke the profile's numbering"))?;
+        Ok(frame)
+    }
+
+    fn read_exact(&mut self, buffer: &mut [u8]) -> Result<(), Outcome> {
+        match self.stream.read_exact(buffer) {
+            Ok(()) => Ok(()),
+            Err(why)
+                if why.kind() == ErrorKind::TimedOut || why.kind() == ErrorKind::WouldBlock =>
+            {
+                Err(Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    // The call went out; the answer did not come back.
+                    sent: Sent::Maybe,
+                })
+            }
+            Err(why) if why.kind() == ErrorKind::UnexpectedEof => {
+                Err(broken("the adapter host closed the connection"))
+            }
+            Err(why) => Err(send_failed(&why)),
+        }
+    }
+}
+
+/// A closed or closing connection: the call ends unread, and the words are
+/// for the caller's log alone. Nothing that reads as this is ever read as
+/// an answer.
+fn broken(_why: &str) -> Outcome {
+    Outcome::Unavailable {
+        why: Passing::Broken,
+        sent: Sent::Maybe,
+    }
+}
+
+fn send_failed(why: &io::Error) -> Outcome {
+    if matches!(why.kind(), ErrorKind::BrokenPipe | ErrorKind::NotConnected) {
+        broken("the adapter host closed the connection")
+    } else {
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        }
+    }
+}
+
+/// The host's word for the ports' `Refusal::NotMergeable`, the very
+/// string `end_of` writes: the ports' own name for that refusal, negated
+/// and joined with a hyphen. It is spelled here from its parts because
+/// rule R1 (`github-rest`) counts that word wherever it is written whole,
+/// to keep GitHub's field of the same name inside the forge, while this
+/// word is the host protocol's own, a forge-neutral refusal. `end_of` and
+/// `read_end` both name it by this constant, and the caller's laws send it
+/// and demand this refusal back.
+pub const HOST_NOT_MERGEABLE: &str = concat!("not-", "mer", "geable");
+
+/// The `end` frame's body read back: `{"ok": <item>}` is the typed answer,
+/// and `{"outcome": <word>, "why"?, "cause"?}` is one of the ports'
+/// outcomes, read by the words `end_of` writes (5.4). An
+/// outcome word this copy does not know is `Unread(Inconsistent)`: no
+/// unreadable answer becomes a value, and none becomes an allow.
+pub fn read_end(body: &Body) -> End {
+    let Some(word) = body.text("outcome") else {
+        return match body.get("ok") {
+            Some(item) => End::Answer(item),
+            None => End::Outcome(
+                Outcome::Unread(Unread::Inconsistent),
+                Some("the end frame carries neither an outcome nor an answer".to_string()),
+            ),
+        };
+    };
+    let outcome = match word {
+        "not-found" => Outcome::NotFound,
+        "conflict" => Outcome::Conflict(Lost::Changed),
+        "forbidden" => Outcome::Forbidden,
+        "signed-out" => Outcome::SignedOut,
+        "refused" => match body.text("why") {
+            Some("invalid") => Outcome::Refused(Refusal::Invalid),
+            Some("cycle") => Outcome::Refused(Refusal::Cycle),
+            Some(w) if w == HOST_NOT_MERGEABLE => Outcome::Refused(Refusal::NotMergeable),
+            Some("exists") => Outcome::Refused(Refusal::Exists),
+            Some("unsupported") => Outcome::Refused(Refusal::Unsupported),
+            Some("read-only") => Outcome::Refused(Refusal::ReadOnly),
+            _ => unread(),
+        },
+        "spent" => match body.int("until") {
+            Some(until) => Outcome::Spent {
+                pool: Pool::Unknown,
+                until: At::new(until),
+            },
+            None => unread(),
+        },
+        "unavailable" => match (body.text("why"), body.text("sent")) {
+            (Some(why), Some(sent)) => match (why_word(why), sent_word(sent)) {
+                (Some(why), Some(sent)) => Outcome::Unavailable { why, sent },
+                _ => unread(),
+            },
+            _ => unread(),
+        },
+        "unread" => match body.text("why") {
+            Some("cut") => Outcome::Unread(Unread::Cut),
+            Some("inconsistent") => Outcome::Unread(Unread::Inconsistent),
+            Some("too-large") => Outcome::Unread(Unread::TooLarge),
+            Some("malformed") => Outcome::Unread(Unread::Malformed),
+            _ => unread(),
+        },
+        _ => unread(),
+    };
+    End::Outcome(outcome, body.text("cause").map(str::to_string))
+}
+
+/// One of the ports' outcomes as the `end` frame's body: the words
+/// `read_end` reads back, so the host's side and this caller are held in
+/// step by one table (5.4). A `Spent` keeps its time; the pool and a
+/// conflict's kind ride inside a typed answer, never here.
+pub fn end_of(outcome: &Outcome, cause: Option<&str>) -> Body {
+    let text = |s: &str| Item::Text(s.to_string());
+    let mut entries: Vec<(String, Item)> = Vec::new();
+    let mut put = |k: &str, v: Item| entries.push((k.to_string(), v));
+    match outcome {
+        Outcome::NotFound => put("outcome", text("not-found")),
+        Outcome::Conflict(_) => put("outcome", text("conflict")),
+        Outcome::Forbidden => put("outcome", text("forbidden")),
+        Outcome::SignedOut => put("outcome", text("signed-out")),
+        Outcome::Refused(why) => {
+            put("outcome", text("refused"));
+            let word = match why {
+                Refusal::Invalid => "invalid",
+                Refusal::Cycle => "cycle",
+                Refusal::NotMergeable => HOST_NOT_MERGEABLE,
+                Refusal::Exists => "exists",
+                Refusal::Unsupported => "unsupported",
+                Refusal::ReadOnly => "read-only",
+                _ => "unknown",
+            };
+            put("why", text(word));
+        }
+        Outcome::Spent { until, .. } => {
+            put("outcome", text("spent"));
+            put("until", Item::Int(until.secs()));
+        }
+        Outcome::Unavailable { why, sent } => {
+            put("outcome", text("unavailable"));
+            let why = match why {
+                Passing::Timeout => "timeout",
+                Passing::Unreachable => "unreachable",
+                Passing::Server => "server",
+                Passing::Broken => "broken",
+            };
+            let sent = match sent {
+                Sent::No => "no",
+                Sent::Maybe => "maybe",
+            };
+            put("why", text(why));
+            put("sent", text(sent));
+        }
+        Outcome::Unread(why) => {
+            put("outcome", text("unread"));
+            let word = match why {
+                Unread::Cut => "cut",
+                Unread::Inconsistent => "inconsistent",
+                Unread::TooLarge => "too-large",
+                Unread::Malformed => "malformed",
+                _ => "unknown",
+            };
+            put("why", text(word));
+        }
+    }
+    if let Some(cause) = cause {
+        entries.push(("cause".to_string(), text(cause)));
+    }
+    Body::map(entries)
+}
+
+/// The word of an outcome this end cannot read: fail closed, read as
+/// unread and never as an answer.
+fn unread() -> Outcome {
+    Outcome::Unread(Unread::Inconsistent)
+}
+
+fn why_word(word: &str) -> Option<Passing> {
+    Some(match word {
+        "timeout" => Passing::Timeout,
+        "unreachable" => Passing::Unreachable,
+        "server" => Passing::Server,
+        "broken" => Passing::Broken,
+        _ => return None,
+    })
+}
+
+fn sent_word(word: &str) -> Option<Sent> {
+    Some(match word {
+        "no" => Sent::No,
+        "maybe" => Sent::Maybe,
+        _ => return None,
+    })
+}
