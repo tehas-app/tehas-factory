@@ -998,6 +998,9 @@ pub mod to {
             target: v.target.as_ref().map(target_name),
             author: v.author.as_ref().map(account),
             parent: v.parent.as_ref().map(ref_ticket_key),
+            stable_id: v.stable_id.as_ref().map(|s| s.as_str().to_string()),
+            url: v.url.as_ref().map(|u| u.as_str().to_string()),
+            parent_stable_id: v.parent_stable_id.as_ref().map(|s| s.as_str().to_string()),
             created: v.created.secs(),
             updated: v.updated.secs(),
             revision: v.revision.as_str().to_string(),
@@ -2190,6 +2193,24 @@ pub mod from {
         out.target = v.target.map(target_name).transpose()?;
         out.author = v.author.map(account);
         out.parent = v.parent.map(ref_ticket_key).transpose()?;
+        // A stable id that breaks the rule, or a url that is no web link,
+        // is an answer that cannot be read.
+        out.stable_id = v
+            .stable_id
+            .as_deref()
+            .map(|s| p::StableId::new(s).map_err(|_| MALFORMED))
+            .transpose()?;
+        out.url = v
+            .url
+            .as_deref()
+            .map(p::WebLink::new)
+            .transpose()
+            .map_err(|_| MALFORMED)?;
+        out.parent_stable_id = v
+            .parent_stable_id
+            .as_deref()
+            .map(|s| p::StableId::new(s).map_err(|_| MALFORMED))
+            .transpose()?;
         Ok(out)
     }
 
