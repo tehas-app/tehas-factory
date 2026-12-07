@@ -1804,7 +1804,7 @@ tehas console <issue> [--after CURSOR] [--json]
 ```json
 {"api": 1, "ended": false, "issue": "7",
  "lines": ["cycle for issue 7 begins", "build: 3 of 5 checks pass"],
- "name": "console-7.txt", "next": "console-7.txt:51"}
+ "name": "console-7.txt", "next": "console-7.txt:2:51"}
 ```
 
 The tail of the console file of one issue: the same file `tehas top` shows
@@ -1825,11 +1825,15 @@ once: the next answer's `next` takes up where those lines stop. A last line
 still without its newline is in the tail but not yet past `next`, so it
 comes again, whole, in the answer that reads on. Each line read on is
 masked with the lines just before the place in view, so a key opened above
-it stays masked. A cursor that is no place of the file read now, because a
-new cycle wrote the file again, the issue's file has another name, or the
-place is not right after a newline, starts the file over, and the answer
-says so with `continued` false. Pass `--after <name>:0` to read a file from
-its start.
+it stays masked. A cursor that is no place of the file read now starts the
+file over, and the answer says so with `continued` false: a cursor from
+another cycle of the issue, whose attempt is not the one the file is of now
+because a new cycle wrote the file again, one whose file has another name,
+one past the end, or one not right after a newline. When `running.json`
+has no row of the issue, the attempt reads 0 on both sides, so a cycle that
+began and ended between two such reads is not told from the one before.
+Pass the cursor of an answer with its byte as 0 to read the file from its
+start.
 
 `api/console.schema.json` in the source says what the object holds, and
 `api/console.sample.json`, `api/console.ended.json` and
@@ -1844,7 +1848,7 @@ exits 1.
 | `issue` | The number given, as words: digits, no leading zero |
 | `lines` | The kept lines, oldest first: at most 200, none empty, each masked as a log is |
 | `name` | The file the answer came from, as `live/` names it |
-| `next` | Where to read on from: the file's name and the byte after the last whole line given, as `<name>:<byte>`. Keep it as it is and give it back as `--after` |
+| `next` | Where to read on from: the file's name, the attempt of the cycle the file is of (the `attempt` of the issue's row in `live/running.json`, running or last, and 0 when no row gives one) and the byte after the last whole line given, as `<name>:<attempt>:<byte>`. Keep it as it is and give it back as `--after` |
 | `continued` | With `--after` only: `true` when the lines follow the place the cursor named, `false` when they start the file over |
 
 Exit 0 when it printed; 1 when there is no console file of that issue; 64 on

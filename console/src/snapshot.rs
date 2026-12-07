@@ -416,6 +416,7 @@ const UPDATED_AT: &str = "updatedAt";
 
 #[derive(Debug, Clone, Default)]
 struct Row {
+    attempt: Echo,
     console: Echo,
     issue: Echo,
     running: Maybe,
@@ -431,6 +432,7 @@ impl<'de> Deserialize<'de> for Row {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let m = Members::deserialize(d)?;
         Ok(Row {
+            attempt: m.echo("attempt"),
             console: m.echo("console"),
             issue: m.echo("issue"),
             running: m.maybe("running"),
@@ -448,6 +450,10 @@ impl<'de> Deserialize<'de> for Row {
 /// printed map had them.
 #[derive(Serialize)]
 struct Brief {
+    /// The cycle's attempt, which `tehas console` ties its cursor to. Not
+    /// a field of the snapshot's answer.
+    #[serde(skip)]
+    attempt: Echo,
     console: Echo,
     issue: Echo,
     running: Echo,
@@ -468,6 +474,7 @@ fn brief(row: &Row) -> Brief {
         _ => Echo::of("false".to_string()),
     };
     Brief {
+        attempt: row.attempt.clone(),
         console: row.console.clone(),
         issue: row.issue.clone(),
         running,
@@ -604,34 +611,61 @@ fn tail_read(live: &Path, name: &str, lines: usize, mask: bool) -> Option<(Vec<S
 }
 
 /// A place in a console file, as `tehas console` hands it out in `next` and
-/// takes it back with `--after`: the file's name and the byte a whole line
-/// starts at, written `<name>:<byte>`.
+/// takes it back with `--after`: the file's name, the attempt of the cycle
+/// that wrote the file, and the byte a whole line starts at, written
+/// `<name>:<attempt>:<byte>`. Each new cycle of an issue writes its file
+/// again under the same name, so the attempt tells a place in this cycle's
+/// file from a place in an earlier one's.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Cursor {
     name: String,
+    attempt: u64,
     at: u64,
+}
+
+// The most digits of an attempt, as the cycle id bounds it
+// (api/status.schema.json), and of a byte.
+const ATTEMPT_DIGITS: usize = 9;
+const BYTE_DIGITS: usize = 19;
+
+/// Whether `text` is a whole number written as an answer writes one: digits,
+/// at most `most` of them, and no leading zero but in 0 itself.
+fn written_number(text: &str, most: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= most
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'))
 }
 
 impl Cursor {
     /// The cursor a `next` wrote, or None for text no answer writes.
     pub fn parse(text: &str) -> Option<Cursor> {
-        let (name, at) = text.rsplit_once(':')?;
-        let digits = !at.is_empty()
-            && at.len() <= 19
-            && at.bytes().all(|b| b.is_ascii_digit())
-            && (at == "0" || !at.starts_with('0'));
-        if !plain(name) || !digits {
+        let (rest, at) = text.rsplit_once(':')?;
+        let (name, attempt) = rest.rsplit_once(':')?;
+        if !plain(name)
+            || !written_number(attempt, ATTEMPT_DIGITS)
+            || !written_number(at, BYTE_DIGITS)
+        {
             return None;
         }
         Some(Cursor {
             name: name.to_string(),
+            attempt: attempt.parse().ok()?,
             at: at.parse().ok()?,
         })
     }
 
-    fn text(name: &str, at: u64) -> String {
-        format!("{name}:{at}")
+    fn text(name: &str, attempt: u64, at: u64) -> String {
+        format!("{name}:{attempt}:{at}")
     }
+}
+
+/// The attempt of a cycle row as a cursor carries it: a whole number from 1
+/// that the cycle id allows, and 0 when the row gives none.
+fn attempt_of(row: Option<&Brief>) -> u64 {
+    row.and_then(|r| r.attempt.number())
+        .filter(|n| n.fract() == 0.0 && *n >= 1.0 && *n <= 999_999_999.0)
+        .map_or(0, |n| n as u64)
 }
 
 // How far before a cursor a read on looks, for the mask's state: as far as
@@ -642,13 +676,15 @@ const READ_ON_BEHIND: u64 = TAIL_FIRST_BYTES;
 /// forward: only whole lines, each sanitized, at most `lines` non-empty
 /// ones, masked with what the file holds just before them, so a key opened
 /// above the cursor keeps its state. Then where the next read goes on from,
-/// and whether the cursor was a place of this file: its name, no further
-/// than the file's end, and right after a newline. A cursor that is none of
-/// these, as when another cycle's file took the name, reads from the start.
-/// None when the file cannot be read or holds no bytes at all.
+/// and whether the cursor was a place of this file as `attempt` wrote it:
+/// its name, its attempt, no further than the file's end, and right after a
+/// newline. A cursor that is not all of these, as one kept from an earlier
+/// cycle of the issue, reads from the start. None when the file cannot be
+/// read or holds no bytes at all.
 fn read_on(
     live: &Path,
     name: &str,
+    attempt: u64,
     from: &Cursor,
     lines: usize,
 ) -> Option<(Vec<String>, u64, bool)> {
@@ -661,6 +697,7 @@ fn read_on(
         return None;
     }
     let fits = from.name == name
+        && from.attempt == attempt
         && from.at <= len
         && (from.at == 0 || tehas_core::tail::read_range(&path, from.at - 1, from.at)? == b"\n");
     let start = if fits { from.at } else { 0 };
@@ -793,13 +830,14 @@ pub fn console_of(
         Some(row) if !row.console.is_null() && !row.console.is_false() => row.console.as_text(),
         _ => format!("console-{issue}.txt"),
     };
+    let attempt = attempt_of(row);
     let (kept, next, continued) = match after {
         None => {
             let (kept, next) = tail_read(live, &name, lines, true)?;
             (kept, next, None)
         }
         Some(from) => {
-            let (kept, next, fits) = read_on(live, &name, from, lines)?;
+            let (kept, next, fits) = read_on(live, &name, attempt, from, lines)?;
             (kept, next, Some(fits))
         }
     };
@@ -808,7 +846,7 @@ pub fn console_of(
         ended,
         issue: issue.to_string(),
         lines: kept,
-        next: Cursor::text(&name, next),
+        next: Cursor::text(&name, attempt, next),
         name,
     };
     Some(serde_json::to_string(&answer).expect("the answer prints"))
@@ -1305,6 +1343,7 @@ mod tests {
         fs::write(live.join("console-7.txt"), "one\ntwo\n").expect("write console");
         let section = Cycle {
             cycles: vec![Brief {
+                attempt: Echo::default(),
                 console: Echo::default(),
                 issue: Echo::of("7".to_string()),
                 running: Echo::of("false".to_string()),
@@ -1341,6 +1380,7 @@ mod tests {
 
     fn empty_brief() -> Brief {
         Brief {
+            attempt: Echo::default(),
             console: Echo::default(),
             issue: Echo::default(),
             running: Echo::default(),
@@ -1467,24 +1507,25 @@ mod tests {
     fn console_of_answers_the_row_the_last_or_the_fallback() {
         let d = tehas_core::testdir::TestDir::new("snapshot-console-of");
         let live = d.path();
-        fs::write(live.join("running.json"), r#"{"cycles":[{"issue":7,"running":true,"console":"the-log.txt"}],"last":{"issue":9,"running":false}}"#)
+        fs::write(live.join("running.json"), r#"{"cycles":[{"issue":7,"running":true,"console":"the-log.txt","attempt":4}],"last":{"issue":9,"running":false,"attempt":1}}"#)
             .expect("write running.json");
         fs::write(live.join("the-log.txt"), "one\ntwo\n").expect("write");
         fs::write(live.join("console-9.txt"), "nine\n").expect("write");
         fs::write(live.join("console-5.txt"), "five one\nfive two\n").expect("write");
-        // A running row: the name it carries, ended false.
+        // A running row: the name it carries and its attempt, ended false.
         assert_eq!(
             console_of(live, "7", 10, None),
             Some(
-                r#"{"ended":false,"issue":"7","lines":["one","two"],"name":"the-log.txt","next":"the-log.txt:8"}"#
+                r#"{"ended":false,"issue":"7","lines":["one","two"],"name":"the-log.txt","next":"the-log.txt:4:8"}"#
                     .to_string()
             )
         );
-        // No row of its own, the last one: ended true, the fallback name.
+        // No row of its own, the last one: ended true, the fallback name,
+        // the last row's attempt.
         assert_eq!(
             console_of(live, "9", 10, None),
             Some(
-                r#"{"ended":true,"issue":"9","lines":["nine"],"name":"console-9.txt","next":"console-9.txt:5"}"#.to_string()
+                r#"{"ended":true,"issue":"9","lines":["nine"],"name":"console-9.txt","next":"console-9.txt:1:5"}"#.to_string()
             )
         );
         // No row at all: the fallback file, ended true. The last row of 9
@@ -1492,7 +1533,7 @@ mod tests {
         assert_eq!(
             console_of(live, "5", 10, None),
             Some(
-                r#"{"ended":true,"issue":"5","lines":["five one","five two"],"name":"console-5.txt","next":"console-5.txt:18"}"#
+                r#"{"ended":true,"issue":"5","lines":["five one","five two"],"name":"console-5.txt","next":"console-5.txt:0:18"}"#
                     .to_string()
             )
         );
@@ -1513,6 +1554,7 @@ mod tests {
         .expect("write");
         let section = Cycle {
             cycles: vec![Brief {
+                attempt: Echo::default(),
                 console: Echo::default(),
                 issue: Echo::of("7".to_string()),
                 running: Echo::of("false".to_string()),
@@ -1537,7 +1579,7 @@ mod tests {
         let body = console_of(live, "7", 2, None).expect("the tail");
         assert_eq!(
             body,
-            r#"{"ended":true,"issue":"7","lines":["c","d"],"name":"console-7.txt","next":"console-7.txt:8"}"#
+            r#"{"ended":true,"issue":"7","lines":["c","d"],"name":"console-7.txt","next":"console-7.txt:0:8"}"#
         );
         fs::write(
             live.join("running.json"),
@@ -1553,30 +1595,39 @@ mod tests {
         assert_eq!(console_of(live, "7", 10, None), None, "a name with a path");
     }
 
-    /// A cursor is a plain name, a colon and a byte written as an answer
-    /// writes it; anything else is none.
+    /// A cursor is a plain name, an attempt and a byte, each after a colon,
+    /// written as an answer writes them; anything else is none.
     #[test]
-    fn a_cursor_is_a_plain_name_and_a_byte() {
+    fn a_cursor_is_a_plain_name_an_attempt_and_a_byte() {
         assert_eq!(
-            Cursor::parse("console-7.txt:12"),
+            Cursor::parse("console-7.txt:2:12"),
             Some(Cursor {
                 name: "console-7.txt".to_string(),
+                attempt: 2,
                 at: 12
             })
         );
-        assert!(Cursor::parse("console-7.txt:0").is_some());
+        assert!(Cursor::parse("console-7.txt:0:0").is_some());
+        assert!(Cursor::parse("console-7.txt:999999999:0").is_some());
         for bad in [
             "",
             "console-7.txt",
             "console-7.txt:",
-            "console-7.txt:012",
-            "console-7.txt:-1",
-            "console-7.txt:1x",
-            ":5",
-            "../x:5",
-            "a/b:5",
-            ".hidden:5",
-            "console-7.txt:99999999999999999999",
+            "console-7.txt:12",
+            "console-7.txt::12",
+            "console-7.txt:2:",
+            "console-7.txt:02:12",
+            "console-7.txt:2:012",
+            "console-7.txt:-1:12",
+            "console-7.txt:2:-1",
+            "console-7.txt:2:1x",
+            "console-7.txt:1000000000:12",
+            "console-7.txt:2:12:3",
+            ":2:5",
+            "../x:2:5",
+            "a/b:2:5",
+            ".hidden:2:5",
+            "console-7.txt:2:99999999999999999999",
         ] {
             assert_eq!(Cursor::parse(bad), None, "{bad}");
         }
@@ -1600,18 +1651,18 @@ mod tests {
             serde_json::from_str(&console_of(live, "7", 10, None).expect("the tail"))
                 .expect("json");
         assert_eq!(first["lines"], serde_json::json!(["one", "two", "thr"]));
-        assert_eq!(first["next"], "console-7.txt:8");
+        assert_eq!(first["next"], "console-7.txt:0:8");
         assert!(first.get("continued").is_none(), "{first}");
         fs::write(&file, "one\ntwo\nthree\nfour\nfi").expect("write");
-        let on =
-            serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:8")).expect("json");
+        let on = serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:0:8"))
+            .expect("json");
         assert_eq!(on["lines"], serde_json::json!(["three", "four"]));
-        assert_eq!(on["next"], "console-7.txt:19");
+        assert_eq!(on["next"], "console-7.txt:0:19");
         assert_eq!(on["continued"], true);
-        let end =
-            serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:19")).expect("json");
+        let end = serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:0:19"))
+            .expect("json");
         assert_eq!(end["lines"], serde_json::json!([]));
-        assert_eq!(end["next"], "console-7.txt:19");
+        assert_eq!(end["next"], "console-7.txt:0:19");
         assert_eq!(end["continued"], true);
     }
 
@@ -1623,24 +1674,29 @@ mod tests {
         let live = d.path();
         fs::write(live.join("console-7.txt"), "a\n\nb\nc\nd\n").expect("write");
         let one =
-            serde_json::from_str::<Value>(&after(live, "7", 2, "console-7.txt:0")).expect("json");
+            serde_json::from_str::<Value>(&after(live, "7", 2, "console-7.txt:0:0")).expect("json");
         assert_eq!(one["lines"], serde_json::json!(["a", "b"]));
-        assert_eq!(one["next"], "console-7.txt:5");
+        assert_eq!(one["next"], "console-7.txt:0:5");
         let two =
-            serde_json::from_str::<Value>(&after(live, "7", 2, "console-7.txt:5")).expect("json");
+            serde_json::from_str::<Value>(&after(live, "7", 2, "console-7.txt:0:5")).expect("json");
         assert_eq!(two["lines"], serde_json::json!(["c", "d"]));
-        assert_eq!(two["next"], "console-7.txt:9");
+        assert_eq!(two["next"], "console-7.txt:0:9");
     }
 
     /// A cursor that is no place of the file read now starts it over and
-    /// says so: another file's name, a byte past the end as when a new
-    /// cycle wrote the file again, and a byte inside a line.
+    /// says so: another file's name, a byte past the end, a byte inside a
+    /// line, and another attempt than the one the file is of.
     #[test]
     fn a_cursor_that_is_no_place_of_the_file_starts_it_over() {
         let d = tehas_core::testdir::TestDir::new("snapshot-console-read-on-over");
         let live = d.path();
         fs::write(live.join("console-7.txt"), "new one\nnew two\n").expect("write");
-        for cursor in ["console-6.txt:8", "console-7.txt:900", "console-7.txt:3"] {
+        for cursor in [
+            "console-6.txt:0:8",
+            "console-7.txt:0:900",
+            "console-7.txt:0:3",
+            "console-7.txt:1:8",
+        ] {
             let a = serde_json::from_str::<Value>(&after(live, "7", 10, cursor)).expect("json");
             assert_eq!(
                 a["lines"],
@@ -1648,11 +1704,113 @@ mod tests {
                 "{cursor}"
             );
             assert_eq!(a["continued"], false, "{cursor}");
-            assert_eq!(a["next"], "console-7.txt:16", "{cursor}");
+            assert_eq!(a["next"], "console-7.txt:0:16", "{cursor}");
         }
         // No file of the issue is no answer, cursor or not.
-        let c = Cursor::parse("console-3.txt:0").expect("a cursor");
+        let c = Cursor::parse("console-3.txt:0:0").expect("a cursor");
         assert_eq!(console_of(live, "3", 10, Some(&c)), None);
+    }
+
+    /// The cursor carries the attempt of the issue's row, running or last,
+    /// and 0 when no row gives one the cycle id allows.
+    #[test]
+    fn next_carries_the_attempt_of_the_issue_row() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-attempt");
+        let live = d.path();
+        fs::write(live.join("console-7.txt"), "one\n").expect("write");
+        for (rows, next) in [
+            (
+                r#"{"cycles":[{"issue":7,"running":true,"attempt":3}]}"#,
+                "console-7.txt:3:4",
+            ),
+            (
+                r#"{"cycles":[],"last":{"issue":7,"running":false,"attempt":2}}"#,
+                "console-7.txt:2:4",
+            ),
+            (
+                r#"{"cycles":[{"issue":7,"running":true}]}"#,
+                "console-7.txt:0:4",
+            ),
+            (
+                r#"{"cycles":[{"issue":7,"running":true,"attempt":0}]}"#,
+                "console-7.txt:0:4",
+            ),
+            (
+                r#"{"cycles":[{"issue":7,"running":true,"attempt":1.5}]}"#,
+                "console-7.txt:0:4",
+            ),
+            (
+                r#"{"cycles":[{"issue":7,"running":true,"attempt":"2"}]}"#,
+                "console-7.txt:0:4",
+            ),
+            (
+                r#"{"cycles":[{"issue":7,"running":true,"attempt":1000000000}]}"#,
+                "console-7.txt:0:4",
+            ),
+            (
+                r#"{"cycles":[{"issue":8,"running":true,"attempt":4}]}"#,
+                "console-7.txt:0:4",
+            ),
+        ] {
+            fs::write(live.join("running.json"), rows).expect("write");
+            let a: Value =
+                serde_json::from_str(&console_of(live, "7", 10, None).expect("the tail"))
+                    .expect("json");
+            assert_eq!(a["next"], next, "{rows}");
+        }
+    }
+
+    /// A cursor kept from an earlier cycle of the issue starts the file over,
+    /// even when the new cycle has written past its byte and a newline stands
+    /// right before it: the file is the same name written again.
+    #[test]
+    fn a_cursor_from_an_earlier_cycle_starts_the_new_cycle_over() {
+        let d = tehas_core::testdir::TestDir::new("snapshot-console-read-on-cycle");
+        let live = d.path();
+        let file = live.join("console-7.txt");
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"attempt":1}]}"#,
+        )
+        .expect("write");
+        fs::write(&file, "cycle begins\nbuild one\n").expect("write");
+        let first: Value =
+            serde_json::from_str(&console_of(live, "7", 10, None).expect("the tail"))
+                .expect("json");
+        assert_eq!(first["next"], "console-7.txt:1:23");
+        // Attempt 2 writes the file again, the same opening line, and past
+        // byte 23 with a newline at byte 22.
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[{"issue":7,"running":true,"attempt":2}]}"#,
+        )
+        .expect("write");
+        fs::write(&file, "cycle begins\nbuild two\nreview\n").expect("write");
+        assert_eq!(fs::read(&file).expect("read")[22], b'\n');
+        let on = serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:1:23"))
+            .expect("json");
+        assert_eq!(on["continued"], false, "{on}");
+        assert_eq!(
+            on["lines"],
+            serde_json::json!(["cycle begins", "build two", "review"])
+        );
+        assert_eq!(on["next"], "console-7.txt:2:30");
+        // The new cycle's own cursor reads on in it.
+        let more = serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:2:23"))
+            .expect("json");
+        assert_eq!(more["continued"], true, "{more}");
+        assert_eq!(more["lines"], serde_json::json!(["review"]));
+        // The same cycle, now the last row, still reads on.
+        fs::write(
+            live.join("running.json"),
+            r#"{"cycles":[],"last":{"issue":7,"running":false,"attempt":2}}"#,
+        )
+        .expect("write");
+        let ended = serde_json::from_str::<Value>(&after(live, "7", 10, "console-7.txt:2:30"))
+            .expect("json");
+        assert_eq!(ended["continued"], true, "{ended}");
+        assert_eq!(ended["lines"], serde_json::json!([]));
+        assert_eq!(ended["ended"], true);
     }
 
     /// A key opened above the cursor keeps its state into the lines read on,
@@ -1673,7 +1831,7 @@ mod tests {
             live,
             "7",
             10,
-            &format!("console-7.txt:{}", head.len()),
+            &format!("console-7.txt:0:{}", head.len()),
         ))
         .expect("json");
         assert_eq!(a["continued"], true);
@@ -1696,7 +1854,7 @@ mod tests {
         let body = console_of(live, "7", 10, None).expect("the tail");
         assert_eq!(
             body,
-            r#"{"ended":true,"issue":"7","lines":["first","export DB_PASSWORD=***","last line"],"name":"console-7.txt","next":"console-7.txt:62"}"#
+            r#"{"ended":true,"issue":"7","lines":["first","export DB_PASSWORD=***","last line"],"name":"console-7.txt","next":"console-7.txt:0:62"}"#
         );
     }
 
@@ -1710,7 +1868,7 @@ mod tests {
         let body = console_of(live, "7", 2, None).expect("the tail");
         assert_eq!(
             body,
-            r#"{"ended":true,"issue":"7","lines":["a","b"],"name":"console-7.txt","next":"console-7.txt:7"}"#
+            r#"{"ended":true,"issue":"7","lines":["a","b"],"name":"console-7.txt","next":"console-7.txt:0:7"}"#
         );
     }
 
@@ -1724,7 +1882,7 @@ mod tests {
         let body = console_of(live, "7", 2, None).expect("the tail");
         assert_eq!(
             body,
-            r#"{"ended":true,"issue":"7","lines":["b","c"],"name":"console-7.txt","next":"console-7.txt:7"}"#
+            r#"{"ended":true,"issue":"7","lines":["b","c"],"name":"console-7.txt","next":"console-7.txt:0:7"}"#
         );
         fs::write(live.join("console-7.txt"), "").expect("write empty");
         assert_eq!(

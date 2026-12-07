@@ -124,17 +124,25 @@ mod tests {
         let a = words(&words_of(&[
             "12",
             "--after",
-            "console-12.txt:40",
+            "console-12.txt:3:40",
             JSON_FLAG,
         ]))
         .expect("a cursor");
         assert_eq!(
             (a.json, a.after),
-            (true, Cursor::parse("console-12.txt:40"))
+            (true, Cursor::parse("console-12.txt:3:40"))
         );
-        let a = words(&words_of(&["12", JSON_FLAG, "--after", "console-12.txt:0"]))
-            .expect("either order");
-        assert_eq!((a.json, a.after), (true, Cursor::parse("console-12.txt:0")));
+        let a = words(&words_of(&[
+            "12",
+            JSON_FLAG,
+            "--after",
+            "console-12.txt:3:0",
+        ]))
+        .expect("either order");
+        assert_eq!(
+            (a.json, a.after),
+            (true, Cursor::parse("console-12.txt:3:0"))
+        );
         for bad in [
             &words_of(&[])[..],
             &words_of(&[""])[..],
@@ -149,8 +157,9 @@ mod tests {
             &words_of(&["7", "--lines", "5"])[..],
             &words_of(&["7", "--after"])[..],
             &words_of(&["7", "--after", "console-7.txt"])[..],
-            &words_of(&["7", "--after", "../x:1"])[..],
-            &words_of(&["7", "--after", "a:1", "--after", "a:2"])[..],
+            &words_of(&["7", "--after", "console-7.txt:40"])[..],
+            &words_of(&["7", "--after", "../x:1:1"])[..],
+            &words_of(&["7", "--after", "a:1:1", "--after", "a:1:2"])[..],
         ] {
             assert_eq!(words(bad).err(), Some(64), "{bad:?}");
         }

@@ -624,8 +624,20 @@ const SURFACES: &[Surface] = &[
             ),
             b(
                 "next",
+                r#".next = "a:0:0""#,
+                r#".next = "a:0:01""#,
+                "does not match",
+            ),
+            b(
+                "next",
+                r#".next = "a:999999999:0""#,
+                r#".next = "a:1000000000:0""#,
+                "does not match",
+            ),
+            b(
+                "next",
+                r#".next = "a:1:0""#,
                 r#".next = "a:0""#,
-                r#".next = "a:01""#,
                 "does not match",
             ),
         ],
@@ -1553,7 +1565,7 @@ fn console_world(w: &World) {
     fs::create_dir_all(&w.live).unwrap();
     fs::write(
         w.live_file("running.json"),
-        r#"{"cycles":[{"issue":7,"running":true,"console":"console-7.txt","status":"working","step":"build"}],"last":{"issue":9,"running":false,"console":"console-9.txt"}}"#,
+        r#"{"cycles":[{"issue":7,"running":true,"console":"console-7.txt","attempt":2,"status":"working","step":"build"}],"last":{"issue":9,"running":false,"console":"console-9.txt","attempt":1}}"#,
     )
     .unwrap();
     fs::write(
@@ -1577,8 +1589,9 @@ fn console_run(w: &World, name: &str) -> String {
     let args: &[&str] = match name {
         "sample" => &["7", "--json"],
         "ended" => &["9", "--json"],
-        // The first line of console-7.txt is 25 bytes, its newline among them.
-        "after" => &["7", "--after", "console-7.txt:25", "--json"],
+        // The first line of console-7.txt is 25 bytes, its newline among
+        // them, and its cycle is attempt 2.
+        "after" => &["7", "--after", "console-7.txt:2:25", "--json"],
         _ => panic!("no world for the console sample {name}"),
     };
     let r = w.tehas("console", args);

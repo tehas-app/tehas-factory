@@ -16,11 +16,12 @@ Usage: tehas console <issue> [--after CURSOR] [--json]
 
 Without `--json` the lines print one per line. With it, one object:
 {"api": 1, "ended": false, "issue": "7", "lines": ["one", "two"],
-"name": "console-7.txt", "next": "console-7.txt:8"}: the file's name,
+"name": "console-7.txt", "next": "console-7.txt:2:8"}: the file's name,
 whether its cycle has ended, its kept lines, and where to read on from.
 Pass `next` as `--after` to get each line once; with `--after` the object
 says `continued`, false when the place was not one of this file, as when a
-new cycle wrote the file again, and the lines start it over.
+new cycle of the issue wrote the file again since, and the lines start it
+over.
 host/docs/api.md says what each field means.
 
 Exit: 0 the lines printed; 1 there is no console file of that issue; 64 an
