@@ -10,14 +10,12 @@ use crate::args::Args;
 use crate::git;
 use crate::keys::{Authenticated, Keys};
 use crate::logs::LogGuard;
-use crate::plugins;
 use crate::snapshot::Loose;
 use crate::tickets;
 use crate::tools::{self, Dirs, Output, Scope, ToolError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Number, Value};
-use std::path::Path;
 
 pub const MODERN: &str = "2026-07-28";
 pub const LEGACY: &str = "2025-11-25";
@@ -404,18 +402,6 @@ pub fn gate(req: &Request, keys: &Keys) -> Result<Authenticated, Refusal> {
 /// [`Keys::check`], so the scope it carries decides which tools the request may
 /// see and call: no caller can bring a scope of its own.
 pub fn answer(req: &Request, key: &Authenticated, dirs: &Dirs, server_version: &str) -> Response {
-    answer_in(req, key, dirs, server_version, plugins::broker())
-}
-
-/// `answer` for a server whose plugin tools come from the broker at
-/// `broker`, or that has none.
-pub fn answer_in(
-    req: &Request,
-    key: &Authenticated,
-    dirs: &Dirs,
-    server_version: &str,
-    broker: Option<&Path>,
-) -> Response {
     if req.body.len() > MAX_BODY {
         return Response::empty(413);
     }
@@ -493,20 +479,12 @@ pub fn answer_in(
             );
         }
         ("ping", false) => Outcome::Pong(Empty {}),
-        ("tools/list", _) => Outcome::Listed(listed(key.scope(), broker)),
+        ("tools/list", _) => Outcome::Listed(listed(key.scope())),
         ("tools/call", _) => {
             // One read of the body's name, shared by the dispatch and the log
             // so the two cannot name different tools. Only the name goes to
             // the log: the arguments can carry an issue number or text from a
             // private repository, and are never copied.
-            if let Some((t, socket)) = plugin_tool(name, key.scope(), broker) {
-                let result = match plugins::call(socket, &t, &params.arguments(), key.fingerprint())
-                {
-                    Ok(v) => complete(v),
-                    Err(why) => Outcome::Failed(tool_error(&why)),
-                };
-                return finish(&id, result, modern, &info, None, Some(t.name));
-            }
             if let Some(n) = name.and_then(|n| git::NAMES.into_iter().find(|g| *g == n)) {
                 if git::serves(key.scope(), n) {
                     let result = match git::call(n, &params.arguments())
@@ -616,41 +594,21 @@ fn finish(
     r
 }
 
-/// The server's tools, the ticket tools, the checkout's while it has one,
-/// then the plugin tools the scope is served.
-fn listed(scope: Scope, broker: Option<&Path>) -> Listed {
+/// The server's tools, the ticket tools, then the checkout's while it has
+/// one.
+fn listed(scope: Scope) -> Listed {
     let mut tools = match tools::list_scoped(scope) {
         Value::Array(own) => own,
         _ => vec![],
     };
     tools.extend(tickets::entries(scope));
     tools.extend(git::entries(scope));
-    tools.extend(
-        plugins::for_scope(scope, broker)
-            .iter()
-            .filter_map(|t| serde_json::to_value(t.entry()).ok()),
-    );
     Listed {
         result_type: "complete",
         tools,
         ttl_ms: LIST_TTL_MS,
         cache_scope: "private",
     }
-}
-
-/// The plugin tool a `tools/call` names, when the key's scope is served it.
-/// A name the list does not hold goes on to the server's own tools, which
-/// answer it as a tool they have not.
-fn plugin_tool<'a>(
-    name: Option<&str>,
-    scope: Scope,
-    broker: Option<&'a Path>,
-) -> Option<(plugins::Tool, &'a Path)> {
-    let name = name.filter(|n| n.starts_with(plugins::PREFIX))?;
-    let tool = plugins::for_scope(scope, broker)
-        .into_iter()
-        .find(|t| t.name == name)?;
-    Some((tool, broker?))
 }
 
 fn tool_error(text: &str) -> ToolFailure {

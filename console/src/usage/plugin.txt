@@ -7,12 +7,8 @@ exits 78.
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>] [--json]
        tehas plugin skills [--chat obeya|wizard|assistant] [--json]
-       tehas plugin run <name>
-       tehas plugin hook <name> <pr>
-       tehas plugin log <name> [--hook <pr>]
        tehas plugin check <dir> [--json]
        tehas plugin test <dir> [--filter <text>] [--json]
-       tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]
        tehas plugin -h|--help    print this text and exit 0
 
 A plugin is a program from a git repository, pinned by commit. Each one is a
@@ -25,12 +21,11 @@ its last run and the model tokens its runs used today:
 
   floorplan  https://github.com/tehas-app/tehas-plugin-floorplan@0123...  ready  grants: view product  last run: refresh timer, done  tokens today: 0
 
-  unbuilt   set, and not yet fetched or built at its pin
-  building  tehas update is building it
-  ready     fetched, checked and built: it may run
+  unbuilt   set, and not yet fetched at its pin
+  ready     fetched and checked
   refused   it may not run, and the line says why
 
-  {"api":1,"plugins":[{"name":"floorplan","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"image":"sha256:...","manifest_sha256":"...","bases":["node@sha256:..."],"last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0}]}
+  {"api":1,"plugins":[{"name":"floorplan","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0}]}
 
 It reads the settings, what tehas update left in
 ~/tehas/plugins/<name>/state.json and the runs in the state store: no
@@ -38,10 +33,9 @@ network, no git, no write.
 
 review fetches a commit of the plugin, its pin by default, into
 ~/tehas/plugins/<name>/repo.git and prints what it asks for, what each ask
-lets it do and whether it is granted at that commit, the Dockerfile's base
-images and their ONBUILD triggers, whether the model runs on this host, what
-changed since the pin, and the lines to write to grant it. It pulls the base
-images by digest and writes nothing else.
+lets it do and whether it is granted at that commit, whether the model runs
+on this host, what changed since the pin, and the lines to write to grant
+it. It writes nothing else.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
 or of those for one chat with --chat: each skill's plugin, label, pin, id,
@@ -52,24 +46,10 @@ out, and the reason said, when its grants are not for the pin, its manifest
 is not the one tehas update read, a skill's file breaks its rules, or its
 skills would pass 8192 bytes of skills in all.
 
-run asks for a refresh now: it starts tehas-plugin@<name>.service and waits
-for nothing. A plugin refused because its /state passed the disk limit runs
-again this way. tehas-plugin.timer asks for one every 10 minutes when the
-default branch moved.
-
-hook runs the plugin's hook on that pull request's current head. The pull
-request must be open, the bot's and of TEHAS_REPO. It starts
-tehas-plugin-hook@<name>-<pr>.service and waits for nothing.
-
-log prints the last run's log, at most 1 MiB, as the plugin wrote it: the
-last refresh's, or with --hook the last hook's on that pull request.
-
 check reads a plugin's folder on this machine as review reads a commit: the
-manifest, its skills' text and the Dockerfile's rules, each ask known and not
-reserved. It needs no settings, runs no git or docker, reaches no network
-and works with the feature off. It reads only regular files of the folder,
-through no link. The bases' ONBUILD triggers are left to review and
-tehas update, which pull the bases.
+manifest and its skills' text, each ask known and not reserved. It needs no
+settings, runs no git or docker, reaches no network and works with the
+feature off. It reads only regular files of the folder, through no link.
 
 test runs the built tests of the plugin in a folder on this machine: each
 component of dist/test/*.wasm, in the order of their names, once, in the
@@ -84,26 +64,7 @@ run, or tehas-operator is not there, does not run or gives no answer that
 reads; 78 the feature is off, or the folder holds no manifest that reads
 or no test.
 
-call runs one call of a tool of a ready plugin, granted tool:<id> at its
-pin, and prints its answer, one JSON object; with --json it prints
-{"api":1,"answer":{...}}. The arguments are checked against the tool's
-params and are at most 2 KiB. The plugin's image runs attached with no
-network, no product and no model, its /state read only and its arguments
-at /run/call.json, killed at the tool's timeout. Its stdout is the answer,
-at most 16 KiB, and its stderr is dropped. At most two calls of a plugin
-run at once, and one of each caller: a call past that is refused as busy.
-A call with --login is for that person: the login must have
-TEHAS_PLUGIN_ACCESS on TEHAS_REPO, checked as the plugins' gate checks it,
-by GitHub user id, on every call. No access, or GitHub not answering, is a
-refusal. One call of each person runs at once. Its run row keeps the time,
-the result and the answer's size, and no login. With --json every outcome but the feature off is one object:
-the answer, or {"api":1,"error":"..."} with why. Exit 0 answered; 1 the
-tool did not answer; 3 refused, busy among them; 64 arguments the tool's
-params refuse.
-
-Exit: 0 listed, asked, printed, checked, or reviewed and not refused; 1 the fetch,
-the read, GitHub or systemd failed; 3 refused, with why: for run and hook,
-one is running, the plugin is not ready, or there is no such open bot pull
-request; for log, there is none; 64 a bad argument or a name TEHAS_PLUGINS
+Exit: 0 listed, checked, or reviewed and not refused; 1 the fetch or the
+read failed; 3 refused, with why; 64 a bad argument or a name TEHAS_PLUGINS
 does not hold; 78 the feature is off, or the instance settings are missing
 or malformed.

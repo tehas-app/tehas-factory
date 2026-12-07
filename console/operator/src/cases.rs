@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use tehas_core::plugin::build::MANIFEST;
+use tehas_core::plugin::fetch::MANIFEST;
 use tehas_core::plugin::{grant, manifest};
 use tehas_plugin_api::fake::{self, Asks, Fake};
 use tehas_plugin_api::grant::{Grant, Live, Name};

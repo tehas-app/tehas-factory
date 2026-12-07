@@ -322,6 +322,59 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
     }
 }
 
+/// The context a plugin's run is told. Nothing writes it now; the schema
+/// and its samples stay for the plugins still being built, and this holds
+/// them to each other.
+#[test]
+fn the_samples_of_a_plugin_context_fit_its_schema() {
+    let s = api("plugin-context.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugin-context.schema.json"
+    );
+    closed(&s);
+    for name in ["refresh", "hook", "call"] {
+        assert!(
+            fits(&api(&format!("plugin-context.{name}.json")), &s),
+            "{name}"
+        );
+    }
+    // The least each kind may be: nothing granted beyond the run itself.
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    for (kind, trigger) in [("refresh", "host"), ("hook", "host"), ("call", "mcp")] {
+        let mut least = json!({"kind": kind, "trigger": trigger, "commit": commit});
+        if kind == "call" {
+            least["tool"] = json!("find-doc");
+        }
+        assert!(fits(&least, &s), "{least}");
+    }
+    let mut person = api("plugin-context.refresh.json");
+    person["login"] = json!("someone");
+    assert!(!fits(&person, &s));
+    let mut refresh = api("plugin-context.hook.json");
+    refresh["kind"] = json!("refresh");
+    assert!(!fits(&refresh, &s), "only a hook names a pull request");
+    let mut model = api("plugin-context.hook.json");
+    model["model"] = json!({"id": "plugin", "tokens": 5});
+    assert!(!fits(&model, &s), "a hook has no model");
+    let mut tool = api("plugin-context.refresh.json");
+    tool["tool"] = json!("find-doc");
+    assert!(!fits(&tool, &s), "only a call names a tool");
+    let mut model = api("plugin-context.call.json");
+    model["model"] = json!({"id": "plugin", "tokens": 5});
+    assert!(!fits(&model, &s), "a call has no model");
+    let mut none = api("plugin-context.refresh.json");
+    none["model"]["tokens"] = json!(0);
+    assert!(!fits(&none, &s), "a budget of no tokens");
+    let mut short = api("plugin-context.call.json");
+    short["commit"] = json!("0123");
+    assert!(!fits(&short, &s), "a commit is a whole sha");
+    let mut gone = api("plugin-context.call.json");
+    gone["trigger"] = json!("tick");
+    assert!(!fits(&gone, &s), "a trigger the schema does not name");
+}
+
 #[test]
 fn a_keyword_the_check_does_not_know_fails() {
     let got = std::panic::catch_unwind(|| fits(&json!(1), &json!({"oneOf": []})));

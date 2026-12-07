@@ -127,7 +127,7 @@ fn parse_reads_the_arguments_in_order() {
         "m",
         "--cycle",
         "y",
-        "--plugin",
+        "--plugin-gate",
         "k",
         "--arch",
         "aarch64",
@@ -140,6 +140,7 @@ fn parse_reads_the_arguments_in_order() {
     assert_eq!(a.programs[5], "y");
     assert_eq!(a.programs[6], "k");
     assert!(a.programs[0].is_empty());
+    assert!(a.programs[2].is_empty());
     assert!(a.programs[7].is_empty());
     assert_eq!(run_args(&[]).arch, "x86_64");
 }
@@ -152,6 +153,8 @@ fn parse_names_the_first_bad_argument() {
     assert_eq!(e(&["--arch"]).msg, "--arch needs x86_64 or aarch64");
     assert_eq!(e(&["--rukas-digest"]).msg, "--rukas-digest needs a digest");
     assert_eq!(e(&["--consolex", "y"]).msg, "unknown argument: --consolex");
+    // The 1.x plugin runner's program is gone, and so is its option (#3312).
+    assert_eq!(e(&["--plugin", "k"]).msg, "unknown argument: --plugin");
     assert_eq!(e(&["a", "b", "c"]).msg, "too many arguments: c");
     assert_eq!(e(&["a", "b", "c"]).code, 64);
     // --help before an error wins, after one it is never read.

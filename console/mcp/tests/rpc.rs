@@ -358,6 +358,28 @@ fn tools_list_is_cacheable_and_in_order() {
     assert_eq!(tools[16]["name"], "factory_tickets");
 }
 
+// host/docs/contract.md reserves `plugin_` for plugins: the server's own
+// tools are `factory_*`.
+#[test]
+fn every_tool_of_the_servers_own_is_factory_and_none_takes_the_plugins_prefix() {
+    let res = json_of(&modern("tools/list", json!({})))["result"].clone();
+    let listed: Vec<&str> = res["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!listed.is_empty());
+    let own = listed
+        .into_iter()
+        .chain(mcp::git::NAMES)
+        .chain(mcp::tickets::NAMES);
+    for name in own {
+        assert!(name.starts_with("factory_"), "{name}");
+        assert!(!name.starts_with("plugin_"), "{name}");
+    }
+}
+
 // A dashboard key is a key of the second list: it is served the three tools
 // that copy from live/, and every other tool is refused exactly as one the
 // server does not have, so the scope cannot be probed tool by tool. A full key

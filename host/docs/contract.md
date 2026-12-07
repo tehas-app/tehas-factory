@@ -281,7 +281,7 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    refused by 1.4.0: `RETIRED` holds the same twelve names, and
    `api/renames-1.0.tsv` is unchanged. Every setting that left
    `api/settings-rules.json` since 1.4.0 is dropped with a warning, not
-   refused: twenty-seven of its instance settings and two of its host settings,
+   refused: thirty of its instance settings and two of its host settings,
    `TEHAS_ENERGY` and `TEHAS_ENERGY_URL`, which `~/.config/tehas/env`
    held. `api/settings-1.4.0.txt` lists every setting 1.4.0 accepted, 101
    instance and 10 host settings, and the test
@@ -1801,7 +1801,7 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 - `tehas api --json` has `"plugins": false` in `flags`, and no word `plugins`
   in `features`.
 - The settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
-  `TEHAS_PLUGIN_ACCESS`, `TEHAS_PLUGIN_LIMITS`, `TEHAS_PLUGIN_MODEL_DAY` and
+  `TEHAS_PLUGIN_ACCESS` and
   `TEHAS_PLUGIN_GATE_ADDR`
   are in `api/settings-rules.json`, but they are not contract: a line that
   gives one a value stops every command with exit 78 and names `plugins`.
@@ -1823,8 +1823,8 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu`, so a release writes none. Its
   shape is not contract until the release that ships the feature.
-- `tehas-plugin` and its units are not installed, `tehasbot plugin` runs
-  nothing, and no plugin container starts.
+- `tehas-plugin` and its units are not installed, and no plugin container
+  starts.
 - The gate's program `tehas-plugin-gate` and its unit
   `tehas-plugin-gate.service` are installed only while the feature is on, so
   a release installs neither. The edge router sends the names `plugin-*` and
