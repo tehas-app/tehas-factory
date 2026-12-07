@@ -445,7 +445,7 @@ fn a_link_check_that_fails_stops_the_call() {
 }
 
 /// Law: each 1.x root reads with its own grant and with no other, and `/out`
-/// with none at all.
+/// and `/work` with none at all.
 #[test]
 fn each_root_is_tied_to_its_grant() {
     let roots = [
@@ -469,12 +469,14 @@ fn each_root_is_tied_to_its_grant() {
         );
     }
     let mut h = host([]);
-    for result in every_fs_call(&mut h, "/out/page.html") {
-        assert_eq!(result, Ok(()));
+    for path in ["/out/page.html", "/work/scratch/a"] {
+        for result in every_fs_call(&mut h, path) {
+            assert_eq!(result, Ok(()), "{path}");
+        }
     }
 }
 
-/// Law: only `/out` and `/state` take writes. The read-only roots refuse
+/// Law: only `/out`, `/work` and `/state` take writes. The read-only roots refuse
 /// them even with their grant.
 #[test]
 fn read_only_roots_refuse_writes() {
@@ -504,7 +506,7 @@ fn a_path_outside_the_roots_is_refused() {
         "/",
         "out/a",
         "/etc/passwd",
-        "/work/a",
+        "/workshop/a",
         "/run/tehas/model.sock",
         "//out/a",
         "/out//a",

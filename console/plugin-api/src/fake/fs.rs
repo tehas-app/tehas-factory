@@ -23,7 +23,9 @@ impl Fake {
 
     fn is_dir(&self, path: &RunPath) -> bool {
         let root = match path.root() {
-            Root::Product(rel) | Root::Out(rel) | Root::State(rel) => rel.parts().is_empty(),
+            Root::Product(rel) | Root::Out(rel) | Root::Work(rel) | Root::State(rel) => {
+                rel.parts().is_empty()
+            }
             Root::Feed(name) => name.is_none(),
             Root::Live(live) => live.is_none(),
             Root::Given(given) => given.is_none(),

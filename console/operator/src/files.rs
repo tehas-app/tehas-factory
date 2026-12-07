@@ -2,7 +2,8 @@
 //! `/product` answers only from the narrow view core prepared (#3342;
 //! spec part 1.5 H1 and part 5): core places the view in a directory the
 //! operator's user can read, and the operator reads nothing else. `/out`
-//! is the run's own and always writable; `/state` is the run's kept files,
+//! and `/work` are the run's own and always writable (`/work` is scratch,
+//! never read back); `/state` is the run's kept files,
 //! writable with `keep`; `/feed`, `/live` and `/given` are the files core
 //! placed for the run, read-only, and only their granted names answer
 //! (the rules of `tehas_plugin_api::grant` run before a call reaches this
@@ -36,6 +37,8 @@ pub struct Roots {
     pub product: Option<PathBuf>,
     /// The run's own directory, writable.
     pub out: PathBuf,
+    /// The run's scratch directory, writable, never read back.
+    pub work: Option<PathBuf>,
     /// The run's kept files, writable with `keep`.
     pub state: Option<PathBuf>,
     /// The directory of the run's feed files, `<name>.json` each.
@@ -53,6 +56,7 @@ impl Roots {
         Roots {
             product: None,
             out: out.into(),
+            work: None,
             state: None,
             feed: None,
             live: None,
@@ -95,6 +99,7 @@ impl Files {
         match path.root() {
             Root::Product(rel) => Some(under(self.roots.product.as_ref()?, rel)),
             Root::Out(rel) => Some(under(&self.roots.out, rel)),
+            Root::Work(rel) => Some(under(self.roots.work.as_ref()?, rel)),
             Root::State(rel) => Some(under(self.roots.state.as_ref()?, rel)),
             Root::Feed(Some(name)) => Some(
                 self.roots
@@ -343,6 +348,7 @@ mod tests {
         let roots = Roots {
             product: Some(view),
             out,
+            work: None,
             state: None,
             feed: None,
             live: None,
@@ -478,6 +484,33 @@ mod tests {
             files.remove(&path("/out/report.json")),
             Err(Error::Missing(_))
         ));
+    }
+
+    #[test]
+    fn the_scratch_is_the_runs_own_and_answers_missing_until_placed() {
+        let (keep, roots) = world();
+        let mut files = Files::new(roots.clone());
+        assert!(matches!(
+            files.write(&path("/work/a"), b"x".to_vec()),
+            Err(Error::Missing(_))
+        ));
+        let work = keep.path().join("once/work");
+        let mut files = Files::new(Roots {
+            work: Some(work.clone()),
+            ..roots
+        });
+        files
+            .write(&path("/work/deep/a"), b"scratch".to_vec())
+            .expect("a write to the scratch");
+        assert_eq!(
+            fs::read(work.join("deep/a")).expect("the scratch file"),
+            b"scratch"
+        );
+        assert_eq!(
+            files.read(&path("/work/deep/a")).expect("it reads back"),
+            b"scratch"
+        );
+        assert!(!keep.path().join("once/out/deep").exists());
     }
 
     #[test]

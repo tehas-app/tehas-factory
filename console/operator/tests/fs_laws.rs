@@ -832,6 +832,7 @@ impl World {
         let roots = Roots {
             product: Some(view),
             out,
+            work: Some(at("once/work")),
             state: Some(state),
             feed: Some(feed),
             live: Some(live),
@@ -1056,6 +1057,7 @@ fn the_fuzz_corpus_never_leaves_the_roots() {
                     first,
                     Some("product")
                         | Some("out")
+                        | Some("work")
                         | Some("state")
                         | Some("feed")
                         | Some("live")
