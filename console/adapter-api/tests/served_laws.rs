@@ -28,7 +28,9 @@ fn dir() -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&dir)
+        .expect("the laws may make a temporary directory");
     dir
 }
 
@@ -305,4 +307,47 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
     assert!(AdapterSite::connect(&empty, Socket::Dispatch).is_err());
     let _ = std::fs::remove_dir(&empty);
     let _: &dyn Site = &Unreached { why: String::new() };
+}
+
+#[test]
+fn each_socket_is_made_0660_before_it_is_reachable_and_no_stage_is_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let at = dir();
+    let bound = tehas_adapter_api::sockets::bind(&at).expect("the host's own directory binds");
+    for name in tehas_adapter_api::sockets::NAMES {
+        let meta = std::fs::symlink_metadata(at.join(name)).expect("each socket is in place");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o660, "{name}");
+    }
+    assert!(
+        std::fs::symlink_metadata(at.join(".b")).is_err(),
+        "the stage the sockets were made in is gone"
+    );
+    drop(bound);
+    let _ = std::fs::remove_dir_all(&at);
+}
+
+#[test]
+fn a_directory_others_may_write_to_or_a_link_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o770, 0o757, 0o777] {
+        let at = dir();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        let got = tehas_adapter_api::sockets::bind(&at);
+        assert!(got.is_err(), "{mode:o} must be refused");
+        assert!(
+            std::fs::read_dir(&at).unwrap().next().is_none(),
+            "{mode:o}: nothing is made in it"
+        );
+        let _ = std::fs::remove_dir_all(&at);
+    }
+    let real = dir();
+    let link = real.with_extension("l");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(
+        tehas_adapter_api::sockets::bind(&link).is_err(),
+        "a link is not followed"
+    );
+    assert!(std::fs::read_dir(&real).unwrap().next().is_none());
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&real);
 }

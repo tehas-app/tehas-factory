@@ -14,7 +14,7 @@
 //! run that did not clean up is unlinked at start.
 
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// The five socket files, by name, in the order the host binds them.
@@ -170,17 +170,60 @@ impl Listeners {
 /// Binds the five sockets in `dir`, unlinking a stale one first. Each file
 /// is made 0660, owner the adapter's user and, through the setgid bit of
 /// the directory bootstrap made (2750), the instance's group.
+///
+/// The directory is taken on no trust: a link is not followed, and one the
+/// host's user does not own, or one its group or others may write to, is
+/// refused. Each socket is bound in a directory of the host's own, made
+/// 0700, given its mode there, and only then moved into place, so it is
+/// never reachable with the mode the umask gave it, and no link is
+/// followed when its mode is set.
 pub fn bind(dir: &Path) -> io::Result<Listeners> {
+    let refuse = |why: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} {why}", dir.display()),
+        ))
+    };
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return refuse("is not a directory, and a link is not followed");
+    }
+    if meta.mode() & 0o022 != 0 {
+        return refuse("may be written by its group or by others");
+    }
+    let stage = dir.join(".b");
+    if std::fs::symlink_metadata(&stage).is_ok() {
+        // Left by a host that stopped mid bind: never a link followed,
+        // since removing a link removes the link alone.
+        std::fs::remove_dir_all(&stage).or_else(|_| std::fs::remove_file(&stage))?;
+    }
+    std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
+    let bound = bind_staged(dir, &stage, meta.uid());
+    let _ = std::fs::remove_dir_all(&stage);
+    bound
+}
+
+fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
+    // The stage was made by this process: its owner is the host's user.
+    if std::fs::symlink_metadata(stage)?.uid() != owner {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not owned by the host's user", dir.display()),
+        ));
+    }
     let mut bound = Vec::with_capacity(NAMES.len());
-    for socket in [
+    for (at, socket) in [
         Socket::Dispatch,
         Socket::Cycle,
         Socket::Console,
         Socket::Mcp,
         Socket::PluginGate,
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let path: PathBuf = dir.join(socket.name());
-        if path.exists() {
+        if std::fs::symlink_metadata(&path).is_ok() {
             // A socket another live host answers is not ours to unlink:
             // only a file whose process is gone is stale.
             if std::os::unix::net::UnixStream::connect(&path).is_ok() {
@@ -191,8 +234,12 @@ pub fn bind(dir: &Path) -> io::Result<Listeners> {
             }
             std::fs::remove_file(&path)?;
         }
-        let listener = std::os::unix::net::UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660))?;
+        // A short name in the stage, so its path is never longer than the
+        // socket's own.
+        let staged = stage.join(at.to_string());
+        let listener = std::os::unix::net::UnixListener::bind(&staged)?;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o660))?;
+        std::fs::rename(&staged, &path)?;
         bound.push((socket, listener));
     }
     Ok(Listeners { bound })

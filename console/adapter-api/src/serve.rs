@@ -917,7 +917,10 @@ impl Served {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&dir)?;
+        // The host's own directory: no group or other may write to it,
+        // whatever the umask.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)?;
         Served::start(&dir, site)
     }
 
