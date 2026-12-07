@@ -361,7 +361,8 @@ fn code(
     let read = match side {
         Side::Reviewed => js::read_reviewed(text),
         Side::Library => js::read_library(text),
-        Side::Driver | Side::View => js::read(text),
+        Side::Driver => js::read(text),
+        Side::View => js::read_view(text),
     };
     let facts = match read {
         Ok(f) => f,

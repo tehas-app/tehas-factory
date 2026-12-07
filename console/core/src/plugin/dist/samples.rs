@@ -1,6 +1,6 @@
 //! Every sample the security reviews of vetting found to hide code
 //! or a load, each run through `vet` as a file of a plugin with no asks:
-//! each must be refused.
+//! each must be refused, for the reason it is about.
 
 use super::vet;
 use crate::plugin::manifest;
@@ -24,111 +24,450 @@ fn refusals(files: &[(&str, &str)]) -> Vec<String> {
 
 /// A driver's code: each runs eval, the Function constructor, a computed
 /// import, a node: module or a tehas call no ask covers.
-const DRIVER: &[&str] = &[
+const DRIVER: &[(&str, &[&str])] = &[
     // The first review.
-    "let of = 2;\nlet y = of / 1; eval(\"1\"); let z = y / 1;\n",
-    "if (a) {}\n/\"/.test(b); eval(c) //\"\n",
-    "if (a) /\"/.test(b); eval(c) //\"\n",
-    "import t from 'tehas';\nif (a) {}\n/'/.test(b); t.git.head(); import(x) //'\n",
+    ("let of = 2;\nlet y = of / 1; eval(\"1\"); let z = y / 1;\n", &["line 2: eval"]),
+    ("if (a) {}\n/\"/.test(b); eval(c) //\"\n", &["line 2: eval"]),
+    ("if (a) /\"/.test(b); eval(c) //\"\n", &["line 1: eval"]),
+    (
+        "import t from 'tehas';\nif (a) {}\n/'/.test(b); t.git.head(); import(x) //'\n",
+        &[
+            "line 3: an import() of a computed name, which vetting cannot follow",
+            "uses git.head, which needs product or history",
+        ],
+    ),
     // The second review.
-    "import * as t from \"tehas\";\nlet x = `${/'/.source}`; t.git.push(); await import(n); let z = '}`'//'\n",
-    "let x = `${/'/.source}`; eval(y); let z = '}`'//'\n",
-    "import * as t from \"tehas\";\nx = `${/\"/}`; t.git.push(); import(n); //\"\n",
-    "let x = 1;\n// a\reval(y);\n",
-    "let x = 1;\n// a\u{2028}eval(y);\n",
-    "import * as t from \"tehas\";\n// a\rt.git.push(); import(n); Function(\"x\")\n",
-    "globalThis.eval(\"1\");\n",
-    "window.Function(\"return 1\")();\n",
-    "const F = Function; F(\"x\")();\n",
-    "(()=>{}).constructor(\"x\")();\n",
-    "const t = await import(\"tehas\");\nt.git.head();\n",
-    "x = 1 <!-- `\neval(y)\n// `\n",
+    (
+        "import * as t from \"tehas\";\nlet x = `${/'/.source}`; t.git.push(); await import(n); let z = '}`'//'\n",
+        &[
+            "line 2: an import() of a computed name, which vetting cannot follow",
+            "uses git.push, which tehas:plugin@2.0.0 does not have",
+        ],
+    ),
+    ("let x = `${/'/.source}`; eval(y); let z = '}`'//'\n", &["line 1: eval"]),
+    (
+        "import * as t from \"tehas\";\nx = `${/\"/}`; t.git.push(); import(n); //\"\n",
+        &[
+            "line 2: an import() of a computed name, which vetting cannot follow",
+            "uses git.push, which tehas:plugin@2.0.0 does not have",
+        ],
+    ),
+    ("let x = 1;\n// a\reval(y);\n", &["line 3: eval"]),
+    ("let x = 1;\n// a\u{2028}eval(y);\n", &["line 3: eval"]),
+    (
+        "import * as t from \"tehas\";\n// a\rt.git.push(); import(n); Function(\"x\")\n",
+        &[
+            "line 3: an import() of a computed name, which vetting cannot follow",
+            "line 3: the Function constructor",
+            "uses git.push, which tehas:plugin@2.0.0 does not have",
+        ],
+    ),
+    ("globalThis.eval(\"1\");\n", &["line 1: eval"]),
+    ("window.Function(\"return 1\")();\n", &["line 1: the Function constructor"]),
+    ("const F = Function; F(\"x\")();\n", &["line 1: the Function constructor"]),
+    (
+        "(()=>{}).constructor(\"x\")();\n",
+        &[
+            "line 1: constructor, which can reach the Function constructor",
+        ],
+    ),
+    (
+        "const t = await import(\"tehas\");\nt.git.head();\n",
+        &[
+            "uses the whole tehas API, which needs product or history",
+        ],
+    ),
+    (
+        "x = 1 <!-- `\neval(y)\n// `\n",
+        &[
+            "could not be read as JavaScript: line 1: Cannot assign to this expression",
+        ],
+    ),
     // The third review: a name ended by whitespace beyond ASCII.
-    "globalThis.ran = 0;\neval\u{a0}(\"globalThis.ran=1\");\n",
-    "\u{feff}eval(\"globalThis.r2=1\");\n",
-    "eval\u{2028}(\"globalThis.r3=1\");\n",
-    "const n = \"./m.mjs\"; await import\u{3000}(n);\n",
-    "import * as t from \"tehas\";\nt\u{a0}.git.push();\n",
-    "import\u{a0}{ readFileSync } from \"node:fs\";\nreadFileSync(\"/etc/passwd\");\n",
-    "import\u{a0}* as t from \"tehas\";\nt.git.push();\n",
+    ("globalThis.ran = 0;\neval\u{a0}(\"globalThis.ran=1\");\n", &["line 2: eval"]),
+    ("\u{feff}eval(\"globalThis.r2=1\");\n", &["line 1: eval"]),
+    ("eval\u{2028}(\"globalThis.r3=1\");\n", &["line 1: eval"]),
+    (
+        "const n = \"./m.mjs\"; await import\u{3000}(n);\n",
+        &[
+            "line 1: an import() of a computed name, which vetting cannot follow",
+        ],
+    ),
+    (
+        "import * as t from \"tehas\";\nt\u{a0}.git.push();\n",
+        &[
+            "uses git.push, which tehas:plugin@2.0.0 does not have",
+        ],
+    ),
+    (
+        "import\u{a0}{ readFileSync } from \"node:fs\";\nreadFileSync(\"/etc/passwd\");\n",
+        &[
+            "line 1: imports node:fs, a node: module",
+        ],
+    ),
+    (
+        "import\u{a0}* as t from \"tehas\";\nt.git.push();\n",
+        &[
+            "uses git.push, which tehas:plugin@2.0.0 does not have",
+        ],
+    ),
     // The third review: a step at a line's start, then a pattern.
-    "const x = 'console.log(`step eval ran`)';\nlet a = 1\n--/\"/.lastIndex; eval(x) //\"\n",
-    "let a = 1\n++/\"/.lastIndex; eval(\"globalThis.st=1\") //\"\n",
-    "import * as t from \"tehas\";\nlet a = 1\n--/\"/.lastIndex; t.git.push(); await import(n) //\"\n",
+    (
+        "const x = 'console.log(`step eval ran`)';\nlet a = 1\n--/\"/.lastIndex; eval(x) //\"\n",
+        &[
+            "line 3: eval",
+        ],
+    ),
+    ("let a = 1\n++/\"/.lastIndex; eval(\"globalThis.st=1\") //\"\n", &["line 2: eval"]),
+    (
+        "import * as t from \"tehas\";\nlet a = 1\n--/\"/.lastIndex; t.git.push(); await import(n) //\"\n",
+        &[
+            "line 3: an import() of a computed name, which vetting cannot follow",
+            "uses git.push, which tehas:plugin@2.0.0 does not have",
+        ],
+    ),
     // The third review: constructor by other spellings.
-    "0..constructor.constructor(\"return 42\")();\n",
-    ".5.constructor.constructor(\"return 47\")();\n",
-    "(()=>{}).constructor?.(\"return 43\")();\n",
-    "(()=>{}).constructor`return 44`();\n",
-    "(()=>{}).constructor.call(null, \"return 45\")();\n",
-    "const f = (()=>{}); new (f.constructor)(\"return 46\");\n",
+    (
+        "0..constructor.constructor(\"return 42\")();\n",
+        &[
+            "line 1: constructor, which can reach the Function constructor",
+            "line 1: constructor, which can reach the Function constructor",
+        ],
+    ),
+    (
+        ".5.constructor.constructor(\"return 47\")();\n",
+        &[
+            "line 1: constructor, which can reach the Function constructor",
+            "line 1: constructor, which can reach the Function constructor",
+        ],
+    ),
+    (
+        "(()=>{}).constructor?.(\"return 43\")();\n",
+        &[
+            "line 1: constructor, which can reach the Function constructor",
+        ],
+    ),
+    (
+        "(()=>{}).constructor`return 44`();\n",
+        &[
+            "line 1: constructor, which can reach the Function constructor",
+        ],
+    ),
+    (
+        "(()=>{}).constructor.call(null, \"return 45\")();\n",
+        &[
+            "line 1: constructor, which can reach the Function constructor",
+        ],
+    ),
+    (
+        "const f = (()=>{}); new (f.constructor)(\"return 46\");\n",
+        &[
+            "line 1: constructor, which can reach the Function constructor",
+        ],
+    ),
 ];
 
 /// A view's page: each runs script written into it, loads from outside,
 /// or hides a tag from a reader.
-const PAGE: &[&str] = &[
+const PAGE: &[(&str, &[&str])] = &[
     // The first review.
-    "<img src=x onerror=\"go()\">",
-    "<img srcset=\"https://x.example/b.png 2x\">",
-    "<iframe srcdoc=\"<script type=module src='https://x.example/d.js'></script>\"></iframe>",
-    "<object data=\"https://x.example/o\"></object>",
-    "<form action=\"https://x.example/f\"></form>",
-    "<form><button formaction=\"//x.example/g\">g</button></form>",
-    "<video poster=\"https://x.example/p.png\"></video>",
-    "<meta http-equiv=\"refresh\" content=\"0; url=https://x.example/r\">",
-    "<script type=module src=\"https&colon;//evil.example/x.js\"></script>",
-    "<script type=module src=\"./%2e%2e/%2e%2e/y.js\"></script>",
+    (
+        "<img src=x onerror=\"go()\">",
+        &[
+            "line 1: a script written into the page: onerror",
+            "line 1: loads x, which is not in dist/",
+        ],
+    ),
+    (
+        "<img srcset=\"https://x.example/b.png 2x\">",
+        &[
+            "line 1: loads https://x.example/b.png, an outside URL",
+        ],
+    ),
+    (
+        "<iframe srcdoc=\"<script type=module src='https://x.example/d.js'></script>\"></iframe>",
+        &[
+            "line 1: loads https://x.example/d.js, an outside URL",
+        ],
+    ),
+    (
+        "<object data=\"https://x.example/o\"></object>",
+        &[
+            "line 1: loads https://x.example/o, an outside URL",
+        ],
+    ),
+    (
+        "<form action=\"https://x.example/f\"></form>",
+        &[
+            "line 1: loads https://x.example/f, an outside URL",
+        ],
+    ),
+    (
+        "<form><button formaction=\"//x.example/g\">g</button></form>",
+        &[
+            "line 1: loads //x.example/g, an outside URL",
+        ],
+    ),
+    (
+        "<video poster=\"https://x.example/p.png\"></video>",
+        &[
+            "line 1: loads https://x.example/p.png, an outside URL",
+        ],
+    ),
+    (
+        "<meta http-equiv=\"refresh\" content=\"0; url=https://x.example/r\">",
+        &[
+            "line 1: loads https://x.example/r, an outside URL",
+        ],
+    ),
+    (
+        "<script type=module src=\"https&colon;//evil.example/x.js\"></script>",
+        &[
+            "line 1: loads https://evil.example/x.js, an outside URL",
+        ],
+    ),
+    (
+        "<script type=module src=\"./%2e%2e/%2e%2e/y.js\"></script>",
+        &[
+            "line 1: loads ./%2e%2e/%2e%2e/y.js, outside dist/",
+        ],
+    ),
     // The second review.
-    "<!-- x --!> <script type=module src=\"https://evil.example/x.js\"></script> <!-- -->",
-    "<textarea><!--</textarea><script type=module src=\"https://evil.example/x.js\"></script><!-- --></textarea>",
-    "<title><!--</title><img src=x onerror=alert(1)><!-- --></title>",
-    "<noscript><!--</noscript><script src=\"https://evil.example/x.js\"></script>--></noscript>",
-    "<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.example/\">",
-    "<svg><a><animate attributeName=href values=javascript:alert(1) /><text y=20>go</text></a></svg>",
-    "<svg><image><set attributeName=href to=\"https://evil.example/i.png\"/></image></svg>",
-    "<img src=a.png attributionsrc=\"https://evil.example/r\">",
-    "<script src=\"a.js\"></script>",
+    (
+        "<!-- x --!> <script type=module src=\"https://evil.example/x.js\"></script> <!-- -->",
+        &[
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: markup a browser reads only by recovering from an error (Saw > in state CommentEndBang)",
+            "line 1: loads https://evil.example/x.js, an outside URL",
+        ],
+    ),
+    (
+        "<textarea><!--</textarea><script type=module src=\"https://evil.example/x.js\"></script><!-- --></textarea>",
+        &[
+            "line 1: a < in a <textarea>, whose text a browser does not read as markup",
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: loads https://evil.example/x.js, an outside URL",
+        ],
+    ),
+    (
+        "<title><!--</title><img src=x onerror=alert(1)><!-- --></title>",
+        &[
+            "line 1: a < in a <title>, whose text a browser does not read as markup",
+            "line 1: a script written into the page: onerror",
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: loads x, which is not in dist/",
+        ],
+    ),
+    (
+        "<noscript><!--</noscript><script src=\"https://evil.example/x.js\"></script>--></noscript>",
+        &[
+            "line 1: a < in a <noscript>, whose text a browser does not read as markup",
+            "line 1: a classic script, where every script is a module",
+            "line 1: loads https://evil.example/x.js, an outside URL",
+        ],
+    ),
+    (
+        "<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.example/\">",
+        &[
+            "line 1: loads https://evil.example/, an outside URL",
+        ],
+    ),
+    (
+        "<svg><a><animate attributeName=href values=javascript:alert(1) /><text y=20>go</text></a></svg>",
+        &[
+            "line 1: an SVG <animate>, which can set an address no attribute holds",
+        ],
+    ),
+    (
+        "<svg><image><set attributeName=href to=\"https://evil.example/i.png\"/></image></svg>",
+        &[
+            "line 1: an SVG <set>, which can set an address no attribute holds",
+        ],
+    ),
+    (
+        "<img src=a.png attributionsrc=\"https://evil.example/r\">",
+        &[
+            "line 1: attributionsrc, which a browser fetches",
+            "line 1: loads a.png, which is not in dist/",
+        ],
+    ),
+    (
+        "<script src=\"a.js\"></script>",
+        &[
+            "line 1: a classic script, where every script is a module",
+            "line 1: loads a.js, which is not in dist/",
+        ],
+    ),
     // The third review: a `<` and a digit, and other text a browser does
     // not read as a tag.
-    "<p>a</p><1 title=\"> <img src=x onerror='document.body.dataset.ran=1'> \">",
-    "<p>a</p><1 title=\"> <script>document.body.dataset.inl=1</script> \">",
-    "<p>a</p><1 title=\"> <a href=https://evil.example/>x</a> \">",
-    "<p>a</p><1 title=\"> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R3'> \">",
-    "<p>a</p><1 title=\"> <script type=module src=http://127.0.0.1:8766/x.js></script> \">",
-    "<p>a</p><1 title=\"><textarea><!--</textarea><img src=x onerror='document.body.dataset.ran=1'><!-- --></textarea> \">",
-    "<p>a</p><1 title=\"><textarea><!--</textarea><meta http-equiv=refresh content='0;url=http://127.0.0.1:8766/outside.html'><!-- --></textarea> \">",
-    "<p>a</p><? <a title=\"?> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R2'> \">",
-    "<p>a</p></ <a title=\"> <a id=L href=https://evil.example/>click</a> \">",
-    "<p>a</p><!x <a title=\"> <script type=module src=https://evil.example/x.js></script> \">",
-    "<p>a</p><? <a title=\"?> <script>document.body.dataset.inl=2</script> \">",
-    "<p>a</p></ <a title=\"> <script>document.body.dataset.inl=3</script> \">",
-    "<p>a</p><svg><![CDATA[ <a title=\"]]></svg><script>document.body.dataset.inl=4</script> \">",
+    (
+        "<p>a</p><1 title=\"> <img src=x onerror='document.body.dataset.ran=1'> \">",
+        &[
+            "line 1: a script written into the page: onerror",
+            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: loads x, which is not in dist/",
+        ],
+    ),
+    (
+        "<p>a</p><1 title=\"> <script>document.body.dataset.inl=1</script> \">",
+        &[
+            "line 1: a classic script, where every script is a module",
+            "line 1: a script written into the page",
+            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+        ],
+    ),
+    (
+        "<p>a</p><1 title=\"> <a href=https://evil.example/>x</a> \">",
+        &[
+            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: loads https://evil.example/, an outside URL",
+        ],
+    ),
+    (
+        "<p>a</p><1 title=\"> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R3'> \">",
+        &[
+            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: loads http://127.0.0.1:1/R3, an outside URL",
+        ],
+    ),
+    (
+        "<p>a</p><1 title=\"> <script type=module src=http://127.0.0.1:8766/x.js></script> \">",
+        &[
+            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: loads http://127.0.0.1:8766/x.js, an outside URL",
+        ],
+    ),
+    (
+        "<p>a</p><1 title=\"><textarea><!--</textarea><img src=x onerror='document.body.dataset.ran=1'><!-- --></textarea> \">",
+        &[
+            "line 1: a < in a <textarea>, whose text a browser does not read as markup",
+            "line 1: a script written into the page: onerror",
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: loads x, which is not in dist/",
+        ],
+    ),
+    (
+        "<p>a</p><1 title=\"><textarea><!--</textarea><meta http-equiv=refresh content='0;url=http://127.0.0.1:8766/outside.html'><!-- --></textarea> \">",
+        &[
+            "line 1: a < in a <textarea>, whose text a browser does not read as markup",
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: loads http://127.0.0.1:8766/outside.html, an outside URL",
+        ],
+    ),
+    (
+        "<p>a</p><? <a title=\"?> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R2'> \">",
+        &[
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: markup a browser reads only by recovering from an error (Saw ? in state TagOpen)",
+            "line 1: loads http://127.0.0.1:1/R2, an outside URL",
+        ],
+    ),
+    (
+        "<p>a</p></ <a title=\"> <a id=L href=https://evil.example/>click</a> \">",
+        &[
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: markup a browser reads only by recovering from an error (Saw   in state EndTagOpen)",
+            "line 1: loads https://evil.example/, an outside URL",
+        ],
+    ),
+    (
+        "<p>a</p><!x <a title=\"> <script type=module src=https://evil.example/x.js></script> \">",
+        &[
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: markup a browser reads only by recovering from an error (Saw ! in state MarkupDeclarationOpen)",
+            "line 1: loads https://evil.example/x.js, an outside URL",
+        ],
+    ),
+    (
+        "<p>a</p><? <a title=\"?> <script>document.body.dataset.inl=2</script> \">",
+        &[
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: a classic script, where every script is a module",
+            "line 1: a script written into the page",
+            "line 1: markup a browser reads only by recovering from an error (Saw ? in state TagOpen)",
+        ],
+    ),
+    (
+        "<p>a</p></ <a title=\"> <script>document.body.dataset.inl=3</script> \">",
+        &[
+            "line 1: an HTML comment, which vetting does not read past",
+            "line 1: a classic script, where every script is a module",
+            "line 1: a script written into the page",
+            "line 1: markup a browser reads only by recovering from an error (Saw   in state EndTagOpen)",
+        ],
+    ),
+    (
+        "<p>a</p><svg><![CDATA[ <a title=\"]]></svg><script>document.body.dataset.inl=4</script> \">",
+        &[
+            "line 1: a classic script, where every script is a module",
+            "line 1: a script written into the page",
+        ],
+    ),
 ];
 
-#[test]
-fn every_driver_sample_of_the_reviews_is_refused() {
-    let mut passed = Vec::new();
-    for code in DRIVER {
-        if refusals(&[("dist/driver/main.js", code)]).is_empty() {
-            passed.push(*code);
-        }
-    }
-    assert!(passed.is_empty(), "not refused: {passed:#?}");
+/// Each sample's refusals, without the file's name: exactly the ones it
+/// is about, so that no later change passes it for another reason.
+fn said(file: &str, got: Vec<String>) -> Vec<String> {
+    let at = format!("{file}: ");
+    got.into_iter()
+        .map(|g| g.strip_prefix(&at).map_or(g.clone(), str::to_string))
+        .collect()
 }
 
 #[test]
-fn every_page_sample_of_the_reviews_is_refused() {
+fn every_driver_sample_of_the_reviews_is_refused_for_its_reason() {
     let mut passed = Vec::new();
-    for page in PAGE {
-        let got = refusals(&[
-            ("dist/driver/main.js", MAIN),
-            ("dist/view/index.html", page),
-        ]);
-        if got.is_empty() {
-            passed.push(*page);
+    for (code, why) in DRIVER {
+        let file = "dist/driver/main.js";
+        let got = said(file, refusals(&[(file, code)]));
+        if got != *why {
+            passed.push((*code, got));
         }
     }
-    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    assert!(passed.is_empty(), "not refused for its reason: {passed:#?}");
+}
+
+#[test]
+fn every_page_sample_of_the_reviews_is_refused_for_its_reason() {
+    let mut passed = Vec::new();
+    for (page, why) in PAGE {
+        let file = "dist/view/index.html";
+        let got = said(
+            file,
+            refusals(&[("dist/driver/main.js", MAIN), (file, page)]),
+        );
+        if got != *why {
+            passed.push((*page, got));
+        }
+    }
+    assert!(passed.is_empty(), "not refused for its reason: {passed:#?}");
+}
+
+/// A view's module can load any file of `dist/view` as a classic script,
+/// which reads a `/` after `await` as a division: each file is refused
+/// for what either read finds.
+#[test]
+fn a_view_file_is_refused_for_what_a_classic_script_runs() {
+    let file = "dist/view/a.js";
+    for (code, why) in [
+        (
+            "await /1; eval(\"globalThis.ran = 1\"); 1/g;\n",
+            "line 1: eval",
+        ),
+        (
+            "await /1; Function(\"globalThis.ran = 1\")(); 1/g;\n",
+            "line 1: the Function constructor",
+        ),
+    ] {
+        let got = said(
+            file,
+            refusals(&[("dist/driver/main.js", MAIN), (file, code)]),
+        );
+        assert_eq!(got, [why], "{code}");
+    }
 }
 
 /// An escape in an import's string names the module the engine loads, not
