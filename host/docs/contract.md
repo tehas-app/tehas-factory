@@ -137,7 +137,8 @@ added. A name the host stops honouring keeps its line until 3.0 takes it
 out: `api/frozen-2.x.txt` holds those names, each with its why and when.
 `console/tests/surface.rs` fails when one of its names goes, and when
 the surface gains a name the list does not have yet. What a building feature
-adds is not in it.
+adds is not in it, save the fields of an adapter's route table, which ship in
+2.1 ([plugins](#plugins)).
 
 In `tehas status --json` the fields of `running[].progress` and of
 `last.progress` describe one driver's steps and may change. The `last` field
@@ -1685,7 +1686,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
 A feature is `building` or `shipped` in a release (`console/core/src/features.rs`).
 Only a shipped feature can be on. A building feature leaves nothing on the
-frozen surface ([the rules for 2.x](#the-rules-for-2x)): its switch set to
+frozen surface ([the rules for 2.x](#the-rules-for-2x)), save the fields of
+an adapter's route table ([plugins](#plugins)): its switch set to
 `on`, or a line that gives one of its own settings a value, stops every
 command with exit 78 and names the feature; it adds no command, no label, no
 `--json` field and no MCP tool; and its settings, its key in `flags`, its
@@ -1751,10 +1753,14 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
-  `api/plugin-verdict.schema.json` and `api/adapter-routes.schema.json`
-  and their samples are not contract until the release that ships the
-  feature.
+  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json` and
+  `api/plugin-verdict.schema.json` and their samples are not contract until
+  the release that ships the feature.
+- `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
+  the shape is frozen at 2.1.0 and is only added to after it, and its 24
+  fields are on the surface list now. Its enums are closed and fail
+  closed, with no room for a value they do not name: a table with a new
+  value needs a newer factory, which an older one refuses.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu`, so a release writes none. Its
