@@ -6,10 +6,10 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::bindings::tehas::adapter::http::{
     Answer, Error, Host, Outbound, Rule,
 };
+use tehas_adapter_api::http::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::grant::{
     Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var,
 };
@@ -136,10 +136,10 @@ fn read_route() -> Route {
     Route {
         origin: s("api"),
         method: s("GET"),
-        path: s("/repos/{owner}/{repo}/items/{item}"),
+        path: s("/spaces/{space}/{project}/items/{item}"),
         vars: vec![
-            (s("owner"), Var::Instance(s("acme"))),
-            (s("repo"), Var::Instance(s("widgets"))),
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
             (s("item"), Var::Adapter(Type::Number)),
         ],
         query: vec![(s("page"), Type::Number), (s("since"), Type::Datetime)],
@@ -153,10 +153,10 @@ fn label_route() -> Route {
     Route {
         origin: s("api"),
         method: s("POST"),
-        path: s("/repos/{owner}/{repo}/items/{item}/labels/{mark}"),
+        path: s("/spaces/{space}/{project}/items/{item}/labels/{mark}"),
         vars: vec![
-            (s("owner"), Var::Instance(s("acme"))),
-            (s("repo"), Var::Instance(s("widgets"))),
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
             (s("item"), Var::Intent(s("7"))),
             (s("mark"), Var::Adapter(Type::Label)),
         ],
@@ -204,7 +204,7 @@ fn reads() -> Call {
 
 fn gate_with(limits: Limits, tokens: Vec<Token>) -> Gate<FakeWire, FakeKeys> {
     Gate::new(
-        "github",
+        "adapter",
         "tehas-tehas",
         grant(),
         limits,
@@ -238,14 +238,14 @@ fn get(path: &str, args: &[(&str, &str)]) -> Outbound {
 }
 
 fn item(n: &str) -> Outbound {
-    get("/repos/{owner}/{repo}/items/{item}", &[("item", n)])
+    get("/spaces/{space}/{project}/items/{item}", &[("item", n)])
 }
 
 fn label(mark: &str) -> Outbound {
     Outbound {
         origin: s("api"),
         method: s("POST"),
-        path: s("/repos/{owner}/{repo}/items/{item}/labels/{mark}"),
+        path: s("/spaces/{space}/{project}/items/{item}/labels/{mark}"),
         args: vec![(s("mark"), s(mark))],
         query: vec![],
         headers: vec![(s("Content-Type"), s("application/json"))],
@@ -282,7 +282,7 @@ fn a_request_outside_the_calls_routes_is_refused() {
         None,
     )
     .unwrap();
-    let other = get("/repos/{owner}/{repo}/secrets/{item}", &[("item", "7")]);
+    let other = get("/spaces/{space}/{project}/secrets/{item}", &[("item", "7")]);
     assert_eq!(refused(g.request(other)), Rule::Route);
     let mut post = item("7");
     post.method = s("POST");
@@ -300,7 +300,7 @@ fn a_request_outside_the_calls_routes_is_refused() {
     assert!(g.request(item("7")).is_ok());
     assert_eq!(
         g.wire().seen[0].url,
-        "https://api.example.com/repos/acme/widgets/items/7"
+        "https://api.example.com/spaces/acme/widgets/items/7"
     );
 }
 
@@ -402,21 +402,21 @@ fn the_instance_and_the_intent_fill_what_is_theirs() {
     )
     .unwrap();
     let mut repo = label("x");
-    repo.args.push((s("repo"), s("other")));
+    repo.args.push((s("project"), s("other")));
     assert_eq!(refused(g.request(repo)), Rule::Path);
     let mut owner = label("x");
-    owner.args.push((s("owner"), s("acme")));
+    owner.args.push((s("space"), s("acme")));
     assert_eq!(refused(g.request(owner)), Rule::Path, "even the right one");
     let mut other_item = label("x");
     other_item.args.push((s("item"), s("8")));
     assert_eq!(refused(g.request(other_item)), Rule::Path);
     assert!(g.wire().seen.is_empty());
-    let mut same_item = label("tehas:running");
+    let mut same_item = label("kind:bug");
     same_item.args.push((s("item"), s("7")));
     g.request(same_item).unwrap();
     assert_eq!(
         g.wire().seen[0].url,
-        "https://api.example.com/repos/acme/widgets/items/7/labels/tehas%3Arunning"
+        "https://api.example.com/spaces/acme/widgets/items/7/labels/kind%3Abug"
     );
 }
 
@@ -435,7 +435,7 @@ fn a_segment_value_outside_its_rules_is_refused() {
         "..",
         "a/b",
         "a%2Fb",
-        "tehas%3Arunning",
+        "kind%3Abug",
         "a\u{1}",
         "a\0",
         "a b",
@@ -447,7 +447,7 @@ fn a_segment_value_outside_its_rules_is_refused() {
         assert_eq!(refused(g.request(item(n))), Rule::Path, "{n:?}");
     }
     assert_eq!(
-        refused(g.request(get("/repos/{owner}/{repo}/items/{item}", &[]))),
+        refused(g.request(get("/spaces/{space}/{project}/items/{item}", &[]))),
         Rule::Path
     );
     let mut extra = item("7");
@@ -476,7 +476,7 @@ fn the_query_is_the_routes_and_the_host_encodes_it() {
         .unwrap();
     assert_eq!(
         g.wire().seen[0].url,
-        "https://api.example.com/repos/acme/widgets/items/7?page=2&since=2026-12-07T08%3A00%3A00Z"
+        "https://api.example.com/spaces/acme/widgets/items/7?page=2&since=2026-12-07T08%3A00%3A00Z"
     );
 }
 
@@ -740,7 +740,7 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused() {
     .unwrap();
     g.wire_mut().script.push_back(Ok(answer(
         307,
-        &[("Location", "/repos/acme/widgets/items/7/labels/x")],
+        &[("Location", "/spaces/acme/widgets/items/7/labels/x")],
         b"",
     )));
     assert_eq!(refused(g.request(label("x"))), Rule::Redirect);
@@ -810,12 +810,12 @@ fn no_record_holds_a_query_a_header_value_a_body_or_a_secret() {
             "tickets.ticket",
             "api",
             "GET",
-            "/repos/acme/widgets/items/7"
+            "/spaces/acme/widgets/items/7"
         )
     );
     assert_eq!(
         (r.plugin.as_str(), r.instance.as_str()),
-        ("github", "tehas-tehas")
+        ("adapter", "tehas-tehas")
     );
     assert_eq!((r.status, r.decision), (Some(200), Decision::Answered));
     assert_eq!(g.records()[1].sent, 14);
@@ -865,7 +865,7 @@ fn the_interface_is_one_function_whose_errors_carry_no_text() {
         .interfaces
         .iter()
         .find(|(_, i)| i.name.as_deref() == Some("http") && i.package == Some(package))
-        .expect("tehas:adapter's http");
+        .expect("the adapter package's http");
     let functions: Vec<&str> = http.functions.keys().map(String::as_str).collect();
     assert_eq!(functions, ["request"]);
     let kind = |name: &str| &resolve.types[http.types[name]].kind;

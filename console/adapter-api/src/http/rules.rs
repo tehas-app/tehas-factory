@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn the_path_rules_hold_raw_and_decoded() {
         assert!(path_ok("/items/7/labels"));
-        assert!(path_ok("/items/tehas%3Arunning"));
+        assert!(path_ok("/items/kind%3Abug"));
         for p in [
             "items",
             "/a?b",
@@ -335,10 +335,7 @@ mod tests {
 
     #[test]
     fn a_label_with_a_colon_is_one_encoded_segment() {
-        assert_eq!(
-            segment_of("tehas:running").as_deref(),
-            Some("tehas%3Arunning")
-        );
+        assert_eq!(segment_of("kind:bug").as_deref(), Some("kind%3Abug"));
         for v in ["", ".", "..", "a/b", "a%2Fb", "50%", "a\nb", "a\0b"] {
             assert_eq!(segment_of(v), None, "{v:?}");
         }
@@ -370,7 +367,7 @@ mod tests {
             (Type::Tag, &["v1.0.0"], &["v1/0", "v1..0"]),
             (
                 Type::Label,
-                &["tehas:running", "a_b-c"],
+                &["kind:bug", "a_b-c"],
                 &["a b", &"a".repeat(51), ""],
             ),
             (
@@ -404,25 +401,25 @@ mod tests {
     #[test]
     fn a_template_is_filled_by_the_host_and_the_adapter() {
         let vars = vec![
-            ("owner".to_string(), Var::Instance("acme".to_string())),
+            ("space".to_string(), Var::Instance("acme".to_string())),
             ("item".to_string(), Var::Intent("7".to_string())),
             ("mark".to_string(), Var::Adapter(Type::Label)),
         ];
-        let t = "/r/{owner}/items/{item}/labels/{mark}";
+        let t = "/r/{space}/items/{item}/labels/{mark}";
         let arg = |k: &str, v: &str| (k.to_string(), v.to_string());
         assert_eq!(
-            fill(t, &vars, &[arg("mark", "tehas:running")]).as_deref(),
-            Ok("/r/acme/items/7/labels/tehas%3Arunning")
+            fill(t, &vars, &[arg("mark", "kind:bug")]).as_deref(),
+            Ok("/r/acme/items/7/labels/kind%3Abug")
         );
         assert_eq!(
             fill(t, &vars, &[arg("mark", "x"), arg("item", "7")]).as_deref(),
             Ok("/r/acme/items/7/labels/x")
         );
         let cases = [
-            (vec![arg("mark", "x"), arg("owner", "acme")], Unfilled::Host),
+            (vec![arg("mark", "x"), arg("space", "acme")], Unfilled::Host),
             (vec![arg("mark", "x"), arg("item", "8")], Unfilled::Host),
             (vec![arg("mark", "a/b")], Unfilled::Value),
-            (vec![arg("mark", "tehas%3Arunning")], Unfilled::Value),
+            (vec![arg("mark", "kind%3Abug")], Unfilled::Value),
             (vec![], Unfilled::Value),
             (vec![arg("mark", "x"), arg("other", "y")], Unfilled::Args),
             (vec![arg("mark", "x"), arg("mark", "x")], Unfilled::Args),
@@ -435,10 +432,10 @@ mod tests {
 
     #[test]
     fn templates_name_whole_segments() {
-        assert!(template_ok("/r/{owner}/items/{item}"));
+        assert!(template_ok("/r/{space}/items/{item}"));
         for t in [
-            "/r/x{owner}",
-            "/r/{Owner}",
+            "/r/x{space}",
+            "/r/{Space}",
             "/r/{}",
             "/r/{a",
             "/r/../{a}",

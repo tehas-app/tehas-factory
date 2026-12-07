@@ -1,20 +1,10 @@
-//! The host's side of `api/adapter/http.wit`, as wasmtime generates it. The
-//! world `adapter` does not import `http` yet, so the bindings come from a
-//! world of this one import; the ports' types are the world's own.
+//! The host's side of `api/adapter/http.wit`, as wasmtime generates it from
+//! the world `http-host`, which imports `http` alone until the world
+//! `adapter` does.
 
 wasmtime::component::bindgen!({
     path: "../../api/adapter",
-    inline: "
-        package tehas:adapter-host;
-
-        world http-host {
-          import tehas:adapter/http@2.0.0;
-        }
-    ",
-    world: "tehas:adapter-host/http-host",
-    with: {
-        "tehas:adapter/outcome": crate::bindings::tehas::adapter::outcome,
-    },
+    world: "http-host",
     // The laws compare answers.
     additional_derives: [PartialEq],
 });

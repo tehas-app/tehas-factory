@@ -26,8 +26,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tehas_ports::{Sent, Token};
 use url::Url;
 
-use crate::bindings::tehas::adapter::outcome as w;
 use bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
+use bindings::tehas::adapter::outcome as w;
 use grant::{Body, Call, Credential, Grant, Limits};
 use wire::{Decision, Fault, Keys, Outgoing, Record, Wire};
 
