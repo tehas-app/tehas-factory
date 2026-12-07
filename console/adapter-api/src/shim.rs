@@ -7,7 +7,8 @@
 //! a whole window that says more wait, and an answer past what the host
 //! copies of one (`ANSWER`). What core answers itself (a token, a person's
 //! sign-in) is answered here and never asked of the adapter, and so is
-//! what is not in the world yet (a stream, a git remote, a write handle).
+//! what is not in the world yet (a stream, a git remote, a board, the
+//! blueprints and their writes, and the code host writes).
 //! `Adapter` is the pass's `tehas_ports::Site`. A deadline is the host's
 //! too (10.2): the view `Site::until` makes carries it, and at or past it
 //! every call of its handles answers `Unavailable { why: Timeout, sent:
@@ -20,16 +21,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
-    Access, Account, AccountId, Actor, At, Blocker, BlueprintWrites, Blueprints, Board, Bound,
-    Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
-    ChangeReview, ChangeToken, ChangedFile, Checks, Cite, Cites, ClosedTicket, CodeHost,
-    CodeHostWrites, Comment, CommentId, CommitId, Compared, Cursor, Depth, Did, Edit, Facts,
-    FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Login, Mark, MarkHeld,
-    Marker, MarkerKey, MarkerKind, MeterRow, Outcome, Part, Passing, PortName, ProjectName, Realm,
-    Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Scope, Secret, Sent,
-    SignInCode, SignInState, Site, Standing, Tag, TagName, Target, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unread, WebLink,
-    Whole, Window, WithCloser, Within,
+    Access, Account, AccountId, Actor, Applied, At, Blocker, BlueprintWrites, Blueprints, Board,
+    Bound, Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
+    ChangeReview, ChangeToken, ChangedFile, Checks, Cite, Cites, CloseReason, Closed, ClosedTicket,
+    CodeHost, CodeHostWrites, Comment, CommentId, CommitId, Compared, Cursor, Depth, Did, Edit,
+    Facts, FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Login, Mark, MarkHeld,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Outcome, Part,
+    Passing, PortName, Posted, Priority, ProjectName, Realm, Refusal, Release, Remote, RepoPath,
+    Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState,
+    Site, Standing, Step, StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took,
+    Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within,
 };
 use wasmtime::component::{Component, Linker, ResourceAny};
 use wasmtime::{ResourceLimiter, Store};
@@ -284,9 +286,20 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Site for Adapter<T> {
         Ok(Box::new(TicketsHandle(h)))
     }
 
-    /// Not in the world yet.
-    fn ticket_writes(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
-        Err(LATER)
+    /// The write resource, beside the read handle this site opens for the
+    /// same actor and caller: the write resource holds its own methods
+    /// alone, so the reads ride the handle opened with it (10.2, Q-12).
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        let reads = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
+            g.tickets().call_open(s, by, caller)
+        })?;
+        let writes = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
+            g.ticket_writes().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(TicketWritesHandle {
+            writes,
+            reads: TicketsHandle(reads),
+        }))
     }
 
     /// Not in the world yet.
@@ -958,6 +971,420 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
             Some(link) => link,
             None => WebLink::new(NO_LINK).expect("NO_LINK keeps the rule"),
         }
+    }
+}
+
+/// The first part a step asks, in the ports' order (`Step`): where a step
+/// that never started, or whose answer did not read, stopped.
+fn first_part(step: &Step) -> Option<StepPart> {
+    if step.note.is_some() || !step.markers.is_empty() {
+        return Some(StepPart::Note);
+    }
+    step.unmark
+        .first()
+        .cloned()
+        .map(StepPart::Unmark)
+        .or_else(|| step.mark.first().cloned().map(StepPart::Mark))
+        .or(step.close.as_ref().map(|_| StepPart::Close))
+}
+
+/// A tickets write handle over the adapter's `ticket-writes` resource,
+/// beside the read handle of the same actor and caller: the write resource
+/// holds its own trait's methods alone (10.2, Q-12), so every read rides
+/// the handle the site opened with it, and the reports of the two are
+/// taken together.
+struct TicketWritesHandle<T: 'static> {
+    writes: Handle<T>,
+    reads: TicketsHandle<T>,
+}
+
+impl<T: Send + 'static> TicketWritesHandle<T> {
+    /// A call of the write resource that answers nothing but how it went.
+    fn did(&mut self, call: Call<'_, T, ()>) -> Did {
+        self.writes.ask(call, Ok)
+    }
+}
+
+impl<T: Send + 'static> Reports for TicketWritesHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        let mut reports = self.reads.take_reports();
+        reports.extend(self.writes.reports(Box::new(|g, s, h| {
+            g.ticket_writes().call_take_reports(s, h).map(Ok)
+        })));
+        reports
+    }
+}
+
+impl<T: Send + 'static> Cites for TicketWritesHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.reads.cite(what)
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.reads.link(what)
+    }
+}
+
+impl<T: Send + 'static> Tickets for TicketWritesHandle<T> {
+    fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
+        self.reads.ticket(key, depth, history)
+    }
+
+    fn what_is(&mut self, number: NonZeroU64) -> Got<Item> {
+        self.reads.what_is(number)
+    }
+
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        self.reads.what_are(numbers)
+    }
+
+    fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        self.reads.list(filter, bound)
+    }
+
+    fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        self.reads.recent(filter, first)
+    }
+
+    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
+        self.reads.recently_closed(first)
+    }
+
+    fn count(&mut self, filter: &Filter) -> Got<u64> {
+        self.reads.count(filter)
+    }
+
+    fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        self.reads.several(keys)
+    }
+
+    fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        self.reads.several_with_closers(keys)
+    }
+
+    fn history(
+        &mut self,
+        key: &TicketKey,
+        window: Window,
+        only: Option<&[HappenedKind]>,
+    ) -> Got<Took<TicketEvent>> {
+        self.reads.history(key, window, only)
+    }
+
+    fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
+        self.reads.notes(key, window)
+    }
+
+    fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        self.reads.note_edits(id, bound)
+    }
+
+    fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
+        self.reads.blockers(key)
+    }
+
+    fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
+        self.reads.parts(key)
+    }
+
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        self.reads.closed_since(filter, since, bound)
+    }
+
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<TicketDigest>> {
+        self.reads.search(words, within, open, first)
+    }
+
+    fn filed_by(&mut self, by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>> {
+        self.reads.filed_by(by, since, bound)
+    }
+
+    fn find_marked(
+        &mut self,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        self.reads.find_marked(mark, kind, key, open)
+    }
+
+    fn kinds(&mut self) -> Got<Whole<Kind>> {
+        self.reads.kinds()
+    }
+
+    fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
+        self.reads.marks(bound)
+    }
+
+    fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
+        self.reads.targets(bound)
+    }
+
+    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
+        self.reads.members(target, bound)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        self.reads.changed(since)
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        self.reads.delta(from_, bound)
+    }
+
+    fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+        self.reads.new_ticket_link(title, text)
+    }
+}
+
+impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
+    /// The answer of a step that never started, or whose answer did not
+    /// read: nothing applied, stopped at the first part it asked.
+    fn apply(
+        &mut self,
+        key: &TicketKey,
+        step: &Step,
+    ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+        let asked = first_part(step);
+        let stopped = |why: Outcome| {
+            let mut out = Applied::default();
+            out.stopped = asked.map(|part| (part, why.clone()));
+            (out, None)
+        };
+        if let Err(o) = past(self.writes.until) {
+            return stopped(o);
+        }
+        let key = to::ticket_key(key);
+        let step = to::step(step);
+        match self.writes.raw(Box::new(move |g, s, h| {
+            g.ticket_writes().call_apply(s, h, &key, &step).map(Ok)
+        })) {
+            Ok(Ok((applied, posted))) => {
+                let posted = match posted.map(from::posted_comment_id).transpose() {
+                    Ok(posted) => posted,
+                    Err(o) => return stopped(o),
+                };
+                match from::applied_step_part(applied) {
+                    Ok(applied) => (applied, posted),
+                    Err(o) => stopped(o),
+                }
+            }
+            // The method answers no outcome; an answer that carries one
+            // does not read.
+            Ok(Err(_)) => stopped(from::MALFORMED),
+            Err(fault) => stopped(self.writes.failed(&fault)),
+        }
+    }
+
+    fn prepare(&mut self) -> Result<(), Unprepared> {
+        past(self.writes.until).map_err(Unprepared::from)?;
+        match self.writes.raw(Box::new(|g, s, h| {
+            g.ticket_writes().call_prepare(s, h).map(Ok)
+        })) {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(u))) => {
+                from::unprepared(u).map_or_else(|why| Err(Unprepared::from(why)), Err)
+            }
+            // The method answers no outcome; an answer that carries one
+            // does not read.
+            Ok(Err(_)) => Err(Unprepared::from(from::MALFORMED)),
+            Err(fault) => Err(Unprepared::from(self.writes.failed(&fault))),
+        }
+    }
+
+    fn prepare_one(&mut self, mark: &Mark) -> Did {
+        let mark = to::mark(mark);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_prepare_one(s, h, &mark)
+        }))
+    }
+
+    fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
+        let spec = to::mark_spec(spec);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_ensure_mark(s, h, &spec)
+        }))
+    }
+
+    fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let key = to::ticket_key(key);
+        let mark = to::mark(mark);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_mark(s, h, &key, &mark)
+        }))
+    }
+
+    fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let key = to::ticket_key(key);
+        let mark = to::mark(mark);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_unmark(s, h, &key, &mark)
+        }))
+    }
+
+    fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+        let key = to::ticket_key(key);
+        let reason = to::close_reason(reason);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_close(s, h, &key, &reason)
+        }))
+    }
+
+    fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
+        let key = to::ticket_key(key);
+        let reason = to::close_reason(reason);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_close_at(s, h, &key, &reason)),
+            |t| Ok(t.map(At::new)),
+        )
+    }
+
+    fn note(&mut self, key: &TicketKey, body: &str, markers: &[Marker]) -> Got<Posted<CommentId>> {
+        let key = to::ticket_key(key);
+        let body = body.to_string();
+        let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_note(s, h, &key, &body, &markers)),
+            from::posted_comment_id,
+        )
+    }
+
+    fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
+        let new = to::new_ticket(new);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_file(s, h, &new)),
+            from::posted_ticket_key,
+        )
+    }
+
+    fn edit(
+        &mut self,
+        key: &TicketKey,
+        title: Option<&str>,
+        text: Option<&str>,
+        markers: &MarkerEdit,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        let key = to::ticket_key(key);
+        let title = title.map(str::to_string);
+        let text = text.map(str::to_string);
+        let markers = to::marker_edit(markers);
+        let since = since.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.ticket_writes().call_edit(
+                    s,
+                    h,
+                    &key,
+                    title.as_deref(),
+                    text.as_deref(),
+                    &markers,
+                    &since,
+                )
+            }),
+            from::web_link,
+        )
+    }
+
+    fn reopen(&mut self, key: &TicketKey) -> Did {
+        let key = to::ticket_key(key);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_reopen(s, h, &key)
+        }))
+    }
+
+    fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
+        let key = to::ticket_key(key);
+        let kind = kind.map(to::kind);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_set_kind(s, h, &key, kind.as_ref())
+        }))
+    }
+
+    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
+        let key = to::ticket_key(key);
+        let p = to::priority(&p);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_set_priority(s, h, &key, p)
+        }))
+    }
+
+    fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
+        let key = to::ticket_key(key);
+        let on = to::item(on);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_wait_on(s, h, &key, &on)
+        }))
+    }
+
+    fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
+        let key = to::ticket_key(key);
+        let on = to::item(on);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_stop_waiting(s, h, &key, &on)
+        }))
+    }
+
+    fn assign(&mut self, key: &TicketKey, who: &AccountId) -> Did {
+        let key = to::ticket_key(key);
+        let who = who.as_str().to_string();
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_assign(s, h, &key, &who)
+        }))
+    }
+
+    fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        let parent = to::ticket_key(parent);
+        let child = to::ticket_key(child);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_add_part(s, h, &parent, &child)
+        }))
+    }
+
+    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        let parent = to::ticket_key(parent);
+        let child = to::ticket_key(child);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_remove_part(s, h, &parent, &child)
+        }))
+    }
+
+    fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
+        let title = title.to_string();
+        let due = due.map(|a| a.secs());
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_new_target(s, h, &title, due)),
+            |t| Ok(TargetId::new(t)),
+        )
+    }
+
+    fn edit_target(&mut self, id: &TargetId, edit: &TargetEdit) -> Did {
+        let id = id.as_str().to_string();
+        let edit = to::target_edit(edit);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_edit_target(s, h, &id, &edit)
+        }))
+    }
+
+    fn set_target(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
+        let key = to::ticket_key(key);
+        let target = target.map(|t| t.as_str().to_string());
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes()
+                .call_set_target(s, h, &key, target.as_ref())
+        }))
     }
 }
 

@@ -240,7 +240,10 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
         .map(|(name, _)| name.as_str())
         .collect();
     resources.sort();
-    assert_eq!(resources, ["code-host", "identity", "tickets"]);
+    assert_eq!(
+        resources,
+        ["code-host", "identity", "ticket-writes", "tickets"]
+    );
     for resource in resources {
         for method in ["open", "take-reports"] {
             let name = if method == "open" {
@@ -257,6 +260,196 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
             assert!(site.functions.contains_key(&name), "{name}");
         }
     }
+}
+
+/// A type as the WIT writes it: named types by name, options, lists,
+/// tuples and results spelled out.
+fn shape(resolve: &Resolve, ty: &Type) -> String {
+    match ty {
+        Type::U32 => "u32".to_string(),
+        Type::U64 => "u64".to_string(),
+        Type::S64 => "s64".to_string(),
+        Type::Bool => "bool".to_string(),
+        Type::String => "string".to_string(),
+        Type::Id(id) => match &resolve.types[*id].kind {
+            TypeDefKind::Option(t) => format!("option<{}>", shape(resolve, t)),
+            TypeDefKind::List(t) => format!("list<{}>", shape(resolve, t)),
+            TypeDefKind::Tuple(t) => format!(
+                "tuple<{}>",
+                t.types
+                    .iter()
+                    .map(|t| shape(resolve, t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            TypeDefKind::Result(r) => format!(
+                "result<{}, {}>",
+                r.ok.as_ref()
+                    .map(|t| shape(resolve, t))
+                    .unwrap_or_else(|| "_".to_string()),
+                r.err
+                    .as_ref()
+                    .map(|t| shape(resolve, t))
+                    .unwrap_or_default()
+            ),
+            TypeDefKind::Handle(wit_parser::Handle::Own(id)) => {
+                resolve.types[*id].name.clone().expect("a named resource")
+            }
+            TypeDefKind::Handle(wit_parser::Handle::Borrow(id)) => {
+                format!(
+                    "borrow {}",
+                    resolve.types[*id].name.clone().expect("a named resource")
+                )
+            }
+            other => resolve.types[*id]
+                .name
+                .clone()
+                .unwrap_or_else(|| panic!("an unnamed {other:?}")),
+        },
+        other => panic!("an unexpected {other:?}"),
+    }
+}
+
+/// One expected method: its name, its arguments, its answer.
+type Method = (String, Vec<(String, String)>, String);
+
+fn m(name: impl Into<String>, params: &[(&str, &str)], result: &str) -> Method {
+    (
+        name.into(),
+        params
+            .iter()
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect(),
+        result.to_string(),
+    )
+}
+
+/// The write resource holds its own trait's methods alone, in the design's
+/// order, names and argument order, and none of the reads: the host pairs
+/// it with the read handle it opens for the same actor and caller (Q-12).
+#[test]
+fn the_ticket_writes_resource_holds_its_own_methods_in_the_writers_order() {
+    let (resolve, _, _) = world();
+    let site = site(&resolve);
+    let mut held: Vec<Method> = Vec::new();
+    for f in site.functions.values() {
+        let owner = match &f.kind {
+            wit_parser::FunctionKind::Method(r) | wit_parser::FunctionKind::Static(r) => {
+                resolve.types[*r].name.clone().unwrap_or_default()
+            }
+            _ => continue,
+        };
+        if owner != "ticket-writes" {
+            continue;
+        }
+        held.push((
+            f.name.clone(),
+            f.params
+                .iter()
+                // The method's own handle is not an argument of the WIT's.
+                .filter(|p| p.name != "self")
+                .map(|p| (p.name.clone(), shape(&resolve, &p.ty)))
+                .collect(),
+            f.result
+                .as_ref()
+                .map(|t| shape(&resolve, t))
+                .unwrap_or_default(),
+        ));
+    }
+    let did = "[method]ticket-writes.";
+    let o = "result<_, outcome>";
+    let key = ("key", "ticket-key");
+    assert_eq!(
+        held,
+        [
+            m(
+                "[static]ticket-writes.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<ticket-writes, outcome>"
+            ),
+            m(did.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                did.to_string() + "apply",
+                &[key, ("step", "step")],
+                "tuple<applied-step-part, option<posted-comment-id>>"
+            ),
+            m(did.to_string() + "prepare", &[], "result<_, unprepared>"),
+            m(did.to_string() + "prepare-one", &[("mark", "mark")], o),
+            m(did.to_string() + "ensure-mark", &[("spec", "mark-spec")], o),
+            m(did.to_string() + "mark", &[key, ("mark", "mark")], o),
+            m(did.to_string() + "unmark", &[key, ("mark", "mark")], o),
+            m(
+                did.to_string() + "close",
+                &[key, ("reason", "close-reason")],
+                o
+            ),
+            m(
+                did.to_string() + "close-at",
+                &[key, ("reason", "close-reason")],
+                "result<option<at>, outcome>"
+            ),
+            m(
+                did.to_string() + "note",
+                &[key, ("body", "string"), ("markers", "list<marker>")],
+                "result<posted-comment-id, outcome>"
+            ),
+            m(
+                did.to_string() + "file",
+                &[("new", "new-ticket")],
+                "result<posted-ticket-key, outcome>"
+            ),
+            m(
+                did.to_string() + "edit",
+                &[
+                    key,
+                    ("title", "option<string>"),
+                    ("text", "option<string>"),
+                    ("markers", "marker-edit"),
+                    ("since", "revision"),
+                ],
+                "result<web-link, outcome>"
+            ),
+            m(did.to_string() + "reopen", &[key], o),
+            m(
+                did.to_string() + "set-kind",
+                &[key, ("kind", "option<kind>")],
+                o
+            ),
+            m(
+                did.to_string() + "set-priority",
+                &[key, ("p", "priority")],
+                o
+            ),
+            m(did.to_string() + "wait-on", &[key, ("on", "item")], o),
+            m(did.to_string() + "stop-waiting", &[key, ("on", "item")], o),
+            m(did.to_string() + "assign", &[key, ("who", "account-id")], o),
+            m(
+                did.to_string() + "add-part",
+                &[("parent", "ticket-key"), ("child", "ticket-key")],
+                o
+            ),
+            m(
+                did.to_string() + "remove-part",
+                &[("parent", "ticket-key"), ("child", "ticket-key")],
+                o
+            ),
+            m(
+                did.to_string() + "new-target",
+                &[("title", "string"), ("due", "option<at>")],
+                "result<target-id, outcome>"
+            ),
+            m(
+                did.to_string() + "edit-target",
+                &[("id", "target-id"), ("edit", "target-edit")],
+                o
+            ),
+            m(
+                did.to_string() + "set-target",
+                &[key, ("target", "option<target-id>")],
+                o
+            ),
+        ]
+    );
 }
 
 /// The site's own functions, beside its handles: the realms, the meter,
