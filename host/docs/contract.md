@@ -1822,9 +1822,10 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json` and
-  `api/plugin-verdict.schema.json` and their samples are not contract until
-  the release that ships the feature.
+  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
+  `api/plugin-ctx.schema.json`, `api/plugin-test.schema.json` and
+  `api/plugin-verdict.schema.json` and
+  their samples are not contract until the release that ships the feature.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
   the shape is frozen at 2.1.0 and is only added to after it, and its 24
   fields are on the surface list now. Its enums are closed and fail

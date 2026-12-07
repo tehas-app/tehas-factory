@@ -367,6 +367,7 @@ cannot be used, which changes nothing.
 tehas plugin [--json]
 tehas plugin review <name> [<commit>] [--json]
 tehas plugin check <dir> [--json]
+tehas plugin test <dir> [--filter <text>] [--json]
 ```
 
 The plugins of this factory, as its settings set them: each one's pin, what
@@ -391,6 +392,34 @@ no instance settings, runs no git or docker and reaches no network, so a
 plugin's author runs it anywhere tehas unpacks, with the feature off too. It
 reads only the folder's regular files, through no link. Exit 0 the folder
 keeps the rules; 3 refused, with why, a folder with no manifest among them; 64.
+
+`test` runs the built tests of the plugin in a folder on this machine: each
+WebAssembly component of `dist/test/*.wasm` of the world `plugin-test`
+(`api/wit/test.wit`), in the order of their names, once, in a store of its
+own in the operator's program, `tehas-operator` beside `tehas`, against
+tehas's fakes of the host functions and under the manifest's grants and
+`timeout`. A case starts from the
+manifest's grants; a test may set others through its fake. It needs no
+instance settings, runs no git or docker and reaches no network, but runs
+only with the feature on. It prints each case, `pass` or `fail` with why, a
+test that did not run with why, and the count; `--filter <text>` runs the
+cases whose names hold the text. A test written in JavaScript runs through
+the same runner once the engine is in the operator. Exit 0 every case
+passed; 1 a case failed or a test did not run, or `tehas-operator` is not
+there, does not run or gives no answer that reads; 64; 78 the feature is
+off, or the folder holds no manifest that reads or no test. With `--json` it
+prints one object, `api/plugin-test.schema.json`:
+
+| Field | What it holds |
+| --- | --- |
+| `tests` | Each test file of `dist/test`, in the order of their names. |
+| `tests.file` | The test's path in the folder. |
+| `tests.cases` | The cases the test ran, by name; empty when it did not run. |
+| `tests.cases.name` | The case's name, as the test gave it. |
+| `tests.cases.failure` | Why the case failed; left out when it passed. |
+| `tests.failure` | Why the test did not run; left out when it ran. |
+| `passed` | The cases that passed. |
+| `failed` | The cases that failed, and the tests that did not run. |
 
 `check`, `review` and `tehas update` also vet the plugin's `dist/`, the code
 that runs, before anything runs it. Vetting is an aid to the person who

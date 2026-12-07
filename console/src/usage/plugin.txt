@@ -8,6 +8,7 @@ Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>] [--json]
        tehas plugin skills [--chat obeya|wizard|assistant] [--json]
        tehas plugin check <dir> [--json]
+       tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
 
 A plugin is a program from a git repository, pinned by commit. Each one is a
@@ -49,6 +50,19 @@ check reads a plugin's folder on this machine as review reads a commit: the
 manifest and its skills' text, each ask known and not reserved. It needs no
 settings, runs no git or docker, reaches no network and works with the
 feature off. It reads only regular files of the folder, through no link.
+
+test runs the built tests of the plugin in a folder on this machine: each
+component of dist/test/*.wasm, in the order of their names, once, in the
+operator's program, tehas-operator beside tehas, against tehas's fakes of
+the host functions, under the manifest's grants and timeout. It needs no
+settings, runs no git or docker and reaches no network, but only with the
+feature on. It prints each case, pass or fail with why, a test that did
+not run with why, and the count; with --json one object
+(api/plugin-test.schema.json). --filter runs the cases whose names hold
+the text. Exit 0 every case passed; 1 a case failed or a test did not
+run, or tehas-operator is not there, does not run or gives no answer that
+reads; 78 the feature is off, or the folder holds no manifest that reads
+or no test.
 
 Exit: 0 listed, checked, or reviewed and not refused; 1 the fetch or the
 read failed; 3 refused, with why; 64 a bad argument or a name TEHAS_PLUGINS

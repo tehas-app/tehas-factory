@@ -51,6 +51,7 @@ plugin --json building=plugins
 plugin check --json building=plugins
 plugin review --json building=plugins
 plugin skills --chat --json building=plugins
+plugin test --filter --json building=plugins
 preview --json
 question --after --json
 refresh --json --pr
