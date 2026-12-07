@@ -375,8 +375,10 @@ first plugin that needs it, in the next open minor. Each only adds.
   `SKILL.md`'s frontmatter:
   - `description` is the skill's `about`;
   - `chats` is the list of chat ids it shows in (`obeya`, `wizard`,
-    `assistant`, `plugin`). No `chats` means every chat. An unknown id is
-    refused at vetting.
+    `assistant`, `plugin`). No `chats` means no chat: the skill shows in
+    none and the plugin is not refused, #3371's fallback until `tehas
+    plugin review` prints each skill's chat set and a signed entry may
+    only narrow it. An unknown id is refused at vetting.
 - **Labels a plugin declares** (#3410). A field `labels`, a list of
   `{name, color, description}`, like `views`: data the plugin declares, not
   a grant.
@@ -511,7 +513,18 @@ rules stay in the normative file.
   stood at the run's start. `fs.read` refuses the path without the grant. A
   view gets the data only through what the driver writes to `/out`. A view
   that should change live without a run is a later question (a `feed`
-  channel push, not in revision 10).
+  channel push, not in revision 10). The conditions agreed on #3372:
+  - `/feed/` is a namespace of its own, read-only, which no other input
+    serves: a product file at `feed/x.json` reads as `/product/feed/x.json`
+    under `product`, never as a feed, as `/host/` is the host's alone in
+    the contract.
+  - A granted feed that is missing fails the run closed with exit 78. It
+    is never read as empty.
+  - Each run records the snapshot of each feed it read, by hash or id.
+  - The contract names the path, with the laws that hold it
+    (`console/plugin-api/tests/grant_laws.rs`). The operator (#3298)
+    places the files, fails closed on a missing one and records the
+    snapshot.
 - **Given files: `files:<n>`, the admin's grant** (#3410, decision 90). With
   it, a run reads `/given/<issue>/` read-only: the issue's `manifest.json`
   and its `files/`, at most `<n>` issues a run. Core fetched them, checked
