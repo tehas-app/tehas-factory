@@ -1,5 +1,5 @@
-//! The host holds a component's imports to the world before it
-//! instantiates it (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+//! The check the host's loader is to run on a component's imports before
+//! it instantiates it (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
 //! 10.2: "Imports, what the host provides, and nothing else"; 10.1's
 //! check of the built component's imports held at the door). The allowed
 //! set is the world's own `outcome`, `http` and `log` at its version, and

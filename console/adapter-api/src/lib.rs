@@ -5,8 +5,9 @@
 //! - `bindings`: what wasmtime generates from the WIT.
 //! - `cross`: each port type to the world's and back, every answer held to
 //!   the ports' rules on the way in.
-//! - `imports`: the component's imports, held to the world when the host
-//!   loads it, before it is instantiated.
+//! - `imports`: the check the host's loader runs on a component's imports
+//!   before it is instantiated; the loader joins with the adapter host
+//!   (#3339).
 //! - `shim`: the ports' traits over one pass's instance of an adapter.
 //! - `http`: `http.request`, the host function an adapter reaches the
 //!   network by, in `api/adapter/http.wit`.
