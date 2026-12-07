@@ -594,12 +594,29 @@ fn a_code_host_sinks_answer_is_read_by_the_host() {
     }
 }
 
+/// Files that count each read the host makes of them.
+struct Counted(Files, std::cell::Cell<usize>);
+
+impl Blobs for Counted {
+    fn open(&self, sum: &Sum) -> Option<Box<dyn Read + '_>> {
+        self.1.set(self.1.get() + 1);
+        self.0.open(sum)
+    }
+}
+
 /// Past its view's deadline a sink, a remote and a write are not asked and
-/// not sent, and a proposal stops at its branch with nothing done.
+/// not sent, a proposal stops at its branch with nothing done, and an
+/// upload reads none of its file.
 #[test]
 fn past_its_deadline_a_code_host_call_sends_nothing() {
     let w = with_release(World::split());
     let at = w.head("main").unwrap();
+    let release = FakeSite::new(&w)
+        .code_host(&full(), C)
+        .unwrap()
+        .release(&tag("v2.0.0"))
+        .unwrap()
+        .id;
     let adapter = probe::adapter(FakeSite::new(&w), Lie::Sink(200, b"bytes".to_vec()));
     let view = adapter.until(At::new(1));
     let timeout = Outcome::Unavailable {
@@ -622,7 +639,15 @@ fn past_its_deadline_a_code_host_call_sends_nothing() {
         h.propose(&proposal(&w, "late", &files), &blobs),
         Err(stopped)
     );
-    assert_eq!(h.tag(&tag("v9.0.0"), &at), Err(timeout));
+    assert_eq!(h.tag(&tag("v9.0.0"), &at), Err(timeout.clone()));
+    let bytes = b"a late file".to_vec();
+    let sum = sum_of(&bytes);
+    let late = Counted(Files(vec![(sum.clone(), bytes)]), Default::default());
+    assert_eq!(
+        h.upload(&release, &file_name("late.txt"), &sum, &late),
+        Err(timeout)
+    );
+    assert_eq!(late.1.get(), 0, "the host read the file");
     assert!(w.wrote().is_empty());
 }
 
@@ -649,6 +674,39 @@ fn a_remote_answers_its_url_alone() {
         let (_a, mut read) = reads(&w, &Actor::Ours(Scope::Read), Lie::None);
         assert_eq!(read.remote(Access::Push).map(drop), Err(Outcome::Forbidden));
     }
+}
+
+/// A URL from the component that is no git remote does not read: the
+/// shim answers `Unread(Malformed)`, through the read handle and the write
+/// handle both, and never a remote.
+#[test]
+fn a_remote_that_is_no_git_remote_is_malformed() {
+    let w = World::split();
+    for text in [
+        "",
+        "https://",
+        "https://fake.test/a b.git",
+        "http://fake.test/o/p.git",
+        "fake.test:o/p.git",
+        "git@fake.test:",
+        "/o/p.git",
+    ] {
+        let (_a, mut h) = reads(&w, &full(), Lie::Remote(text.to_string()));
+        assert_eq!(
+            h.remote(Access::Fetch).map(drop),
+            Err(Outcome::Unread(Unread::Malformed)),
+            "{text:?}"
+        );
+        let (_a, mut h) = writes(&w, &full(), Lie::Remote(text.to_string()));
+        assert_eq!(
+            h.remote(Access::Push).map(drop),
+            Err(Outcome::Unread(Unread::Malformed)),
+            "{text:?}"
+        );
+    }
+    let good = "git@fake.test:o/p.git";
+    let (_a, mut h) = reads(&w, &full(), Lie::Remote(good.to_string()));
+    assert_eq!(h.remote(Access::Fetch).unwrap().url.as_str(), good);
 }
 
 /// A proposal's files and an upload's file reach the fake only through the
@@ -1032,5 +1090,78 @@ fn each_code_host_write_is_written_as_asked() {
                 no: other.change.id
             }
         );
+    }
+}
+
+/// Each way to merge, each state of a status and each release flag reaches
+/// the fake as asked through the component: a release that is a draft and
+/// not a prerelease, one the reverse, a merge of each way the ports know
+/// and a status of each state, each read back from the fake's record.
+#[test]
+fn each_merge_way_status_state_and_release_flag_is_written_as_asked() {
+    for how in [
+        MergeHow::Merge,
+        MergeHow::Squash,
+        MergeHow::Rebase,
+        MergeHow::Site,
+    ] {
+        for w in both() {
+            let no = first_change(&w);
+            let w = w.change(no, "work", |c| c.title("work"));
+            let (_a, mut h) = writes(&w, &full(), Lie::None);
+            let head = h
+                .change(cn(no), Bound::new(10).unwrap())
+                .unwrap()
+                .digest
+                .head_commit;
+            h.merge(cn(no), &head, how).unwrap();
+            assert_eq!(
+                w.wrote().pop().map(|x| x.what),
+                Some(Write::Merge {
+                    no: cn(no),
+                    head,
+                    how
+                }),
+                "{how:?}"
+            );
+        }
+    }
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let (_a, mut h) = writes(&w, &full(), Lie::None);
+        let last = || w.wrote().pop().expect("a write was applied").what;
+        for state in [
+            StatusState::Pending,
+            StatusState::Passed,
+            StatusState::Failed,
+            StatusState::Errored,
+        ] {
+            let status = Status {
+                name: "tehas/verify".into(),
+                state,
+                about: format!("{state:?}"),
+                link: None,
+            };
+            h.set_status(&at, &status).unwrap();
+            assert_eq!(
+                last(),
+                Write::SetStatus {
+                    at: at.clone(),
+                    status
+                }
+            );
+        }
+        for (name, draft, prerelease) in [("v6.0.0", true, false), ("v7.0.0", false, true)] {
+            h.tag(&tag(name), &at).unwrap();
+            let release = NewRelease {
+                tag: tag(name),
+                title: name.into(),
+                notes: Body::Text("What changed.".into()),
+                draft,
+                prerelease,
+            };
+            h.new_release(&release).unwrap();
+            assert_eq!(last(), Write::NewRelease(release));
+        }
     }
 }

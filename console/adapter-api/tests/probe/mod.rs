@@ -569,6 +569,8 @@ pub enum Lie {
     File(Vec<u8>),
     /// `resolve-tag` answers this text.
     ResolveTag(String),
+    /// `remote` answers this text as its URL.
+    Remote(String),
     /// `cite` answers this text, and `link` this text as its link.
     Cite(String),
     /// Every list read with a bound or a first n, and a ticket's history,

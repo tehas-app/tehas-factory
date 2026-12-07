@@ -354,7 +354,11 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.remote",
         |mut s: Ctx<'_>, (h, access): (H, w::Access)| {
+            let lie = s.data().lie().clone();
             let answer = code_host(&mut s, &h)?.remote(from::access(access));
+            if let Lie::Remote(text) = lie {
+                return Ok((Ok(text),));
+            }
             Ok(got(answer, |r| r.url.as_str().to_string()))
         },
     )?;

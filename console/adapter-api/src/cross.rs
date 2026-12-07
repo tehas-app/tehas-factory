@@ -2666,4 +2666,27 @@ mod tests {
             Ok(p::Overall::Fail)
         );
     }
+
+    /// A remote's URL reads as itself when it is a git remote, and as
+    /// malformed when it is not.
+    #[test]
+    fn a_remote_url_reads_only_as_a_git_remote() {
+        for good in [
+            "https://example.test/o/p.git",
+            "ssh://git@example.test/o/p.git",
+            "git@example.test:o/p.git",
+        ] {
+            assert_eq!(
+                from::git_remote(good.into()).map(|r| r.as_str().to_string()),
+                Ok(good.to_string())
+            );
+        }
+        for bad in ["", "https://", "http://example.test/o/p", "a b:c", "/o/p"] {
+            assert_eq!(
+                from::git_remote(bad.into()),
+                Err(from::MALFORMED),
+                "{bad:?}"
+            );
+        }
+    }
 }
