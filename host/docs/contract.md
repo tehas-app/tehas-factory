@@ -1732,7 +1732,7 @@ frozen and how](#what-is-frozen-and-how)) and the Events rule of [the rules
 for 2.x](#the-rules-for-2x) hold: the shape `<subject>.<what-happened>` of
 an event name not in `api/events.txt`, and a reader that passes such an
 event on whole, as `tehas-ports` reads it as `Event::Other`. Of #3167 only
-the envelope's `seq` and the page of `tehas events` are building. The
+the envelope's `seq` and the page of the events read are building. The
 harness version shape (#4241) is not a building feature: it ships in 2.1 on
 the frozen surface, where `tehas status` and health always serve
 `versions.harness`, and its names are on the 2.0 surface list
