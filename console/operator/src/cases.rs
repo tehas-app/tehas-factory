@@ -52,9 +52,15 @@ pub fn ask(word: &str) -> Result<Option<Grant>, String> {
             "files" => Some(Grant::Files { issues: 1 }),
             _ => None,
         },
-        Some(("model", tokens)) if grant::is_model_budget(word) => Some(Grant::Model {
-            tokens: tokens.parse().map_err(|_| format!("{word}: past a u32"))?,
-        }),
+        // A token budget, `model:<tokens>`, digits only; core keeps its own
+        // test to itself, and check above has read the word already.
+        Some(("model", tokens))
+            if !tokens.is_empty() && tokens.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Some(Grant::Model {
+                tokens: tokens.parse().map_err(|_| format!("{word}: past a u32"))?,
+            })
+        }
         Some(("feed", feed)) => Some(Grant::Feed(name(feed)?)),
         Some(("live", live)) => LIVE.into_iter().find(|l| l.word() == live).map(Grant::Live),
         Some(_) => None,
