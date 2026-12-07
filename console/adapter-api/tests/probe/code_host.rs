@@ -31,7 +31,7 @@ pub fn download(tag: &str, file: &str, limit: &str) -> Outbound {
     Outbound {
         origin: "files".into(),
         method: "GET".into(),
-        path: "/releases/{tag}/{file}".into(),
+        path: "/file/{tag}/{file}".into(),
         args: vec![("tag".into(), tag.into()), ("file".into(), file.into())],
         query: vec![("limit".into(), limit.into())],
         headers: vec![("accept".into(), "application/octet-stream".into())],
