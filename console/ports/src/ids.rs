@@ -277,7 +277,7 @@ checked!(
 );
 
 fn stable_id_ok(s: &str) -> bool {
-    (1..=256).contains(&s.len())
+    (1..=256).contains(&s.chars().count())
 }
 
 checked!(
@@ -702,6 +702,12 @@ mod tests {
         assert_eq!(StableId::new(""), Err(NotValid { what: "stable id" }));
         assert_eq!(
             StableId::new("a".repeat(257)),
+            Err(NotValid { what: "stable id" })
+        );
+        // Characters, not bytes: 256 two-byte characters are 512 bytes.
+        assert!(StableId::new("é".repeat(256)).is_ok());
+        assert_eq!(
+            StableId::new("é".repeat(257)),
             Err(NotValid { what: "stable id" })
         );
     }
