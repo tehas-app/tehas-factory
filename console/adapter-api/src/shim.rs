@@ -169,10 +169,11 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     /// what the host copies of each answer is held to `ANSWER`. The engine
     /// keeps wasm backtraces on, wasmtime's default, by which a fault of the
     /// adapter's own is told from an answer past `ANSWER` (`Fault::of`).
-    /// The host vets the component's imports before it makes the pass's
-    /// instance (`imports::check`, when it loads it), and `linker` answers
-    /// the world's imports alone: a component that asks for more than the
-    /// host gives is refused before any of its code runs.
+    /// The host's loader is to vet the component's imports with
+    /// `imports::check` before it makes the pass's instance; that loader
+    /// joins with the adapter host (#3339). `linker` answers the world's
+    /// imports alone: a component that asks for more than the host gives
+    /// is refused before any of its code runs.
     pub fn new(
         mut store: Store<T>,
         component: &Component,

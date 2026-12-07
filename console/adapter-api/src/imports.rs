@@ -3,12 +3,13 @@
 //! own, `outcome`, `http` and `log`, each at the world's version, and
 //! `http` among them. No WASI crosses, clocks and random included, and no
 //! other interface of the world's package: 10.1 lists the imports of the
-//! built component with `wasm-tools component wit`, and the host holds the
+//! built component with `wasm-tools component wit`, and the host is to hold the
 //! same rule at its own door, before any of the component's code runs.
 //!
-//! The host vets a component with `check` when it loads it, before it makes
-//! the pass's instance (`Adapter::new`), whose linker answers the world's
-//! imports alone. More imports join as minors when their host side lands
+//! This module adds `check`, which the host's loader runs on a component
+//! before it makes the pass's instance (`Adapter::new`, whose linker
+//! answers the world's imports alone); the loader joins with the adapter
+//! host (#3339). More imports join as minors when their host side lands
 //! (`blobs` with the write calls given files): an older component imports
 //! less than the host links.
 
