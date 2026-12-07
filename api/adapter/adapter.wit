@@ -1786,18 +1786,18 @@ interface outcome {
     /// as None.
     parent: option<ref-ticket-key>,
     /// The item's own id on the site, which the adapter promises survives
-    /// a move of the item (GitHub: the node id). A law on it: no two items
-    /// give one. None where the site names none or the read did not ask;
-    /// absent is allowed and proves nothing. Missing, it reads as None.
+    /// a move of the item. A law on it: no two items give one. None where
+    /// the site names none or the read did not ask; absent is allowed and
+    /// proves nothing. Missing, it reads as None.
     stable-id: option<stable-id>,
     /// Where the site itself holds the item's page. None where the read
     /// gave none; a caller that must show a page takes `link`. Missing, it
     /// reads as None.
     url: option<web-link>,
     /// The stable id of the ticket this one is a part of, where the site
-    /// has one and the read took it (GitHub: a sub-issue's parent id).
-    /// None where it is a part of none, or where the parent's stable id is
-    /// unknown: `parent` says which of the two. Missing, it reads as None.
+    /// has one and the read took it. None where it is a part of none, or
+    /// where the parent's stable id is unknown: `parent` says which of the
+    /// two. Missing, it reads as None.
     parent-stable-id: option<stable-id>,
     /// When it was filed.
     created: at,
