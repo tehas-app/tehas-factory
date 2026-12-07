@@ -61,6 +61,13 @@ impl<P> Host<P> {
         self.budget.clone()
     }
 
+    /// The run's grants from now on, with the whole of their budgets: a
+    /// test's `fake.grants` and `fake.reset`.
+    pub fn regrant(&mut self, grants: Grants) {
+        self.budget = Budget::new(&grants);
+        self.grants = grants;
+    }
+
     /// The tokens of `model:<tokens>` the run has not spent.
     pub fn tokens_left(&self) -> u32 {
         self.budget.tokens_left()

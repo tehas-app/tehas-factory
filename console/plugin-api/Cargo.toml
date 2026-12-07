@@ -15,15 +15,19 @@ publish = false
 # The component bindings of api/wit (src/bindings.rs). Only what bindgen!
 # needs: no compiler, no cache, no WASI. The operator turns on the rest.
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"] }
+# The run's ctx (src/ctx.rs): read and written as api/plugin-ctx.schema.json
+# holds it, its ids the ports' own types (WorkOrderId, StableId, WebLink).
+# serde_json also reads api/plugin-manifest.schema.json's major
+# (tests/wit_laws.rs).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tehas-ports = { path = "../ports" }
 
 [dev-dependencies]
 # Compiles the WAT components the fakes are tested through
 # (tests/fake_laws.rs): the same wasmtime, with a compiler and the text
 # format, for the tests only.
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }
-# Reads api/plugin-manifest.schema.json's major (tests/wit_laws.rs).
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 # What the vetting of a plugin's dist/ says a call needs, which
 # tests/dist_fit.rs holds to the grants of a run.
 tehas-core = { path = "../core", features = ["mask"] }
