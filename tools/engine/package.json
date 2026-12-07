@@ -1,0 +1,16 @@
+{
+  "name": "tehas-engine-build",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The pinned npm tree that builds the plugin engine (tools/engine/build.mjs): componentize-js and the jco it is installed with, with every package in it fixed by hash in package-lock.json. The overrides move two packages past published advisories; neither runs in the build: tar is weval's, for its download step, and minimatch is jco-std's, for its node path shim.",
+  "dependencies": {
+    "@bytecodealliance/componentize-js": "0.23.0",
+    "@bytecodealliance/jco": "1.42.0",
+    "@bytecodealliance/jco-transpile": "0.24.0",
+    "@bytecodealliance/preview2-shim": "0.31.1"
+  },
+  "overrides": {
+    "tar": "8.1.2",
+    "minimatch": "11.0.10"
+  }
+}
