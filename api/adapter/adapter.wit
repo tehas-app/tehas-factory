@@ -101,6 +101,24 @@ interface outcome {
   /// Seconds since the epoch, UTC.
   type at = s64;
 
+  /// A file a blueprint's text links to on the site's own store.
+  record attachment {
+    /// The attachment.
+    id: attachment-id,
+    /// The link in the text, as it stands there: what a manifest records
+    /// and how a changed attachment is told apart.
+    link: web-link,
+    /// Its name, as the site gives it. None for a file pasted into the
+    /// text that the site only ever stores as an image: the caller types it
+    /// as an image, not by an extension.
+    name: option<string>,
+    /// Its size in bytes, if the site says.
+    size: option<string>,
+  }
+
+  /// An attachment's id, made by the adapter. Stored and compared only.
+  type attachment-id = string;
+
   /// Whose changes a filter takes.
   variant author {
     /// This handle's account.
@@ -125,6 +143,89 @@ interface outcome {
     closed,
     /// A change, merged.
     merged,
+  }
+
+  /// A blueprint, read to the depth asked.
+  record blueprint {
+    /// The blueprint.
+    no: blueprint-no,
+    /// Its title.
+    title: string,
+    /// Without our markers: they are in `markers`.
+    body: string,
+    /// The body as the site holds it, our markers in it, whole at every
+    /// `Depth`. None when the site or the reader gives none. Missing, it
+    /// reads as None. An adapter may fill it from more than one read of the
+    /// site, and two reads of one item may differ in line ends. A rule that
+    /// compares raw texts from two reads compares their sums with carriage
+    /// returns dropped, as core's `approval::body_sum` does, never the
+    /// bytes. The fake keeps one text for every read, so no test on it can
+    /// show the difference.
+    raw: option<string>,
+    /// It is open.
+    open: bool,
+    /// Who opened it; None where the site names nobody.
+    author: option<account>,
+    /// How its author stands to the project, as the site records it with
+    /// the item; None where the site does not say. Missing, it reads as
+    /// None.
+    author-relation: option<relation>,
+    /// The last account to edit the body; None when unedited.
+    editor: option<account>,
+    /// When it was opened.
+    created: at,
+    /// When the body was last edited; None when unedited.
+    edited: option<at>,
+    /// What it looked like when read.
+    revision: revision,
+    /// Our markers in the body, as the adapter read them.
+    markers: list<marker>,
+    /// Oldest first, newest last. `Depth::Last` gives the newest n whole,
+    /// with `more`; `Depth::Cut` the last few, cut; `Depth::All` every one,
+    /// `more` false.
+    comments: took-comment,
+    /// Where a person opens it.
+    link: web-link,
+  }
+
+  /// A blueprint's change since a cursor, whole but for its comments.
+  record blueprint-change {
+    /// The blueprint.
+    no: blueprint-no,
+    /// Its title.
+    title: string,
+    /// Its body, without our markers.
+    body: string,
+    /// It is open.
+    open: bool,
+    /// When it closed, if it is closed.
+    closed: option<at>,
+    /// What it looked like when read.
+    revision: revision,
+  }
+
+  /// Blueprints and comments changed since a cursor, and where to read on
+  /// from.
+  record blueprint-delta {
+    /// The blueprints that changed.
+    blueprints: list<blueprint-change>,
+    /// The comments that changed, each with its blueprint.
+    comments: list<tuple<blueprint-no, comment>>,
+    /// Where the next delta starts: after the last change it holds.
+    next: cursor,
+    /// More changes wait past `next`: the bound cut this delta. Missing,
+    /// it reads as false, as `new` leaves it.
+    more: bool,
+  }
+
+  /// One hit of a search of blueprints.
+  record blueprint-hit {
+    /// The blueprint.
+    no: blueprint-no,
+    /// Its title.
+    title: string,
+    /// It is open.
+    open: bool,
   }
 
   /// A blueprint's number on the code host. Never assumed equal to a
@@ -1194,6 +1295,16 @@ interface outcome {
     action: millwright-action,
   }
 
+  /// A blueprint to open.
+  record new-blueprint {
+    /// Its title.
+    title: string,
+    /// Its body.
+    body: body,
+    /// Our markers, beside the body.
+    markers: list<marker>,
+  }
+
   /// A ticket to file.
   record new-ticket {
     /// Its title.
@@ -1362,6 +1473,14 @@ interface outcome {
     board,
     /// A port this copy does not know.
     unknown,
+  }
+
+  /// A write's answer: what it made, and where a person opens it.
+  record posted-blueprint-no {
+    /// What it made.
+    id: blueprint-no,
+    /// Where a person opens it.
+    link: web-link,
   }
 
   /// A write's answer: what it made, and where a person opens it.
@@ -2017,6 +2136,17 @@ interface outcome {
   /// whole. `more` is true exactly when the site holds more than n; a site
   /// that cannot tell answers `Unread(Inconsistent)`, never a guess. Read with
   /// `Window::Whole` or `Depth::All`, `more` is false.
+  record took-blueprint-hit {
+    /// The items taken.
+    items: list<blueprint-hit>,
+    /// The site holds more than were taken.
+    more: bool,
+  }
+
+  /// The first n of a list in the site's order, or the newest n, each item
+  /// whole. `more` is true exactly when the site holds more than n; a site
+  /// that cannot tell answers `Unread(Inconsistent)`, never a guess. Read with
+  /// `Window::Whole` or `Depth::All`, `more` is false.
   record took-change-event {
     /// The items taken.
     items: list<change-event>,
@@ -2137,6 +2267,9 @@ interface outcome {
   type web-link = string;
 
   /// A list the adapter vouches is all there is.
+  type whole-attachment = list<attachment>;
+
+  /// A list the adapter vouches is all there is.
   type whole-blocker = list<blocker>;
 
   /// A list the adapter vouches is all there is.
@@ -2224,7 +2357,8 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{account, account-id, actor, applied-step-part, at, blocker, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, filed, filter, happened-kind, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, meter-row, new-ticket, outcome, part, posted-comment-id, posted-ticket-key, priority, realm, release, repo-path, report, rev, review-comment, revision, sign-in-state, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
+  use outcome.{account, account-id, actor, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, filed, filter, happened-kind, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, meter-row, new-blueprint, new-ticket, outcome, part, posted-blueprint-no, posted-comment-id, posted-ticket-key, priority, realm, release, repo-path, report, rev, review-comment, revision, sign-in-state, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
+  use http.{outbound};
 
   /// The realms this site serves: a code host serves all three where
   /// issues and tickets come from its own tracker.
@@ -2474,6 +2608,112 @@ interface site {
     edit-target: func(id: target-id, edit: target-edit) -> result<_, outcome>;
     /// Set the ticket's target, or take it off.
     set-target: func(key: ticket-key, target: option<target-id>) -> result<_, outcome>;
+  }
+
+  /// The blueprints port's reads. A handle is bound to one project, one
+  /// actor and one caller name.
+  resource blueprints {
+    /// A blueprints read handle.
+    open: static func(by: actor, caller: caller) -> result<blueprints, outcome>;
+    /// The reports since the last take, each kind once with its count.
+    take-reports: func() -> list<report>;
+    /// The text that names `what` in a body written through this handle.
+    cite: func(what: cite) -> string;
+    /// Where a person opens what `what` names, the same link the item's
+    /// own read gives, with no request: an item of this project or an
+    /// account. None for a marker, a mark and an item of another project,
+    /// even where the site could build its link.
+    link: func(what: cite) -> option<web-link>;
+    /// One blueprint, to the depth asked. A number that names a change,
+    /// where they share one number space, is `NotFound`, never a
+    /// `Blueprint`: a caller that must tell the two apart asks
+    /// `CodeHost::change` after.
+    blueprint: func(no: blueprint-no, depth: depth) -> result<blueprint, outcome>;
+    /// Several blueprints, each with its own answer; a change's number is
+    /// `NotFound`, as in `blueprint`.
+    several: func(nos: list<blueprint-no>, depth: depth) -> list<tuple<blueprint-no, result<blueprint, outcome>>>;
+    /// A blueprint's comments, whole.
+    comments: func(no: blueprint-no, bound: bound) -> result<whole-comment, outcome>;
+    /// Comments by id, each with its own answer.
+    comments-by-id: func(ids: list<comment-id>) -> list<tuple<comment-id, result<comment, outcome>>>;
+    /// The edits of a body, oldest first: the approval of a changed text.
+    body-edits: func(no: blueprint-no, bound: bound) -> result<whole-edit, outcome>;
+    /// The edits of a comment, oldest first.
+    comment-edits: func(id: comment-id, bound: bound) -> result<whole-edit, outcome>;
+    /// The edits of several bodies, one answer for each number in the
+    /// order asked, each what `body_edits` gives for it: one that fails
+    /// fails alone. An adapter that can ask for several in one request
+    /// answers this itself; the default asks one by one (Decided 119).
+    body-edits-of: func(nos: list<blueprint-no>, bound: bound) -> list<tuple<blueprint-no, result<whole-edit, outcome>>>;
+    /// `body_edits_of`, but a failure the site names no one number for,
+    /// the project's among them, fails the read: `Err`, where
+    /// `body_edits_of` gives it to each number. A caller that holds one
+    /// item on that item's failure tells the two apart by this. The
+    /// default asks `body_edits_of`, so no failure is the read's
+    /// (Decided 131).
+    body-edits-together: func(nos: list<blueprint-no>, bound: bound) -> result<list<tuple<blueprint-no, result<whole-edit, outcome>>>, outcome>;
+    /// The edits of several comments, as `body_edits_of` for bodies.
+    comment-edits-of: func(ids: list<comment-id>, bound: bound) -> list<tuple<comment-id, result<whole-edit, outcome>>>;
+    /// The first `first` hits by relevance, with `more`, words only,
+    /// escaped by the adapter, as `Tickets::search`.
+    search: func(words: string, within: within, open: option<bool>, first: u32) -> result<took-blueprint-hit, outcome>;
+    /// The files the blueprint's text links to on the site's own store, by
+    /// the site's rule for its links.
+    attachments: func(no: blueprint-no) -> result<whole-attachment, outcome>;
+    /// The files a text links to on the site's own store, by the same
+    /// rule, in the order the text links them, each once: the text of an
+    /// approval record or an accepted reply, not the current body. Pure,
+    /// no request: the ids are those `attachments` gives for a blueprint
+    /// of this text, and a name or size the text does not hold is None.
+    attachments-in: func(text: string) -> list<attachment>;
+    /// One attachment into `into`, at most `limit` bytes.
+    ///
+    /// A sink: the adapter answers the request that fetches the bytes, and the
+    /// host sends it through the gate on the call's route and streams the
+    /// answer to the caller (10.2). The component never holds the bytes.
+    fetch: func(a: attachment-id, limit: string) -> result<outbound, outcome>;
+    /// Has anything changed since this token.
+    changed: func(since: option<change-token>) -> result<tuple<bool, change-token>, outcome>;
+    /// Blueprints and comments changed since the cursor, each list oldest
+    /// first. `bound` counts both lists together. Past it, a page of the
+    /// first changes with `more`, and a `next` that resumes after the last
+    /// change of either list: never `Unread(Cut)`. A page with `more` holds
+    /// at most `bound` changes and never none; it may hold fewer.
+    delta: func(%from: option<cursor>, bound: bound) -> result<blueprint-delta, outcome>;
+  }
+
+  /// The blueprints port's writes.
+  resource blueprint-writes {
+    /// A blueprints write handle.
+    open: static func(by: actor, caller: caller) -> result<blueprint-writes, outcome>;
+    /// The reports since the last take, each kind once with its count.
+    take-reports: func() -> list<report>;
+    /// Open a new blueprint.
+    open-blueprint: func(new: new-blueprint) -> result<posted-blueprint-no, outcome>;
+    /// The title and body. `Conflict(Changed)` if no longer at `since`.
+    /// Markers not named in `markers` are kept.
+    edit: func(no: blueprint-no, title: option<string>, body: option<string>, markers: marker-edit, since: revision) -> result<web-link, outcome>;
+    /// Write a comment, its markers beside it.
+    comment: func(no: blueprint-no, body: string, markers: list<marker>) -> result<posted-comment-id, outcome>;
+    /// Compare then write. Where the site cannot do both in one step, a
+    /// window of a moment remains; the adapter's contract test states it.
+    /// Markers not named in `markers` are kept: an answer's tick keeps the
+    /// question's marker.
+    ///
+    /// Only a comment the factory's own account wrote is edited, and only
+    /// through a handle of `Actor::Ours`, the factory's account, at every
+    /// standing. Through any other handle, the operator's, a person's or a
+    /// given token's, every comment is `Forbidden` and nothing is sent,
+    /// the factory's own and the handle's own account's as well. Through
+    /// the factory's handle, a comment another account wrote, a person's
+    /// or another bot's, or whose author is missing or cannot be read, is
+    /// `Forbidden` and nothing is written. The author is known by its
+    /// `AccountId`, never by its login: an account that holds the
+    /// factory's login under another id is another account. A handle that
+    /// cannot tell the factory's account id edits no comment.
+    edit-comment: func(id: comment-id, body: string, markers: marker-edit, since: revision) -> result<web-link, outcome>;
+    /// Close the blueprint, done or not.
+    close: func(no: blueprint-no, done: bool) -> result<_, outcome>;
   }
 
   /// The code host port's reads. A handle is bound to one project, one actor

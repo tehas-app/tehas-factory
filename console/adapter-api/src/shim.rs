@@ -7,8 +7,11 @@
 //! a whole window that says more wait, and an answer past what the host
 //! copies of one (`ANSWER`). What core answers itself (a token, a person's
 //! sign-in) is answered here and never asked of the adapter, and so is
-//! what is not in the world yet (a stream, a git remote, a board, the
-//! blueprints and their writes, and the code host writes).
+//! what is not in the world yet (a code host's stream, a git remote, a
+//! board, and the code host writes). A sink (`Blueprints::fetch`) is
+//! answered with the request to make: the shim sends it through the
+//! store's `http`, the gate of the call in flight, and writes the answer
+//! into the caller's writer (`Handle::sink`).
 //! `Adapter` is the pass's `tehas_ports::Site`. A deadline is the host's
 //! too (10.2): the view `Site::until` makes carries it, and at or past it
 //! every call of its handles answers `Unavailable { why: Timeout, sent:
@@ -21,23 +24,25 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
-    Access, Account, AccountId, Actor, Applied, At, Blocker, BlueprintWrites, Blueprints, Board,
-    Bound, Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
-    ChangeReview, ChangeToken, ChangedFile, Checks, Cite, Cites, CloseReason, Closed, ClosedTicket,
-    CodeHost, CodeHostWrites, Comment, CommentId, CommitId, Compared, Cursor, Depth, Did, Edit,
-    Facts, FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Login, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Outcome, Part,
-    Passing, PortName, Posted, Priority, ProjectName, Realm, Refusal, Release, Remote, RepoPath,
-    Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState,
-    Site, Standing, Step, StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket,
-    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took,
-    Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within,
+    Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blocker, Blueprint,
+    BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board, Bound, Branch,
+    Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo, ChangeReview,
+    ChangeToken, ChangedFile, Checks, Cite, Cites, CloseReason, Closed, ClosedTicket, CodeHost,
+    CodeHostWrites, Comment, CommentId, CommitId, Compared, Cursor, Depth, Did, Edit, Facts,
+    FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Login, Mark, MarkHeld,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewBlueprint, NewTicket,
+    Outcome, Part, Passing, PortName, Posted, Priority, ProjectName, Realm, Refusal, Release,
+    Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent,
+    SignInCode, SignInState, Site, Standing, Step, StepPart, Tag, TagName, Target, TargetEdit,
+    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
+    Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within,
 };
 use wasmtime::component::{Component, Linker, ResourceAny};
 use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
 use crate::bindings::exports::tehas::adapter::site::Guest;
+use crate::bindings::tehas::adapter::http::{self as wh, Host as Http};
 use crate::bindings::tehas::adapter::outcome as w;
 use crate::cross::{from, to};
 
@@ -165,6 +170,75 @@ impl Fault {
     }
 }
 
+/// The answers of a call asked of each of `keys`, read, in the order of
+/// `keys`: a key the answer leaves out is `Unread`, one it was not asked
+/// of is dropped, and an answer that does not read is dropped too.
+fn matched<K: Clone + PartialEq, W, R>(
+    keys: &[K],
+    answered: Vec<W>,
+    read: impl FnMut(W) -> Got<(K, Got<R>)>,
+) -> Vec<(K, Got<R>)> {
+    let read: Vec<(K, Got<R>)> = answered
+        .into_iter()
+        .map(read)
+        .filter_map(Result::ok)
+        .collect();
+    let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
+    keys.iter()
+        .map(|k| {
+            read.iter_mut()
+                .find(|a| a.as_ref().is_some_and(|(key, _)| key == k))
+                .and_then(Option::take)
+                .unwrap_or_else(|| (k.clone(), Err(from::MALFORMED)))
+        })
+        .collect()
+}
+
+/// What a sink's answer of `status` is where it brings no file. The
+/// adapter maps a status itself everywhere else; a sink's answer reaches
+/// the host alone, so the host reads it, in the ports' words.
+fn refused_status(status: u16) -> Outcome {
+    match status {
+        401 => Outcome::SignedOut,
+        403 => Outcome::Forbidden,
+        404 | 410 => Outcome::NotFound,
+        500..=599 => Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        },
+        _ => from::MALFORMED,
+    }
+}
+
+/// What a sink's request that came back with no answer is: the gate's
+/// error, in the ports' words. A refused request broke a rule of the
+/// host, as an input that does not keep its rule does; a host's limit on
+/// requests is the read cut short.
+fn sink_error(e: wh::Error) -> Outcome {
+    match e {
+        wh::Error::Refused(_) | wh::Error::RefusedAfterSend(_) => {
+            Outcome::Refused(Refusal::Invalid)
+        }
+        wh::Error::Timeout(sent) => Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: sent_of(sent),
+        },
+        wh::Error::Unavailable(sent) => Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: sent_of(sent),
+        },
+        wh::Error::TooLarge => Outcome::Unread(Unread::TooLarge),
+        wh::Error::Cut | wh::Error::Spent => CUT,
+    }
+}
+
+fn sent_of(sent: w::Sent) -> Sent {
+    match sent {
+        w::Sent::No => Sent::No,
+        w::Sent::Maybe => Sent::Maybe,
+    }
+}
+
 /// One pass's instance: its store and the world's exports.
 struct Pass<T: 'static> {
     store: Store<T>,
@@ -273,7 +347,9 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     }
 }
 
-impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Site for Adapter<T> {
+/// The store's data answers the adapter's `http` import, the gate of the
+/// call in flight, and the shim sends a sink's request through it too.
+impl<T: AsMut<dyn ResourceLimiter> + Http + Send + 'static> Site for Adapter<T> {
     /// Asked once, when the pass's instance was made.
     fn realms(&self) -> &[Realm] {
         &self.realms
@@ -302,18 +378,26 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Site for Adapter<T> {
         }))
     }
 
-    /// Not in the world yet.
-    fn blueprints(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        Err(LATER)
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        let h = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+            g.blueprints().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(BlueprintsHandle(h)))
     }
 
-    /// Not in the world yet.
-    fn blueprint_writes(
-        &self,
-        _by: &Actor,
-        _caller: Caller,
-    ) -> Got<Box<dyn BlueprintWrites + Send>> {
-        Err(LATER)
+    /// The write resource, beside the read handle this site opens for the
+    /// same actor and caller, as `ticket_writes` pairs them (10.2, Q-12).
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        let reads = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+            g.blueprints().call_open(s, by, caller)
+        })?;
+        let writes = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+            g.blueprint_writes().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(BlueprintWritesHandle {
+            writes,
+            reads: BlueprintsHandle(reads),
+        }))
     }
 
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
@@ -469,20 +553,7 @@ impl<T: Send + 'static> Handle<T> {
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
         };
-        let read: Vec<(K, Got<R>)> = answered
-            .into_iter()
-            .map(read)
-            .filter_map(Result::ok)
-            .collect();
-        let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
-        keys.iter()
-            .map(|k| {
-                read.iter_mut()
-                    .find(|a| a.as_ref().is_some_and(|(key, _)| key == k))
-                    .and_then(Option::take)
-                    .unwrap_or_else(|| (k.clone(), Err(from::MALFORMED)))
-            })
-            .collect()
+        matched(keys, answered, read)
     }
 
     /// The reports of the resource, with this handle's own of its traps
@@ -536,6 +607,32 @@ impl<T: Send + 'static> Handle<T> {
             }
         };
         from::web_link(link).ok()
+    }
+}
+
+impl<T: Http + Send + 'static> Handle<T> {
+    /// A sink's request, sent through the store's `http`, the gate of the
+    /// call in flight, on its routes, caps and deadline, and its answer
+    /// written into `into` (10.2: the component never holds the bytes).
+    /// A body past `limit` is `Unread(TooLarge)` and writes nothing, as is
+    /// one the gate cut at its cap; a writer that will not take the bytes
+    /// is `Unread(Malformed)`, as the ports' fake answers. At or past the
+    /// handle's deadline it is not sent.
+    fn sink(&self, req: wh::Outbound, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        past(self.until)?;
+        let answer = {
+            let mut pass = lock(&self.pass);
+            pass.store.data_mut().request(req)
+        };
+        let answer = answer.map_err(sink_error)?;
+        if !(200..300).contains(&answer.status) {
+            return Err(refused_status(answer.status));
+        }
+        if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
+            return Err(Outcome::Unread(Unread::TooLarge));
+        }
+        into.write_all(&answer.body)
+            .map_err(|_| Outcome::Unread(Unread::Malformed))
     }
 }
 
@@ -1385,6 +1482,453 @@ impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
             g.ticket_writes()
                 .call_set_target(s, h, &key, target.as_ref())
         }))
+    }
+}
+
+/// A blueprints read handle over the adapter's `blueprints` resource.
+struct BlueprintsHandle<T: 'static>(Handle<T>);
+
+fn nos(nos: &[BlueprintNo]) -> Vec<String> {
+    nos.iter().map(|n| to::blueprint_no(*n)).collect()
+}
+
+fn ids(ids: &[CommentId]) -> Vec<String> {
+    ids.iter().map(|i| i.as_str().to_string()).collect()
+}
+
+/// One item's edits, held to `bound` and read.
+fn edits(answer: Result<Vec<w::Edit>, w::Outcome>, bound: Bound) -> Got<Whole<Edit>> {
+    let l = answer.map_err(from::outcome)?;
+    at_most(l.len(), bound.get())?;
+    from::whole(l, from::edit)
+}
+
+impl<T: Send + 'static> Reports for BlueprintsHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.0.reports(Box::new(|g, s, h| {
+            g.blueprints().call_take_reports(s, h).map(Ok)
+        }))
+    }
+}
+
+impl<T: Send + 'static> Cites for BlueprintsHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.0
+            .cite(what, |g, s, h, what| g.blueprints().call_cite(s, h, what))
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.0
+            .link(what, |g, s, h, what| g.blueprints().call_link(s, h, what))
+    }
+}
+
+impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
+    fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+        let asked = depth.notes();
+        let no = to::blueprint_no(no);
+        let depth = to::depth(&depth);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_blueprint(s, h, &no, depth)),
+            |b| {
+                taken(b.comments.items.len(), b.comments.more, asked)?;
+                from::blueprint(b)
+            },
+        )
+    }
+
+    fn several(
+        &mut self,
+        nos_: &[BlueprintNo],
+        depth: Depth,
+    ) -> Vec<(BlueprintNo, Got<Blueprint>)> {
+        let asked = nos(nos_);
+        let window = depth.notes();
+        let depth = to::depth(&depth);
+        self.0.each(
+            nos_,
+            Box::new(move |g, s, h| g.blueprints().call_several(s, h, &asked, depth).map(Ok)),
+            |(n, b)| {
+                let b = b.map_err(from::outcome).and_then(|b| {
+                    taken(b.comments.items.len(), b.comments.more, window)?;
+                    from::blueprint(b)
+                });
+                Ok((from::blueprint_no(&n)?, b))
+            },
+        )
+    }
+
+    fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
+        let no = to::blueprint_no(no);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_comments(s, h, &no, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::comment)
+            },
+        )
+    }
+
+    fn comments_by_id(&mut self, ids_: &[CommentId]) -> Vec<(CommentId, Got<Comment>)> {
+        let asked = ids(ids_);
+        self.0.each(
+            ids_,
+            Box::new(move |g, s, h| g.blueprints().call_comments_by_id(s, h, &asked).map(Ok)),
+            |(id, c)| {
+                Ok((
+                    CommentId::new(id),
+                    c.map_err(from::outcome).and_then(from::comment),
+                ))
+            },
+        )
+    }
+
+    fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
+        let no = to::blueprint_no(no);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_body_edits(s, h, &no, bound.get())),
+            |l| edits(Ok(l), bound),
+        )
+    }
+
+    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        let id = id.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_comment_edits(s, h, &id, bound.get())),
+            |l| edits(Ok(l), bound),
+        )
+    }
+
+    fn body_edits_of(
+        &mut self,
+        nos_: &[BlueprintNo],
+        bound: Bound,
+    ) -> Vec<(BlueprintNo, Got<Whole<Edit>>)> {
+        let asked = nos(nos_);
+        self.0.each(
+            nos_,
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_body_edits_of(s, h, &asked, bound.get())
+                    .map(Ok)
+            }),
+            |(n, l)| Ok((from::blueprint_no(&n)?, edits(l, bound))),
+        )
+    }
+
+    /// The read's own failure is the read's; each number's is its own, as
+    /// `body_edits_of` gives it.
+    fn body_edits_together(
+        &mut self,
+        nos_: &[BlueprintNo],
+        bound: Bound,
+    ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        let asked = nos(nos_);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_body_edits_together(s, h, &asked, bound.get())
+            }),
+            |answered| {
+                Ok(matched(nos_, answered, |(n, l)| {
+                    Ok((from::blueprint_no(&n)?, edits(l, bound)))
+                }))
+            },
+        )
+    }
+
+    fn comment_edits_of(
+        &mut self,
+        ids_: &[CommentId],
+        bound: Bound,
+    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
+        let asked = ids(ids_);
+        self.0.each(
+            ids_,
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_comment_edits_of(s, h, &asked, bound.get())
+                    .map(Ok)
+            }),
+            |(id, l)| Ok((CommentId::new(id), edits(l, bound))),
+        )
+    }
+
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<BlueprintHit>> {
+        let words = words.to_string();
+        let within = to::within(&within);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_search(s, h, &words, within, open, first.get())
+            }),
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_blueprint_hit(t)
+            },
+        )
+    }
+
+    fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
+        let no = to::blueprint_no(no);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_attachments(s, h, &no)),
+            |l| from::whole(l, from::attachment),
+        )
+    }
+
+    /// The method has no failure: a call that gave no answer, or an answer
+    /// any of whose items does not read, gives none. How it gave none, a
+    /// trap or an answer past `ANSWER`, is counted as a read counts it.
+    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        let text = text.to_string();
+        match self.0.raw(Box::new(move |g, s, h| {
+            g.blueprints().call_attachments_in(s, h, &text).map(Ok)
+        })) {
+            Ok(Ok(found)) => from::list(found, from::attachment).unwrap_or_default(),
+            Ok(Err(_)) => Vec::new(),
+            Err(fault) => {
+                self.0.failed(&fault);
+                Vec::new()
+            }
+        }
+    }
+
+    /// A sink (10.2): the adapter answers the request that fetches the
+    /// attachment, and the shim sends it and writes the answer into
+    /// `into`, at most `limit` bytes (`Handle::sink`).
+    fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let a = a.as_str().to_string();
+        let most = limit.to_string();
+        let req = self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_fetch(s, h, &a, &most)),
+            Ok,
+        )?;
+        self.0.sink(req, limit, into)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        let since = since.map(|t| t.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_changed(s, h, since.as_ref())),
+            |(changed, token)| Ok((changed, ChangeToken::new(token))),
+        )
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+        let cursor = from_.map(|c| c.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_delta(s, h, cursor.as_ref(), bound.get())
+            }),
+            |d| {
+                at_most(
+                    d.blueprints.len().saturating_add(d.comments.len()),
+                    bound.get(),
+                )?;
+                from::blueprint_delta(d)
+            },
+        )
+    }
+}
+
+/// A blueprints write handle over the adapter's `blueprint-writes`
+/// resource, beside the read handle of the same actor and caller, as the
+/// tickets write handle stands beside its reads (10.2, Q-12).
+struct BlueprintWritesHandle<T: 'static> {
+    writes: Handle<T>,
+    reads: BlueprintsHandle<T>,
+}
+
+impl<T: Send + 'static> Reports for BlueprintWritesHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        let mut reports = self.reads.take_reports();
+        reports.extend(self.writes.reports(Box::new(|g, s, h| {
+            g.blueprint_writes().call_take_reports(s, h).map(Ok)
+        })));
+        reports
+    }
+}
+
+impl<T: Send + 'static> Cites for BlueprintWritesHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.reads.cite(what)
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.reads.link(what)
+    }
+}
+
+impl<T: Http + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
+    fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+        self.reads.blueprint(no, depth)
+    }
+
+    fn several(&mut self, nos: &[BlueprintNo], depth: Depth) -> Vec<(BlueprintNo, Got<Blueprint>)> {
+        self.reads.several(nos, depth)
+    }
+
+    fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
+        self.reads.comments(no, bound)
+    }
+
+    fn comments_by_id(&mut self, ids: &[CommentId]) -> Vec<(CommentId, Got<Comment>)> {
+        self.reads.comments_by_id(ids)
+    }
+
+    fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
+        self.reads.body_edits(no, bound)
+    }
+
+    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        self.reads.comment_edits(id, bound)
+    }
+
+    fn body_edits_of(
+        &mut self,
+        nos: &[BlueprintNo],
+        bound: Bound,
+    ) -> Vec<(BlueprintNo, Got<Whole<Edit>>)> {
+        self.reads.body_edits_of(nos, bound)
+    }
+
+    fn body_edits_together(
+        &mut self,
+        nos: &[BlueprintNo],
+        bound: Bound,
+    ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        self.reads.body_edits_together(nos, bound)
+    }
+
+    fn comment_edits_of(
+        &mut self,
+        ids: &[CommentId],
+        bound: Bound,
+    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
+        self.reads.comment_edits_of(ids, bound)
+    }
+
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<BlueprintHit>> {
+        self.reads.search(words, within, open, first)
+    }
+
+    fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
+        self.reads.attachments(no)
+    }
+
+    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        self.reads.attachments_in(text)
+    }
+
+    fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.reads.fetch(a, limit, into)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        self.reads.changed(since)
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+        self.reads.delta(from_, bound)
+    }
+}
+
+impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
+    fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
+        let new = to::new_blueprint(new);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.blueprint_writes().call_open_blueprint(s, h, &new)),
+            from::posted_blueprint_no,
+        )
+    }
+
+    fn edit(
+        &mut self,
+        no: BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &MarkerEdit,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        let no = to::blueprint_no(no);
+        let title = title.map(str::to_string);
+        let body = body.map(str::to_string);
+        let markers = to::marker_edit(markers);
+        let since = since.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.blueprint_writes().call_edit(
+                    s,
+                    h,
+                    &no,
+                    title.as_deref(),
+                    body.as_deref(),
+                    &markers,
+                    &since,
+                )
+            }),
+            from::web_link,
+        )
+    }
+
+    fn comment(
+        &mut self,
+        no: BlueprintNo,
+        body: &str,
+        markers: &[Marker],
+    ) -> Got<Posted<CommentId>> {
+        let no = to::blueprint_no(no);
+        let body = body.to_string();
+        let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.blueprint_writes()
+                    .call_comment(s, h, &no, &body, &markers)
+            }),
+            from::posted_comment_id,
+        )
+    }
+
+    fn edit_comment(
+        &mut self,
+        id: &CommentId,
+        body: &str,
+        markers: &MarkerEdit,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        let id = id.as_str().to_string();
+        let body = body.to_string();
+        let markers = to::marker_edit(markers);
+        let since = since.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.blueprint_writes()
+                    .call_edit_comment(s, h, &id, &body, &markers, &since)
+            }),
+            from::web_link,
+        )
+    }
+
+    fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
+        let no = to::blueprint_no(no);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.blueprint_writes().call_close(s, h, &no, done)),
+            Ok,
+        )
     }
 }
 

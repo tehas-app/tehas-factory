@@ -12,6 +12,7 @@
 #[path = "../probe/mod.rs"]
 mod probe;
 
+mod blueprints;
 mod code_host;
 mod copy;
 mod identity;

@@ -7,6 +7,8 @@
 //! that holds on the fake holds through the component only if nothing is
 //! lost on the way.
 
+pub(crate) mod blueprint_writes;
+pub(crate) mod blueprints;
 mod code_host;
 mod ticket_writes;
 mod tickets;
@@ -16,6 +18,9 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use tehas_adapter_api::bindings::tehas::adapter::http::{
+    Answer, Error as HttpError, Host as Http, Outbound, Rule,
+};
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
@@ -577,6 +582,11 @@ pub enum Lie {
     Page([usize; 2]),
     /// `ticket` answers the ticket's whole history, whatever was asked.
     WholeHistory,
+    /// The host's `http` answers a sink's request with this status and
+    /// body, whatever was asked.
+    Sink(u16, Vec<u8>),
+    /// The host's `http` answers a sink's request with this error.
+    SinkError(HttpError),
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -588,6 +598,36 @@ pub struct Host {
     held: Arc<AtomicUsize>,
     /// What the store lets the probe's instance have.
     limits: StoreLimits,
+    /// The requests the host's `blueprints.fetch` answered, each with the
+    /// bytes its `http` gives back for it once.
+    sunk: Vec<(Outbound, Vec<u8>)>,
+}
+
+/// The host's `http`, as the shim sends a sink's request through it: the
+/// bytes kept for that very request, once; a request the host never
+/// answered is refused, as the gate refuses one off its routes.
+impl Http for Host {
+    fn request(&mut self, req: Outbound) -> Result<Answer, HttpError> {
+        match &self.lie {
+            Lie::Sink(status, body) => {
+                return Ok(Answer {
+                    status: *status,
+                    headers: Vec::new(),
+                    body: body.clone(),
+                })
+            }
+            Lie::SinkError(e) => return Err(*e),
+            _ => {}
+        }
+        match self.sunk.iter().position(|(sent, _)| *sent == req) {
+            Some(at) => Ok(Answer {
+                status: 200,
+                headers: Vec::new(),
+                body: self.sunk.remove(at).1,
+            }),
+            None => Err(HttpError::Refused(Rule::Route)),
+        }
+    }
 }
 
 impl AsMut<dyn ResourceLimiter> for Host {
@@ -607,6 +647,12 @@ pub(crate) struct HeldCodeHost;
 
 /// The host's tickets write handle, as the probe holds it.
 pub(crate) struct HeldTicketWrites;
+
+/// The host's blueprints handle, as the probe holds it.
+pub(crate) struct HeldBlueprints;
+
+/// The host's blueprints write handle, as the probe holds it.
+pub(crate) struct HeldBlueprintWrites;
 
 type Handles = Box<dyn Identity + Send>;
 
@@ -862,6 +908,8 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     )?;
     tickets::link(&mut i)?;
     ticket_writes::link(&mut i)?;
+    blueprints::link(&mut i)?;
+    blueprint_writes::link(&mut i)?;
     code_host::link(&mut i)?;
     Ok(())
 }
@@ -926,6 +974,7 @@ pub fn made(
             table: ResourceTable::new(),
             held,
             limits: StoreLimitsBuilder::new().memory_size(memory).build(),
+            sunk: Vec::new(),
         },
     );
     Adapter::new(store, component, &linker)

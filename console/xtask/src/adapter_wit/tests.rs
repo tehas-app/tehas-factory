@@ -382,6 +382,8 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             ("Identity", "identity"),
             ("Tickets", "tickets"),
             ("TicketWrites", "ticket_writes"),
+            ("Blueprints", "blueprints"),
+            ("BlueprintWrites", "blueprint_writes"),
             ("CodeHost", "code_host"),
         ]
     );
@@ -404,7 +406,7 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             fns[1]
         );
     }
-    // The write resource holds none of the reads.
+    // The write resources hold none of the reads.
     let writes = block(&text, "resource ticket-writes {");
     for read in ["cite:", "link:", "ticket:", "marks:", "notes:", "list:"] {
         assert!(
@@ -412,6 +414,156 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             "{read} is in the write resource:\n{writes}"
         );
     }
+    let writes = block(&text, "resource blueprint-writes {");
+    for read in ["cite:", "link:", "blueprint:", "comments:", "fetch:"] {
+        assert!(
+            !writes.lines().any(|l| l.trim().starts_with(read)),
+            "{read} is in the write resource:\n{writes}"
+        );
+    }
+}
+
+/// The real ports: `BlueprintWrites::open` is written `open-blueprint`,
+/// and `Blueprints::fetch` is a sink that answers the request, so the
+/// site uses `outbound` from `http`.
+#[test]
+fn the_ports_blueprints_open_by_name_and_fetch_as_a_sink() {
+    let text = generate(&root()).unwrap();
+    let writes = block(&text, "resource blueprint-writes {");
+    assert!(
+        writes.contains(
+            "    open-blueprint: func(new: new-blueprint) -> result<posted-blueprint-no, outcome>;\n"
+        ),
+        "{writes}"
+    );
+    let reads = block(&text, "resource blueprints {");
+    assert!(
+        reads.contains(
+            "    fetch: func(a: attachment-id, limit: string) -> result<outbound, outcome>;\n"
+        ),
+        "{reads}"
+    );
+    let site = block(&text, "interface site {");
+    assert!(site.contains("  use http.{outbound};\n"), "{site}");
+}
+
+/// A sink, a `&mut dyn Write` argument, is not written: the method answers
+/// the request to make, from `http`, and the docs say so after its own.
+#[test]
+fn a_sink_answers_the_request_the_host_sends() {
+    const SINK: &str = "fn count(&mut self, since: At) -> Got<u64>;";
+    const FETCH: &str =
+        "fn fetch(&mut self, who: &Login, limit: u64, into: &mut dyn std::io::Write) -> Did;";
+    const DID: &str = "/// Done, or why not.\npub type Did = Result<(), Outcome>;\n";
+    let world = World {
+        imports: &["outcome", "http"],
+        ..SMALL
+    };
+    let text = render(
+        &world,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.replace(SINK, FETCH)),
+            ("extra.rs".to_string(), DID.to_string()),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains(
+            "    /// How many people, at most.\n\
+             \x20   ///\n\
+             \x20   /// A sink: the adapter answers the request that fetches the bytes, and the\n\
+             \x20   /// host sends it through the gate on the call's route and streams the\n\
+             \x20   /// answer to the caller (10.2). The component never holds the bytes.\n\
+             \x20   fetch: func(who: login, limit: string) -> result<outbound, outcome>;\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("  use http.{outbound};\n"), "{text}");
+    // Without a sink the site uses nothing of http.
+    assert!(!small().contains("use http"));
+    // A world that imports no http has no request to answer with.
+    let err = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.replace(SINK, FETCH)),
+            ("extra.rs".to_string(), DID.to_string()),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("imports no http"), "{err}");
+    // A sink answers Did alone.
+    let err = render(
+        &world,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(SINK, &FETCH.replace("-> Did", "-> Got<bool>")),
+            ),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("a sink answers Did"), "{err}");
+}
+
+/// A write trait's `open` is the constructor's name: it is written
+/// `open-<item>`, the trait's name less `Writes`.
+#[test]
+fn a_method_named_open_is_written_for_what_it_opens() {
+    let text = render(
+        &World {
+            handles: &[("People", "people"), ("Writer", "writer")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE_WRITE.to_string()),
+            (
+                "people.rs".to_string(),
+                format!(
+                    "{PEOPLE}\n{}",
+                    WRITER.replace(
+                        "/// Write a note.\n    fn note(&mut self, who: &Login, text: String) -> Got<bool>;",
+                        "/// Open a page.\n    fn open(&mut self, who: &Login) -> Got<bool>;"
+                    )
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    let writer = block(&text, "resource writer {");
+    assert!(
+        writer.contains("    open-writer: func(who: login) -> result<bool, outcome>;\n"),
+        "{writer}"
+    );
+    assert_eq!(writer.matches("    open:").count(), 1, "{writer}");
+    let text = render(
+        &World {
+            handles: &[("People", "people"), ("PageWrites", "writer")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE_WRITE.replace("dyn Writer", "dyn PageWrites")),
+            (
+                "people.rs".to_string(),
+                format!(
+                    "{PEOPLE}\n{}",
+                    WRITER
+                        .replace("pub trait Writer", "pub trait PageWrites")
+                        .replace(
+                            "/// Write a note.\n    fn note(&mut self, who: &Login, text: String) -> Got<bool>;",
+                            "/// Open a page.\n    fn open(&mut self, who: &Login) -> Got<bool>;"
+                        )
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains("    open-page: func(who: login) -> result<bool, outcome>;\n"),
+        "{text}"
+    );
 }
 
 #[test]

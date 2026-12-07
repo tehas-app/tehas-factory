@@ -2,10 +2,13 @@
 //! types are written from the ports', so each crossing is case by case;
 //! what the ports check when a value is made, `from` checks again, and an
 //! answer that does not keep the rule is `Unread(Malformed)`, never a value
-//! (10.2, "the shim checks every answer"). The ticket writes have their
-//! own file; their `to` and `from` join these so every crossing stays
-//! reachable as `cross::to` and `cross::from`.
+//! (10.2, "the shim checks every answer"). The ticket writes, the
+//! blueprints and the blueprint writes have a file each; their `to` and
+//! `from` join these so every crossing stays reachable as `cross::to` and
+//! `cross::from`.
 
+mod blueprint_writes;
+mod blueprints;
 mod ticket_writes;
 
 /// The ports' types as the world writes them.
@@ -13,6 +16,8 @@ pub mod to {
     use crate::bindings::tehas::adapter::outcome as w;
     use tehas_ports as p;
 
+    pub use super::blueprint_writes::to::*;
+    pub use super::blueprints::to::*;
     pub use super::ticket_writes::to::*;
 
     pub fn realm(r: p::Realm) -> w::Realm {
@@ -1138,6 +1143,8 @@ pub mod from {
     use crate::bindings::tehas::adapter::outcome as w;
     use tehas_ports as p;
 
+    pub use super::blueprint_writes::from::*;
+    pub use super::blueprints::from::*;
     pub use super::ticket_writes::from::*;
 
     /// What an answer that does not keep a port's rule is.

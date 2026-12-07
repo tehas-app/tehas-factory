@@ -66,9 +66,9 @@ fn marks_every_mark_names_a_word() {
     }
 }
 
-/// `blueprint-writes` is not in the world yet (#3323, a later row): the
-/// handle the law writes with is the fake's own, and the name it must read
-/// back is the one the component gives.
+/// The law writes the cite through the component's `blueprint-writes`
+/// and reads it back through the `blueprints` beside it, and the name it
+/// must read back is the one the component gives.
 #[test]
 fn marks_a_cited_mark_reads_back_as_its_name() {
     for w in [World::same_item(), World::new()] {
@@ -79,7 +79,7 @@ fn marks_a_cited_mark_reads_back_as_its_name() {
         let w = w.blueprint(no, |b| b.title("a plan"));
         let fake = FakeSite::new(&w);
         let adapter = probe::adapter(fake.clone(), Lie::None);
-        let mut h = fake.blueprint_writes(&full(), C).unwrap();
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
         for m in laws::marks::factory_marks().iter().chain(&ours()) {
             ok(laws::marks::a_cited_mark_reads_back_as_its_name(
                 &adapter,
