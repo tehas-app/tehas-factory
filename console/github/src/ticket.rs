@@ -322,6 +322,10 @@ pub(crate) fn digest_fields() -> String {
     format!("id number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
 }
 
+/// The ticket an issue is a part of, if any, and that ticket's stable id
+/// where the answer gave its node id.
+pub(crate) type Parent = (Option<Ref<TicketKey>>, Option<StableId>);
+
 /// The ticket an issue is a part of, if any, with its node id: the
 /// parent's stable id the digest holds.
 const PARENT: &str = "parent { id number repository { databaseId nameWithOwner } }";
@@ -725,7 +729,7 @@ impl GitHub {
     fn parent_of(
         &self,
         asked: Option<Option<Named>>,
-    ) -> Got<(Option<Ref<TicketKey>>, Option<StableId>)> {
+    ) -> Got<Parent> {
         let Some(parent) = asked.ok_or(MALFORMED)? else {
             return Ok((None, None));
         };
@@ -742,7 +746,7 @@ impl GitHub {
     pub(crate) fn parents(
         &mut self,
         numbers: &[u64],
-    ) -> Vec<Got<(Option<Ref<TicketKey>>, Option<StableId>)>> {
+    ) -> Vec<Got<Parent>> {
         let mut got = Vec::with_capacity(numbers.len());
         // A spent budget spends the questions after it: they are not asked.
         let mut spent: Option<Outcome> = None;

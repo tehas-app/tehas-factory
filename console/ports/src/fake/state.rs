@@ -859,8 +859,11 @@ impl State {
         now: At,
     ) -> usize {
         let seq = self.bump();
-        let stable = StableId::new(self.fresh_id("item"))
-            .expect("the fake's own item id keeps the rule");
+        // The stable id rides on the item's own sequence number, not on
+        // `fresh_id`: a fresh id here would shift every comment, mark and
+        // event id the fake hands out after it, which callers name.
+        let stable =
+            StableId::new(format!("item-{seq}")).expect("the fake's own item id keeps the rule");
         self.items.push(ItemRec {
             ticket,
             blueprint,

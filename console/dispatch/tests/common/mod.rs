@@ -553,7 +553,7 @@ case "$1 $2" in
       
       # The ticket each issue is a part of, as the GitHub adapter asks it
       # beside the issues' REST reads, one slot s<k> an issue: none.
-      *") { number parent { number repository"*) acc=""
+      *") { number parent { id number repository"*) acc=""
         for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
           s=${kn%%:*}; k=${kn#*:}
           acc="$acc,\"s$s\":{\"number\":$k,\"parent\":null}"
