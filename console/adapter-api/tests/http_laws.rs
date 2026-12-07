@@ -1,0 +1,1547 @@
+//! The laws of `http.request` (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+//! 10.3 and 10.4), each through the host function the adapter calls, on a
+//! wire and keys held in memory: what reaches the wire is what the gate
+//! sent, and nothing else went out.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tehas_adapter_api::http::bindings::tehas::adapter::http::{
+    Answer, Error, Host, Outbound, Rule,
+};
+use tehas_adapter_api::http::bindings::tehas::adapter::outcome::Sent as WSent;
+use tehas_adapter_api::http::grant::{
+    Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var,
+};
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
+use tehas_adapter_api::http::{Begin, Gate};
+use tehas_ports::{At, Secret, Sent, Token};
+
+const FACTORY: &str = "factory-token-bytes";
+const PERSON: &str = "person-token-bytes";
+
+/// One request as the wire saw it.
+#[derive(Debug, Clone)]
+struct Seen {
+    method: String,
+    url: String,
+    credential: Option<String>,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct FakeWire {
+    script: VecDeque<Result<Incoming, Fault>>,
+    seen: Vec<Seen>,
+    /// How long each request takes on the wire.
+    pause: Duration,
+}
+
+impl Wire for FakeWire {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.seen.push(Seen {
+            method: out.method.to_string(),
+            url: out.url.to_string(),
+            credential: out.credential.map(|t| t.secret.expose().to_string()),
+            headers: out.headers.to_vec(),
+            body: out.body.map(<[u8]>::to_vec),
+        });
+        std::thread::sleep(self.pause);
+        self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
+    }
+}
+
+struct FakeKeys {
+    tokens: VecDeque<Token>,
+    asked: u32,
+    secrets: Vec<Vec<u8>>,
+}
+
+impl Keys for FakeKeys {
+    fn factory(&mut self, _call: &str) -> Option<Token> {
+        self.asked += 1;
+        self.tokens.pop_front()
+    }
+    fn secret_in(&self, bytes: &[u8]) -> bool {
+        self.secrets
+            .iter()
+            .any(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn token(secret: &str, secs_left: i64) -> Token {
+    Token::new(Secret::new(secret), At::new(now() + secs_left))
+}
+
+fn ok(body: &[u8]) -> Incoming {
+    answer(200, &[("Content-Type", "application/json")], body)
+}
+
+fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Incoming {
+    Incoming {
+        status,
+        headers: headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        body: body.to_vec(),
+        peer: None,
+    }
+}
+
+fn grant() -> Grant {
+    Grant::new(
+        vec![
+            Origin::new(
+                "api",
+                "https://api.example.com",
+                true,
+                &["GET", "HEAD", "POST", "PATCH"],
+                Body::Bounded(4096),
+            )
+            .unwrap(),
+            Origin::new(
+                "uploads",
+                "https://uploads.example.com",
+                true,
+                &["GET"],
+                Body::None,
+            )
+            .unwrap(),
+            Origin::new(
+                "objects",
+                "https://objects.example.net",
+                false,
+                &["GET"],
+                Body::None,
+            )
+            .unwrap(),
+        ],
+        &["X-Api-Version"],
+        &["X-Request-Id"],
+    )
+    .unwrap()
+}
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+fn read_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/items/{item}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("item"), Var::Adapter(Type::Number)),
+        ],
+        query: vec![(s("page"), Type::Number), (s("since"), Type::Datetime)],
+        body: None,
+        write: false,
+        idempotent: true,
+    }
+}
+
+fn label_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/spaces/{space}/{project}/items/{item}/marks/{mark}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("item"), Var::Intent(s("7"))),
+            (s("mark"), Var::Adapter(Type::Label)),
+        ],
+        query: vec![],
+        body: Some(1024),
+        write: true,
+        idempotent: false,
+    }
+}
+
+fn asset_route(origin: &str) -> Route {
+    Route {
+        origin: s(origin),
+        method: s("GET"),
+        path: s("/assets/{asset}"),
+        vars: vec![(s("asset"), Var::Adapter(Type::BigId))],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+    }
+}
+
+fn call(credential: Credential, routes: Vec<Route>, writes: u32) -> Call {
+    Call {
+        method: s("tickets.ticket"),
+        credential,
+        routes,
+        writes,
+    }
+}
+
+fn reads() -> Call {
+    call(
+        Credential::Factory,
+        vec![
+            read_route(),
+            asset_route("api"),
+            asset_route("uploads"),
+            asset_route("objects"),
+        ],
+        0,
+    )
+}
+
+fn gate_with(limits: Limits, tokens: Vec<Token>) -> Gate<FakeWire, FakeKeys> {
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        grant(),
+        limits,
+        FakeWire::default(),
+        FakeKeys {
+            tokens: tokens.into(),
+            asked: 0,
+            secrets: vec![b"the-app-key".to_vec()],
+        },
+    )
+}
+
+fn gate() -> Gate<FakeWire, FakeKeys> {
+    gate_with(Limits::default(), vec![token(FACTORY, 3600)])
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(30)
+}
+
+fn get(path: &str, args: &[(&str, &str)]) -> Outbound {
+    Outbound {
+        origin: s("api"),
+        method: s("GET"),
+        path: s(path),
+        args: args.iter().map(|(k, v)| (s(k), s(v))).collect(),
+        query: vec![],
+        headers: vec![],
+        body: None,
+    }
+}
+
+fn item(n: &str) -> Outbound {
+    get("/spaces/{space}/{project}/items/{item}", &[("item", n)])
+}
+
+fn label(mark: &str) -> Outbound {
+    Outbound {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/spaces/{space}/{project}/items/{item}/marks/{mark}"),
+        args: vec![(s("mark"), s(mark))],
+        query: vec![],
+        headers: vec![(s("Content-Type"), s("application/json"))],
+        body: Some(b"{}".to_vec()),
+    }
+}
+
+fn refused(r: Result<Answer, Error>) -> Rule {
+    match r {
+        Err(Error::Refused(rule)) => rule,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn after_send(r: Result<Answer, Error>) -> Rule {
+    match r {
+        Err(Error::RefusedAfterSend(rule)) => rule,
+        other => panic!("not refused after the send: {other:?}"),
+    }
+}
+
+#[test]
+fn a_request_with_no_call_in_flight_is_refused_and_recorded() {
+    let mut g = gate();
+    assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
+    assert!(g.wire().seen.is_empty());
+    assert_eq!(g.records().len(), 1);
+    assert_eq!(g.records()[0].decision, Decision::Refused(Rule::NoCall));
+    g.begin(reads(), soon(), None).unwrap();
+    g.end();
+    assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
+    assert!(g.wire().seen.is_empty());
+}
+
+#[test]
+fn a_request_outside_the_calls_routes_is_refused() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![read_route()], 0),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let other = get("/spaces/{space}/{project}/secrets/{item}", &[("item", "7")]);
+    assert_eq!(refused(g.request(other)), Rule::Route);
+    let mut post = item("7");
+    post.method = s("POST");
+    assert_eq!(refused(g.request(post)), Rule::Route);
+    let mut put = item("7");
+    put.method = s("PUT");
+    assert_eq!(refused(g.request(put)), Rule::Method);
+    let mut elsewhere = item("7");
+    elsewhere.origin = s("evil");
+    assert_eq!(refused(g.request(elsewhere)), Rule::Origin);
+    let mut url = item("7");
+    url.origin = s("https://api.example.com");
+    assert_eq!(refused(g.request(url)), Rule::Origin);
+    assert!(g.wire().seen.is_empty());
+    assert!(g.request(item("7")).is_ok());
+    assert_eq!(
+        g.wire().seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/items/7"
+    );
+}
+
+#[test]
+fn the_credential_follows_the_route_never_the_adapter() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    let mut asks = item("7");
+    asks.headers = vec![(s("Authorization"), s("Bearer mine"))];
+    assert_eq!(refused(g.request(asks)), Rule::Header);
+    g.request(item("7")).unwrap();
+    g.request(get("/assets/{asset}", &[("asset", "9")]))
+        .unwrap();
+    let mut no_key = get("/assets/{asset}", &[("asset", "9")]);
+    no_key.origin = s("objects");
+    g.request(no_key).unwrap();
+    g.end();
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].credential.as_deref(), Some(FACTORY));
+    assert_eq!(seen[1].credential.as_deref(), Some(FACTORY));
+    assert_eq!(seen[2].credential, None, "a credential-less origin");
+    assert_eq!(g.keys_asked(), 1, "one mint for the call");
+
+    // A call of no credential carries none.
+    let mut g = gate();
+    g.begin(call(Credential::None, vec![read_route()], 0), soon(), None)
+        .unwrap();
+    g.request(item("7")).unwrap();
+    assert_eq!(g.wire().seen[0].credential, None);
+    assert_eq!(g.keys_asked(), 0);
+}
+
+#[test]
+fn a_persons_token_is_good_only_in_the_call_it_came_with() {
+    let mut g = gate();
+    let person = call(Credential::Person, vec![read_route()], 0);
+    assert!(matches!(
+        g.begin(person.clone(), soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+    assert!(matches!(
+        g.begin(reads(), soon(), Some(token(PERSON, 3600))),
+        Err(Begin::Invalid(_))
+    ));
+    g.begin(person, soon(), Some(token(PERSON, 3600))).unwrap();
+    g.request(item("7")).unwrap();
+    g.end();
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("8")).unwrap();
+    let seen = &g.wire().seen;
+    assert_eq!(seen[0].credential.as_deref(), Some(PERSON));
+    assert_eq!(seen[1].credential.as_deref(), Some(FACTORY));
+}
+
+#[test]
+fn a_token_near_its_end_is_renewed_and_a_missing_one_sends_nothing() {
+    let mut g = gate_with(
+        Limits::default(),
+        vec![token("short-lived", 300), token("renewed", 3600)],
+    );
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("7")).unwrap();
+    g.request(item("8")).unwrap();
+    g.request(item("9")).unwrap();
+    assert_eq!(g.keys_asked(), 2);
+    assert_eq!(g.wire().seen[0].credential.as_deref(), Some("short-lived"));
+    assert_eq!(g.wire().seen[1].credential.as_deref(), Some("renewed"));
+    assert_eq!(g.wire().seen[2].credential.as_deref(), Some("renewed"));
+
+    let mut g = gate_with(Limits::default(), vec![]);
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(g.request(item("7")), Err(Error::Unavailable(WSent::No)));
+    assert!(g.wire().seen.is_empty());
+
+    let mut g = gate_with(Limits::default(), vec![token("gone", -1)]);
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(g.request(item("7")), Err(Error::Unavailable(WSent::No)));
+    assert!(g.wire().seen.is_empty());
+
+    let mut g = gate();
+    g.begin(
+        call(Credential::Person, vec![read_route()], 0),
+        soon(),
+        Some(token(PERSON, -1)),
+    )
+    .unwrap();
+    assert_eq!(g.request(item("7")), Err(Error::Unavailable(WSent::No)));
+    assert!(g.wire().seen.is_empty());
+}
+
+#[test]
+fn the_instance_and_the_intent_fill_what_is_theirs() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 3),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let mut repo = label("x");
+    repo.args.push((s("project"), s("other")));
+    assert_eq!(refused(g.request(repo)), Rule::Path);
+    let mut owner = label("x");
+    owner.args.push((s("space"), s("acme")));
+    assert_eq!(refused(g.request(owner)), Rule::Path, "even the right one");
+    let mut other_item = label("x");
+    other_item.args.push((s("item"), s("8")));
+    assert_eq!(refused(g.request(other_item)), Rule::Path);
+    assert!(g.wire().seen.is_empty());
+    let mut same_item = label("kind:bug");
+    same_item.args.push((s("item"), s("7")));
+    g.request(same_item).unwrap();
+    assert_eq!(
+        g.wire().seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/items/7/marks/kind%3Abug"
+    );
+}
+
+#[test]
+fn a_segment_value_outside_its_rules_is_refused() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route(), read_route()], 1),
+        soon(),
+        None,
+    )
+    .unwrap();
+    for mark in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a%2Fb",
+        "kind%3Abug",
+        "a\u{1}",
+        "a\0",
+        "a b",
+        &"a".repeat(51),
+    ] {
+        assert_eq!(refused(g.request(label(mark))), Rule::Path, "{mark:?}");
+    }
+    for n in ["", "x", "12345678901", "-1", "7/8"] {
+        assert_eq!(refused(g.request(item(n))), Rule::Path, "{n:?}");
+    }
+    assert_eq!(
+        refused(g.request(get("/spaces/{space}/{project}/items/{item}", &[]))),
+        Rule::Path
+    );
+    let mut extra = item("7");
+    extra.args.push((s("page"), s("2")));
+    assert_eq!(refused(g.request(extra)), Rule::Path);
+    assert!(g.wire().seen.is_empty());
+}
+
+#[test]
+fn the_query_is_the_routes_and_the_host_encodes_it() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    let with = |q: &[(&str, &str)]| {
+        let mut r = item("7");
+        r.query = q.iter().map(|(k, v)| (s(k), s(v))).collect();
+        r
+    };
+    assert_eq!(refused(g.request(with(&[("state", "all")]))), Rule::Query);
+    assert_eq!(refused(g.request(with(&[("page", "two")]))), Rule::Query);
+    assert_eq!(
+        refused(g.request(with(&[("page", "1"), ("page", "2")]))),
+        Rule::Query
+    );
+    assert!(g.wire().seen.is_empty());
+    g.request(with(&[("page", "2"), ("since", "2026-12-07T08:00:00Z")]))
+        .unwrap();
+    assert_eq!(
+        g.wire().seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/items/7?page=2&since=2026-12-07T08%3A00%3A00Z"
+    );
+}
+
+#[test]
+fn headers_go_by_allow_list_both_ways() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    for (k, v) in [
+        ("Host", "evil.example"),
+        ("Proxy-Authorization", "x"),
+        ("Forwarded", "x"),
+        ("X-Forwarded-Host", "x"),
+        ("Connection", "close"),
+        ("Transfer-Encoding", "chunked"),
+        ("Content-Length", "1"),
+        ("Authorization", "x"),
+        ("Cookie", "x"),
+        ("Tehas-Call", "x"),
+        ("Idempotency-Key", "x"),
+        ("X-Unlisted", "x"),
+        ("Accept", "a\r\nX-Evil: 1"),
+        ("Accept", "a\nb"),
+        ("Accept", "a\0"),
+    ] {
+        let mut r = item("7");
+        r.headers = vec![(s(k), s(v))];
+        assert_eq!(refused(g.request(r)), Rule::Header, "{k}");
+    }
+    assert!(g.wire().seen.is_empty());
+    g.wire_mut().script.push_back(Ok(answer(
+        200,
+        &[
+            ("Content-Type", "application/json"),
+            ("ETag", "\"abc\""),
+            ("X-Request-Id", "r1"),
+            ("Set-Cookie", "s=1"),
+            ("WWW-Authenticate", "Bearer"),
+            ("Location", "https://api.example.com/x"),
+            ("X-Unlisted", "1"),
+        ],
+        b"{}",
+    )));
+    let mut r = item("7");
+    r.headers = vec![
+        (s("Accept"), s("application/json")),
+        (s("X-Api-Version"), s("2022-11-28")),
+    ];
+    let a = g.request(r).unwrap();
+    let names: Vec<&str> = a.headers.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["Content-Type", "ETag", "X-Request-Id"]);
+    assert_eq!(g.wire().seen[0].headers.len(), 2);
+}
+
+#[test]
+fn a_body_keeps_its_route_and_its_caps() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route(), read_route()], 5),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let mut on_read = item("7");
+    on_read.body = Some(b"x".to_vec());
+    assert_eq!(refused(g.request(on_read)), Rule::Body);
+    let mut big = label("x");
+    big.body = Some(vec![b'a'; 1025]);
+    assert_eq!(refused(g.request(big)), Rule::Body);
+    assert!(g.wire().seen.is_empty());
+    let mut fits = label("x");
+    fits.body = Some(vec![b'a'; 1024]);
+    g.request(fits).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn writes_stop_at_the_calls_number_and_after_a_maybe() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 2),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.request(label("a")).unwrap();
+    g.request(label("b")).unwrap();
+    assert_eq!(refused(g.request(label("c"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 2);
+    g.end();
+
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 3),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut()
+        .script
+        .push_back(Err(Fault::Unavailable(Sent::Maybe)));
+    assert_eq!(g.request(label("a")), Err(Error::Unavailable(WSent::Maybe)));
+    assert_eq!(refused(g.request(label("a"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+fn lock_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/items/{item}/lock"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("item"), Var::Adapter(Type::Number)),
+        ],
+        query: vec![],
+        body: None,
+        write: true,
+        idempotent: true,
+    }
+}
+
+fn lock(n: &str) -> Outbound {
+    get(
+        "/spaces/{space}/{project}/items/{item}/lock",
+        &[("item", n)],
+    )
+}
+
+#[test]
+fn a_write_on_a_read_method_is_held_to_its_writes_at_every_redirect_hop() {
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(
+        call(Credential::Factory, vec![lock_route()], 1),
+        soon(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(g.left(), 4);
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/lock"),
+        redirect_to("/spaces/acme/widgets/items/9/lock"),
+    ]);
+    assert_eq!(after_send(g.request(lock("7"))), Rule::Writes);
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the hop past the writes is not sent"
+    );
+    assert_eq!(g.records().len(), 1);
+    assert_eq!(
+        g.records()[0].decision,
+        Decision::RefusedAfterSend(Rule::Writes)
+    );
+    g.end();
+    assert_eq!(g.left(), 4, "the write made is spent, and end never wraps");
+
+    // With writes to spare, each hop spends one and the last is answered.
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(
+        call(Credential::Factory, vec![lock_route()], 3),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/lock"),
+        redirect_to("/spaces/acme/widgets/items/9/lock"),
+    ]);
+    g.request(lock("7")).unwrap();
+    assert_eq!(g.wire().seen.len(), 3);
+    g.end();
+    assert_eq!(g.left(), 2);
+}
+
+/// A call of one write over a read route and a write route on the same
+/// read method.
+fn read_and_lock(writes: u32) -> Call {
+    call(
+        Credential::Factory,
+        vec![read_route(), lock_route()],
+        writes,
+    )
+}
+
+#[test]
+fn a_read_redirected_to_a_write_route_is_refused_and_not_followed_with_the_credential() {
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(read_and_lock(1), soon(), None).unwrap();
+    assert_eq!(g.left(), 4);
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/lock"),
+        redirect_to("/spaces/acme/widgets/items/9/lock"),
+    ]);
+    assert_eq!(after_send(g.request(item("7"))), Rule::Redirect);
+    let seen: Vec<&str> = g.wire().seen.iter().map(|w| w.url.as_str()).collect();
+    assert_eq!(
+        seen,
+        ["https://api.example.com/spaces/acme/widgets/items/7"],
+        "no hop onto the write route left the host"
+    );
+    assert_eq!(
+        g.records()[0].decision,
+        Decision::RefusedAfterSend(Rule::Redirect)
+    );
+    assert_eq!(g.left(), 3, "the read is charged to the pass");
+
+    // The second redirect of the proof was never asked for. The write the
+    // call holds is still its own, and only one.
+    assert_eq!(g.wire_mut().script.len(), 1);
+    g.wire_mut().script.clear();
+    g.request(lock("5")).unwrap();
+    assert_eq!(refused(g.request(lock("6"))), Rule::Writes);
+    let locks = g
+        .wire()
+        .seen
+        .iter()
+        .filter(|w| w.url.ends_with("/lock"))
+        .count();
+    assert_eq!(locks, 1, "write route requests never pass the cap of one");
+    g.end();
+    assert_eq!(g.left(), 3, "end hands back no write that was spent");
+
+    // A write redirected to a read route changes its class too: refused.
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(read_and_lock(2), soon(), None).unwrap();
+    g.wire_mut()
+        .script
+        .push_back(redirect_to("/spaces/acme/widgets/items/8"));
+    assert_eq!(after_send(g.request(lock("7"))), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(g.left(), 3, "the refused hop spends no read");
+    g.end();
+    assert_eq!(g.left(), 4, "the write made is spent, the other goes back");
+}
+
+/// A route of `class` (write, idempotent) on the read method under
+/// items/{item}, ending in `last`, a literal or the variable `{what}`.
+fn item_route(last: &str, write: bool, idempotent: bool) -> Route {
+    let mut vars = vec![
+        (s("space"), Var::Instance(s("acme"))),
+        (s("project"), Var::Instance(s("widgets"))),
+        (s("item"), Var::Adapter(Type::Number)),
+    ];
+    if last == "{what}" {
+        vars.push((s("what"), Var::Adapter(Type::Label)));
+    }
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: format!("/spaces/{{space}}/{{project}}/items/{{item}}/{last}"),
+        vars,
+        query: vec![],
+        body: None,
+        write,
+        idempotent,
+    }
+}
+
+fn what(n: &str, w: &str) -> Outbound {
+    get(
+        "/spaces/{space}/{project}/items/{item}/{what}",
+        &[("item", n), ("what", w)],
+    )
+}
+
+fn unlock(n: &str) -> Outbound {
+    get(
+        "/spaces/{space}/{project}/items/{item}/unlock",
+        &[("item", n)],
+    )
+}
+
+#[test]
+fn a_route_set_where_both_classes_name_one_path_never_begins() {
+    let mut marked = lock_route();
+    marked.path = s("/spaces/{space}/{project}/items/marked");
+    marked.vars.retain(|(k, _)| k != "item");
+    for routes in [
+        vec![read_route(), marked.clone()],
+        vec![marked, read_route()],
+    ] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 1), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert_eq!(g.left(), Limits::default().pass, "nothing was reserved");
+        assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
+        assert!(g.wire().seen.is_empty());
+    }
+}
+
+#[test]
+fn the_round_three_proof_fails_closed_at_begin() {
+    // A read route whose last segment the adapter fills, and a write route
+    // on the same method whose path it can name: the adapter would reach
+    // the write route's path as reads, past the call's one write.
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    let routes = vec![item_route("{what}", false, true), lock_route()];
+    assert!(matches!(
+        g.begin(call(Credential::Factory, routes, 1), soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+    assert_eq!(g.left(), 5, "nothing was reserved");
+    assert_eq!(refused(g.request(what("8", "lock"))), Rule::NoCall);
+    assert_eq!(refused(g.request(what("9", "lock"))), Rule::NoCall);
+    assert_eq!(refused(g.request(lock("5"))), Rule::NoCall);
+    assert!(
+        g.wire().seen.is_empty(),
+        "no request on the write path left"
+    );
+    g.end();
+    assert_eq!(g.left(), 5);
+}
+
+#[test]
+fn two_write_routes_that_differ_in_idempotence_and_name_one_path_never_begin() {
+    for routes in [
+        vec![
+            item_route("{what}", true, true),
+            item_route("unlock", true, false),
+        ],
+        vec![
+            item_route("unlock", true, false),
+            item_route("{what}", true, true),
+        ],
+        vec![
+            item_route("{what}", false, true),
+            item_route("unlock", false, false),
+        ],
+    ] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 3), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert!(g.wire().seen.is_empty());
+    }
+}
+
+#[test]
+fn a_route_set_without_overlap_still_works() {
+    // Different segment counts, different literals, or different methods
+    // never name one path, whatever their classes.
+    let mut g = gate();
+    let routes = vec![
+        read_route(),
+        lock_route(),
+        item_route("unlock", true, false),
+        label_route(),
+    ];
+    g.begin(call(Credential::Factory, routes, 3), soon(), None)
+        .unwrap();
+    g.request(item("7")).unwrap();
+    g.request(lock("7")).unwrap();
+    g.request(unlock("7")).unwrap();
+    g.request(label("a")).unwrap();
+    assert_eq!(g.wire().seen.len(), 4);
+    assert_eq!(refused(g.request(lock("8"))), Rule::Writes);
+    g.end();
+
+    // Routes of one class may name one path: a request is charged the same
+    // whichever names it.
+    let mut g = gate();
+    let routes = vec![
+        item_route("notes", false, true),
+        item_route("{what}", false, true),
+    ];
+    g.begin(call(Credential::Factory, routes, 0), soon(), None)
+        .unwrap();
+    g.request(what("7", "notes")).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn every_hop_the_first_included_is_charged_to_the_routes_its_path_names() {
+    // Two write routes, neither idempotent, that both name items/5/unlock.
+    let routes = || {
+        vec![
+            item_route("{what}", true, false),
+            item_route("unlock", true, false),
+        ]
+    };
+
+    // A maybe on the named route holds the first hop on the other.
+    let mut g = gate();
+    g.begin(call(Credential::Factory, routes(), 3), soon(), None)
+        .unwrap();
+    g.wire_mut()
+        .script
+        .push_back(Err(Fault::Unavailable(Sent::Maybe)));
+    assert_eq!(
+        g.request(unlock("5")),
+        Err(Error::Unavailable(WSent::Maybe))
+    );
+    assert_eq!(refused(g.request(what("5", "unlock"))), Rule::Writes);
+    assert_eq!(refused(g.request(unlock("5"))), Rule::Writes);
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the path that may be done is sent once"
+    );
+    g.end();
+
+    // And the other way round, and at a redirect hop from a write route
+    // that names no path of theirs.
+    let mut close = lock_route();
+    close.path = s("/spaces/{space}/{project}/close/{item}");
+    let mut g = gate();
+    let mut three = routes();
+    three.push(close);
+    g.begin(call(Credential::Factory, three, 3), soon(), None)
+        .unwrap();
+    g.wire_mut()
+        .script
+        .push_back(Err(Fault::Timeout(Sent::Maybe)));
+    assert_eq!(
+        g.request(what("5", "unlock")),
+        Err(Error::Timeout(WSent::Maybe))
+    );
+    assert_eq!(refused(g.request(unlock("5"))), Rule::Writes);
+    g.wire_mut()
+        .script
+        .push_back(redirect_to("/spaces/acme/widgets/items/5/unlock"));
+    let close = get("/spaces/{space}/{project}/close/{item}", &[("item", "6")]);
+    assert_eq!(after_send(g.request(close)), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 2);
+    g.end();
+
+    // Every first hop spends one of the call's writes, whichever route the
+    // adapter named, and none of the pass's reads.
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(call(Credential::Factory, routes(), 2), soon(), None)
+        .unwrap();
+    assert_eq!(g.left(), 3);
+    g.request(what("5", "unlock")).unwrap();
+    g.request(what("6", "close")).unwrap();
+    assert_eq!(refused(g.request(unlock("7"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 2);
+    g.end();
+    assert_eq!(g.left(), 3, "no read was charged, no write given back");
+}
+
+#[test]
+fn a_chain_of_write_redirects_never_passes_the_write_cap() {
+    let limits = Limits {
+        pass: 6,
+        redirects: 5,
+        ..Limits::default()
+    };
+    for cap in 1..=3u32 {
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(read_and_lock(cap), soon(), None).unwrap();
+        g.wire_mut()
+            .script
+            .extend((8..13).map(|n| redirect_to(&format!("/spaces/acme/widgets/items/{n}/lock"))));
+        assert_eq!(after_send(g.request(lock("7"))), Rule::Writes);
+        assert_eq!(g.wire().seen.len() as u32, cap, "cap {cap}");
+        assert_eq!(refused(g.request(lock("5"))), Rule::Writes);
+        assert_eq!(g.left(), 6 - cap, "no read is charged for a write hop");
+        g.end();
+        assert_eq!(g.left(), 6 - cap, "end hands back no write that was spent");
+    }
+}
+
+#[test]
+fn a_write_call_reserves_its_writes_or_sends_nothing() {
+    let limits = Limits {
+        pass: 3,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    let writes = call(Credential::Factory, vec![label_route()], 4);
+    assert_eq!(g.begin(writes, soon(), None), Err(Begin::Spent));
+    assert_eq!(refused(g.request(label("a"))), Rule::NoCall);
+    assert!(g.wire().seen.is_empty());
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 2),
+        soon(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(g.left(), 1);
+    g.request(label("a")).unwrap();
+    g.end();
+    assert_eq!(g.left(), 2, "the write not made goes back");
+}
+
+#[test]
+fn the_paging_limit_cuts_and_the_budget_is_spent() {
+    let limits = Limits {
+        call: 2,
+        pass: 3,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600), token(FACTORY, 3600)]);
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("1")).unwrap();
+    g.request(item("2")).unwrap();
+    assert_eq!(g.request(item("3")), Err(Error::Cut));
+    g.end();
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("4")).unwrap();
+    assert_eq!(g.request(item("5")), Err(Error::Spent));
+    assert_eq!(g.wire().seen.len(), 3);
+}
+
+#[test]
+fn past_the_calls_deadline_nothing_is_sent() {
+    let mut g = gate();
+    g.begin(reads(), Instant::now() + Duration::from_millis(500), None)
+        .unwrap();
+    assert_eq!(g.request(item("7")), Err(Error::Timeout(WSent::No)));
+    assert!(g.wire().seen.is_empty());
+}
+
+#[test]
+fn the_wires_faults_are_named_errors() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut().script.extend([
+        Err(Fault::Timeout(Sent::Maybe)),
+        Err(Fault::TooLarge),
+        Err(Fault::Unavailable(Sent::No)),
+    ]);
+    assert_eq!(g.request(item("1")), Err(Error::Timeout(WSent::Maybe)));
+    assert_eq!(g.request(item("2")), Err(Error::TooLarge));
+    assert_eq!(g.request(item("3")), Err(Error::Unavailable(WSent::No)));
+    let limits = Limits {
+        answer: 4,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut().script.push_back(Ok(ok(b"12345")));
+    assert_eq!(g.request(item("1")), Err(Error::TooLarge));
+}
+
+fn redirect_to(location: &str) -> Result<Incoming, Fault> {
+    Ok(answer(302, &[("Location", location)], b""))
+}
+
+fn asset(origin: &str) -> Outbound {
+    let mut r = get("/assets/{asset}", &[("asset", "9")]);
+    r.origin = s(origin);
+    r
+}
+
+#[test]
+fn a_redirect_to_a_route_of_the_call_is_followed_and_the_credential_stays_home() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/assets/10"),
+        redirect_to("https://objects.example.net/assets/11"),
+        Ok(ok(b"file")),
+    ]);
+    let a = g.request(asset("api")).unwrap();
+    assert_eq!(a.body, b"file");
+    let seen = &g.wire().seen;
+    let urls: Vec<&str> = seen.iter().map(|s| s.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://api.example.com/assets/9",
+            "https://api.example.com/assets/10",
+            "https://objects.example.net/assets/11"
+        ]
+    );
+    assert_eq!(seen[1].credential.as_deref(), Some(FACTORY));
+    assert_eq!(seen[2].credential, None);
+    assert!(seen.iter().all(|s| s.method == "GET" && s.body.is_none()));
+    assert_eq!(g.records().len(), 3);
+
+    // To another credentialed origin: no credential either.
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut()
+        .script
+        .push_back(redirect_to("https://uploads.example.com/assets/11"));
+    g.request(asset("api")).unwrap();
+    assert_eq!(g.wire().seen[1].credential, None);
+}
+
+#[test]
+fn a_redirect_off_the_grant_or_its_routes_is_refused_after_the_send() {
+    for to in [
+        "https://evil.example/assets/1",
+        "http://api.example.com/assets/1",
+        "https://api.example.com:8443/assets/1",
+        "https://u:p@api.example.com/assets/1",
+        "https://api.example.com/secrets/1",
+        "https://api.example.com/assets/1/more",
+        "https://api.example.com/assets/%2e%2e",
+        "//evil.example/assets/1",
+    ] {
+        let mut g = gate();
+        g.begin(reads(), soon(), None).unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        assert_eq!(after_send(g.request(asset("api"))), Rule::Redirect, "{to}");
+        assert_eq!(g.wire().seen.len(), 1, "{to}");
+        let r = &g.records()[0];
+        assert_eq!(r.decision, Decision::RefusedAfterSend(Rule::Redirect));
+        assert_eq!(r.status, Some(302), "the record says it went out");
+    }
+    // Two hops are followed; a third is refused.
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/assets/1"),
+        redirect_to("/assets/2"),
+        redirect_to("/assets/3"),
+    ]);
+    assert_eq!(after_send(g.request(asset("api"))), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 3);
+    // A write's redirect is never followed, and its body never sent again.
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 1),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.push_back(Ok(answer(
+        307,
+        &[("Location", "/spaces/acme/widgets/items/7/marks/x")],
+        b"",
+    )));
+    assert_eq!(after_send(g.request(label("x"))), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(g.wire().seen[0].method, "POST");
+    assert_eq!(g.wire().seen[0].body.as_deref(), Some(&b"{}"[..]));
+}
+
+#[test]
+fn an_answer_holding_a_secret_never_reaches_the_adapter() {
+    for body in [
+        format!("{{\"t\":\"{FACTORY}\"}}"),
+        "{\"k\":\"the-app-key\"}".to_string(),
+    ] {
+        let mut g = gate();
+        g.begin(reads(), soon(), None).unwrap();
+        g.wire_mut().script.push_back(Ok(ok(body.as_bytes())));
+        assert_eq!(after_send(g.request(item("7"))), Rule::Secret);
+    }
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut()
+        .script
+        .push_back(Ok(answer(200, &[("ETag", FACTORY)], b"{}")));
+    assert_eq!(after_send(g.request(item("7"))), Rule::Secret);
+    assert_eq!(
+        g.records()[0].decision,
+        Decision::RefusedAfterSend(Rule::Secret)
+    );
+}
+
+#[test]
+fn a_post_answered_303_is_refused_after_the_send_and_sent_once() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 2),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.push_back(Ok(answer(
+        303,
+        &[("Location", "/spaces/acme/widgets/items/7/marks/x")],
+        b"",
+    )));
+    assert_eq!(after_send(g.request(label("x"))), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 1, "the host sends it once");
+    let r = &g.records()[0];
+    assert_eq!(r.decision, Decision::RefusedAfterSend(Rule::Redirect));
+    assert_eq!((r.status, r.sent), (Some(303), 2));
+    // The adapter decides what comes next: the host holds nothing against
+    // the route, and sends again only when asked.
+    g.request(label("x")).unwrap();
+    assert_eq!(g.wire().seen.len(), 2);
+}
+
+#[test]
+fn a_write_answered_with_a_held_secret_is_refused_after_the_send_and_not_sent_again() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 2),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let body = format!("{{\"t\":\"{FACTORY}\"}}");
+    g.wire_mut().script.push_back(Ok(ok(body.as_bytes())));
+    assert_eq!(after_send(g.request(label("x"))), Rule::Secret);
+    assert_eq!(g.wire().seen.len(), 1, "the host does not send it again");
+    let r = &g.records()[0];
+    assert_eq!(r.decision, Decision::RefusedAfterSend(Rule::Secret));
+    assert_eq!(r.status, Some(200));
+}
+
+#[test]
+fn no_exit_claims_nothing_was_sent_once_a_byte_left() {
+    let d = Limits::default();
+    let none = Duration::ZERO;
+    let cut = Limits { call: 2, ..d };
+    let budget = Limits { pass: 2, ..d };
+    let small = Limits { answer: 8, ..d };
+    let brief = Limits {
+        request: Duration::from_millis(50),
+        ..d
+    };
+    let stale = Limits {
+        renew: Duration::from_secs(7200),
+        ..d
+    };
+    let write = || call(Credential::Factory, vec![label_route(), lock_route()], 1);
+    let off = || Ok(answer(303, &[("Location", "https://evil.example/x")], b""));
+    let hop = |n: u32| redirect_to(&format!("/assets/{n}"));
+    let after = Error::RefusedAfterSend;
+    type Case = (
+        &'static str,
+        Limits,
+        Duration,
+        Call,
+        Outbound,
+        Vec<Result<Incoming, Fault>>,
+        Error,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "off the grant",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![off()],
+            after(Rule::Redirect),
+        ),
+        (
+            "to no route",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![redirect_to("/secrets/1")],
+            after(Rule::Redirect),
+        ),
+        (
+            "past the redirects",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), hop(2), hop(3)],
+            after(Rule::Redirect),
+        ),
+        (
+            "a write's redirect",
+            d,
+            none,
+            write(),
+            label("x"),
+            vec![off()],
+            after(Rule::Redirect),
+        ),
+        (
+            "a hop past the writes",
+            d,
+            none,
+            write(),
+            lock("7"),
+            vec![redirect_to("/spaces/acme/widgets/items/8/lock")],
+            after(Rule::Writes),
+        ),
+        (
+            "a held secret",
+            d,
+            none,
+            reads(),
+            item("7"),
+            vec![Ok(ok(FACTORY.as_bytes()))],
+            after(Rule::Secret),
+        ),
+        (
+            "a key the host keeps",
+            d,
+            none,
+            write(),
+            label("x"),
+            vec![Ok(answer(200, &[("ETag", "the-app-key")], b""))],
+            after(Rule::Secret),
+        ),
+        (
+            "a hop past the paging limit",
+            cut,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), hop(2)],
+            after(Rule::Paging),
+        ),
+        (
+            "a hop past the budget",
+            budget,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), hop(2)],
+            after(Rule::Budget),
+        ),
+        (
+            "a hop past the deadline",
+            brief,
+            Duration::from_millis(100),
+            reads(),
+            asset("api"),
+            vec![hop(1)],
+            Error::Timeout(WSent::Maybe),
+        ),
+        (
+            "a hop with no credential to send",
+            stale,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1)],
+            Error::Unavailable(WSent::Maybe),
+        ),
+        (
+            "a hop the wire says timed out unsent",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), Err(Fault::Timeout(Sent::No))],
+            Error::Timeout(WSent::Maybe),
+        ),
+        (
+            "a hop the wire could not send",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), Err(Fault::Unavailable(Sent::No))],
+            Error::Unavailable(WSent::Maybe),
+        ),
+        (
+            "too large",
+            small,
+            none,
+            reads(),
+            item("7"),
+            vec![Ok(ok(b"123456789"))],
+            Error::TooLarge,
+        ),
+        (
+            "a fault",
+            d,
+            none,
+            write(),
+            label("x"),
+            vec![Err(Fault::Unavailable(Sent::Maybe))],
+            Error::Unavailable(WSent::Maybe),
+        ),
+    ];
+    for (name, limits, pause, c, req, script, want) in cases {
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(c, soon(), None).unwrap();
+        g.wire_mut().pause = pause;
+        g.wire_mut().script.extend(script);
+        let got = g.request(req);
+        assert!(!g.wire().seen.is_empty(), "{name}: a byte left");
+        assert!(
+            !matches!(
+                got,
+                Ok(_)
+                    | Err(Error::Refused(_)
+                        | Error::Timeout(WSent::No)
+                        | Error::Unavailable(WSent::No)
+                        | Error::Cut
+                        | Error::Spent)
+            ),
+            "{name}: {got:?}"
+        );
+        assert_eq!(got, Err(want), "{name}");
+        assert!(
+            g.records()
+                .iter()
+                .all(|r| !matches!(r.decision, Decision::Refused(_))),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn no_record_holds_a_query_a_header_value_a_body_or_a_secret() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![read_route(), label_route()], 1),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let mut r = item("7");
+    r.query = vec![(s("since"), s("2026-12-07T08:00:00Z"))];
+    r.headers = vec![(s("If-None-Match"), s("etag-value-xyz"))];
+    g.request(r).unwrap();
+    let mut w = label("x");
+    w.body = Some(b"body-bytes-xyz".to_vec());
+    g.request(w).unwrap();
+    let mut bad = item("7");
+    bad.headers = vec![(s("Authorization"), s("adapter-secret-xyz"))];
+    g.request(bad).unwrap_err();
+    let text = format!("{:?}", g.records());
+    for needle in [
+        "2026-12-07T08",
+        "since",
+        "etag-value-xyz",
+        "body-bytes-xyz",
+        "adapter-secret-xyz",
+        FACTORY,
+    ] {
+        assert!(!text.contains(needle), "{needle} in {text}");
+    }
+    let r = &g.records()[0];
+    assert_eq!(
+        (
+            r.call.as_str(),
+            r.origin.as_str(),
+            r.method.as_str(),
+            r.path.as_str()
+        ),
+        (
+            "tickets.ticket",
+            "api",
+            "GET",
+            "/spaces/acme/widgets/items/7"
+        )
+    );
+    assert_eq!(
+        (r.plugin.as_str(), r.instance.as_str()),
+        ("adapter", "tehas-tehas")
+    );
+    assert_eq!((r.status, r.decision), (Some(200), Decision::Answered));
+    assert_eq!(g.records()[1].sent, 14);
+    assert_eq!(g.records()[2].decision, Decision::Refused(Rule::Header));
+}
+
+#[test]
+fn a_call_that_breaks_a_route_rule_never_begins() {
+    let mut g = gate();
+    let mut r = read_route();
+    r.origin = s("unknown");
+    assert!(matches!(
+        g.begin(call(Credential::Factory, vec![r], 0), soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(g.begin(reads(), soon(), None), Err(Begin::InFlight));
+}
+
+#[test]
+fn the_gate_links_as_the_http_import() {
+    use tehas_adapter_api::http::bindings::tehas::adapter::http;
+    use wasmtime::component::{HasSelf, Linker};
+    let engine = wasmtime::Engine::default();
+    let mut linker: Linker<Gate<FakeWire, FakeKeys>> = Linker::new(&engine);
+    http::add_to_linker::<_, HasSelf<_>>(&mut linker, |g| g).expect("http links");
+}
+
+trait Asked {
+    fn keys_asked(&self) -> u32;
+}
+
+impl Asked for Gate<FakeWire, FakeKeys> {
+    fn keys_asked(&self) -> u32 {
+        self.keys().asked
+    }
+}
+
+#[test]
+fn the_interface_is_one_function_whose_errors_carry_no_text() {
+    use wit_parser::{Resolve, Type as W, TypeDefKind};
+    let mut resolve = Resolve::new();
+    let (package, _) = resolve
+        .push_dir(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/adapter"))
+        .expect("api/adapter resolves");
+    let (_, http) = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("http") && i.package == Some(package))
+        .expect("the adapter package's http");
+    let functions: Vec<&str> = http.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["request"]);
+    let kind = |name: &str| &resolve.types[http.types[name]].kind;
+    let TypeDefKind::Enum(rule) = kind("rule") else {
+        panic!("rule is not an enum");
+    };
+    let rules: Vec<&str> = rule.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        rules,
+        [
+            "no-call", "origin", "method", "route", "path", "query", "header", "body", "writes",
+            "redirect", "secret", "paging", "budget", "unknown"
+        ]
+    );
+    let TypeDefKind::Variant(error) = kind("error") else {
+        panic!("error is not a variant");
+    };
+    assert!(error.cases.iter().all(|c| c.ty != Some(W::String)));
+    let names: Vec<&str> = error.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "refused",
+            "refused-after-send",
+            "timeout",
+            "unavailable",
+            "too-large",
+            "cut",
+            "spent"
+        ]
+    );
+    let rule_id = http.types["rule"];
+    for case in &error.cases[..2] {
+        assert_eq!(
+            case.ty,
+            Some(W::Id(rule_id)),
+            "{} carries a rule",
+            case.name
+        );
+    }
+    let TypeDefKind::Record(outbound) = kind("outbound") else {
+        panic!("outbound is not a record");
+    };
+    let fields: Vec<&str> = outbound.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        fields,
+        ["origin", "method", "path", "args", "query", "headers", "body"]
+    );
+}

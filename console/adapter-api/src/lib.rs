@@ -23,6 +23,8 @@
 //!   test.
 //! - `operator`: where each program takes its `Site`: the operator's
 //!   socket directory, and its caller socket in it.
+//! - `http`: `http.request`, the host function an adapter reaches the
+//!   network by, in `api/adapter/http.wit`.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
@@ -32,6 +34,7 @@ pub mod bindings;
 pub mod caller;
 pub mod cross;
 pub mod frame;
+pub mod http;
 pub mod operator;
 pub mod serve;
 pub mod shim;

@@ -1,12 +1,14 @@
 //! What pi-rukas this host's cycles run, in live/rukas.json, so health can say
 //! when the sandbox image is behind the commit the host follows. tehasbot
 //! status writes it at every run, beside live/platform.json, and tehasbot
-//! health reads it as `checks.rukas`.
+//! health reads it as `checks.harness` (src/health.rs).
 //!
 //!   follow         PI_RUKAS_FOLLOW as loaded: instance.env over versions.env
 //!   target         the commit it names now, as `build.sh --check` reads it
 //!   targetVersion  the release of that commit, for a host that follows one
 //!   image          the tehas.rukas label of PI_ENSEMBLE_IMAGE: what cycles run
+//!   imageName      PI_ENSEMBLE_IMAGE itself, the name of that image, once it
+//!                  was read
 //!   imageVersion   the version that image's pi-rukas-headless --capabilities
 //!                  answers, as build.sh reads it
 //!   clone          HEAD of <home>/repos/pi-rukas, so a clone that moved
@@ -173,8 +175,8 @@ fn text_or_null(s: Option<String>) -> J {
 /// The file, or None on a host that follows no pi-rukas and has no image or
 /// clone of it.
 pub fn read(home: &Path, g: &Given, out: &mut dyn Outside, now: i64) -> Option<J> {
-    let (image, image_version, layer) = if g.image.is_empty() {
-        (None, None, None)
+    let (image, image_version, layer, image_name) = if g.image.is_empty() {
+        (None, None, None, None)
     } else {
         match out.image(&g.image) {
             Some((id, label, layer)) => {
@@ -183,9 +185,10 @@ pub fn read(home: &Path, g: &Given, out: &mut dyn Outside, now: i64) -> Option<J
                     label,
                     image_version(home, &g.image, &id, out, now),
                     Some(layer),
+                    Some(g.image.clone()),
                 )
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         }
     };
     let clone = out
@@ -235,6 +238,7 @@ pub fn read(home: &Path, g: &Given, out: &mut dyn Outside, now: i64) -> Option<J
         ("target", text_or_null(target)),
         ("targetVersion", text_or_null(target_version)),
         ("image", text_or_null(image)),
+        ("imageName", text_or_null(image_name)),
         ("imageVersion", text_or_null(image_version)),
         ("clone", text_or_null(clone)),
         ("behind", J::Bool(behind)),
@@ -651,6 +655,7 @@ mod tests {
         assert_eq!(got.get("target").text(), hex('b'));
         assert_eq!(got.get("targetVersion").text(), "v0.14.54");
         assert_eq!(got.get("image").text(), hex('a'));
+        assert_eq!(got.get("imageName").text(), "tehas/pi-rukas:uid1000");
         assert_eq!(got.get("imageVersion").text(), "v0.14.53");
         assert_eq!(got.get("clone").text(), hex('b'));
         assert_eq!(got.get("behind"), &J::Bool(true));
@@ -807,6 +812,7 @@ mod tests {
         let got = read(&d, &given("release:0"), &mut f, NOW).unwrap();
         assert!(got.get("target").is_null());
         assert!(got.get("image").is_null());
+        assert!(got.get("imageName").is_null());
         assert_eq!(got.get("behind"), &J::Bool(false));
         // An image with no label is no commit.
         f.image = Some(("sha256:1".to_string(), String::new(), String::new()));
