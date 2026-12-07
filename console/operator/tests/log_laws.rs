@@ -166,8 +166,11 @@ fn a_run_logs_at_most_the_total_of_its_output_fields() {
         Ok(e.data().ports().lines.taken())
     })
     .expect("the run ends well");
-    assert_eq!(logged.len(), TOTAL_MAX / LINE_MAX);
-    assert!(logged.iter().all(|line| line.len() == LINE_MAX));
+    let whole = TOTAL_MAX / (LINE_MAX + 1);
+    assert_eq!(logged.len(), whole + 1, "the line that crosses is cut");
+    assert!(logged[..whole].iter().all(|line| line.len() == LINE_MAX));
+    let cost: usize = logged.iter().map(|line| line.len() + 1).sum();
+    assert_eq!(cost, TOTAL_MAX, "each line and its separator, never past");
 }
 
 #[test]

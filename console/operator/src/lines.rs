@@ -3,6 +3,8 @@
 //! the run's own data and read back by the service. Plugin output is
 //! untrusted data (H4): a line is cut to the cap of one output field, and
 //! a run logs at most the total of its output fields, both of part 1.4.
+//! Each line counts against the total with its separator, so an empty
+//! line costs one byte and a flood of them stops at the total too.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,7 +17,9 @@ pub const LINE_MAX: usize = 16 << 10;
 /// The cap on all the output fields of one run: 1 MiB (part 1.4, H4).
 pub const TOTAL_MAX: usize = 1 << 20;
 
-/// The lines a run logged, whole to its caps. A clone is the same lines,
+/// The lines a run logged, whole to its caps. The line that would cross
+/// the total is cut to what is left of it, and every later line is
+/// dropped, so the kept lines never pass the total. A clone is the same lines,
 /// so the call that writes and the service that reads need no lock held
 /// across either.
 #[derive(Clone, Debug, Default)]
@@ -46,19 +50,31 @@ impl Lines {
 impl Log for Lines {
     fn log(&mut self, line: String) {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.bytes >= TOTAL_MAX {
+        let left = TOTAL_MAX.saturating_sub(kept.bytes);
+        if left == 0 {
             return;
         }
+        // A line costs its bytes and its separator.
+        let crosses = line.len().min(LINE_MAX) >= left;
         let mut line = line;
-        if line.len() > LINE_MAX {
-            let mut cut = LINE_MAX;
-            while !line.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            line.truncate(cut);
-        }
-        kept.bytes += line.len();
+        cut(&mut line, LINE_MAX.min(left - 1));
+        kept.bytes = if crosses {
+            TOTAL_MAX
+        } else {
+            kept.bytes + line.len() + 1
+        };
         kept.lines.push(line);
+    }
+}
+
+/// Cuts `line` to at most `max` bytes, never inside a character.
+fn cut(line: &mut String, max: usize) {
+    if line.len() > max {
+        let mut at = max;
+        while !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        line.truncate(at);
     }
 }
 
@@ -100,6 +116,12 @@ mod tests {
         assert!(kept[0].is_char_boundary(kept[0].len()));
     }
 
+    /// What the kept lines cost against the total: each its bytes and its
+    /// separator.
+    fn cost(lines: &[String]) -> usize {
+        lines.iter().map(|l| l.len() + 1).sum()
+    }
+
     #[test]
     fn a_run_logs_at_most_the_total_of_its_output_fields() {
         let mut lines = Lines::new();
@@ -108,9 +130,59 @@ mod tests {
             lines.log(big.clone());
         }
         let kept = lines.taken();
-        assert_eq!(kept.len(), TOTAL_MAX / LINE_MAX);
+        let whole = TOTAL_MAX / (LINE_MAX + 1);
+        assert_eq!(kept.len(), whole + 1, "the crossing line is cut, not lost");
+        assert!(kept[..whole].iter().all(|l| l.len() == LINE_MAX));
+        assert_eq!(kept[whole].len(), TOTAL_MAX - whole * (LINE_MAX + 1) - 1);
+        assert_eq!(cost(&kept), TOTAL_MAX);
         let mut second = Lines::new();
         second.log("late".into());
         assert_eq!(second.taken(), ["late"], "a fresh run logs");
+    }
+
+    #[test]
+    fn a_flood_of_empty_lines_stops_at_the_total() {
+        let mut lines = Lines::new();
+        for _ in 0..TOTAL_MAX + 1000 {
+            lines.log(String::new());
+        }
+        let kept = lines.taken();
+        assert_eq!(kept.len(), TOTAL_MAX, "an empty line costs its separator");
+        assert_eq!(cost(&kept), TOTAL_MAX);
+    }
+
+    /// Fills a run's log to all but `left` bytes of the total.
+    fn filled_to(left: usize) -> Lines {
+        let mut lines = Lines::new();
+        let whole = TOTAL_MAX / LINE_MAX - 1;
+        for _ in 0..whole {
+            lines.log("f".repeat(LINE_MAX - 1));
+        }
+        lines.log("g".repeat(LINE_MAX - 1 - left));
+        assert_eq!(TOTAL_MAX - cost(&lines.taken()), left);
+        lines
+    }
+
+    #[test]
+    fn the_line_that_crosses_the_total_is_cut_and_later_lines_are_dropped() {
+        let mut lines = filled_to(1000);
+        let before = lines.taken().len();
+        lines.log("c".repeat(1050));
+        lines.log("late".into());
+        lines.log(String::new());
+        let kept = lines.taken();
+        assert_eq!(kept.len(), before + 1);
+        assert_eq!(kept[before], "c".repeat(999), "cut to what is left");
+        assert_eq!(cost(&kept), TOTAL_MAX);
+    }
+
+    #[test]
+    fn a_cut_at_the_total_never_splits_a_character() {
+        let mut lines = filled_to(4);
+        lines.log("é".repeat(4));
+        lines.log("a".into());
+        let kept = lines.taken();
+        assert_eq!(kept.last().map(String::as_str), Some("é"));
+        assert_eq!(cost(&kept), TOTAL_MAX - 1, "the half character is left out");
     }
 }
