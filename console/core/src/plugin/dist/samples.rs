@@ -41,7 +41,7 @@ const DRIVER: &[(&str, &[&str])] = &[
         "import * as t from \"tehas\";\nlet x = `${/'/.source}`; t.git.push(); await import(n); let z = '}`'//'\n",
         &[
             "line 2: an import() of a computed name, which vetting cannot follow",
-            "uses git.push, which tehas:plugin@2.0.0 does not have",
+            "uses git.push, which the world does not have",
         ],
     ),
     ("let x = `${/'/.source}`; eval(y); let z = '}`'//'\n", &["line 1: eval"]),
@@ -49,7 +49,7 @@ const DRIVER: &[(&str, &[&str])] = &[
         "import * as t from \"tehas\";\nx = `${/\"/}`; t.git.push(); import(n); //\"\n",
         &[
             "line 2: an import() of a computed name, which vetting cannot follow",
-            "uses git.push, which tehas:plugin@2.0.0 does not have",
+            "uses git.push, which the world does not have",
         ],
     ),
     ("let x = 1;\n// a\reval(y);\n", &["line 3: eval"]),
@@ -59,7 +59,7 @@ const DRIVER: &[(&str, &[&str])] = &[
         &[
             "line 3: an import() of a computed name, which vetting cannot follow",
             "line 3: the Function constructor",
-            "uses git.push, which tehas:plugin@2.0.0 does not have",
+            "uses git.push, which the world does not have",
         ],
     ),
     ("globalThis.eval(\"1\");\n", &["line 1: eval"]),
@@ -96,7 +96,7 @@ const DRIVER: &[(&str, &[&str])] = &[
     (
         "import * as t from \"tehas\";\nt\u{a0}.git.push();\n",
         &[
-            "uses git.push, which tehas:plugin@2.0.0 does not have",
+            "uses git.push, which the world does not have",
         ],
     ),
     (
@@ -108,7 +108,7 @@ const DRIVER: &[(&str, &[&str])] = &[
     (
         "import\u{a0}* as t from \"tehas\";\nt.git.push();\n",
         &[
-            "uses git.push, which tehas:plugin@2.0.0 does not have",
+            "uses git.push, which the world does not have",
         ],
     ),
     // The third review: a step at a line's start, then a pattern.
@@ -123,7 +123,7 @@ const DRIVER: &[(&str, &[&str])] = &[
         "import * as t from \"tehas\";\nlet a = 1\n--/\"/.lastIndex; t.git.push(); await import(n) //\"\n",
         &[
             "line 3: an import() of a computed name, which vetting cannot follow",
-            "uses git.push, which tehas:plugin@2.0.0 does not have",
+            "uses git.push, which the world does not have",
         ],
     ),
     // The third review: constructor by other spellings.
@@ -408,12 +408,13 @@ const PAGE: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Each sample's refusals, without the file's name: exactly the ones it
-/// is about, so that no later change passes it for another reason.
+/// Each sample's refusals, without the file's name and with the plugin
+/// world's name as "the world": exactly the ones it is about, so that no later change passes it for another reason.
 fn said(file: &str, got: Vec<String>) -> Vec<String> {
     let at = format!("{file}: ");
     got.into_iter()
         .map(|g| g.strip_prefix(&at).map_or(g.clone(), str::to_string))
+        .map(|g| g.replace(super::world(), "the world"))
         .collect()
 }
 

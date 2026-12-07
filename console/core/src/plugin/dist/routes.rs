@@ -201,43 +201,41 @@ mod tests {
     use serde_json::{json, Value};
 
     /// A table of every field the schema has.
-    fn table() -> Value {
-        json!({
+    const TABLE: &str = r#"{
             "mapping": 1,
             "origins": [
-                {"id": "api", "host": "api.github.com", "credential": "factory"},
-                {"id": "assets", "host": "objects.githubusercontent.com", "credential": "none"}
+                {"id": "api", "host": "api.example.com", "credential": "factory"},
+                {"id": "assets", "host": "objects.example.com", "credential": "none"}
             ],
             "routes": [{
                 "operation": "issues.get",
                 "kind": "rest",
                 "method": "GET",
-                "path": "/repos/{owner}/{repo}/issues/{number}",
+                "path": "/items/{owner}/{number}",
                 "origin": "api",
                 "keys": [["number", "u64"]],
                 "pools": ["calls"],
                 "credential": "factory",
-                "accept": "application/vnd.github+json",
+                "accept": "application/json",
                 "expect_size": "small",
                 "limit": "one page",
                 "when": {"after": "issues.list", "status": 304},
                 "variables": [{"name": "owner", "ty": "string", "source": "instance"}]
             }, {
-                "operation": "graphql",
-                "kind": "graphql",
+                "operation": "events.post",
+                "kind": "sink",
                 "origin": "api",
                 "pools": ["priced", "calls"],
                 "credential": "person"
             }]
-        })
-    }
+        }"#;
 
     /// Each change the schema refuses, the reader refuses too, and the
     /// whole table fits both.
     #[test]
     fn the_reader_and_the_schema_take_the_same_tables() {
         let schema = api("adapter-routes.schema.json");
-        let t = table();
+        let t: Value = serde_json::from_str(TABLE).unwrap();
         assert!(fits(&t, &schema));
         assert_eq!(refused(t.to_string().as_bytes()), None);
         let bent: [(&str, Value); 17] = [
@@ -245,7 +243,7 @@ mod tests {
             ("/origins", json!([])),
             ("/routes", json!([])),
             ("/origins/0/id", json!("Api")),
-            ("/origins/0/host", json!("api.github.com:443")),
+            ("/origins/0/host", json!("api.example.com:443")),
             ("/origins/0/credential", json!("app")),
             ("/routes/0/operation", json!("Issues.get")),
             ("/routes/0/kind", json!("soap")),
@@ -260,7 +258,7 @@ mod tests {
             ("/routes/0/variables/0/source", json!("env")),
         ];
         for (at, v) in bent {
-            let mut t = table();
+            let mut t: Value = serde_json::from_str(TABLE).unwrap();
             *t.pointer_mut(at).unwrap() = v;
             assert!(!fits(&t, &schema), "the schema took {at}");
             assert!(
@@ -275,7 +273,7 @@ mod tests {
             ("/routes/0/when", "then"),
             ("/routes/0/variables/0", "default"),
         ] {
-            let mut t = table();
+            let mut t: Value = serde_json::from_str(TABLE).unwrap();
             t.pointer_mut(at).unwrap()[key] = json!("x");
             assert!(!fits(&t, &schema), "the schema took {key} at {at:?}");
             assert!(

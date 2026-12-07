@@ -825,7 +825,7 @@ mod tests {
         )
         .unwrap();
         let table = r#"{"mapping": 1,
-            "origins": [{"id": "api", "host": "api.github.com", "credential": "factory"}],
+            "origins": [{"id": "api", "host": "api.example.com", "credential": "factory"}],
             "routes": [{"operation": "issues.get", "kind": "rest", "origin": "api",
                 "pools": ["calls"], "credential": "factory"}]}"#;
         let base = files(&[("dist/wasm/relay.wasm", "")]);
