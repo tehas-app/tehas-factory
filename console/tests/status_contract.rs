@@ -1,7 +1,9 @@
 //! The contract of tehas status --json. api/status.schema.json says what the
 //! object holds. The samples beside it, api/status.busy.json,
-//! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json
-//! and api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build), are what
+//! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json,
+//! api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
+//! api/status.harness-unknown.json (a harness none of whose values can be
+//! read: all six null, never left out), are what
 //! console status json (console/src/status.rs) makes of the health files in
 //! test/fixtures/status-json/, with the previews' list beside one of them, at
 //! a fixed time. A program that
@@ -25,7 +27,14 @@ use tehas_core::testdir::TestDir;
 
 /// 2026-10-17T14:00:20Z: forty seconds after the time in the health files.
 const NOW: &str = "1792245620";
-const SAMPLES: &[&str] = &["busy", "quiet", "readonly", "pushfault", "lab"];
+const SAMPLES: &[&str] = &[
+    "busy",
+    "quiet",
+    "readonly",
+    "pushfault",
+    "lab",
+    "harness-unknown",
+];
 
 fn api(name: &str) -> PathBuf {
     root().join("api").join(name)
@@ -283,8 +292,37 @@ fn the_samples_between_them_hold_every_field_of_the_schema() {
     }
     let paths = schema_paths();
     assert!(paths.len() > 10, "{paths:?}");
-    let missing: Vec<_> = paths.difference(&held).cloned().collect();
+    // The work order of a building feature that nothing fills yet
+    // (work-orders): no sample can hold it until a release fills it.
+    let unfilled = BTreeSet::from([
+        "running.workOrder".to_string(),
+        "last.workOrder".to_string(),
+    ]);
+    let missing: Vec<_> = paths
+        .difference(&held)
+        .filter(|p| !unfilled.contains(*p))
+        .cloned()
+        .collect();
     assert!(missing.is_empty(), "in no sample: {missing:?}");
+}
+
+/// The work order nothing fills yet fits where the schema names it, and
+/// an id of another version or case does not.
+#[test]
+fn a_work_order_fits_a_cycle_row_and_one_of_another_shape_does_not() {
+    let set = |id: &str| format!(".running[0].workOrder = \"{id}\" | .last.workOrder = \"{id}\"");
+    assert_eq!(
+        check(&bad("busy", &set("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b"))),
+        ""
+    );
+    for wrong in [
+        "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b",
+        "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B",
+    ] {
+        let out = check(&bad("busy", &set(wrong)));
+        has(&out, ".running[0].workOrder:");
+        has(&out, ".last.workOrder:");
+    }
 }
 
 #[test]

@@ -661,6 +661,9 @@ fn schema_matches_output() {
         let out = env.call(name, args).unwrap();
         let mut want = BTreeSet::new();
         schema_paths(&schema_of(name), "", &mut want);
+        // A building feature's answer is in the schema alone until a
+        // release fills it.
+        want.retain(|p| !mcp::tools::building_answer(name, p));
         assert_eq!(normal(key_paths(&out)), want, "{name}");
     }
 }
@@ -1370,6 +1373,7 @@ fn the_storys_schema_names_every_field_of_an_answer() {
     let out = env.call(name, json!({"issue": 7})).unwrap();
     let mut want = BTreeSet::new();
     schema_paths(&schema_of(name), "", &mut want);
+    want.retain(|p| !mcp::tools::building_answer(name, p));
     let mut got = BTreeSet::new();
     paths(&out, "", &mut got);
     for p in &got {

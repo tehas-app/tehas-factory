@@ -726,6 +726,7 @@ pub fn tool() -> Value {
                 "issue": {"type": "integer", "description": "The issue the line names among its first words. Left out when it names none."},
                 "log": {"type": "string", "enum": ["dispatch", "refresh"], "description": "The log it is from."},
                 "text": text("The line after its time, masked, cut to 1000 characters."),
+                "workOrder": {"type": "string", "pattern": crate::tools::WORK_ORDER, "description": crate::tools::WORK_ORDER_SAYS},
             }}},
             "next": text("The cursor to pass as after: just past the last event returned."),
             "gaps": {"type": "array", "items": {"type": "string", "enum": ["dispatch", "refresh"]}, "description": "The logs that were replaced or truncated with no rotated copy of what was read: their events since the last call may be missing. Left out when there is none."},

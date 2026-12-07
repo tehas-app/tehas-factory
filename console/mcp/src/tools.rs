@@ -108,6 +108,34 @@ const CHECK_STATES: [&str; 3] = ["pass", "warn", "fail"];
 /// The state of the limit, as `tehas limit` reports it.
 const LIMIT_STATES: [&str; 4] = ["none", "ok", "expired", "unreadable"];
 
+/// The pattern of a work order id: api/work-order.schema.json's, which a
+/// test holds this to.
+pub const WORK_ORDER: &str =
+    "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
+
+/// The answers of a feature still being built, by tool and path, with the
+/// feature: the schemas name them, no answer has them until a release
+/// fills them, and they join the surface when the feature ships.
+pub const BUILDING_ANSWERS: &[(&str, &str, &str)] = &[
+    ("factory_status", "cycles[].workOrder", "work-orders"),
+    ("factory_issue", "running.workOrder", "work-orders"),
+    ("factory_issue", "attempts[].workOrder", "work-orders"),
+    ("factory_sessions", "sessions[].workOrder", "work-orders"),
+    ("factory_session", "session.workOrder", "work-orders"),
+    ("factory_events", "events[].workOrder", "work-orders"),
+];
+
+/// Whether the path of a tool's answer is one of `BUILDING_ANSWERS`.
+pub fn building_answer(tool: &str, path: &str) -> bool {
+    BUILDING_ANSWERS
+        .iter()
+        .any(|(t, p, _)| *t == tool && *p == path)
+}
+
+/// What every work order of an answer says of itself: the feature
+/// `work-orders` is still being built, and nothing fills it yet.
+pub const WORK_ORDER_SAYS: &str = "The work order of the cycle, given by the program that ordered the work. Left out when there is none; the feature work-orders is still being built and nothing fills it yet.";
+
 /// One described property of a known JSON type.
 fn prop(ty: &str, desc: &str) -> Value {
     json!({"type": ty, "description": desc})
@@ -230,6 +258,7 @@ fn status_schema() -> Value {
                         ("step", prop("string", "The step it is in.")),
                         ("startedAt", given("When it started, UTC.")),
                         ("time", given("When it last reported, UTC.")),
+                        ("workOrder", json!({"type": "string", "pattern": WORK_ORDER, "description": WORK_ORDER_SAYS})),
                     ],
                     "One running cycle.",
                 ),
@@ -279,21 +308,17 @@ fn status_schema() -> Value {
             ),
         ),
         (
-            "rukas",
+            "harness",
             obj(
                 vec![
-                    ("follow", given("What the host follows of pi-rukas, such as release:0.")),
-                    ("target", given("The pi-rukas commit that names now.")),
-                    ("targetVersion", given("Its release, such as v0.14.54, or null.")),
-                    ("image", given("The pi-rukas commit the sandbox image runs: what cycles run.")),
-                    ("imageVersion", given("The version that image's pi-rukas answers, or null.")),
-                    ("clone", given("The commit of the host's pi-rukas clone.")),
-                    ("behind", given("true when the image is not on the target commit.")),
-                    ("layer", given("The sum of the instance layer the image was built from (its tehas.layer label), or null.")),
-                    ("instanceLayer", given("The sum of the instance's sandbox.Dockerfile now, or null.")),
-                    ("layerMoved", given("true when the two layer sums are not the same.")),
+                    ("name", given("The program the cycles run in, such as pi-rukas.")),
+                    ("version", given("The version it answers in the sandbox image, or null.")),
+                    ("commit", given("The commit of it the sandbox image runs, or null.")),
+                    ("image", given("The name of the image the sandbox runs, or null.")),
+                    ("latest", given("The release the host follows, such as v0.14.54, or null.")),
+                    ("behind", given("true when the image is not on the commit the host follows.")),
                 ],
-                "The pi-rukas the sandbox image runs against the one the host follows, and its instance layer against sandbox.Dockerfile. Left out when the host has none.",
+                "The program the cycles run in (the harness), as health read it. Left out when the host has none.",
             ),
         ),
         (
@@ -515,6 +540,7 @@ fn attempt_row() -> Value {
             ("failureKind", prop("string", "The kind of failure.")),
             ("failureCause", prop("string", "The cause of the failure.")),
             ("parkReason", prop("string", "Why it was parked.")),
+            ("workOrder", json!({"type": "string", "pattern": WORK_ORDER, "description": WORK_ORDER_SAYS})),
             (
                 "prUrl",
                 prop(
@@ -558,6 +584,7 @@ fn issue_schema() -> Value {
                 vec![
                     ("step", prop("string", "The step it is in.")),
                     ("status", one_of(&CYCLE_STATUSES, "What the cycle is doing.")),
+                    ("workOrder", json!({"type": "string", "pattern": WORK_ORDER, "description": WORK_ORDER_SAYS})),
                 ],
                 "The cycle running on it now. Left out when none is.",
             ),
@@ -1155,19 +1182,8 @@ pub fn spec_of(name: &str) -> Option<Spec> {
             ]),
         )
         .with(
-            "rukas",
-            Spec::keys(&[
-                "follow",
-                "target",
-                "targetVersion",
-                "image",
-                "imageVersion",
-                "clone",
-                "behind",
-                "layer",
-                "instanceLayer",
-                "layerMoved",
-            ]),
+            "harness",
+            Spec::keys(&["name", "version", "commit", "image", "latest", "behind"]),
         )
         .with(
             "hostMessages",
@@ -1302,7 +1318,7 @@ struct StatusAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     platform: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rukas: Option<Value>,
+    harness: Option<Value>,
     #[serde(rename = "hostMessages", skip_serializing_if = "Option::is_none")]
     host_messages: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1374,7 +1390,7 @@ fn status(live: &Path) -> Result<StatusAnswer, ToolError> {
         cycles: cycle_rows(pick("cycles").and_then(|c| serde_json::from_value(c).ok())),
         demand: pick("demand"),
         platform: pick("platform"),
-        rukas: pick("rukas"),
+        harness: pick("harness"),
         host_messages: pick("hostMessages"),
         manager: pick("manager"),
         hold: report.as_ref().and_then(held).map(Held::into_value),

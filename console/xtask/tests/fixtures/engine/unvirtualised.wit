@@ -1,0 +1,266 @@
+package root:component;
+
+world root {
+  import tehas:plugin/types@2.0.0;
+  import tehas:plugin/fs@2.0.0;
+  import tehas:plugin/git@2.0.0;
+  import tehas:plugin/model@2.0.0;
+  import tehas:plugin/run@2.0.0;
+  import tehas:plugin/wasm@2.0.0;
+  import tehas:plugin/log@2.0.0;
+  import wasi:io/poll@0.2.12;
+  import wasi:clocks/monotonic-clock@0.2.12;
+  import wasi:io/error@0.2.12;
+  import wasi:io/streams@0.2.12;
+  import wasi:cli/stderr@0.2.12;
+  import wasi:clocks/wall-clock@0.2.12;
+  import wasi:random/random@0.2.12;
+
+  export jco:script-engine/script-loader@0.1.0;
+  export tehas:plugin/driver@2.0.0;
+}
+package tehas:plugin@2.0.0 {
+  interface types {
+    variant error {
+      not-granted(string),
+      refused(string),
+      missing(string),
+      budget(string),
+      too-large(string),
+      timeout(string),
+      unavailable(string),
+    }
+  }
+  interface fs {
+    use types.{error};
+
+    enum kind {
+      file,
+      dir,
+      other,
+    }
+
+    record entry {
+      path: string,
+      kind: kind,
+    }
+
+    record file-stat {
+      kind: kind,
+      size: f64,
+      mtime-ms: f64,
+    }
+
+    read: func(path: string) -> result<list<u8>, error>;
+
+    %list: func(path: string, recursive: bool) -> result<list<entry>, error>;
+
+    stat: func(path: string) -> result<file-stat, error>;
+
+    write: func(path: string, data: list<u8>) -> result<_, error>;
+
+    remove: func(path: string) -> result<_, error>;
+  }
+  interface git {
+    use types.{error};
+
+    enum object-kind {
+      blob,
+      tree,
+      commit,
+    }
+
+    record tree-entry {
+      path: string,
+      kind: object-kind,
+      sha: string,
+    }
+
+    enum change-kind {
+      added,
+      modified,
+      deleted,
+      renamed,
+      other,
+    }
+
+    record change {
+      path: string,
+      kind: change-kind,
+    }
+
+    record commit {
+      sha: string,
+      subject: string,
+      author: string,
+      time: f64,
+      paths: list<string>,
+    }
+
+    head: func() -> result<string, error>;
+
+    default-branch: func() -> result<string, error>;
+
+    diff: func(base: string, head: string) -> result<string, error>;
+
+    show: func(rev: string, path: string) -> result<list<u8>, error>;
+
+    tree: func(rev: string, path: string) -> result<list<tree-entry>, error>;
+
+    blob: func(sha: string) -> result<list<u8>, error>;
+
+    is-ancestor: func(ancestor: string, rev: string) -> result<bool, error>;
+
+    status: func() -> result<list<change>, error>;
+
+    log: func(rev: string, path: option<string>, max: u32) -> result<list<commit>, error>;
+
+    files: func(rev: string) -> result<list<string>, error>;
+  }
+  interface model {
+    use types.{error};
+
+    enum role {
+      system,
+      user,
+      assistant,
+    }
+
+    record message {
+      role: role,
+      content: string,
+    }
+
+    record chat-request {
+      messages: list<message>,
+      max-tokens: u32,
+    }
+
+    record chat-answer {
+      text: string,
+      tokens: u32,
+    }
+
+    chat: func(req: chat-request) -> result<chat-answer, error>;
+  }
+  interface run {
+    use types.{error};
+
+    record exit {
+      stdout: string,
+      code: s32,
+    }
+
+    module: func(path: string, argv: list<string>, env: list<tuple<string, string>>) -> result<exit, error>;
+  }
+  interface wasm {
+    use types.{error};
+
+    resource module {
+      call: func(name: string, args: list<f64>) -> result<list<f64>, error>;
+      copy-in: func(offset: u32, data: list<u8>) -> result<_, error>;
+      copy-out: func(offset: u32, len: u32) -> result<list<u8>, error>;
+    }
+
+    load: func(name: string) -> result<module, error>;
+  }
+  interface log {
+    log: func(line: string);
+  }
+  interface driver {
+    use types.{error};
+
+    run: func(ctx: string) -> result<string, error>;
+  }
+}
+
+
+package wasi:io@0.2.12 {
+  interface poll {
+    resource pollable {
+      block: func();
+    }
+
+    poll: func(in: list<borrow<pollable>>) -> list<u32>;
+  }
+  interface error {
+    resource error;
+  }
+  interface streams {
+    use error.{error};
+    use poll.{pollable};
+
+    resource input-stream {
+      read: func(len: u64) -> result<list<u8>, stream-error>;
+      blocking-read: func(len: u64) -> result<list<u8>, stream-error>;
+      subscribe: func() -> pollable;
+    }
+
+    resource output-stream {
+      check-write: func() -> result<u64, stream-error>;
+      write: func(contents: list<u8>) -> result<_, stream-error>;
+      blocking-write-and-flush: func(contents: list<u8>) -> result<_, stream-error>;
+      blocking-flush: func() -> result<_, stream-error>;
+      subscribe: func() -> pollable;
+    }
+
+    variant stream-error {
+      last-operation-failed(error),
+      closed,
+    }
+  }
+}
+
+
+package wasi:clocks@0.2.12 {
+  interface monotonic-clock {
+    use wasi:io/poll@0.2.12.{pollable};
+
+    type instant = u64;
+
+    type duration = u64;
+
+    now: func() -> instant;
+
+    subscribe-instant: func(when: instant) -> pollable;
+
+    subscribe-duration: func(when: duration) -> pollable;
+  }
+  interface wall-clock {
+    record datetime {
+      seconds: u64,
+      nanoseconds: u32,
+    }
+
+    now: func() -> datetime;
+  }
+}
+
+
+package wasi:cli@0.2.12 {
+  interface stderr {
+    use wasi:io/streams@0.2.12.{output-stream};
+
+    get-stderr: func() -> output-stream;
+  }
+}
+
+
+package wasi:random@0.2.12 {
+  interface random {
+    get-random-bytes: func(len: u64) -> list<u8>;
+
+    get-random-u64: func() -> u64;
+  }
+}
+
+
+package jco:script-engine@0.1.0 {
+  interface script-loader {
+    load: func(name: string, source: string) -> result<_, string>;
+
+    unload: func();
+
+    loaded: func() -> option<string>;
+  }
+}

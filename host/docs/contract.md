@@ -14,6 +14,22 @@ it does not name public is internal and may change in any release.
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
 adopter does.
 
+## Amended for 2.1
+
+Amended by the owner, 2026-12-07. For 2.1 a working upgrade replaces three
+promises of this page: that a public name is only added, never renamed,
+removed or given a new meaning ([the rules for 2.x](#the-rules-for-2x));
+that a setting of a feature 2.0 took out of core stays ignored through 2.x
+([What 2.0 does with a setting](#what-20-does-with-a-setting)); and the
+freeze of `tehas-ports` for callers and implementers (ports spec, Decided
+81). In their place, a host running 2.0 (factory 2.0.x, industry 2.0.x,
+Obeya 1.x) upgrades to the release candidates of factory 2.1, industry 2.1
+and Obeya 2.0 and works afterwards: the upgrade carries its settings, data,
+stores and pins across, and nothing keeps serving an old shape, API or
+settings reader beside the new. The 2.1 alphas and betas owe no
+compatibility, with 2.0 or with each other. The add-only rule binds again
+within 2.1.x, after the 2.1.0 final.
+
 ## Public and internal
 
 Public:
@@ -452,6 +468,24 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **`versions.harness` names the program the cycles run in, in place of
+  `versions.rukas`.** #4241, 2026-12-07.
+  `tehas status --json` carries `versions.harness`: `name` (`pi-rukas`
+  today), `version`, `commit`, `image` (the name of the image the sandbox
+  runs), `latest` and `behind`, each null when it cannot be read and never
+  left out. `versions.rukas` is removed, and so are `checks.rukas` of the
+  health file and the `rukas` answer of the MCP `factory_status`: the health
+  file says `checks.harness`, with what is pi-rukas's own under
+  `checks.harness.detail`, which is not contract, and `factory_status`
+  answers `harness` with the six values. The removed names are listed in
+  `api/frozen-2.x.txt`. No old name is kept beside the new one.
+  Readers: the industry UI layer, the consumer that runs many factories,
+  Obeya, MCP clients.
+  Adopter action: read `versions.harness`, `checks.harness` and the
+  `harness` answer: the old `image` (the commit the image runs) is
+  `commit`, `version` and `imageVersion` are `version`, `latest` and
+  `targetVersion` are `latest`, `behind` stays, and `image` is now the
+  image's name.
 - **`running[].since` is null when the start cannot be read (the schema
   now says so).** #4035, 2026-12-02.
   `tehas status --json` printed `running[].since` as null when the health
@@ -1812,6 +1846,29 @@ every command with exit 78 and says `adapter` is still being built.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program. What 2.1 builds, and what the adapter's parts
   promise, will be contract in the release that ships it.
+
+### work-orders
+
+Building, from 2.1. The work order an industry gives a cycle, carried by
+the factory and never made or resolved by it. 2.1 has the shape only:
+nothing fills it yet, and the feature stays building until a later minor
+fills it. Off by default; `TEHAS_WORK_ORDERS=on` stops every command with
+exit 78 and says `work-orders` is still being built.
+
+- `tehas api --json` has `"work-orders": false` in `flags`, and no word
+  `work-orders` in `features`.
+- An optional `workOrder`, the canonical lowercase text of a version 7
+  UUID as `api/work-order.schema.json` says, is named in the payloads of
+  `cycle.started`, `cycle.ended`, `cycle.parked`, `question.asked`,
+  `change.offered`, `change.merged` and the gate `cycle.started` before, in
+  `running` and `last` of `tehas status --json`, in the lines of `tehas
+  history --json` and `tehas export --json`, and in the answers of
+  `factory_status`, `factory_issue`, `factory_sessions`, `factory_session`
+  and `factory_events`. Nothing writes it, so every reader meets it left
+  out. The envelope's `api` stays 1.
+- None of it is on the surface list until the release that ships the
+  feature, which adds the lines to the `api/surface-2.<n>.txt` of that
+  minor. No command, no label, no MCP tool, no unit, no program.
 
 ## Exit statuses
 

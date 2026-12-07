@@ -33,3 +33,5 @@
 /.lean-roster-report.xml
 
 __pycache__/
+# What npm ci installs for the engine build (tools/engine/build.mjs).
+/tools/engine/node_modules/

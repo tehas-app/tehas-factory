@@ -649,9 +649,11 @@ const PINNED: &[(&str, &str, &str)] = &[
 
 /// Held by Rust tests of their own: console/tests/api.rs holds
 /// api.schema.json; console/core/src/plugin/, console/ops/src/plugin.rs and
-/// console/tests/events_contract.rs the plugins and the events.
+/// console/tests/events_contract.rs the plugins and the events, and the
+/// last the work order id every surface names.
 const ELSEWHERE: &[&str] = &[
     "api",
+    "work-order",
     "plugin",
     "plugin-manifest",
     "plugin-context",
@@ -934,7 +936,12 @@ fn the_samples_of_a_surface_between_them_hold_every_field_of_its_schema() {
             .flat_map(|n| held_paths(&sample_text(s.name, n)))
             .collect();
         assert!(!held.is_empty(), "no sample of {} holds a field", s.name);
-        let wanted: BTreeSet<String> = paths.into_iter().filter(|p| p != "limit.until").collect();
+        // The work order of a building feature that nothing fills yet
+        // (work-orders): no sample can hold it until a release fills it.
+        let wanted: BTreeSet<String> = paths
+            .into_iter()
+            .filter(|p| p != "limit.until" && p != "runs.workOrder")
+            .collect();
         assert_eq!(lacking(&wanted, &held), "", "{}", s.name);
     }
 }
@@ -1131,6 +1138,28 @@ fn the_samples_of_each_pinned_schema_between_them_hold_every_field_and_the_manua
             .collect();
         assert_eq!(lacking(&paths, &held), "", "{surface}");
         assert_eq!(unnamed(&paths, &manual), "", "{surface}");
+    }
+}
+
+/// The work order nothing fills yet fits a work line of history and of an
+/// export, and an id of another version or case does not.
+#[test]
+fn a_work_order_fits_a_run_and_one_of_another_shape_does_not() {
+    for surface in ["history", "export"] {
+        let set = |id: &str| {
+            bend(
+                &format!(".runs[0].workOrder = \"{id}\""),
+                &sample_text(surface, "sample"),
+            )
+        };
+        let good = set("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b");
+        assert_eq!(schema_errors(surface, &good), "", "{surface}");
+        for wrong in [
+            "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b",
+            "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B",
+        ] {
+            has(&schema_errors(surface, &set(wrong)), ".runs[0].workOrder:");
+        }
     }
 }
 

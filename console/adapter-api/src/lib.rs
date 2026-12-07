@@ -6,12 +6,15 @@
 //! - `cross`: each port type to the world's and back, every answer held to
 //!   the ports' rules on the way in.
 //! - `shim`: the ports' traits over one pass's instance of an adapter.
+//! - `http`: `http.request`, the host function an adapter reaches the
+//!   network by, in `api/adapter/http.wit`.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle.
 
 pub mod bindings;
 pub mod cross;
+pub mod http;
 pub mod shim;
 
 pub use shim::Adapter;
