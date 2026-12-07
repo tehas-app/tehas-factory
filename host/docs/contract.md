@@ -1868,6 +1868,29 @@ every command with exit 78 and says `adapter` is still being built.
   no unit, no program. What 2.1 builds, and what the adapter's parts
   promise, will be contract in the release that ships it.
 
+### work-orders
+
+Building, from 2.1. The work order an industry gives a cycle, carried by
+the factory and never made or resolved by it. 2.1 has the shape only:
+nothing fills it yet, and the feature stays building until a later minor
+fills it. Off by default; `TEHAS_WORK_ORDERS=on` stops every command with
+exit 78 and says `work-orders` is still being built.
+
+- `tehas api --json` has `"work-orders": false` in `flags`, and no word
+  `work-orders` in `features`.
+- An optional `workOrder`, the canonical lowercase text of a version 7
+  UUID as `api/work-order.schema.json` says, is named in the payloads of
+  `cycle.started`, `cycle.ended`, `cycle.parked`, `question.asked`,
+  `change.offered`, `change.merged` and the gate `cycle.started` before, in
+  `running` and `last` of `tehas status --json`, in the lines of `tehas
+  history --json` and `tehas export --json`, and in the answers of
+  `factory_status`, `factory_issue`, `factory_sessions`, `factory_session`
+  and `factory_events`. Nothing writes it, so every reader meets it left
+  out. The envelope's `api` stays 1.
+- None of it is on the surface list until the release that ships the
+  feature, which adds the lines to the `api/surface-2.<n>.txt` of that
+  minor. No command, no label, no MCP tool, no unit, no program.
+
 ## Exit statuses
 
 A status means the same in every public command, but for the exceptions a

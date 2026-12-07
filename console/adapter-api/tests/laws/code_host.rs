@@ -107,6 +107,17 @@ fn code_host_checks_hold_the_newest_run_of_each_app_and_name() {
 }
 
 #[test]
+fn pin_facts_give_the_projects_id() {
+    for w in both() {
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::pin::facts_give_the_projects_id(
+            h.as_mut(),
+            &w.project_id(),
+        ));
+    }
+}
+
+#[test]
 fn code_host_two_apps_runs_of_one_name_are_both_held() {
     let run = |status: CheckStatus| Check::new("gate".into(), status);
     for w in both() {

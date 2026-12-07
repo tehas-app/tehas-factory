@@ -6047,3 +6047,129 @@ fn a_memory_ledger_keeps_the_ledgers_laws() {
         At::new(1_000_000),
     ));
 }
+
+/// A world with an open ticket, an open blueprint and an open change, the
+/// writes the pin's laws aim at, and the mark they put.
+fn pin_world(w: World) -> (World, TicketKey, BlueprintNo, ChangeNo) {
+    let b = first_blueprint(&w) + 1;
+    let n = first_change(&w);
+    let key = w.key(1);
+    let w = w
+        .ticket(1, |t| t.title("open"))
+        .blueprint(b, |p| p.title("open"))
+        .change(n, "work", |c| c.title("open"));
+    (w, key, bp(b), cn(n))
+}
+
+#[test]
+fn pin_facts_give_the_projects_id() {
+    for w in both() {
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        ok(laws::pin::facts_give_the_projects_id(
+            h.as_mut(),
+            &w.project_id(),
+        ));
+    }
+}
+
+#[test]
+fn pin_its_own_project_is_written() {
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let site = FakeSite::new(&w).pinned(w.project_id());
+        let mark = Mark::Act(Act::Pause);
+        let aimed = laws::pin::Aimed {
+            ticket: &ticket,
+            mark: &mark,
+            blueprint,
+            change,
+        };
+        ok(laws::pin::its_own_project_is_written(&site, C, &aimed));
+    }
+}
+
+#[test]
+fn pin_another_projects_id_writes_nothing() {
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let site = FakeSite::new(&w).pinned(ProjectId::new("another"));
+        let mark = Mark::Act(Act::Pause);
+        let aimed = laws::pin::Aimed {
+            ticket: &ticket,
+            mark: &mark,
+            blueprint,
+            change,
+        };
+        let wrote = w.wrote().len();
+        ok(laws::pin::another_projects_id_writes_nothing(
+            &site, C, &aimed,
+        ));
+        assert_eq!(w.wrote().len(), wrote);
+    }
+}
+
+#[test]
+fn pin_a_project_made_again_under_its_name_writes_nothing() {
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let site = FakeSite::new(&w).pinned(w.project_id());
+        let name = w.project();
+        w.made_again();
+        assert_eq!(w.project(), name, "the name stays");
+        let mark = Mark::Act(Act::Pause);
+        let aimed = laws::pin::Aimed {
+            ticket: &ticket,
+            mark: &mark,
+            blueprint,
+            change,
+        };
+        ok(laws::pin::another_projects_id_writes_nothing(
+            &site, C, &aimed,
+        ));
+    }
+}
+
+/// The calls a site's tickets handles counted in one pool.
+fn ticket_calls(site: &FakeSite, pool: Pool) -> u32 {
+    site.meter()
+        .iter()
+        .filter(|r| r.port == PortName::Tickets && r.pool == pool)
+        .map(|r| r.calls)
+        .sum()
+}
+
+#[test]
+fn a_pinned_handle_asks_the_id_once_and_a_refused_one_asks_again() {
+    let (w, key, _, _) = pin_world(World::same_item());
+    let site = FakeSite::new(&w).pinned(w.project_id());
+    let mut h = site.ticket_writes(&full(), C).unwrap();
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), Ok(()));
+    assert_eq!(h.unmark(&key, &Mark::Act(Act::Pause)), Ok(()));
+    assert_eq!(ticket_calls(&site, Pool::Calls), 1, "one question");
+    assert_eq!(ticket_calls(&site, Pool::Writes), 2);
+
+    let other = FakeSite::new(&w).pinned(ProjectId::new("another"));
+    let mut h = other.ticket_writes(&full(), C).unwrap();
+    let refused = Err(Outcome::Unread(Unread::Inconsistent));
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), refused);
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), refused);
+    assert_eq!(ticket_calls(&other, Pool::Calls), 2, "asked each time");
+    assert_eq!(ticket_calls(&other, Pool::Writes), 0, "nothing sent");
+    let reports = h.take_reports();
+    assert!(
+        reports
+            .iter()
+            .any(|r| r.outcome == Outcome::Unread(Unread::Inconsistent) && r.calls == 2),
+        "{reports:?}"
+    );
+}
+
+#[test]
+fn an_unpinned_site_asks_no_id_before_a_write() {
+    let (w, key, _, _) = pin_world(World::same_item());
+    let site = FakeSite::new(&w);
+    let mut h = site.ticket_writes(&full(), C).unwrap();
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), Ok(()));
+    assert_eq!(ticket_calls(&site, Pool::Calls), 0);
+}

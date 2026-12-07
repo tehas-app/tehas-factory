@@ -440,6 +440,20 @@
       "building": true
     },
     {
+      "name": "TEHAS_WORK_ORDERS",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
       "name": "TEHAS_PREVIEW_MAX",
       "rule": "preview-max",
       "when": "always",
