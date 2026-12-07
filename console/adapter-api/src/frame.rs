@@ -189,7 +189,7 @@ impl Value {
         }
         let head = *bytes.get(at).ok_or(())?;
         let major = head >> 5;
-        let mut at = at + 1;
+        let mut at = at.checked_add(1).ok_or(())?;
         let count = |bytes: &[u8], at: &mut usize| -> Result<usize, ()> {
             let low = head & 31;
             let n = match low {
@@ -215,18 +215,28 @@ impl Value {
             }
             Ok(n)
         };
+        // An integer past `i64` is refused, never bent into another value:
+        // a count of major 0 or 1 above `i64::MAX` names no `Int`.
+        let int = |n: usize| i64::try_from(n).map_err(|_| ());
         match major {
-            0 => Ok((Self::Int(count(bytes, &mut at)? as i64), at)),
-            1 => Ok((Self::Int(-1 - count(bytes, &mut at)? as i64), at)),
+            0 => {
+                let n = int(count(bytes, &mut at)?)?;
+                Ok((Self::Int(n), at))
+            }
+            1 => {
+                // -1 - n, which fits `i64` for every n up to `i64::MAX`.
+                let n = int(count(bytes, &mut at)?)?;
+                Ok((Self::Int(-1 - n), at))
+            }
             2 => {
                 let n = count(bytes, &mut at)?;
-                let end = at + n;
+                let end = at.checked_add(n).ok_or(())?;
                 let b = bytes.get(at..end).ok_or(())?;
                 Ok((Self::Bytes(b.to_vec()), end))
             }
             3 => {
                 let n = count(bytes, &mut at)?;
-                let end = at + n;
+                let end = at.checked_add(n).ok_or(())?;
                 let b = bytes.get(at..end).ok_or(())?;
                 let s = std::str::from_utf8(b).map_err(|_| ())?;
                 Ok((Self::Text(s.to_string()), end))
@@ -718,30 +728,29 @@ pub enum Stalled {
     NoCredit,
 }
 
+/// The `N` bytes at `at`, and `at` moved past them: offsets are checked,
+/// so no length a frame names can wrap or panic.
+fn take<const N: usize>(bytes: &[u8], at: &mut usize) -> Result<[u8; N], ()> {
+    let end = at.checked_add(N).ok_or(())?;
+    let b = bytes.get(*at..end).ok_or(())?;
+    *at = end;
+    b.try_into().map_err(|_| ())
+}
+
 fn read_u8(bytes: &[u8], at: &mut usize) -> Result<u8, ()> {
-    let b = *bytes.get(*at).ok_or(())?;
-    *at += 1;
-    Ok(b)
+    take::<1>(bytes, at).map(|[b]| b)
 }
 
 fn read_u16(bytes: &[u8], at: &mut usize) -> Result<u16, ()> {
-    let b = bytes.get(*at..*at + 2).ok_or(())?;
-    *at += 2;
-    Ok(u16::from_be_bytes([b[0], b[1]]))
+    take(bytes, at).map(u16::from_be_bytes)
 }
 
 fn read_u32(bytes: &[u8], at: &mut usize) -> Result<u32, ()> {
-    let b = bytes.get(*at..*at + 4).ok_or(())?;
-    *at += 4;
-    Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    take(bytes, at).map(u32::from_be_bytes)
 }
 
 fn read_u64(bytes: &[u8], at: &mut usize) -> Result<u64, ()> {
-    let b = bytes.get(*at..*at + 8).ok_or(())?;
-    *at += 8;
-    Ok(u64::from_be_bytes([
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-    ]))
+    take(bytes, at).map(u64::from_be_bytes)
 }
 
 // --- encoding -----------------------------------------------------------------
@@ -811,6 +820,49 @@ mod tests {
     fn a_non_minimal_head_is_malformed() {
         // 24 written in two bytes where one would do.
         assert_eq!(decode_cbor_only(&[0x18, 0x17]), Err(Bad::Malformed));
+    }
+
+    #[test]
+    fn an_integer_past_i64_is_refused_never_bent() {
+        let past = vec![
+            // uint 2^64-1 and uint 2^63: past i64::MAX.
+            [vec![0x1b], vec![0xff; 8]].concat(),
+            [vec![0x1b, 0x80], vec![0; 7]].concat(),
+            // negint -(2^64) and -(2^63)-1: past i64::MIN.
+            [vec![0x3b], vec![0xff; 8]].concat(),
+            [vec![0x3b, 0x80], vec![0; 7]].concat(),
+        ];
+        for bytes in past {
+            assert_eq!(
+                Value::read(&bytes, 0, 0),
+                Err(Unreadable),
+                "{bytes:02x?} must be refused"
+            );
+        }
+        // The edges that fit stay themselves.
+        let max = [vec![0x1b, 0x7f], vec![0xff; 7]].concat();
+        assert_eq!(Value::read(&max, 0, 0), Ok((Value::Int(i64::MAX), 9)));
+        let min = [vec![0x3b, 0x7f], vec![0xff; 7]].concat();
+        assert_eq!(Value::read(&min, 0, 0), Ok((Value::Int(i64::MIN), 9)));
+    }
+
+    #[test]
+    fn a_length_near_the_end_of_usize_is_refused_never_a_panic() {
+        // Byte and text strings whose length would wrap the offset: an
+        // error in every build, never an overflow.
+        for major in [0x5b_u8, 0x7b] {
+            for len in [u64::MAX, u64::MAX - 1, u64::MAX - 8, 1 << 63] {
+                let bytes = [vec![major], len.to_be_bytes().to_vec(), vec![0; 4]].concat();
+                assert_eq!(Value::read(&bytes, 0, 0), Err(Unreadable), "{len}");
+            }
+        }
+        // A list or a map that names more items than there are bytes.
+        for major in [0x9b_u8, 0xbb] {
+            let bytes = [vec![major], u64::MAX.to_be_bytes().to_vec()].concat();
+            assert_eq!(Value::read(&bytes, 0, 0), Err(Unreadable));
+        }
+        // A start past the end of the bytes.
+        assert_eq!(Value::read(&[0x00], usize::MAX, 0), Err(Unreadable));
     }
 
     fn decode_cbor_only(bytes: &[u8]) -> Result<(), Bad> {
