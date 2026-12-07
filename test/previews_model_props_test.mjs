@@ -53,14 +53,7 @@ const file = fc.oneof(
 );
 const listed = (it) => !!it && (it.name === "main" || Number.isSafeInteger(it.number));
 
-// A finding of these tests: the model reads its labels with STATES[it.state],
-// so a state that names a property of every object ("toString", "__proto__",
-// "constructor") gives that property, a function or an object, as the label,
-// where a state it does not know should say "not serving". The model is left
-// as it is; the two properties that meet it are skipped until it is fixed.
-const FINDING = "a state such as \"toString\" or \"__proto__\" labels a preview with a property of every object (seed 1207)";
-
-test("previewWhy: the state's label, or \"not serving\" for a state it does not know, then the reason when the run wrote one", { skip: FINDING }, () => {
+test("previewWhy: the state's label, or \"not serving\" for a state it does not know, then the reason when the run wrote one", () => {
   check(fc.property(preview, (it) => {
     const label = Object.hasOwn(LABELS, it.state) ? LABELS[it.state] : "not serving";
     const r = typeof it.reason === "string" ? it.reason.trim() : "";
@@ -95,7 +88,7 @@ test("previewsModel: a row links only to a serving preview at an address of the 
   }), 10_000);
 });
 
-test("previewsModel: a row with no link says why, in text, as previewWhy does", { skip: FINDING }, () => {
+test("previewsModel: a row with no link says why, in text, as previewWhy does", () => {
   check(fc.property(file, nowMs, (f, now) => {
     const m = previewsModel(f, now);
     const kept = m.present ? f.previews.filter(listed) : [];
