@@ -23,3 +23,8 @@ tehas-core = { path = "../core", features = ["mask"] }
 tehas-ports = { path = "../ports" }
 # The paths of a plugin's view and hook verdicts (ops/src/plugin/runs.rs).
 tehas-ops = { path = "../ops" }
+
+[dev-dependencies]
+# The operator's site served from the ports' fake, which a test hands
+# the program's logic through its own caller socket (adapter-api/src/serve.rs).
+tehas-adapter-api = { path = "../adapter-api" }

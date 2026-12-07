@@ -39,3 +39,6 @@ tehas-ports = { path = "../ports" }
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "../core", features = ["testing"] }
+# The operator's site served from the ports' fake, which a test hands
+# the program's logic through its own caller socket (adapter-api/src/serve.rs).
+tehas-adapter-api = { path = "../adapter-api" }
