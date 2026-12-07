@@ -48,7 +48,6 @@ TEHAS_PLUGIN=on
 TEHAS_PLUGINS="floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@<commit>"
 TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view product model:15000000 action:refresh hook:after:change.offered"
 TEHAS_PLUGIN_ACCESS=write
-TEHAS_PLUGIN_MODEL_DAY=20000000
 ```
 
 `<commit>` is the whole commit, 40 lower-case hex digits, the same in both
@@ -74,9 +73,7 @@ each setting.
    dispatcher. On a public repository every GitHub account has `read`, so
    the gate lets no one in with `read` or `triage` while the repository is
    public.
-5. **Bound it.** `model:<tokens>` is the most one run may spend, and
-   `TEHAS_PLUGIN_MODEL_DAY` the most all plugins spend in a day, by default
-   5000000.
+5. **Bound it.** `model:<tokens>` is the most one run may spend.
 6. **Fetch it.** `tehas update` fetches the pin and checks the manifest,
    the skills and `dist/` ([the rules](/tools-control#tehas-plugin)). It
    builds no image. A plugin that breaks a rule is refused and left off;
@@ -95,8 +92,7 @@ the next update; its rows in the state store stay.
 A first map is expensive. The reference driver's first map of an 846-file
 repository, with the factory's model (qwen3.8-flash-next), took about 10M
 tokens, 499 model requests and 78 minutes. That is why the example grants
-`model:15000000` a run and raises `TEHAS_PLUGIN_MODEL_DAY` to 20000000: the
-default of 5000000 a day stops a first map of a repository that size. A
+`model:15000000` a run. A
 later refresh reads only the files that changed and should cost far less;
 that is not measured yet.
 

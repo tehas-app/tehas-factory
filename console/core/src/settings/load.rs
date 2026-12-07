@@ -241,6 +241,11 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
         REMOVED,
     ),
     (
+        "TEHAS_PLUGIN_MODEL_DAY",
+        "the 1.x plugin run's day of model tokens left in 2.1, and nothing counts it",
+        REMOVED,
+    ),
+    (
         "TEHAS_CONTROL_ISSUE",
         "pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses",
         KEEP_UNTIL_FIRST_UPDATE,
@@ -1559,7 +1564,6 @@ mod tests {
         // Off, with its figures at the defaults, and an empty grants line.
         let vars = loads(&["TEHAS_PLUGIN=off", "TEHAS_PLUGIN_GRANTS_X="]);
         assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
-        assert_eq!(vars.text("TEHAS_PLUGIN_MODEL_DAY"), "5000000");
         assert!(!vars.is_set("TEHAS_PLUGIN_GRANTS_X"));
         // A malformed line is named as such before the feature.
         assert!(refused(&["TEHAS_PLUGIN_GRANTS_X=view"])

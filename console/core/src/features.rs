@@ -57,7 +57,6 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_PLUGINS",
             "TEHAS_PLUGIN_GRANTS_<NAME>",
             "TEHAS_PLUGIN_ACCESS",
-            "TEHAS_PLUGIN_MODEL_DAY",
             "TEHAS_PLUGIN_GATE_ADDR",
         ],
         since: "v1.2.0",
@@ -516,11 +515,7 @@ mod tests {
             refuse_building(&vars(&[("TEHAS_PLUGIN", "on")])),
             Err("TEHAS_PLUGIN is on and plugins is still being built in this release: set it to off or take the line out".to_string())
         );
-        for setting in [
-            "TEHAS_PLUGINS",
-            "TEHAS_PLUGIN_ACCESS",
-            "TEHAS_PLUGIN_MODEL_DAY",
-        ] {
+        for setting in ["TEHAS_PLUGINS", "TEHAS_PLUGIN_ACCESS"] {
             assert!(building_setting(setting), "{setting}");
             let set = |n: &str| (n == setting).then(|| n.to_string());
             assert_eq!(

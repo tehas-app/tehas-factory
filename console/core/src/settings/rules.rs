@@ -337,7 +337,6 @@ pub const TABLE: &[Setting] = &[
             "expected read, triage, write, maintain or admin",
         ),
     ),
-    always("TEHAS_PLUGIN_MODEL_DAY", Rule::Count, "5000000"),
     // Without a line, TEHAS_HOST_ADDR's address on GATE_PORT (load.rs).
     row(
         "TEHAS_PLUGIN_GATE_ADDR",
@@ -1769,12 +1768,5 @@ mod tests {
         for host in ["127.0.0.1", private.as_str(), ula.as_str()] {
             assert!(gate_address(&gate_default(host)), "{host}");
         }
-    }
-
-    #[test]
-    fn the_plugins_day_of_tokens_is_a_count() {
-        takes("TEHAS_PLUGIN_MODEL_DAY", "5000000");
-        refuses("TEHAS_PLUGIN_MODEL_DAY", "0", POSITIVE);
-        refuses("TEHAS_PLUGIN_MODEL_DAY", "5m", POSITIVE);
     }
 }
