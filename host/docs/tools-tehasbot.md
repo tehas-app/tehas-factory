@@ -33,6 +33,7 @@ tehasbot github-token --release [--check]  # the update's token: the contents of
 tehasbot github-writes        # tehas github writes, by its old name
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
+tehasbot plugin               # a legacy stub that runs nothing and exits 78: the 1.x plugin runner is gone (#3312)
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
