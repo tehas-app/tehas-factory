@@ -2,7 +2,8 @@
 //! Plugins are a feature still being built: with it off the command says so
 //! and exits 78. `tehas plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
-//! fetches a commit and reads it for a person to grant.
+//! fetches a commit and reads it for a person to grant. `test` runs a
+//! plugin's built tests on the operator against the fakes (test.rs).
 
 mod check;
 pub mod exec;
@@ -12,6 +13,8 @@ mod ready;
 mod review;
 pub mod runs;
 mod skills;
+mod test;
+pub use test::OPERATOR;
 pub mod update;
 
 use serde_json::Value;
@@ -23,7 +26,10 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin check <dir> [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
+
+/// The flag that asks for one JSON object.
+const JSON: &str = "--json";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -44,6 +50,11 @@ pub enum Words {
         dir: String,
         json: bool,
     },
+    Test {
+        dir: String,
+        filter: Option<String>,
+        json: bool,
+    },
 }
 
 /// What the arguments ask for, or 64 with the usage.
@@ -52,7 +63,7 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
         eprintln!("{USAGE}");
         exit::USAGE
     };
-    let (json, rest): (Vec<&String>, Vec<&String>) = given.iter().partition(|w| *w == "--json");
+    let (json, rest): (Vec<&String>, Vec<&String>) = given.iter().partition(|w| *w == JSON);
     if json.len() > 1 {
         return Err(usage());
     }
@@ -86,6 +97,20 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
             dir: dir.to_string(),
             json,
         }),
+        [verb, dir] if *verb == "test" && !dir.is_empty() => Ok(Words::Test {
+            dir: dir.to_string(),
+            filter: None,
+            json,
+        }),
+        [verb, dir, flag, filter]
+            if *verb == "test" && !dir.is_empty() && *flag == "--filter" && !filter.is_empty() =>
+        {
+            Ok(Words::Test {
+                dir: dir.to_string(),
+                filter: Some(filter.to_string()),
+                json,
+            })
+        }
         _ => Err(usage()),
     }
 }
@@ -333,22 +358,26 @@ fn review_main(
 }
 
 /// `tehas plugin`.
-pub fn main(given: &[String]) -> u8 {
+pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
     let asked = match words(given) {
         Ok(w) => w,
         Err(rc) => return rc,
     };
-    // No settings and no feature switch: an author's folder on any machine.
+    let get = |name: &str| env::var(name).unwrap_or_default();
+    // No settings: an author's folder on any machine. The check needs no
+    // feature switch either; the tests run only with the feature on.
     let asked = match asked {
         Words::Check { dir, json } => return check_main(&dir, json),
+        Words::Test { dir, filter, json } => {
+            return test::main(&dir, filter.as_deref(), json, &get, operator)
+        }
         other => other,
     };
-    let get = |name: &str| env::var(name).unwrap_or_default();
     let what = match asked {
         Words::List { .. } => "tehas plugin",
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
-        Words::Check { .. } => return exit::USAGE,
+        Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
     if let Err(why) = features::needs("plugins", what, &get) {
         eprintln!("{what}: {why}");
@@ -377,6 +406,9 @@ pub fn main(given: &[String]) -> u8 {
         }
         // Answered above, before the settings.
         Words::Check { dir, json } => check_main(&dir, json),
+        Words::Test { dir, filter, json } => {
+            test::main(&dir, filter.as_deref(), json, &get, operator)
+        }
         Words::Skills { chat, json } => {
             let l = skills::list(&mut exec::Host, &home, &get, chat.as_deref());
             if json {
@@ -526,6 +558,36 @@ mod tests {
         );
         assert_eq!(words_of(&["check"]), Err(64));
         assert_eq!(words_of(&["check", "a", "b"]), Err(64));
+    }
+
+    #[test]
+    fn the_test_words_take_one_folder_and_a_filter() {
+        let test = |dir: &str, filter: Option<&str>, json| {
+            Ok(Words::Test {
+                dir: dir.into(),
+                filter: filter.map(str::to_string),
+                json,
+            })
+        };
+        assert_eq!(words_of(&["test", "p"]), test("p", None, false));
+        assert_eq!(words_of(&["test", "p", JSON]), test("p", None, true));
+        assert_eq!(
+            words_of(&["test", "p", "--filter", "map", JSON]),
+            test("p", Some("map"), true)
+        );
+        assert_eq!(
+            words_of(&[JSON, "test", "p", "--filter", "map"]),
+            test("p", Some("map"), true)
+        );
+        for bad in [
+            &["test"][..],
+            &["test", "p", "--filter"],
+            &["test", "p", "--filter", ""],
+            &["test", "p", "q"],
+            &["test", "p", "--filter", "a", "b"],
+        ] {
+            assert_eq!(words_of(bad), Err(64), "{bad:?}");
+        }
     }
 
     #[test]

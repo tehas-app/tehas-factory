@@ -43,7 +43,8 @@
     "lean": false,
     "plugins": false,
     "adapter": false,
-    "work-orders": false
+    "work-orders": false,
+    "remote-runner": false
   },
   "millwright": null,
   "poll": null,

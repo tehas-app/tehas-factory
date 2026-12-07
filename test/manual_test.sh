@@ -162,19 +162,19 @@ for page in "${TOOLS_PAGES[@]}"; do
 done
 
 # The set of sections, rather than the count of one page: the pages together
-# hold the 45 `## ` sections tools.md held on the base commit, each once. The
-# one heading the split adds is `## The pages`, the list the commands page
-# gives of them. A section left in two pages, or dropped with the page it was
-# moved out of, shows here. `## tehas github check` came after the split, when
-# the check of the token got a tehas name of its own, and `## Host settings`
-# when the host's settings got rules beside the instance's, `## tehas plugin`
-# with plugins and `## The commands of other parts` with the parts.
+# hold the 45 `## ` sections tools.md held on the base commit, each once; the
+# split adds `## The pages`, the commands page's list of them. A section left in
+# two pages, or dropped with the page it was moved out of, shows here.
+# `## tehas github check` came after the split, when the token check got its own
+# tehas name, `## Host settings` when the host's settings got rules beside the
+# instance's, `## tehas plugin` with plugins, `## The commands of other parts`
+# with the parts and `## tehas remote` with the runner commands.
 # `## tehasbot review` went with the review loop in 2.0, `## tehasbot protolab`
-# with the Protolab, `## tehas outsource` with outsource and `## tehasbot top`
-# with the host panel, `## tehas console` with the tail verb, `## tehas preview`
-# with the previews read and `## tehas config` with the live change of the counts.
-t_case "the tools pages hold the 47 sections of the commands, each once"
-t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 47
+# with the Protolab, `## tehas outsource` with outsource, `## tehasbot top` with
+# the host panel, `## tehas console` with the tail verb, `## tehas preview` with
+# the previews read and `## tehas config` with the live change of the counts.
+t_case "the tools pages hold the 48 sections of the commands, each once"
+t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 48
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
    | sort | uniq -d | wc -l | tr -d ' ')" 0
 
@@ -238,7 +238,7 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 40
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 41
 t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 11
 t_lists_of tehas "$T/list-tehas"
 t_lists_of tehasbot "$T/list-tehasbot"

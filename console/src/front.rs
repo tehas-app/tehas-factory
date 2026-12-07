@@ -66,7 +66,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 38] = [
+const VERBS: [&str; 39] = [
     "work",
     "index",
     "dispatch",
@@ -99,6 +99,7 @@ const VERBS: [&str; 38] = [
     "refresh",
     "github",
     "plugin",
+    "remote",
     "wake",
     "blockers",
     "answer",
@@ -131,7 +132,7 @@ fn tehas(words: &[String]) -> Go {
         "github" => Go::Verb,
         "mcp" if word(1) != Some("serve") => Go::Verb,
         // A plugin author's folder, on any machine: no instance settings.
-        "plugin" if word(1) == Some("check") => Go::Verb,
+        "plugin" if matches!(word(1), Some("check" | "test")) => Go::Verb,
         c => script("tehas", c).map_or(Go::Run, Go::Script),
     }
 }
@@ -317,6 +318,7 @@ mod tests {
         }
         assert_eq!(t(&["dev", "--issue", "7"]), Go::Verb);
         assert_eq!(t(&["plugin", "check", "."]), Go::Verb);
+        assert_eq!(t(&["plugin", "test", "."]), Go::Verb);
         assert_eq!(t(&["plugin", "review", "floorplan"]), Go::Run);
         assert_eq!(t(&["plugin"]), Go::Run);
         for c in ["dispatch", "github-token"] {
@@ -828,7 +830,7 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(marked, [("plugin", "plugins")]);
+        assert_eq!(marked, [("plugin", "plugins"), ("remote", "remote-runner")]);
         for (command, name) in marked {
             for r in pinned.iter().filter(|r| r.command == command) {
                 assert_eq!(r.building.as_deref(), Some(name), "{r:?}");
@@ -893,10 +895,11 @@ mod tests {
             assert!(fs::metadata(&file).is_ok(), "no {file}");
         }
         // Files the docs server serves or the release carries, no command's
-        // output, and those of plugins, which is still being built: its
+        // output, those of plugins, which is still being built: its
         // commands', its manifest's, its run's context and its view's messages,
-        // and an adapter's route table; and the work order id that the
-        // outputs above name by its pattern.
+        // and an adapter's route table; the work order id that the outputs
+        // above name by its pattern; and those of the runner commands, still
+        // being built too.
         named.extend([
             "work-order",
             "adapter-routes",
@@ -905,14 +908,23 @@ mod tests {
             "plugin",
             "plugin-manifest",
             "plugin-context",
+            "plugin-ctx",
             "plugin-review",
             "plugin-skills",
+            "plugin-test",
             "plugin-verdict",
             "plugin-view-answer",
             "plugin-view-error",
             "plugin-view-output",
             "plugin-view-press",
             "plugin-view-ready",
+            "remote-attempt",
+            "remote-check-in",
+            "remote-hold",
+            "remote-offers",
+            "remote-result",
+            "remote-state",
+            "remote-token",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {

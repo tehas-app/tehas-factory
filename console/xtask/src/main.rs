@@ -14,6 +14,7 @@
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
 //!   xtask plugin-types --root <dir>
+//!   xtask plugin-shapes --root <dir>
 //!   xtask adapter-wit --root <dir>
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask query-corpus [--check] --out <file>
@@ -33,7 +34,8 @@
 //! `xtask test-task`, a process of this program's own. kani-shard is the
 //! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
-//! api/tehas.d.ts from api/wit: src/plugin_types.rs. adapter-wit writes
+//! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
+//! api/wit/shapes-2.0.0.txt from api/wit: src/plugin_shapes.rs. adapter-wit writes
 //! api/adapter/adapter.wit from console/ports: src/adapter_wit.rs.
 //! gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
@@ -58,6 +60,7 @@ mod kani;
 mod lean;
 mod notes;
 mod pack;
+mod plugin_shapes;
 mod plugin_types;
 mod polyfills;
 mod query_corpus;
@@ -86,6 +89,7 @@ fn main() -> ExitCode {
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
         Some("plugin-types") => plugin_types(&args[1..]),
+        Some("plugin-shapes") => plugin_shapes(&args[1..]),
         Some("adapter-wit") => adapter_wit(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("query-corpus") => query_corpus(&args[1..]),
@@ -104,6 +108,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
             eprintln!("       xtask plugin-types --root <dir>");
+            eprintln!("       xtask plugin-shapes --root <dir>");
             eprintln!("       xtask adapter-wit --root <dir>");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask query-corpus [--check] --out <file>");
@@ -208,6 +213,26 @@ fn plugin_types(args: &[String]) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xtask: plugin-types: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `plugin-shapes --root <dir>`: api/wit/shapes-2.0.0.txt from api/wit,
+/// under `<dir>`.
+fn plugin_shapes(args: &[String]) -> ExitCode {
+    let [flag, root] = args else {
+        eprintln!("xtask: usage: xtask plugin-shapes --root <dir>");
+        return ExitCode::from(64);
+    };
+    if flag != "--root" {
+        eprintln!("xtask: usage: xtask plugin-shapes --root <dir>");
+        return ExitCode::from(64);
+    }
+    match plugin_shapes::write(std::path::Path::new(root)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("xtask: plugin-shapes: {e}");
             ExitCode::from(1)
         }
     }
