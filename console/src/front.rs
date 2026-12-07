@@ -893,7 +893,7 @@ mod tests {
         }
         // Files the docs server serves or the release carries, no command's
         // output, and those of plugins, which is still being built: its
-        // commands', its manifest's and its run's context.
+        // commands', its manifest's, its run's context and its view's messages.
         named.extend([
             "host-bridge",
             "settings-rules",
@@ -903,6 +903,11 @@ mod tests {
             "plugin-review",
             "plugin-skills",
             "plugin-verdict",
+            "plugin-view-answer",
+            "plugin-view-error",
+            "plugin-view-output",
+            "plugin-view-press",
+            "plugin-view-ready",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {
