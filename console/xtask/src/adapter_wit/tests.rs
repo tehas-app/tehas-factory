@@ -314,6 +314,106 @@ fn a_handle_is_a_resource_the_site_opens_with_its_supertraits_methods() {
     assert!(text.contains("  /// The realms this site serves.\n  realms: func() -> list<realm>;\n"));
 }
 
+/// A site with a second handle, whose trait stands on the first's: the
+/// write handle beside its read handle, as the world's tickets are.
+const SITE_WRITE: &str = r#"
+/// One realm's supplier.
+pub trait Site: Send + Sync {
+    /// The realms this site serves.
+    fn realms(&self) -> &[Realm];
+    /// A people handle.
+    fn people(&self, by: &Actor, caller: Caller) -> Got<Box<dyn People + Send>>;
+    /// A writer handle.
+    fn writer(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Writer + Send>>;
+    /// Calls by caller.
+    fn meter(&self) -> Vec<MeterRow>;
+}
+"#;
+
+/// The people port's writes, on the reads' trait.
+const WRITER: &str = r#"
+/// The people port's writes.
+pub trait Writer: People {
+    /// Write a note.
+    fn note(&mut self, who: &Login, text: String) -> Got<bool>;
+}
+"#;
+
+/// A write resource holds its own trait's methods alone: the read handle
+/// it stands beside owns its trait, so the chain stops at a handle, and
+/// `take-reports` comes from the site's template once, never through a
+/// chain (Q-12).
+#[test]
+fn a_write_resource_holds_its_own_methods_beside_its_read_handle() {
+    let text = render(
+        &World {
+            handles: &[("People", "people"), ("Writer", "writer")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE_WRITE.to_string()),
+            ("people.rs".to_string(), format!("{PEOPLE}\n{WRITER}")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        block(&text, "resource writer {"),
+        "resource writer {\n\
+         \x20   /// A writer handle.\n\
+         \x20   open: static func(by: actor, caller: caller) -> result<writer, outcome>;\n\
+         \x20   /// The reports since the last take.\n\
+         \x20   take-reports: func() -> list<report>;\n\
+         \x20   /// Write a note.\n\
+         \x20   note: func(who: login, text: string) -> result<bool, outcome>;\n\
+         \x20 }"
+    );
+    // The reads' methods stay with the read resource, and `take-reports`
+    // is the template's once for each, never twice through the chain.
+    assert_eq!(text.matches("take-reports: func()").count(), 2, "{text}");
+    assert_eq!(text.matches("me: func()").count(), 1, "{text}");
+}
+
+/// The ports make a write handle beside the read it pairs with.
+#[test]
+fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
+    assert_eq!(
+        PORTS.handles,
+        [
+            ("Identity", "identity"),
+            ("Tickets", "tickets"),
+            ("TicketWrites", "ticket_writes"),
+            ("CodeHost", "code_host"),
+        ]
+    );
+    let text = generate(&root()).unwrap();
+    for (_, name) in PORTS.handles {
+        let opened = block(&text, &format!("resource {} {{", name.replace('_', "-")));
+        let fns: Vec<&str> = opened
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains("func("))
+            .collect();
+        assert!(
+            fns[0].starts_with("open: static func(by: actor, caller: caller)"),
+            "{name}: {}",
+            fns[0]
+        );
+        assert!(
+            fns[1].starts_with("take-reports: func() -> list<report>"),
+            "{name}: {}",
+            fns[1]
+        );
+    }
+    // The write resource holds none of the reads.
+    let writes = block(&text, "resource ticket-writes {");
+    for read in ["cite:", "link:", "ticket:", "marks:", "notes:", "list:"] {
+        assert!(
+            !writes.lines().any(|l| l.trim().starts_with(read)),
+            "{read} is in the write resource:\n{writes}"
+        );
+    }
+}
+
 #[test]
 fn what_core_answers_and_what_the_world_does_not_hold_stay_out() {
     let text = small();

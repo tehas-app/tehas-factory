@@ -18,6 +18,7 @@ mod identity;
 mod imports;
 mod site;
 mod stub;
+mod ticket_writes;
 mod tickets;
 
 use std::alloc::{GlobalAlloc, Layout, System};

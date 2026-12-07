@@ -90,6 +90,14 @@ interface outcome {
     anonymous,
   }
 
+  /// A write of several parts, applied in order, that says how far it got.
+  record applied-step-part {
+    /// The parts applied, in order.
+    done: list<step-part>,
+    /// The part that stopped it, and why. None when every part was applied.
+    stopped: option<tuple<step-part, outcome>>,
+  }
+
   /// Seconds since the epoch, UTC.
   type at = s64;
 
@@ -122,6 +130,18 @@ interface outcome {
   /// A blueprint's number on the code host. Never assumed equal to a
   /// ticket's.
   type blueprint-no = string;
+
+  /// A body as a write takes it, and as its journal row keeps it: the text
+  /// when sent, its sum in the row, so the store keeps no body. A port method
+  /// given `Summed` answers `Refused(Invalid)` before any request. A body never
+  /// holds our markers: they travel beside it, and its sum is over the body
+  /// alone.
+  variant body {
+    /// The text, as it is sent.
+    text(string),
+    /// The text's sum, as a journal row keeps it.
+    summed(sum),
+  }
 
   /// The most items a caller takes. More than this is `Unread(Cut)`, but
   /// for a delta (`Tickets::delta`, `Blueprints::delta`, `CodeHost::delta`):
@@ -502,6 +522,9 @@ interface outcome {
     link: web-link,
   }
 
+  /// A colour. Six hex digits, checked when made.
+  type colour = string;
+
   /// A comment, or a note on a ticket, with its author and last editor.
   record comment {
     /// The comment.
@@ -876,6 +899,19 @@ interface outcome {
   /// does not know.
   type mark-name = string;
 
+  /// A project's own mark, as a project asks for it to exist. `colour` and
+  /// `about` are best effort: an adapter whose site has no colour or text for
+  /// a mark ignores them, and the mark is still made. `name` alone is the
+  /// contract.
+  record mark-spec {
+    /// The mark's name.
+    name: mark-name,
+    /// Its colour, if the site has one.
+    colour: option<colour>,
+    /// Its text, if the site has one.
+    about: option<string>,
+  }
+
   /// One marker, as the adapter reads it from a comment or a body, with a
   /// typed payload per kind. The comment's author and last editor are the
   /// comment's own fields. A text's markers are in the order they stand in
@@ -956,6 +992,19 @@ interface outcome {
   record marker-declined {
     /// The id of the question's comment.
     question: comment-id,
+  }
+
+  /// How an edit changes the markers of what it edits. A marker in `set`
+  /// replaces the one of the same kind and key, or is added; one named in
+  /// `drop` is taken off; every other marker is kept where it stands, an
+  /// `Unreadable` one included, and a block whole, from its open line to its
+  /// close line. The default changes none. A `set` that holds a marker that
+  /// is not [`Marker::writable`] is `Refused(Invalid)` before any request.
+  record marker-edit {
+    /// The markers to set.
+    set: list<marker>,
+    /// The markers to take off, by kind and key.
+    drop: list<tuple<marker-kind, option<marker-key>>>,
   }
 
   /// One marker, as the adapter reads it from a comment or a body, with a
@@ -1145,6 +1194,26 @@ interface outcome {
     action: millwright-action,
   }
 
+  /// A ticket to file.
+  record new-ticket {
+    /// Its title.
+    title: string,
+    /// Its text.
+    text: body,
+    /// Our markers, beside the text.
+    markers: list<marker>,
+    /// The marks it carries.
+    marks: list<mark>,
+    /// Its type, if any.
+    kind: option<kind>,
+    /// How soon it is to be worked on.
+    priority: priority,
+    /// Its target, if any.
+    target: option<target-id>,
+    /// The ticket it is a part of, if any.
+    parent: option<ticket-key>,
+  }
+
   /// Why a change cannot merge now, in the words both code hosts have.
   enum not-mergeable {
     /// Its branch conflicts with the base.
@@ -1293,6 +1362,22 @@ interface outcome {
     board,
     /// A port this copy does not know.
     unknown,
+  }
+
+  /// A write's answer: what it made, and where a person opens it.
+  record posted-comment-id {
+    /// What it made.
+    id: comment-id,
+    /// Where a person opens it.
+    link: web-link,
+  }
+
+  /// A write's answer: what it made, and where a person opens it.
+  record posted-ticket-key {
+    /// What it made.
+    id: ticket-key,
+    /// Where a person opens it.
+    link: web-link,
   }
 
   /// How soon a ticket is to be worked on.
@@ -1653,6 +1738,43 @@ interface outcome {
     unknown,
   }
 
+  /// The parts of one press or one decision, applied in this order. The one
+  /// path by which marks go on and off a ticket, acts included. The note part
+  /// is written when `note` or `markers` is given: its text, and its markers
+  /// beside it.
+  record step {
+    /// The note's text.
+    note: option<string>,
+    /// Our markers, beside the note.
+    markers: list<marker>,
+    /// The marks to take off.
+    unmark: list<mark>,
+    /// The marks to put on.
+    mark: list<mark>,
+    /// Close the ticket, for this reason.
+    close: option<close-reason>,
+  }
+
+  /// One part of a `Step`.
+  variant step-part {
+    /// The note, with its markers.
+    note,
+    /// A mark taken off.
+    unmark(mark),
+    /// A mark put on.
+    mark(mark),
+    /// The close.
+    close,
+  }
+
+  /// A body or a file named by its sum: sha-256 in hex, and its length.
+  record sum {
+    /// The sha-256 of the bytes.
+    sha256: sha256,
+    /// The number of bytes.
+    len: string,
+  }
+
   /// A tag of the project.
   record tag {
     /// Its name.
@@ -1686,6 +1808,18 @@ interface outcome {
     open-count: u32,
     /// How many of its tickets are closed.
     closed-count: u32,
+  }
+
+  /// A change to a target.
+  variant target-edit {
+    /// A new title.
+    retitle(string),
+    /// A new due date, or none.
+    due(option<at>),
+    /// Close it.
+    close,
+    /// Open it again.
+    reopen,
   }
 
   /// A release target's id, made by the adapter. Stored and compared only.
@@ -1956,6 +2090,15 @@ interface outcome {
     more: bool,
   }
 
+  /// What `prepare` could not do.
+  record unprepared {
+    /// The first mark it could not make; None when the site failed before
+    /// it tried one.
+    mark: option<mark-name>,
+    /// Why.
+    why: outcome,
+  }
+
   /// Why an answer could not be read whole.
   enum unread {
     /// More than the bound.
@@ -2081,7 +2224,7 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{account, account-id, actor, at, blocker, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, filed, filter, happened-kind, item, kind, login, mark, mark-held, marker, marker-key, marker-kind, meter-row, outcome, part, realm, release, repo-path, report, rev, review-comment, sign-in-state, standing, tag, tag-name, target, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, web-link, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
+  use outcome.{account, account-id, actor, applied-step-part, at, blocker, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, filed, filter, happened-kind, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, meter-row, new-ticket, outcome, part, posted-comment-id, posted-ticket-key, priority, realm, release, repo-path, report, rev, review-comment, revision, sign-in-state, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
 
   /// The realms this site serves: a code host serves all three where
   /// issues and tickets come from its own tracker.
@@ -2251,6 +2394,86 @@ interface site {
     delta: func(%from: option<cursor>, bound: bound) -> result<ticket-delta, outcome>;
     /// A link a visitor opens to file a ticket with this text filled in.
     new-ticket-link: func(title: string, text: string) -> web-link;
+  }
+
+  /// The tickets port's writes.
+  resource ticket-writes {
+    /// A tickets write handle.
+    open: static func(by: actor, caller: caller) -> result<ticket-writes, outcome>;
+    /// The reports since the last take, each kind once with its count.
+    take-reports: func() -> list<report>;
+    /// The parts of one step, in order, with how far it got, and the note's
+    /// answer when the note part was applied. The history then names this
+    /// handle's account. The journal sends a step part by part instead;
+    /// this is for a caller with no journal.
+    apply: func(key: ticket-key, step: step) -> tuple<applied-step-part, option<posted-comment-id>>;
+    /// Make sure the site can carry every mark of the factory. A mark that
+    /// cannot be made stops none of the others; the first that failed is
+    /// the answer.
+    prepare: func() -> result<_, unprepared>;
+    /// Make sure the site can carry this one mark of the factory, as
+    /// `prepare` does for each: made, or brought to the colour and text the
+    /// adapter's table gives it, whatever the state of the others. A
+    /// project's own mark is `ensure_mark`'s: `Refused(Invalid)` here.
+    /// Provided: `Refused(Unsupported)` (Decided 127).
+    prepare-one: func(mark: mark) -> result<_, outcome>;
+    /// Make sure a project's own mark exists. Already there is done. Its
+    /// colour and text are made to match where the site has them and the
+    /// spec gives them; a site without them ignores both, and that is done
+    /// too.
+    ensure-mark: func(spec: mark-spec) -> result<_, outcome>;
+    /// Put a mark on.
+    mark: func(key: ticket-key, mark: mark) -> result<_, outcome>;
+    /// Take a mark off.
+    unmark: func(key: ticket-key, mark: mark) -> result<_, outcome>;
+    /// Close the ticket. A closed ticket is done and keeps its reason:
+    /// closed is closed.
+    close: func(key: ticket-key, reason: close-reason) -> result<_, outcome>;
+    /// Close the ticket and answer the site's own time of it: Some while
+    /// the ticket stands closed and the site says one, None where it says
+    /// none. The raiser of `ticket.closed` takes the moment from here and
+    /// never makes one up. A site that reads the time back overrides this;
+    /// the rest close and answer None, so adding the read never breaks an
+    /// adapter written against `close` alone.
+    close-at: func(key: ticket-key, reason: close-reason) -> result<option<at>, outcome>;
+    /// Write a note on the ticket, its markers beside it.
+    note: func(key: ticket-key, body: string, markers: list<marker>) -> result<posted-comment-id, outcome>;
+    /// File a new ticket. Its marks are asked, not promised: a site may
+    /// drop those the actor may not set and still make the ticket, and the
+    /// answer is then `Ok`, never a refusal of a ticket that was made. A
+    /// caller that needs the marks reads the ticket back or puts them.
+    file: func(new: new-ticket) -> result<posted-ticket-key, outcome>;
+    /// The ticket's own title and text. `since`: write only if the ticket is
+    /// still at this revision, else `Conflict(Changed)`. Markers not named in
+    /// `markers` are kept.
+    edit: func(key: ticket-key, title: option<string>, text: option<string>, markers: marker-edit, since: revision) -> result<web-link, outcome>;
+    /// Open a closed ticket again.
+    reopen: func(key: ticket-key) -> result<_, outcome>;
+    /// Set the ticket's type, or take it off.
+    set-kind: func(key: ticket-key, kind: option<kind>) -> result<_, outcome>;
+    /// Set the ticket's priority.
+    set-priority: func(key: ticket-key, p: priority) -> result<_, outcome>;
+    /// `key` waits on `on`, a ticket or, where the site lets a ticket wait on
+    /// one, a change. `Refused(Cycle)` when the site sees a loop;
+    /// `Refused(Unsupported)` for a change on a site that cannot hold it.
+    wait-on: func(key: ticket-key, on: item) -> result<_, outcome>;
+    /// `key` no longer waits on `on`.
+    stop-waiting: func(key: ticket-key, on: item) -> result<_, outcome>;
+    /// Assign an account of the ticket realm. `Refused(Invalid)` when the
+    /// site will not assign it here; the dispatcher's claim then stands
+    /// without it.
+    assign: func(key: ticket-key, who: account-id) -> result<_, outcome>;
+    /// Make `child` a part of `parent`.
+    add-part: func(parent: ticket-key, child: ticket-key) -> result<_, outcome>;
+    /// Take `child` out of `parent`'s parts.
+    remove-part: func(parent: ticket-key, child: ticket-key) -> result<_, outcome>;
+    /// Make a target. As with `file`, a target that was made is `Ok`,
+    /// whatever the site dropped from it.
+    new-target: func(title: string, due: option<at>) -> result<target-id, outcome>;
+    /// Change a target.
+    edit-target: func(id: target-id, edit: target-edit) -> result<_, outcome>;
+    /// Set the ticket's target, or take it off.
+    set-target: func(key: ticket-key, target: option<target-id>) -> result<_, outcome>;
   }
 
   /// The code host port's reads. A handle is bound to one project, one actor

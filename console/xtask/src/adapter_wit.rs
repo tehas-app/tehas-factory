@@ -21,7 +21,11 @@
 //!   re-exports whole;
 //! - every type is in the imported `outcome`, the world's one type owner.
 //!   `site` exports `Site`'s methods and one resource for each handle,
-//!   which `open` makes as the site's method does.
+//!   which `open` makes as the site's method does;
+//! - a resource holds its own trait's methods and not a supertrait that
+//!   is another handle (the host pairs a write handle with the read
+//!   handle it opens for the same actor and caller), and `take-reports`
+//!   comes from `Reports` once for every resource.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,6 +70,7 @@ pub const PORTS: World = World {
     handles: &[
         ("Identity", "identity"),
         ("Tickets", "tickets"),
+        ("TicketWrites", "ticket_writes"),
         ("CodeHost", "code_host"),
     ],
     site: &["realms", "meter", "mark_name", "marker_text"],
@@ -567,6 +572,13 @@ impl Writer<'_> {
                 let sup = last(&b.path)
                     .map(|s| s.ident.to_string())
                     .unwrap_or_default();
+                // A write resource holds its own trait's methods alone:
+                // the read handle it stands beside owns its trait. The
+                // site's template gives every resource `take-reports`,
+                // so `Reports` is never written through a chain.
+                if sup == "Reports" || self.world.handles.iter().any(|(h, _)| *h == sup) {
+                    continue;
+                }
                 if self.ports.traits.contains_key(&sup) {
                     self.methods(&sup, indent, out)?;
                 }
@@ -604,6 +616,15 @@ impl Writer<'_> {
             body.push_str(&docs(&f.attrs, "  "));
             body.push_str(&format!("  {}\n", self.func(name, &f.sig, "")?));
         }
+        let reports = self.trait_of("Reports")?;
+        let take = reports
+            .items
+            .iter()
+            .find_map(|i| match i {
+                TraitItem::Fn(f) if f.sig.ident == "take_reports" => Some(f),
+                _ => None,
+            })
+            .ok_or_else(|| "no method take_reports of Reports".to_string())?;
         for (handle, maker) in self.world.handles {
             let t = self.trait_of(handle)?;
             let f = method(maker)?;
@@ -612,6 +633,11 @@ impl Writer<'_> {
             body.push_str(&format!("  resource {} {{\n", kebab(handle)));
             body.push_str(&docs(&f.attrs, "    "));
             body.push_str(&format!("    {}\n", self.func("open", &f.sig, "static ")?));
+            body.push_str(&docs(&take.attrs, "    "));
+            body.push_str(&format!(
+                "    {}\n",
+                self.func("take_reports", &take.sig, "")?
+            ));
             self.methods(handle, "    ", &mut body)?;
             body.push_str("  }\n");
         }

@@ -124,6 +124,13 @@ fn the_laws_break_for_the_stub() {
         &[Login::new("tehas-bot"), Login::new("Tehas-Bot")],
     ));
     let a = probe::stub(FakeSite::new(&w));
+    let mut writes = a.ticket_writes(&full(), C).unwrap();
+    broken(laws::tickets::removing_an_absent_mark_is_done(
+        writes.as_mut(),
+        &w.key(1),
+        &Mark::State(State::Running),
+    ));
+    let a = probe::stub(FakeSite::new(&w));
     let mut code_host = a.code_host(&full(), C).unwrap();
     broken(
         laws::code_host::branch_checks_are_the_branch_then_its_checks(

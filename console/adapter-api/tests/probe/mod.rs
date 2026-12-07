@@ -8,6 +8,7 @@
 //! lost on the way.
 
 mod code_host;
+mod ticket_writes;
 mod tickets;
 
 use std::collections::HashMap;
@@ -604,6 +605,9 @@ pub(crate) struct HeldTickets;
 /// The host's code host handle, as the probe holds it.
 pub(crate) struct HeldCodeHost;
 
+/// The host's tickets write handle, as the probe holds it.
+pub(crate) struct HeldTicketWrites;
+
 type Handles = Box<dyn Identity + Send>;
 
 impl Host {
@@ -857,6 +861,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         },
     )?;
     tickets::link(&mut i)?;
+    ticket_writes::link(&mut i)?;
     code_host::link(&mut i)?;
     Ok(())
 }
