@@ -260,55 +260,28 @@ thread_local! {
 }
 
 /// How many reads of a page this thread has begun, the tree builder's and
-/// the hand readers' here. The gate answers a request with none, which a
+/// the hand reader's here. The gate answers a request with none, which a
 /// test holds.
 pub fn reads() -> usize {
     page::reads() + HAND.with(Cell::get)
 }
 
-/// `doc` with the import map `map` as its first script: just after the
-/// `<head>` start tag, or else just after the doctype and an `<html>` start
-/// tag, before any other tag. The browser's policy then names the map by
-/// its hash, as any inline script.
+/// `doc` with the import map `map` as its first script, where
+/// `page::import_map_at` places it, the tokenizer of the page's reads
+/// reading the page: just after the `<head>` start tag, or else just
+/// after the doctype and an `<html>` start tag, before any other tag or
+/// text. The browser's policy then names the map by its hash, as any
+/// inline script.
 pub fn with_import_map(doc: &[u8], map: &str) -> Vec<u8> {
-    placed(doc, import_map_at(doc), map)
+    placed(doc, page::import_map_at(doc), map)
 }
 
-/// `doc` with the import map `map` at `at`, a place [`import_map_at`]
-/// found and [`keep`] kept.
+/// `doc` with the import map `map` at `at`, a place
+/// `page::import_map_at` found and [`keep`] kept.
 pub fn placed(doc: &[u8], at: usize, map: &str) -> Vec<u8> {
     let at = at.min(doc.len());
     let block = format!("<script type=\"importmap\">{map}</script>");
     [&doc[..at], block.as_bytes(), &doc[at..]].concat()
-}
-
-/// Where [`with_import_map`] puts the import map in `doc`.
-pub fn import_map_at(doc: &[u8]) -> usize {
-    HAND.with(|h| h.set(h.get() + 1));
-    let mut at = 0;
-    let mut i = 0;
-    while let Some(lt) = find(doc, b"<", i) {
-        if doc[lt..].starts_with(b"<!--") {
-            i = comment_end(doc, lt + 4);
-            continue;
-        }
-        if doc.get(lt + 1) == Some(&b'!') {
-            at = find(doc, b">", lt).map_or(doc.len(), |e| e + 1);
-            i = at;
-            continue;
-        }
-        let (name, _, end) = tag(doc, lt + 1);
-        if name == b"html" || name == b"head" {
-            at = end;
-            i = end;
-            if name == b"head" {
-                break;
-            }
-            continue;
-        }
-        break;
-    }
-    at
 }
 
 /// The policy of a document whose blocks are `b`, framed by the view itself
@@ -383,7 +356,7 @@ pub fn record(doc: &[u8], map: &str) -> String {
         Ok(b) => format!("{name} {}\n", sources(&b)),
         Err(why) => format!("{name} refused {}\n", why.why()),
     };
-    let at = import_map_at(doc);
+    let at = page::import_map_at(doc);
     format!(
         "at {at}\n{}{}",
         line("plain", doc),

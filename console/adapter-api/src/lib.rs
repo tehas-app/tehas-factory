@@ -1,6 +1,7 @@
 //! The host side of the adapter's world, `tehas:adapter@2.0.0`, written
 //! from `console/ports` into `api/adapter/adapter.wit` by `cargo xtask
-//! adapter-wit` (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2).
+//! adapter-wit` (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2),
+//! and the caller's side of the adapter host's sockets (10.6).
 //!
 //! - `bindings`: what wasmtime generates from the WIT.
 //! - `cross`: each port type to the world's and back, every answer held to
@@ -9,17 +10,41 @@
 //!   before it is instantiated; the loader joins with the adapter host
 //!   (#3339).
 //! - `shim`: the ports' traits over one pass's instance of an adapter.
+//! - `frame`: the wire profile, version 1 (10.2): a pure codec over bytes,
+//!   owned here so the host and the callers share one protocol owner.
+//! - `sockets`: the five sockets and the port-set table (10.5), owned here
+//!   for the same reason; the host binds them.
+//! - `caller`: the caller's side of a socket: the frames this end sends
+//!   and reads, with the host's questions answered as 10.2 asks.
+//! - `typed`: a call's arguments and answer as the profile's items, in the
+//!   ports' own shapes.
+//! - `site`: `tehas_ports::Site` over the adapter host's local socket
+//!   (10.6): the callers take their ports from the operator's adapter
+//!   (#3325).
+//! - `serve`: the host's side of a caller socket, answered from any
+//!   `tehas_ports::Site`: the adapter host's shim, or the ports' fake in a
+//!   test.
+//! - `operator`: where each program takes its `Site`: the operator's
+//!   socket directory, and its caller socket in it.
 //! - `http`: `http.request`, the host function an adapter reaches the
 //!   network by, in `api/adapter/http.wit`.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
-//! through a component, in `tests/laws`, a module for each handle, and
-//! the import check's in `tests/laws/imports.rs`.
+//! through a component, in `tests/laws`, a module for each handle; the
+//! import check's in `tests/laws/imports.rs`; the caller's in
+//! `tests/caller_laws.rs`.
 
 pub mod bindings;
+pub mod caller;
 pub mod cross;
+pub mod frame;
 pub mod http;
 pub mod imports;
+pub mod operator;
+pub mod serve;
 pub mod shim;
+pub mod site;
+pub mod sockets;
+pub mod typed;
 
 pub use shim::Adapter;

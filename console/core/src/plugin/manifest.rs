@@ -28,9 +28,9 @@ pub const PATH_MAX: usize = 255;
 /// The most asks. The table is silent on a count, so 1.x's bound stands.
 pub const ASKS_MAX: usize = 32;
 
-/// Floating 1.6: the most `clock:` words, and times a day over them all.
+/// Floating 1.6: the most `clock:` words. The most times a day over them
+/// all is the grant module's.
 const CLOCK_WORDS_MAX: usize = 4;
-const CLOCK_TIMES_MAX: usize = 24;
 /// The most actions. The table is silent, so 1.x's bound stands.
 pub const ACTIONS_MAX: usize = 2;
 /// The most skills. The table is silent, so 1.x's bound stands.
@@ -1042,9 +1042,10 @@ fn schedules(asks: &[String], out: &mut Refusals) {
             .collect();
         times.sort_unstable();
         times.dedup();
-        if times.len() > CLOCK_TIMES_MAX {
+        if times.len() > grant::CLOCK_TIMES_MAX {
             out.say(format!(
-                "asks: clock: at most {CLOCK_TIMES_MAX} times a day, and {name} has {}",
+                "asks: clock: at most {} times a day, and {name} has {}",
+                grant::CLOCK_TIMES_MAX,
                 times.len()
             ));
             break;

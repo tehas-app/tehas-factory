@@ -91,6 +91,9 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_MCP_CHECKOUT",
     "TEHAS_PROC_DIR",
     "TEHAS_SETTINGS_CMD",
+    // The adapter host's socket directory, which the operator gives each
+    // program that takes its ports (adapter-api/src/operator.rs).
+    "TEHAS_ADAPTER_SOCK_DIR",
     // The tests' answers of the store (store/src/call.rs), which a release
     // build of the store never reads.
     "TEHAS_TEST_STORE_ANSWERS",

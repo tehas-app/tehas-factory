@@ -82,6 +82,9 @@ pub const PORTS: World = World {
         ("CodeHost", "download"),
         ("CodeHost", "archive"),
         ("CodeHost", "remote"),
+        // The code host's public fact, asked of identity by the plugin
+        // gate: answered by the adapter host until the world holds it.
+        ("Identity", "public"),
     ],
     // The type owner, the one way to the network (10.3), and the pass's
     // log. More imports join as minors when their host side lands: an
