@@ -204,6 +204,8 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   of the default branch, as the previews last listed them (#3897).
 - The plugin manifest reader reads the 2.2 table, and `api/plugin-manifest.schema.json` is the schema of `tehas-plugin.json`. A manifest for a major this tehas does not read is refused with its reason, and `tehas plugin check` exits 3, as it does for any rule the manifest breaks; a refused manifest is never a settings failure.
 - `tehas plugin` says a 2.x plugin's views by their ids, and a 2.x manifest is read without a build, so an update fetches, reads and marks it ready without touching docker.
+- A cycle's pi children load pi-rukas from its prebuilt JavaScript bundles instead of the shipped jiti compile cache: about 0.8 s per child instead of about 1.4 s. The sandbox image sets `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot`, and its build fails if the bundles are missing (#4245).
+- tehas follows the 0.16 line of pi-rukas, whose `install.sh` registers the extension at those bundles (trail-openers/pi-rukas#2829).
 
 ### Adopter action
 
@@ -233,6 +235,8 @@ library and the pointer's pins from the new stamp; nothing else changed.
 If your instance's `sandbox.Dockerfile` runs `docker`, install the Docker client there; otherwise nothing, as the next `tehas update` rebuilds the image.
 
 Third-party and own plugins still shipping a `plugin: 1` manifest are refused until their manifest carries the 2.2 fields; `tehas plugin check <dir>` names each rule a manifest breaks.
+
+To keep children compiling from TypeScript, set `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=source` in the instance settings. If your instance sets `PI_RUKAS_FOLLOW` itself, move it to the 0.16 line or to a pi-rukas commit v0.16.11 or later: a too-old pi-rukas has no bundles, and the base build stops on it. Otherwise nothing, as the next `tehas update` rebuilds the image.
 
 ## v2.0.1 (2026-12-03)
 
