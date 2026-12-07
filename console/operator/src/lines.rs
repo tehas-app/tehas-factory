@@ -58,6 +58,10 @@ impl Log for Lines {
         let crosses = line.len().min(LINE_MAX) >= left;
         let mut line = line;
         cut(&mut line, LINE_MAX.min(left - 1));
+        // A cut keeps the whole allocation the guest sent, so every kept
+        // line gives back what it does not hold: the memory kept is then
+        // bounded by the total too.
+        line.shrink_to_fit();
         kept.bytes = if crosses {
             TOTAL_MAX
         } else {
@@ -174,6 +178,34 @@ mod tests {
         assert_eq!(kept.len(), before + 1);
         assert_eq!(kept[before], "c".repeat(999), "cut to what is left");
         assert_eq!(cost(&kept), TOTAL_MAX);
+    }
+
+    /// What the kept lines hold in memory: the sum of their capacities.
+    fn held(lines: &Lines) -> usize {
+        let kept = lines.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.lines.iter().map(String::capacity).sum()
+    }
+
+    #[test]
+    fn a_flood_of_huge_lines_holds_at_most_the_total() {
+        let mut lines = Lines::new();
+        // Each line is sent whole, its capacity its length, as the guest's
+        // string arrives.
+        let huge = "h".repeat(64 * LINE_MAX);
+        for _ in 0..200 {
+            lines.log(huge.clone());
+        }
+        assert_eq!(cost(&lines.taken()), TOTAL_MAX);
+        assert!(
+            held(&lines) <= TOTAL_MAX,
+            "the kept lines hold {} bytes",
+            held(&lines)
+        );
+        let mut roomy = String::with_capacity(4 * LINE_MAX);
+        roomy.push_str("short");
+        let mut fresh = Lines::new();
+        fresh.log(roomy);
+        assert_eq!(held(&fresh), "short".len(), "a line not cut is kept tight");
     }
 
     #[test]
