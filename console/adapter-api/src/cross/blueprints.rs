@@ -194,6 +194,11 @@ mod tests {
             p::AccountKind::Person,
         ));
         bp.author_relation = Some(p::Relation::Member);
+        bp.editor = Some(p::Account::new(
+            p::Realm::Issues,
+            p::Login::new("bob"),
+            p::AccountKind::Person,
+        ));
         bp.edited = Some(p::At::new(9));
         bp.markers = vec![p::Marker::HoldCleared];
         bp.comments.items = vec![comment.clone()];

@@ -598,3 +598,328 @@ fn a_fetch_past_its_deadline_sends_nothing() {
     );
     assert!(into.is_empty());
 }
+
+/// A port's report of `calls` calls that answered `outcome`.
+fn report(outcome: Outcome, calls: u32) -> Report {
+    let mut r = Report::new(PortName::Blueprints, outcome);
+    r.calls = calls;
+    r
+}
+
+/// What the fake recorded of the last write it applied.
+fn last_write(w: &World) -> Write {
+    w.wrote().pop().expect("a write was applied").what
+}
+
+/// A marker and the drop that takes it off.
+fn dropped(marker: &Marker) -> (MarkerKind, Option<MarkerKey>) {
+    (marker.kind(), marker.key())
+}
+
+#[test]
+fn the_blueprint_write_and_its_read_handle_are_opened_for_the_same_actor_and_caller() {
+    const PAIRED: Caller = Caller::new("test.adapter.paired");
+    let by = Actor::Ours(Scope::Cycle);
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| b.title("a plan"));
+        let site = FakeSite::new(&w);
+        let adapter = probe::adapter(site.clone(), Lie::None);
+        let mut h = adapter.blueprint_writes(&by, PAIRED).unwrap();
+        let sent = w.sent();
+        assert!(h.comments(bp(no), b(10)).is_ok());
+        // A cycle comments with no marker.
+        assert!(h.comment(bp(no), "a comment", &[]).is_ok());
+        assert_eq!(w.sent() - sent, 2, "one read and one write sent");
+        assert_eq!(w.sent_by(&by), 2, "both as the cycle");
+        let rows: Vec<_> = site
+            .meter()
+            .into_iter()
+            .map(|r| (r.caller, r.port, r.pool, r.calls))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (PAIRED, PortName::Blueprints, Pool::Calls, 1),
+                (PAIRED, PortName::Blueprints, Pool::Writes, 1),
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_blueprint_reports_of_the_reads_come_first_then_the_writes() {
+    let by = Actor::Ours(Scope::Cycle);
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| b.title("a plan"));
+        let (_a, mut h) = writes(&w, &by);
+        let read = h.blueprint(bp(9999), Depth::All).map(drop).unwrap_err();
+        // A cycle closes no blueprint, but the request is sent.
+        let wrote = h.close(bp(no), true).unwrap_err();
+        assert_ne!(read, wrote, "the two reports tell apart");
+        assert_eq!(h.take_reports(), vec![report(read, 1), report(wrote, 1)]);
+        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+    }
+}
+
+/// Each write that traps is the port's failure, writes nothing, and is
+/// counted under the blueprints port: the read's by the read handle,
+/// first, and the writes' by the write resource, after it.
+#[test]
+fn a_trap_through_the_blueprint_writes_is_the_ports_failure() {
+    let trapped = tehas_adapter_api::shim::TRAPPED;
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| b.title("a plan").comment(FACTORY, "ours"));
+        let adapter = probe::adapter(FakeSite::new(&w), Lie::Trap);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        let rev = Revision::new("r1");
+        let new = NewBlueprint {
+            title: "another".into(),
+            body: Body::Text("Do it.".into()),
+            markers: vec![],
+        };
+        let edit = MarkerEdit::default();
+        let id = CommentId::new("a-comment");
+        assert_eq!(h.open(&new).map(drop), Err(trapped.clone()));
+        assert_eq!(
+            h.edit(bp(no), Some("t"), None, &edit, &rev).map(drop),
+            Err(trapped.clone())
+        );
+        assert_eq!(
+            h.comment(bp(no), "a comment", &[]).map(drop),
+            Err(trapped.clone())
+        );
+        assert_eq!(
+            h.edit_comment(&id, "edited", &edit, &rev).map(drop),
+            Err(trapped.clone())
+        );
+        assert_eq!(h.close(bp(no), true), Err(trapped.clone()));
+        assert_eq!(
+            h.blueprint(bp(no), Depth::All).map(drop),
+            Err(trapped.clone())
+        );
+        assert_eq!(
+            h.take_reports(),
+            vec![report(trapped.clone(), 1), report(trapped.clone(), 5)]
+        );
+        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+        assert!(w.wrote().is_empty(), "a trap writes nothing");
+    }
+}
+
+#[test]
+fn an_opened_blueprint_is_written_as_asked() {
+    for w in both() {
+        let (_a, mut h) = writes(&w, &full());
+        let new = NewBlueprint {
+            title: "a plan".into(),
+            body: Body::Text("Do it.".into()),
+            markers: vec![Marker::HoldCleared],
+        };
+        let posted = h.open(&new).unwrap();
+        assert_eq!(last_write(&w), Write::OpenBlueprint(new));
+        let held = h.blueprint(posted.id, Depth::All).unwrap();
+        assert_eq!(
+            (held.title.as_str(), held.body.as_str(), held.markers),
+            ("a plan", "Do it.", vec![Marker::HoldCleared])
+        );
+    }
+}
+
+#[test]
+fn a_blueprint_edit_is_written_as_asked() {
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| {
+            b.title("a plan").body("Do it.").marker(Marker::HoldCleared)
+        });
+        let (_a, mut h) = writes(&w, &full());
+        let since = h.blueprint(bp(no), Depth::All).unwrap().revision;
+        let markers = MarkerEdit {
+            set: vec![park(no)],
+            drop: vec![dropped(&Marker::HoldCleared)],
+        };
+        h.edit(
+            bp(no),
+            Some("the plan"),
+            Some("Do it now."),
+            &markers,
+            &since,
+        )
+        .unwrap();
+        assert_eq!(
+            last_write(&w),
+            Write::EditBlueprint {
+                no: bp(no),
+                title: Some("the plan".into()),
+                body: Some(Body::Text("Do it now.".into())),
+                markers,
+                since,
+            }
+        );
+        let held = h.blueprint(bp(no), Depth::All).unwrap();
+        assert_eq!(held.markers, vec![park(no)]);
+        // Neither title nor body: each is sent as not asked.
+        let since = held.revision;
+        h.edit(bp(no), None, None, &MarkerEdit::default(), &since)
+            .unwrap();
+        assert_eq!(
+            last_write(&w),
+            Write::EditBlueprint {
+                no: bp(no),
+                title: None,
+                body: None,
+                markers: MarkerEdit::default(),
+                since,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_blueprint_comment_is_written_with_its_markers() {
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| b.title("a plan"));
+        let (_a, mut h) = writes(&w, &full());
+        let markers = vec![park(no), Marker::HoldCleared];
+        let posted = h.comment(bp(no), "with markers", &markers).unwrap();
+        assert_eq!(
+            last_write(&w),
+            Write::Comment {
+                on: bp(no),
+                body: Body::Text("with markers".into()),
+                markers: markers.clone(),
+            }
+        );
+        let held = h.comments_by_id(std::slice::from_ref(&posted.id));
+        assert_eq!(held[0].1.clone().map(|c| c.markers), Ok(markers));
+    }
+}
+
+#[test]
+fn a_comment_edit_is_written_with_its_marker_edit() {
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| b.title("a plan"));
+        let (_a, mut h) = writes(&w, &full());
+        let id = h.comment(bp(no), "first", &[park(no)]).unwrap().id;
+        let since = h.comments_by_id(std::slice::from_ref(&id))[0]
+            .1
+            .clone()
+            .unwrap()
+            .revision;
+        let markers = MarkerEdit {
+            set: vec![Marker::HoldCleared],
+            drop: vec![dropped(&park(no))],
+        };
+        h.edit_comment(&id, "first, edited", &markers, &since)
+            .unwrap();
+        assert_eq!(
+            last_write(&w),
+            Write::EditComment {
+                id: id.clone(),
+                body: Body::Text("first, edited".into()),
+                markers,
+                since,
+            }
+        );
+        let held = h.comments_by_id(std::slice::from_ref(&id));
+        assert_eq!(
+            held[0].1.clone().map(|c| c.markers),
+            Ok(vec![Marker::HoldCleared])
+        );
+    }
+}
+
+#[test]
+fn a_blueprint_is_closed_done_or_not_as_asked() {
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w
+            .blueprint(no, |b| b.title("a plan"))
+            .blueprint(no + 1, |b| b.title("another"));
+        let (_a, mut h) = writes(&w, &full());
+        for (n, done) in [(no, true), (no + 1, false)] {
+            h.close(bp(n), done).unwrap();
+            assert_eq!(
+                last_write(&w),
+                Write::CloseBlueprint { no: bp(n), done },
+                "{done}"
+            );
+            assert!(!h.blueprint(bp(n), Depth::All).unwrap().open);
+        }
+    }
+}
+
+/// A blueprint read through the component is the fake's own, its editor
+/// with it.
+#[test]
+fn a_blueprints_editor_is_read() {
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| b.title("a plan").body("Do it."));
+        let (_a, mut h) = writes(&w, &full());
+        let since = h.blueprint(bp(no), Depth::All).unwrap().revision;
+        h.edit(
+            bp(no),
+            None,
+            Some("Do it now."),
+            &MarkerEdit::default(),
+            &since,
+        )
+        .unwrap();
+        let direct = FakeSite::new(&w)
+            .blueprints(&full(), C)
+            .unwrap()
+            .blueprint(bp(no), Depth::All)
+            .unwrap();
+        assert!(direct.editor.is_some(), "the fake names the editor");
+        assert_eq!(h.blueprint(bp(no), Depth::All), Ok(direct));
+    }
+}
+
+/// A blueprint's comments read through the component are held to the
+/// depth's window: more than the window is cut, never taken, and a whole
+/// window that says more waits is cut too.
+#[test]
+fn a_blueprints_comments_are_held_to_the_depths_window() {
+    let w = World::split().blueprint(101, |b| {
+        b.title("a plan")
+            .comment("alice", "a")
+            .comment("bob", "b")
+            .comment("carol", "c")
+    });
+    let fake = FakeSite::new(&w);
+    let last = |n: u32| Depth::Last {
+        notes: std::num::NonZeroU32::new(n).unwrap(),
+    };
+    probe::held_to_what_was_asked(
+        "a blueprint's comments",
+        |n| {
+            probe::of_took(
+                fake.blueprints(&full(), C)
+                    .unwrap()
+                    .blueprint(bp(101), last(n))
+                    .map(|b| b.comments),
+            )
+        },
+        |n| {
+            probe::of_took(
+                reads(&w, Lie::Twice)
+                    .1
+                    .blueprint(bp(101), last(n))
+                    .map(|b| b.comments),
+            )
+        },
+    );
+    assert_eq!(
+        reads(&w, Lie::More)
+            .1
+            .blueprint(bp(101), Depth::All)
+            .map(drop),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+}
