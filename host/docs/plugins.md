@@ -189,8 +189,9 @@ chats: [obeya, wizard]
   with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
   as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
   A quoted value holds no backslash and no inner quote of its own kind.
-  Quote a value YAML reads as a null, a bool or a number, such as `~`,
-  `null`, `yes`, `off` or `123`: plain, it is refused.
+  Quote a value YAML reads as a null, a bool, a number or a date, such
+  as `~`, `null`, `yes`, `off`, `123`, `+.inf`, `1:30` or `2026-11-30`:
+  plain, it is refused.
 - `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
   with no empty item. A skill with no `chats` shows in no chat; the plugin
   is not refused. An empty list, `chats: []`, is refused.

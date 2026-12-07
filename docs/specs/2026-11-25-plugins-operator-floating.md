@@ -375,8 +375,10 @@ first plugin that needs it, in the next open minor. Each only adds.
   `SKILL.md`'s frontmatter:
   - `description` is the skill's `about`;
   - `chats` is the list of chat ids it shows in (`obeya`, `wizard`,
-    `assistant`, `plugin`). No `chats` means every chat. An unknown id is
-    refused at vetting.
+    `assistant`, `plugin`). No `chats` means no chat: the skill shows in
+    none and the plugin is not refused, #3371's fallback until `tehas
+    plugin review` prints each skill's chat set and a signed entry may
+    only narrow it. An unknown id is refused at vetting.
 - **Labels a plugin declares** (#3410). A field `labels`, a list of
   `{name, color, description}`, like `views`: data the plugin declares, not
   a grant.
