@@ -373,7 +373,8 @@ fn the_status_last_lines_of_the_baseline_are_in_order() {
         lines, sorted,
         "{BASELINE}: a field status.last line is out of order"
     );
-    assert_eq!(lines.len(), 12, "the block of twelve lines is not whole");
+    // Twelve lines, and the title of #3897 in its sorted place.
+    assert_eq!(lines.len(), 13, "the block of thirteen lines is not whole");
 }
 
 #[test]
