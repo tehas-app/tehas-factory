@@ -620,6 +620,10 @@ interface outcome {
   /// own tracker is on, so it can hold blueprints (and tickets, where they
   /// come from it).
   record facts {
+    /// The project's own id on the site, which a rename or a move keeps;
+    /// None from a site that gives none. A write handle pinned to an id
+    /// refuses every write where this is not it, None among them.
+    id: option<project-id>,
     /// The project's current name, after any rename or move. Where the
     /// site holds it to be the project the handle was made for, it is the
     /// configured spelling, so a name that differs means the project
@@ -1284,6 +1288,12 @@ interface outcome {
     /// In its turn. The default.
     normal,
   }
+
+  /// A project's own id on its site, made by the adapter: it stays when
+  /// the project is renamed or moved, and a project made again under the
+  /// same name has another. Setup records it, and a pinned write handle
+  /// compares it before it writes (`laws::pin`). Stored and compared only.
+  type project-id = string;
 
   /// A project as its site names it, for display. A caller never parses it.
   type project-name = string;

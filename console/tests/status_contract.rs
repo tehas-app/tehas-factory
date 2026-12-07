@@ -292,8 +292,37 @@ fn the_samples_between_them_hold_every_field_of_the_schema() {
     }
     let paths = schema_paths();
     assert!(paths.len() > 10, "{paths:?}");
-    let missing: Vec<_> = paths.difference(&held).cloned().collect();
+    // The work order of a building feature that nothing fills yet
+    // (work-orders): no sample can hold it until a release fills it.
+    let unfilled = BTreeSet::from([
+        "running.workOrder".to_string(),
+        "last.workOrder".to_string(),
+    ]);
+    let missing: Vec<_> = paths
+        .difference(&held)
+        .filter(|p| !unfilled.contains(*p))
+        .cloned()
+        .collect();
     assert!(missing.is_empty(), "in no sample: {missing:?}");
+}
+
+/// The work order nothing fills yet fits where the schema names it, and
+/// an id of another version or case does not.
+#[test]
+fn a_work_order_fits_a_cycle_row_and_one_of_another_shape_does_not() {
+    let set = |id: &str| format!(".running[0].workOrder = \"{id}\" | .last.workOrder = \"{id}\"");
+    assert_eq!(
+        check(&bad("busy", &set("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b"))),
+        ""
+    );
+    for wrong in [
+        "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b",
+        "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B",
+    ] {
+        let out = check(&bad("busy", &set(wrong)));
+        has(&out, ".running[0].workOrder:");
+        has(&out, ".last.workOrder:");
+    }
 }
 
 #[test]
