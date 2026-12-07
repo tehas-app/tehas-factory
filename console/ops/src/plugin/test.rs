@@ -204,7 +204,6 @@ pub fn main(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// The sample `name` of api/, as its text.
     fn sample(name: &str) -> String {
@@ -237,8 +236,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{dir}/args'\ncat '{dir}/answer'\nexit {code}\n",
             dir = d.display()
         );
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tehas_core::testing::write_exe(&path, script).unwrap();
         path
     }
 
@@ -347,7 +345,7 @@ mod tests {
         assert_eq!(main("p", None, false, &on, None), exit::FAILED);
         // Killed by a signal.
         let p = d.join(OPERATOR);
-        std::fs::write(&p, "#!/bin/sh\nkill -9 $$\n").unwrap();
+        tehas_core::testing::write_exe(&p, "#!/bin/sh\nkill -9 $$\n").unwrap();
         assert_eq!(main("p", None, false, &on, Some(&p)), exit::FAILED);
     }
 
