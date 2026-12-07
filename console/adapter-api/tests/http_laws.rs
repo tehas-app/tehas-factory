@@ -731,23 +731,220 @@ fn a_read_redirected_to_a_write_route_is_refused_and_not_followed_with_the_crede
     assert_eq!(g.left(), 4, "the write made is spent, the other goes back");
 }
 
+/// A route of `class` (write, idempotent) on the read method under
+/// items/{item}, ending in `last`, a literal or the variable `{what}`.
+fn item_route(last: &str, write: bool, idempotent: bool) -> Route {
+    let mut vars = vec![
+        (s("space"), Var::Instance(s("acme"))),
+        (s("project"), Var::Instance(s("widgets"))),
+        (s("item"), Var::Adapter(Type::Number)),
+    ];
+    if last == "{what}" {
+        vars.push((s("what"), Var::Adapter(Type::Label)));
+    }
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: format!("/spaces/{{space}}/{{project}}/items/{{item}}/{last}"),
+        vars,
+        query: vec![],
+        body: None,
+        write,
+        idempotent,
+    }
+}
+
+fn what(n: &str, w: &str) -> Outbound {
+    get(
+        "/spaces/{space}/{project}/items/{item}/{what}",
+        &[("item", n), ("what", w)],
+    )
+}
+
+fn unlock(n: &str) -> Outbound {
+    get(
+        "/spaces/{space}/{project}/items/{item}/unlock",
+        &[("item", n)],
+    )
+}
+
 #[test]
-fn a_redirect_to_a_path_both_classes_name_is_refused() {
+fn a_route_set_where_both_classes_name_one_path_never_begins() {
     let mut marked = lock_route();
     marked.path = s("/spaces/{space}/{project}/items/marked");
     marked.vars.retain(|(k, _)| k != "item");
+    for routes in [
+        vec![read_route(), marked.clone()],
+        vec![marked, read_route()],
+    ] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 1), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert_eq!(g.left(), Limits::default().pass, "nothing was reserved");
+        assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
+        assert!(g.wire().seen.is_empty());
+    }
+}
+
+#[test]
+fn the_round_three_proof_fails_closed_at_begin() {
+    // A read route whose last segment the adapter fills, and a write route
+    // on the same method whose path it can name: the adapter would reach
+    // the write route's path as reads, past the call's one write.
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    let routes = vec![item_route("{what}", false, true), lock_route()];
+    assert!(matches!(
+        g.begin(call(Credential::Factory, routes, 1), soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+    assert_eq!(g.left(), 5, "nothing was reserved");
+    assert_eq!(refused(g.request(what("8", "lock"))), Rule::NoCall);
+    assert_eq!(refused(g.request(what("9", "lock"))), Rule::NoCall);
+    assert_eq!(refused(g.request(lock("5"))), Rule::NoCall);
+    assert!(
+        g.wire().seen.is_empty(),
+        "no request on the write path left"
+    );
+    g.end();
+    assert_eq!(g.left(), 5);
+}
+
+#[test]
+fn two_write_routes_that_differ_in_idempotence_and_name_one_path_never_begin() {
+    for routes in [
+        vec![
+            item_route("{what}", true, true),
+            item_route("unlock", true, false),
+        ],
+        vec![
+            item_route("unlock", true, false),
+            item_route("{what}", true, true),
+        ],
+        vec![
+            item_route("{what}", false, true),
+            item_route("unlock", false, false),
+        ],
+    ] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 3), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert!(g.wire().seen.is_empty());
+    }
+}
+
+#[test]
+fn a_route_set_without_overlap_still_works() {
+    // Different segment counts, different literals, or different methods
+    // never name one path, whatever their classes.
     let mut g = gate();
-    g.begin(
-        call(Credential::Factory, vec![read_route(), marked], 1),
-        soon(),
-        None,
-    )
-    .unwrap();
+    let routes = vec![
+        read_route(),
+        lock_route(),
+        item_route("unlock", true, false),
+        label_route(),
+    ];
+    g.begin(call(Credential::Factory, routes, 3), soon(), None)
+        .unwrap();
+    g.request(item("7")).unwrap();
+    g.request(lock("7")).unwrap();
+    g.request(unlock("7")).unwrap();
+    g.request(label("a")).unwrap();
+    assert_eq!(g.wire().seen.len(), 4);
+    assert_eq!(refused(g.request(lock("8"))), Rule::Writes);
+    g.end();
+
+    // Routes of one class may name one path: a request is charged the same
+    // whichever names it.
+    let mut g = gate();
+    let routes = vec![
+        item_route("notes", false, true),
+        item_route("{what}", false, true),
+    ];
+    g.begin(call(Credential::Factory, routes, 0), soon(), None)
+        .unwrap();
+    g.request(what("7", "notes")).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn every_hop_the_first_included_is_charged_to_the_routes_its_path_names() {
+    // Two write routes, neither idempotent, that both name items/5/unlock.
+    let routes = || {
+        vec![
+            item_route("{what}", true, false),
+            item_route("unlock", true, false),
+        ]
+    };
+
+    // A maybe on the named route holds the first hop on the other.
+    let mut g = gate();
+    g.begin(call(Credential::Factory, routes(), 3), soon(), None)
+        .unwrap();
     g.wire_mut()
         .script
-        .push_back(redirect_to("/spaces/acme/widgets/items/marked"));
-    assert_eq!(after_send(g.request(item("7"))), Rule::Redirect);
-    assert_eq!(g.wire().seen.len(), 1);
+        .push_back(Err(Fault::Unavailable(Sent::Maybe)));
+    assert_eq!(
+        g.request(unlock("5")),
+        Err(Error::Unavailable(WSent::Maybe))
+    );
+    assert_eq!(refused(g.request(what("5", "unlock"))), Rule::Writes);
+    assert_eq!(refused(g.request(unlock("5"))), Rule::Writes);
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the path that may be done is sent once"
+    );
+    g.end();
+
+    // And the other way round, and at a redirect hop from a write route
+    // that names no path of theirs.
+    let mut close = lock_route();
+    close.path = s("/spaces/{space}/{project}/close/{item}");
+    let mut g = gate();
+    let mut three = routes();
+    three.push(close);
+    g.begin(call(Credential::Factory, three, 3), soon(), None)
+        .unwrap();
+    g.wire_mut()
+        .script
+        .push_back(Err(Fault::Timeout(Sent::Maybe)));
+    assert_eq!(
+        g.request(what("5", "unlock")),
+        Err(Error::Timeout(WSent::Maybe))
+    );
+    assert_eq!(refused(g.request(unlock("5"))), Rule::Writes);
+    g.wire_mut()
+        .script
+        .push_back(redirect_to("/spaces/acme/widgets/items/5/unlock"));
+    let close = get("/spaces/{space}/{project}/close/{item}", &[("item", "6")]);
+    assert_eq!(after_send(g.request(close)), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 2);
+    g.end();
+
+    // Every first hop spends one of the call's writes, whichever route the
+    // adapter named, and none of the pass's reads.
+    let limits = Limits {
+        pass: 5,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(call(Credential::Factory, routes(), 2), soon(), None)
+        .unwrap();
+    assert_eq!(g.left(), 3);
+    g.request(what("5", "unlock")).unwrap();
+    g.request(what("6", "close")).unwrap();
+    assert_eq!(refused(g.request(unlock("7"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 2);
+    g.end();
+    assert_eq!(g.left(), 3, "no read was charged, no write given back");
 }
 
 #[test]

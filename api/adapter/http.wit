@@ -62,8 +62,9 @@ interface http {
     /// A body where none is allowed, or one past its cap.
     body,
     /// A write past the number the port call allows, or a write again on
-    /// a route whose last write may have gone out. Every hop onto a write
-    /// route counts as one.
+    /// a path named by a route whose last write may have gone out. Every
+    /// hop onto a write route counts as one, the first included, and is
+    /// charged to every route its path names.
     writes,
     /// A redirect off the granted origins, from `https`, to no route, or
     /// onto a route not of the first route's class: a read onto a write

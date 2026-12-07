@@ -223,7 +223,7 @@ impl Call {
     /// method of another class (write or idempotent) that can name one
     /// path, so a request is charged the same whichever route names it.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
-        for (n, r) in self.routes.iter().enumerate() {
+        for (i, r) in self.routes.iter().enumerate() {
             let at = format!("{} {} {}", self.method, r.method, r.path);
             let Some(o) = grant.origin(&r.origin) else {
                 return Err(format!("{at}: the origin is not granted"));
@@ -256,14 +256,17 @@ impl Call {
             if r.write && self.writes == 0 {
                 return Err(format!("{at}: a write in a call of no writes"));
             }
-            let other = self.routes[..n].iter().find(|p| {
+            let other = self.routes[..i].iter().find(|p| {
                 p.origin == r.origin
                     && p.method == r.method
                     && (p.write, p.idempotent) != (r.write, r.idempotent)
                     && rules::overlap(&p.path, &r.path)
             });
             if let Some(p) = other {
-                return Err(format!("{at}: names a path of {}, of another class", p.path));
+                return Err(format!(
+                    "{at}: names a path of {}, of another class",
+                    p.path
+                ));
             }
         }
         Ok(())

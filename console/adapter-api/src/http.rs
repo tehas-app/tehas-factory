@@ -57,10 +57,11 @@ struct InFlight {
     maybe: BTreeSet<usize>,
 }
 
-/// The routes of the call in flight that name one request's path, by
-/// index, and the class the request is charged as: a write if any of them
-/// is, idempotent only if all are. `begin` refuses routes of one origin
-/// and method that overlap with another class, so they agree.
+/// Every route of the call in flight that names one request's filled
+/// path, by index, and the class they share: the class the request is
+/// charged as, whichever route the adapter asked by name. `begin` refuses
+/// routes of one origin and method that can name one path and differ in
+/// class, so they agree.
 struct Hit {
     routes: Vec<usize>,
     write: bool,
@@ -68,21 +69,35 @@ struct Hit {
 }
 
 impl Hit {
-    /// The routes of `routes` on `origin` with `method` that name `path`.
-    fn of(routes: &[Route], origin: &str, method: &str, path: &str) -> Hit {
-        let routes: Vec<usize> = routes
+    /// The routes of `routes` on `origin` with `method` that name `path`,
+    /// or None where none does or two of them differ in class.
+    fn of(routes: &[Route], origin: &str, method: &str, path: &str) -> Option<Hit> {
+        let named: Vec<(usize, &Route)> = routes
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.origin == origin && r.method == method && rules::overlap(&r.path, path))
-            .map(|(i, _)| i)
+            .filter(|(_, r)| {
+                r.origin == origin && r.method == method && rules::overlap(&r.path, path)
+            })
             .collect();
-        let all = || routes.iter().filter_map(|&i| routes_get(i));
-        let _ = all;
-        Hit {
-            routes,
-            write: false,
-            idempotent: true,
-        }
+        let (_, one) = named.first()?;
+        let (write, idempotent) = (one.write, one.idempotent);
+        named
+            .iter()
+            .all(|(_, r)| r.write == write && r.idempotent == idempotent)
+            .then(|| Hit {
+                routes: named.iter().map(|(i, _)| *i).collect(),
+                write,
+                idempotent,
+            })
+    }
+
+    /// Whether a write on these routes is past the call's writes, or
+    /// follows a write on any of them that may have gone out while
+    /// sending twice is not sending once.
+    fn held(&self, f: &InFlight) -> bool {
+        self.write
+            && (f.writes >= f.call.writes
+                || (!self.idempotent && self.routes.iter().any(|r| f.maybe.contains(r))))
     }
 }
 
@@ -100,12 +115,10 @@ pub enum Begin {
 
 /// A request the gate let through, built.
 struct Built {
-    route: usize,
+    hit: Hit,
     url: Url,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
-    write: bool,
-    idempotent: bool,
 }
 
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
@@ -212,10 +225,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         if !origin.methods.contains(&req.method) {
             return refused(Rule::Method);
         }
-        let Some((i, route)) =
-            f.call.routes.iter().enumerate().find(|(_, r)| {
-                r.origin == req.origin && r.method == req.method && r.path == req.path
-            })
+        let Some(route) = f
+            .call
+            .routes
+            .iter()
+            .find(|r| r.origin == req.origin && r.method == req.method && r.path == req.path)
         else {
             return refused(Rule::Route);
         };
@@ -249,8 +263,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return refused(Rule::Body);
             }
         }
-        if route.write && (f.writes >= f.call.writes || (!route.idempotent && f.maybe.contains(&i)))
-        {
+        // The request is charged to every route its filled path names, not
+        // to the one the adapter asked by name.
+        let Some(hit) = Hit::of(&f.call.routes, &req.origin, &req.method, &path) else {
+            return refused(Rule::Route);
+        };
+        if hit.held(f) {
             return refused(Rule::Writes);
         }
         let mut url = origin.url().clone();
@@ -265,12 +283,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             return refused(Rule::Path);
         }
         Ok(Built {
-            route: i,
+            hit,
             url,
             headers: req.headers.clone(),
             body: req.body.clone(),
-            write: route.write,
-            idempotent: route.idempotent,
         })
     }
 
@@ -299,17 +315,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
 
     /// Sends `b` and follows its redirects. Each hop is a request of its
     /// own: it counts against the call and the pass, and is recorded.
-    /// Every hop is charged to the route it hit, a write to the call's
-    /// writes and a read to the pass's budget; a redirect never changes
-    /// that class. Once a hop went out, no exit says that nothing was sent.
+    /// Every hop, the first included, is charged to the routes its path
+    /// names, a write to the call's writes and a read to the pass's budget;
+    /// a redirect never changes that class. Once a hop went out, no exit
+    /// says that nothing was sent.
     fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
         let mut method = req.method.clone();
         let mut body = b.body;
-        let mut route = b.route;
-        let mut write = b.write;
-        let mut idempotent = b.idempotent;
+        let write = b.hit.write;
+        let mut hit = b.hit;
         let mut hops = 0;
         loop {
             let path = url.path().to_string();
@@ -334,11 +350,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             // The first hop was held to the call's writes before it left;
             // each redirect hop onto a write route is held to them again,
-            // and to that route's last maybe, and one past them is not sent.
-            if hops > 0
-                && write
-                && (f.writes >= f.call.writes || (!idempotent && f.maybe.contains(&route)))
-            {
+            // and to the last maybe of every route its path names, and one
+            // past them is not sent.
+            if hops > 0 && hit.held(f) {
                 return Err(self.refusal(req, &path, hops, Rule::Writes, started));
             }
             let now = Instant::now();
@@ -402,8 +416,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         fault,
                         Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe)
                     );
-                    if maybe && write && !idempotent {
-                        f.maybe.insert(route);
+                    if maybe && write && !hit.idempotent {
+                        f.maybe.extend(hit.routes.iter().copied());
                     }
                     self.note(req, &path, Decision::Failed(fault), started);
                     return Err(match fault {
@@ -425,17 +439,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 hops += 1;
                 let next = (hops <= self.limits.redirects
                     && matches!(method.as_str(), "GET" | "HEAD"))
-                .then(|| self.redirect(&url, &method, &incoming.headers, b.write))
+                .then(|| self.redirect(&url, &method, &incoming.headers, write))
                 .flatten();
-                let Some((next, hit)) = next else {
+                let Some((next, to)) = next else {
                     self.refuse_last(Rule::Redirect);
                     return Err(Error::RefusedAfterSend(Rule::Redirect));
                 };
-                if let Some(r) = self.call.as_ref().and_then(|f| f.call.routes.get(hit)) {
-                    write = r.write;
-                    idempotent = r.idempotent;
-                }
-                route = hit;
+                hit = to;
                 url = next;
                 method = if method == "HEAD" {
                     method
@@ -465,33 +475,30 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
-    /// Where a redirect from `url` goes, and the index of the route it
-    /// hits, if it may: `https`, a granted origin, the path rules, and a
-    /// path on a route of the call in flight for `method` whose class is
-    /// `write`. A path that any route of the other class also names is
-    /// refused: a redirect never changes what a request is charged to.
+    /// Where a redirect from `url` goes, and the routes its path names, if
+    /// it may: `https`, a granted origin, the path rules, and a path named
+    /// by routes of the call in flight for `method` whose class is `write`.
+    /// A path that a route of the other class also names is refused: a
+    /// redirect never changes what a request is charged to.
     fn redirect(
         &self,
         url: &Url,
         method: &str,
         headers: &[(String, String)],
         write: bool,
-    ) -> Option<(Url, usize)> {
+    ) -> Option<(Url, Hit)> {
         let to = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("location"))?;
         let next = url.join(&to.1).ok()?;
         let origin = self.grant.origin_of(&next)?;
         let f = self.call.as_ref()?;
-        let mut hits = f.call.routes.iter().enumerate().filter(|(_, r)| {
-            r.origin == origin.id && r.method == method && matches(&r.path, next.path())
-        });
-        let (hit, _) = hits.clone().next()?;
+        let hit = Hit::of(&f.call.routes, &origin.id, method, next.path())?;
         let ok = next.scheme() == "https"
             && next.username().is_empty()
             && next.password().is_none()
             && rules::path_ok(next.path())
-            && hits.all(|(_, r)| r.write == write);
+            && hit.write == write;
         ok.then_some((next, hit))
     }
 
@@ -540,17 +547,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             .any(|s| texts.iter().any(|t| t.windows(s.len()).any(|w| w == s)))
             || texts.iter().any(|t| self.keys.secret_in(t))
     }
-}
-
-/// Whether the concrete `path` is one `template` names: the same segments,
-/// a variable standing for any one.
-fn matches(template: &str, path: &str) -> bool {
-    let t: Vec<&str> = template.split('/').collect();
-    let p: Vec<&str> = path.split('/').collect();
-    t.len() == p.len()
-        && t.iter()
-            .zip(&p)
-            .all(|(t, p)| rules::variable(t).map_or(t == p, |_| !p.is_empty()))
 }
 
 fn secs() -> i64 {

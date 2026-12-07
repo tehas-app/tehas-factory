@@ -73,10 +73,12 @@ pub fn overlap(a: &str, b: &str) -> bool {
     let b: Vec<&str> = b.split('/').collect();
     let same = |x: &str, y: &str| x == y || decode(x).is_some_and(|d| Some(d) == decode(y));
     a.len() == b.len()
-        && a.iter().zip(&b).all(|(x, y)| match (variable(x), variable(y)) {
-            (None, None) => same(x, y),
-            _ => !x.is_empty() && !y.is_empty(),
-        })
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| match (variable(x), variable(y)) {
+                (None, None) => same(x, y),
+                _ => !x.is_empty() && !y.is_empty(),
+            })
 }
 
 /// Why a template could not be filled.
