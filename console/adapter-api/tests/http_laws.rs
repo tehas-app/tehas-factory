@@ -34,6 +34,8 @@ struct Seen {
 struct FakeWire {
     script: VecDeque<Result<Incoming, Fault>>,
     seen: Vec<Seen>,
+    /// How long each request takes on the wire.
+    pause: Duration,
 }
 
 impl Wire for FakeWire {
@@ -45,6 +47,7 @@ impl Wire for FakeWire {
             headers: out.headers.to_vec(),
             body: out.body.map(<[u8]>::to_vec),
         });
+        std::thread::sleep(self.pause);
         self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
     }
 }
@@ -899,90 +902,190 @@ fn a_write_answered_with_a_held_secret_is_refused_after_the_send_and_not_sent_ag
 }
 
 #[test]
-fn refused_is_never_returned_after_a_byte_left() {
+fn no_exit_claims_nothing_was_sent_once_a_byte_left() {
     let d = Limits::default();
+    let none = Duration::ZERO;
     let cut = Limits { call: 2, ..d };
+    let budget = Limits { pass: 2, ..d };
     let small = Limits { answer: 8, ..d };
+    let brief = Limits {
+        request: Duration::from_millis(50),
+        ..d
+    };
+    let stale = Limits {
+        renew: Duration::from_secs(7200),
+        ..d
+    };
     let write = || call(Credential::Factory, vec![label_route(), lock_route()], 1);
     let off = || Ok(answer(303, &[("Location", "https://evil.example/x")], b""));
     let hop = |n: u32| redirect_to(&format!("/assets/{n}"));
+    let after = Error::RefusedAfterSend;
     type Case = (
         &'static str,
         Limits,
+        Duration,
         Call,
         Outbound,
         Vec<Result<Incoming, Fault>>,
+        Error,
     );
     let cases: Vec<Case> = vec![
-        ("off the grant", d, reads(), asset("api"), vec![off()]),
+        (
+            "off the grant",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![off()],
+            after(Rule::Redirect),
+        ),
         (
             "to no route",
             d,
+            none,
             reads(),
             asset("api"),
             vec![redirect_to("/secrets/1")],
+            after(Rule::Redirect),
         ),
         (
             "past the redirects",
             d,
+            none,
             reads(),
             asset("api"),
             vec![hop(1), hop(2), hop(3)],
+            after(Rule::Redirect),
         ),
-        ("a write's redirect", d, write(), label("x"), vec![off()]),
+        (
+            "a write's redirect",
+            d,
+            none,
+            write(),
+            label("x"),
+            vec![off()],
+            after(Rule::Redirect),
+        ),
         (
             "a hop past the writes",
             d,
+            none,
             write(),
             lock("7"),
             vec![redirect_to("/spaces/acme/widgets/items/8/lock")],
+            after(Rule::Writes),
         ),
         (
             "a held secret",
             d,
+            none,
             reads(),
             item("7"),
             vec![Ok(ok(FACTORY.as_bytes()))],
+            after(Rule::Secret),
         ),
         (
             "a key the host keeps",
             d,
+            none,
             write(),
             label("x"),
             vec![Ok(answer(200, &[("ETag", "the-app-key")], b""))],
+            after(Rule::Secret),
         ),
         (
             "a hop past the paging limit",
             cut,
+            none,
             reads(),
             asset("api"),
             vec![hop(1), hop(2)],
+            after(Rule::Paging),
+        ),
+        (
+            "a hop past the budget",
+            budget,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), hop(2)],
+            after(Rule::Budget),
+        ),
+        (
+            "a hop past the deadline",
+            brief,
+            Duration::from_millis(100),
+            reads(),
+            asset("api"),
+            vec![hop(1)],
+            Error::Timeout(WSent::Maybe),
+        ),
+        (
+            "a hop with no credential to send",
+            stale,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1)],
+            Error::Unavailable(WSent::Maybe),
+        ),
+        (
+            "a hop the wire says timed out unsent",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), Err(Fault::Timeout(Sent::No))],
+            Error::Timeout(WSent::Maybe),
+        ),
+        (
+            "a hop the wire could not send",
+            d,
+            none,
+            reads(),
+            asset("api"),
+            vec![hop(1), Err(Fault::Unavailable(Sent::No))],
+            Error::Unavailable(WSent::Maybe),
         ),
         (
             "too large",
             small,
+            none,
             reads(),
             item("7"),
             vec![Ok(ok(b"123456789"))],
+            Error::TooLarge,
         ),
         (
             "a fault",
             d,
+            none,
             write(),
             label("x"),
             vec![Err(Fault::Unavailable(Sent::Maybe))],
+            Error::Unavailable(WSent::Maybe),
         ),
     ];
-    for (name, limits, c, req, script) in cases {
+    for (name, limits, pause, c, req, script, want) in cases {
         let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
         g.begin(c, soon(), None).unwrap();
+        g.wire_mut().pause = pause;
         g.wire_mut().script.extend(script);
         let got = g.request(req);
         assert!(!g.wire().seen.is_empty(), "{name}: a byte left");
         assert!(
-            !matches!(got, Ok(_) | Err(Error::Refused(_))),
+            !matches!(
+                got,
+                Ok(_)
+                    | Err(Error::Refused(_)
+                        | Error::Timeout(WSent::No)
+                        | Error::Unavailable(WSent::No)
+                        | Error::Cut
+                        | Error::Spent)
+            ),
             "{name}: {got:?}"
         );
+        assert_eq!(got, Err(want), "{name}");
         assert!(
             g.records()
                 .iter()
@@ -1096,7 +1199,14 @@ fn the_interface_is_one_function_whose_errors_carry_no_text() {
     let TypeDefKind::Enum(rule) = kind("rule") else {
         panic!("rule is not an enum");
     };
-    assert_eq!(rule.cases.last().map(|c| c.name.as_str()), Some("unknown"));
+    let rules: Vec<&str> = rule.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        rules,
+        [
+            "no-call", "origin", "method", "route", "path", "query", "header", "body", "writes",
+            "redirect", "secret", "paging", "budget", "unknown"
+        ]
+    );
     let TypeDefKind::Variant(error) = kind("error") else {
         panic!("error is not a variant");
     };

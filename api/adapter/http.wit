@@ -66,6 +66,10 @@ interface http {
     redirect,
     /// The answer holds a secret the host keeps.
     secret,
+    /// A redirect hop past the port call's requests: the paging limit.
+    paging,
+    /// A redirect hop past the pass's request budget.
+    budget,
     /// A rule this copy does not know.
     unknown,
   }
@@ -75,21 +79,23 @@ interface http {
     /// The host refused it before its first byte: nothing left the host.
     refused(rule),
     /// The request was sent and the host refused its answer: a redirect
-    /// it may not follow, a hop past the call's writes, an answer that
-    /// holds a secret it keeps. A write may have happened. The host never
-    /// sends the request again on its own and gives no hint to: the
-    /// adapter decides.
+    /// it may not follow, a hop past the call's writes, its requests or
+    /// the pass's budget, an answer that holds a secret it keeps. A write
+    /// may have happened. The host never sends the request again on its
+    /// own and gives no retry hint: the adapter decides.
     refused-after-send(rule),
-    /// Its deadline passed.
+    /// Its deadline passed. `no` only while nothing has left the host.
     timeout(sent),
     /// The origin could not be reached, or the credential could not be
-    /// had for it.
+    /// had for it. `no` only while nothing has left the host.
     unavailable(sent),
     /// The answer's body passed its cap.
     too-large,
     /// The port call has made all the requests it may: the paging limit.
+    /// Only before the first byte left.
     cut,
-    /// The pass's request budget is spent.
+    /// The pass's request budget is spent. Only before the first byte
+    /// left.
     spent,
   }
 

@@ -289,6 +289,16 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 None
             };
             if let Some(e) = held {
+                // Past the first hop a request already left: the limit
+                // refuses what came back, it does not say nothing went.
+                if hops > 0 {
+                    let rule = if e == Error::Cut {
+                        Rule::Paging
+                    } else {
+                        Rule::Budget
+                    };
+                    return Err(self.refusal(req, &path, hops, rule, started));
+                }
                 self.note(req, &path, Decision::Held, started);
                 return Err(e);
             }
@@ -306,7 +316,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .min(started + self.limits.request);
             if end <= now {
                 self.note(req, &path, Decision::Held, started);
-                return Err(Error::Timeout(w::Sent::No));
+                return Err(Error::Timeout(after(Sent::No, hops)));
             }
             let Some(origin) = self.grant.origin_of(&url) else {
                 return Err(self.refusal(req, &path, hops, Rule::Redirect, started));
@@ -333,7 +343,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             .filter(|t| t.until.secs() > secs());
             if kind != Credential::None && credential.is_none() {
                 self.note(req, &path, Decision::Held, started);
-                return Err(Error::Unavailable(w::Sent::No));
+                return Err(Error::Unavailable(after(Sent::No, hops)));
             }
             let out = Outgoing {
                 origin: &origin_id,
@@ -364,8 +374,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     }
                     self.note(req, &path, Decision::Failed(fault), started);
                     return Err(match fault {
-                        Fault::Timeout(s) => Error::Timeout(sent_of(s)),
-                        Fault::Unavailable(s) => Error::Unavailable(sent_of(s)),
+                        Fault::Timeout(s) => Error::Timeout(after(s, hops)),
+                        Fault::Unavailable(s) => Error::Unavailable(after(s, hops)),
                         Fault::TooLarge => Error::TooLarge,
                     });
                 }
@@ -503,10 +513,12 @@ fn secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn sent_of(s: Sent) -> w::Sent {
+/// What the adapter is told of a request's sending, at its hop `hops`:
+/// once a hop went out, never that nothing did.
+fn after(s: Sent, hops: u32) -> w::Sent {
     match s {
-        Sent::No => w::Sent::No,
-        Sent::Maybe => w::Sent::Maybe,
+        Sent::No if hops == 0 => w::Sent::No,
+        _ => w::Sent::Maybe,
     }
 }
 
