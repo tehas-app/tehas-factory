@@ -315,7 +315,7 @@ mod tests {
         // A skill file that breaks a rule is refused by tehas update, not
         // here: ops/src/plugin/prepare.rs holds that test.
         let (home, mut x) = ready("skills-unready", &m, &FILES);
-        prepare::write_state(&home, "floorplan", &State::new(Word::Building, C)).unwrap();
+        prepare::write_state(&home, "floorplan", &State::new(Word::Unbuilt, C)).unwrap();
         assert_eq!(list(&mut x, &home, &get, None), Listing::default());
     }
 

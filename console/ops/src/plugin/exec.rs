@@ -1,4 +1,4 @@
-//! The commands a plugin's fetch and build run, and a call's container,
+//! The commands a plugin's fetch runs, and a call's container,
 //! behind one seam so the tests answer for git and docker. [`Host`] runs
 //! them; a test's [`Exec`] records them and says what each answered.
 
@@ -27,8 +27,6 @@ pub struct Cmd {
     pub program: String,
     pub args: Vec<String>,
     pub git: Git,
-    /// `DOCKER_BUILDKIT=1`.
-    pub buildkit: bool,
 }
 
 impl Cmd {
@@ -37,7 +35,6 @@ impl Cmd {
             program: program.to_string(),
             args,
             git: Git::No,
-            buildkit: false,
         }
     }
 
@@ -87,8 +84,6 @@ pub enum Called {
 
 pub trait Exec {
     fn run(&mut self, cmd: &Cmd) -> Done;
-    /// `from | to`: ok when both are. `out` is `to`'s; `err` both.
-    fn pipe(&mut self, from: &Cmd, to: &Cmd) -> Done;
     /// `argv` attached, with no stdin and stderr dropped: stdout read up to
     /// `max` bytes, killed past it or at `limit` by the id docker wrote in
     /// `cidfile`.
@@ -142,9 +137,6 @@ pub(crate) fn command(cmd: &Cmd) -> Command {
         c.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
     }
-    if cmd.buildkit {
-        c.env("DOCKER_BUILDKIT", "1");
-    }
     c
 }
 
@@ -163,46 +155,6 @@ impl Exec for Host {
                 ok: false,
                 out: Vec::new(),
                 err: format!("{}: {e}", cmd.program),
-            },
-        }
-    }
-
-    fn pipe(&mut self, from: &Cmd, to: &Cmd) -> Done {
-        let mut first = match command(from)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return Done {
-                    ok: false,
-                    out: Vec::new(),
-                    err: format!("{}: {e}", from.program),
-                }
-            }
-        };
-        let stdin = first.stdout.take().map_or(Stdio::null(), Stdio::from);
-        let second = command(to).stdin(stdin).output();
-        let mut first_err = Vec::new();
-        if let Some(mut e) = first.stderr.take() {
-            let _ = e.read_to_end(&mut first_err);
-        }
-        let first_ok = first.wait().is_ok_and(|s| s.success());
-        match second {
-            Ok(o) => {
-                let mut err = first_err;
-                err.extend_from_slice(&o.stderr);
-                Done {
-                    ok: first_ok && o.status.success(),
-                    out: o.stdout,
-                    err: last_of(&err),
-                }
-            }
-            Err(e) => Done {
-                ok: false,
-                out: Vec::new(),
-                err: format!("{}: {e}", to.program),
             },
         }
     }
@@ -393,12 +345,6 @@ pub mod fake {
             self.answer(&line)
         }
 
-        fn pipe(&mut self, from: &Cmd, to: &Cmd) -> Done {
-            let line = format!("{} | {}", from.line(), to.line());
-            self.ran.push(line.clone());
-            self.answer(&line)
-        }
-
         /// The line is the words, then the limit's seconds and the most.
         fn attached(
             &mut self,
@@ -434,24 +380,11 @@ mod tests {
         let envs: Vec<_> = read.get_envs().collect();
         assert!(envs.contains(&("GIT_CONFIG_GLOBAL".as_ref(), Some("/dev/null".as_ref()))));
         assert!(envs.contains(&("GIT_CONFIG_NOSYSTEM".as_ref(), Some("1".as_ref()))));
-        let mut build = Cmd::new("docker", vec![]);
-        build.buildkit = true;
-        let build = command(&build);
-        let envs: Vec<_> = build.get_envs().collect();
-        assert_eq!(envs, [("DOCKER_BUILDKIT".as_ref(), Some("1".as_ref()))]);
     }
 
     #[test]
-    fn the_host_runs_a_pipe_and_both_must_succeed() {
-        let mut h = Host;
-        let echo = Cmd::new("printf", vec!["a\\nb\\n".into()]);
-        let wc = Cmd::new("wc", vec!["-l".into()]);
-        let d = h.pipe(&echo, &wc);
-        assert!(d.ok);
-        assert_eq!(d.text().trim(), "2");
-        let d = h.pipe(&Cmd::new("false", vec![]), &wc);
-        assert!(!d.ok);
-        assert!(!h.run(&Cmd::new("/nonexistent/x", vec![])).ok);
+    fn the_host_says_when_a_program_cannot_be_run() {
+        assert!(!Host.run(&Cmd::new("/nonexistent/x", vec![])).ok);
     }
 
     // The generic attach, with plain processes and no docker: the kill at the

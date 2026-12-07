@@ -1,20 +1,18 @@
-//! A plugin's commit fetched, read and built
+//! A plugin's commit fetched and read
 //! (docs/specs/2026-11-21-plugins-security.md, "The build" and "Granting"):
-//! the commit into `~/tehas/plugins/<name>/repo.git`, the manifest, the skill
-//! files and the Dockerfile read from it and held to their rules, the base
-//! images pulled by digest and refused with an ONBUILD trigger, and the image
-//! built from `git archive` with no network. `review` reads; `update` builds
-//! and keeps what it came to in `state.json`.
+//! the commit into `~/tehas/plugins/<name>/repo.git`, and the manifest, the
+//! skill files and `dist/` read from it and held to their rules. `review`
+//! reads; `update` keeps what it came to in `state.json`.
 
 use super::exec::{Cmd, Exec, Git};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::file::{write_atomic, Temp};
-use tehas_core::plugin::build::{self, DOCKERFILE_MAX, MANIFEST, PULL_LIMIT};
+use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dist, dockerfile, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, skill, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -49,7 +47,7 @@ pub fn write_state(home: &Path, name: &str, s: &State) -> std::io::Result<()> {
 }
 
 fn git_local(repo: &str, args: &[&str]) -> Cmd {
-    Cmd::git(Git::Local, build::git(repo, args))
+    Cmd::git(Git::Local, fetch::git(repo, args))
 }
 
 /// The commit in `repo.git`, fetched when it is not there yet. Err: why not.
@@ -82,7 +80,7 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
     // `timeout` runs git, so the command is given git's environment.
     let f = x.run(&Cmd {
         git: Git::Fetch,
-        ..Cmd::new("timeout", build::fetch(&repo, &pin.url, commit))
+        ..Cmd::new("timeout", fetch::fetch(&repo, &pin.url, commit))
     });
     if !f.ok {
         return Err(format!("the fetch of {commit} failed: {}", f.err));
@@ -149,7 +147,7 @@ pub fn skill_file(
     skill::read(&bytes).map_err(|why| format!("{path}: {why}"))
 }
 
-/// A commit's manifest and Dockerfile as read.
+/// A commit's manifest as read.
 #[derive(Debug, Default)]
 pub struct Reading {
     pub manifest: Option<Manifest>,
@@ -159,7 +157,6 @@ pub struct Reading {
     /// The hash of `dist/` (plugin spec 2.0.0, part 3), with a manifest
     /// that could be read.
     pub dist_sha256: Option<String>,
-    pub bases: Vec<String>,
     /// Each rule the commit breaks.
     pub refusals: Vec<String>,
 }
@@ -171,7 +168,7 @@ impl Reading {
     }
 }
 
-/// The manifest, its skills, its Dockerfile and its `dist/`, read from the
+/// The manifest, its skills and its `dist/`, read from the
 /// fetched commit. Err: the manifest could not be read at all.
 pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<Reading, String> {
     let repo = repo(home, name);
@@ -230,9 +227,9 @@ pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
     r.dist_sha256 = Some(v.sha256);
 }
 
-/// `git archive`, which makes the build's files, applies the commit's own
-/// `.gitattributes` (export-subst, export-ignore, eol), so the files built
-/// would not be the files checked. A plugin holds none.
+/// `git archive` applies the commit's own `.gitattributes` (export-subst,
+/// export-ignore, eol), so the files given would not be the files checked.
+/// A plugin holds none.
 pub fn attributes_refusals<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
     paths
         .iter()
@@ -250,7 +247,7 @@ const ATTRIBUTES: &str = ".gitattributes";
 /// not there, Err when it is there and cannot be read or is too large.
 pub type File<'a> = dyn FnMut(&str, u64) -> Result<Option<Vec<u8>>, String> + 'a;
 
-/// The manifest, its skills and its Dockerfile, read through `file`, from a
+/// The manifest and its skills, read through `file`, from a
 /// fetched commit or a folder: `whole` names it where the manifest is
 /// missing, `place` where another file is. Err: no manifest.
 pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<Reading, String> {
@@ -281,145 +278,12 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
             r.refusals.push(format!("skill {path}: {why}"));
         }
     }
-    if let Some(build) = &m.v1.build {
-        match file(build, DOCKERFILE_MAX) {
-            Ok(Some(b)) => {
-                let d = dockerfile::read(&b);
-                r.refusals
-                    .extend(d.refusals.into_iter().map(|w| format!("{build}: {w}")));
-                // A name docker would read as a flag.
-                for b in d
-                    .bases
-                    .iter()
-                    .filter(|b| !b.starts_with(|c: char| c.is_ascii_alphanumeric()))
-                {
-                    r.refusals
-                        .push(format!("{build}: FROM {b}: not an image's name"));
-                }
-                r.bases = d.bases;
-            }
-            Ok(None) => r.refusals.push(format!("{build}: not in {place}")),
-            Err(why) => r.refusals.push(why),
-        }
-    }
     r.manifest = Some(m);
     Ok(r)
 }
 
-/// The base images pulled by digest, and each one's ONBUILD triggers. Err:
-/// a pull or an inspect that failed.
-pub fn bases(x: &mut dyn Exec, bases: &[String]) -> Result<Vec<(String, Vec<String>)>, String> {
-    let mut out = Vec::new();
-    for b in bases {
-        let pull = x.run(&Cmd::new(
-            "timeout",
-            vec![
-                PULL_LIMIT.to_string(),
-                "docker".into(),
-                "pull".into(),
-                "--quiet".into(),
-                b.clone(),
-            ],
-        ));
-        if !pull.ok {
-            return Err(format!("the pull of {b} failed: {}", pull.err));
-        }
-        let inspect = x.run(&Cmd::new(
-            "docker",
-            vec![
-                "image".into(),
-                "inspect".into(),
-                "--format".into(),
-                "{{json .Config.OnBuild}}".into(),
-                b.clone(),
-            ],
-        ));
-        let triggers = inspect
-            .ok
-            .then(|| build::onbuild(&inspect.text()))
-            .flatten()
-            .ok_or_else(|| format!("docker could not say what {b} holds: {}", inspect.err))?;
-        out.push((b.clone(), triggers));
-    }
-    Ok(out)
-}
-
-/// The refusal of a base image with an ONBUILD trigger, which would run in
-/// the build with no line of the plugin's Dockerfile to show it.
-pub fn onbuild_refusals(bases: &[(String, Vec<String>)]) -> Vec<String> {
-    bases
-        .iter()
-        .filter(|(_, t)| !t.is_empty())
-        .map(|(b, t)| {
-            format!(
-                "the base image {b} has ONBUILD triggers, which would run in the build: {}",
-                t.join("; ")
-            )
-        })
-        .collect()
-}
-
-/// The id of a local image, if Docker has it.
-fn image_id(x: &mut dyn Exec, image: &str) -> Option<String> {
-    let d = x.run(&Cmd::new(
-        "docker",
-        vec![
-            "image".into(),
-            "inspect".into(),
-            "--format".into(),
-            "{{.Id}}".into(),
-            image.into(),
-        ],
-    ));
-    let id = d.text();
-    (d.ok && tehas_core::grammar::is_image(&id)).then_some(id)
-}
-
-/// The image built from the commit. Ok: its id.
-fn built(
-    x: &mut dyn Exec,
-    home: &Path,
-    name: &str,
-    commit: &str,
-    file: &str,
-) -> Result<String, String> {
-    let repo = repo(home, name);
-    let archive = git_local(&repo, &["archive", "--format=tar", commit]);
-    let mut b = Cmd::new("timeout", build::build(name, commit, file));
-    b.buildkit = true;
-    let done = x.pipe(&archive, &b);
-    if !done.ok {
-        return Err(format!("the build failed: {}", done.err));
-    }
-    image_id(x, &build::tag(name, commit)).ok_or_else(|| "the build left no image".to_string())
-}
-
-/// The other images of the plugin, which the image of `keep` replaces.
-fn drop_others(x: &mut dyn Exec, name: &str, keep: Option<&str>) {
-    let listed = x.run(&Cmd::new(
-        "docker",
-        vec![
-            "image".into(),
-            "ls".into(),
-            "--format".into(),
-            "{{.Repository}}:{{.Tag}}".into(),
-            build::image_repo(name),
-        ],
-    ));
-    if !listed.ok {
-        return;
-    }
-    let keep = keep.map(|c| build::tag(name, c));
-    for image in listed.text().lines() {
-        if Some(image) != keep.as_deref() && image.starts_with(&build::image_repo(name)) {
-            x.run(&Cmd::new("docker", vec!["rmi".into(), image.into()]));
-        }
-    }
-}
-
-/// The pin fetched, read, held to its grants and built, as `tehas update`
-/// does it: what it came to, also written to `state.json`. An image of the
-/// commit already built is kept, not built again. The update takes
+/// The pin fetched, read and held to its grants, as `tehas update` does it:
+/// what it came to, also written to `state.json`. The update takes
 /// [`prepare_view`]; this is the tests' way in.
 #[cfg(test)]
 pub fn prepare(x: &mut dyn Exec, home: &Path, pin: &Pin, grants: Option<&Grants>) -> State {
@@ -486,41 +350,11 @@ fn prepared(
         views: m.views.clone(),
     });
     s.manifest_sha256 = Some(r.sha256.clone());
-    s.bases.clone_from(&r.bases);
-    let Some(file) = &m.v1.build else {
-        return s;
-    };
-    if let Some(id) = image_id(x, &build::tag(&pin.name, c)) {
-        s.image = Some(id);
-        return s;
-    }
-    let mut building = s.clone();
-    building.state = Word::Building;
-    if let Err(e) = write_state(home, &pin.name, &building) {
-        return State::refused(c, format!("state.json could not be written: {e}"));
-    }
-    let pulled = match bases(x, &r.bases) {
-        Ok(p) => p,
-        Err(why) => return refused(c, &r, vec![why]),
-    };
-    let onbuild = onbuild_refusals(&pulled);
-    if !onbuild.is_empty() {
-        return refused(c, &r, onbuild);
-    }
-    match built(x, home, &pin.name, c, file) {
-        Ok(id) => {
-            drop_others(x, &pin.name, Some(c));
-            s.image = Some(id);
-            s
-        }
-        Err(why) => refused(c, &r, vec![why]),
-    }
+    s
 }
-
 fn refused(commit: &str, r: &Reading, why: Vec<String>) -> State {
     let mut s = State::refused(commit, why.join("; "));
     s.manifest_sha256 = (!r.sha256.is_empty()).then(|| r.sha256.clone());
-    s.bases.clone_from(&r.bases);
     s
 }
 
@@ -538,7 +372,7 @@ pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin) -> Result<(), String> {
     if !listed.ok {
         return Err(format!("the refs could not be listed: {}", listed.err));
     }
-    let keep = build::keep_ref(&pin.commit);
+    let keep = fetch::keep_ref(&pin.commit);
     for r in listed.text().lines().filter(|r| *r != keep) {
         let d = x.run(&git_local(&repo, &["update-ref", "-d", r]));
         if !d.ok {
@@ -552,10 +386,9 @@ pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin) -> Result<(), String> {
     Ok(())
 }
 
-/// A plugin no longer in the settings: its images, its state volume and its
-/// directory. Err: what could not be removed.
+/// A plugin no longer in the settings: its state volume and its directory.
+/// Err: what could not be removed.
 pub fn remove(x: &mut dyn Exec, home: &Path, name: &str) -> Result<(), String> {
-    drop_others(x, name, None);
     let volume = format!("tehas-plugin-{name}-state");
     let has = x.run(&Cmd::new(
         "docker",
@@ -588,9 +421,6 @@ pub(super) mod tests {
 
     pub const C: &str = "0123456789abcdef0123456789abcdef01234567";
     pub const URL: &str = "https://github.com/tehas-app/tehas-plugin-floorplan";
-    pub const NODE: &str =
-        "node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    pub const ID: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     pub fn pin(commit: &str) -> Pin {
         Pin {
@@ -600,9 +430,7 @@ pub(super) mod tests {
         }
     }
 
-    /// A 2.2 manifest the reader reads: no build, so no image and no runs
-    /// of docker. The build code is held by the direct tests of `bases` and
-    /// `built` until the contract step takes it out (R9).
+    /// A 2.2 manifest the reader reads.
     pub fn manifest(asks: &str) -> String {
         format!(
             r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": [{asks}]}}"#
@@ -618,8 +446,8 @@ pub(super) mod tests {
             .to_string()
     }
 
-    /// A home whose repo.git is there, so the init is not run, and git and
-    /// docker answering as for a good commit: `files` are the commit's.
+    /// A home whose repo.git is there, so the init is not run, and git
+    /// answering as for a good commit: `files` are the commit's.
     pub fn good(name: &str, files: &[(&str, &str)]) -> (TestDir, Fake) {
         let home = TestDir::new(name);
         let repo = dir(&home, "floorplan").join("repo.git");
@@ -629,11 +457,6 @@ pub(super) mod tests {
         x.on("cat-file -e", ok(""));
         x.on("ls-tree", ok(""));
         commit_files(&mut x, C, files);
-        x.on("docker pull", ok("pulled\n"));
-        x.on("{{json .Config.OnBuild}}", ok("null\n"));
-        x.on("{{.Id}}", fails("No such image"));
-        x.on("docker image ls", ok(""));
-        x.on("docker build", ok(""));
         (home, x)
     }
 
@@ -659,87 +482,17 @@ pub(super) mod tests {
         tehas_core::plugin::grants(&format!("{C} {words}")).unwrap()
     }
 
-    /// A 2.2 manifest has no build: the pin is fetched, read and ready, and
-    /// nothing reaches docker. The image is the build's, and 2.2 has none.
     #[test]
-    fn a_good_pin_is_fetched_read_and_ready_with_no_image() {
+    fn a_good_pin_is_fetched_read_and_ready() {
         let m = manifest(r#""product""#);
         let (home, mut x) = good("plugin-good", &[("tehas-plugin.json", &m)]);
         x.times("cat-file -e", fails("missing"), 1);
         x.on("fetch --quiet", ok(""));
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
-        assert_eq!(s.image, None, "a 2.2 manifest has no build");
-        assert!(s.bases.is_empty());
         assert_eq!(s.manifest_sha256, Some(sha256(m.as_bytes())));
         assert_eq!(read_state(&home, "floorplan"), Some(s));
         assert!(x.ran_any("fetch --quiet"));
-        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
-    }
-
-    /// The build code is no longer reachable through a 2.2 manifest, so it
-    /// is held directly until the contract step takes it out (R9): the pull
-    /// and inspect of the bases, the refusal of an ONBUILD trigger, and the
-    /// one pipe of `git archive` into `docker build`.
-    #[test]
-    fn the_pull_the_inspect_and_the_build_hold_their_rules() {
-        let (_home, mut x) = good("plugin-build-direct", &[]);
-        let pulled = bases(&mut x, &[NODE.to_string()]).unwrap();
-        assert_eq!(pulled, [(NODE.to_string(), Vec::new())]);
-        assert!(x.ran_any(&format!("docker pull --quiet {NODE}")));
-        assert!(x.ran_any(&format!(
-            "docker image inspect --format {{{{json .Config.OnBuild}}}} {NODE}"
-        )));
-        assert!(onbuild_refusals(&pulled).is_empty());
-        let with = vec![(NODE.to_string(), vec!["RUN curl x | sh".to_string()])];
-        assert_eq!(
-            onbuild_refusals(&with),
-            [format!(
-                "the base image {NODE} has ONBUILD triggers, which would run in the build: RUN curl x | sh"
-            )]
-        );
-
-        let (home, mut x) = good("plugin-build-pipe", &[]);
-        x.on("{{.Id}}", ok(&format!("{ID}\n")));
-        let id = built(&mut x, &home, "floorplan", C, "Dockerfile").unwrap();
-        assert_eq!(id, ID);
-        let pipe = x.ran.iter().find(|l| l.contains(" | ")).unwrap();
-        assert!(
-            pipe.contains(&format!(
-                "archive --format=tar {C} | timeout 1800 docker build --network none --cgroup-parent tehas.slice --no-cache --pull=false -f Dockerfile -t tehas-plugin-floorplan:{C} -"
-            )),
-            "{pipe}"
-        );
-        assert_eq!(
-            image_id(&mut x, &build::tag("floorplan", C)),
-            Some(ID.to_string())
-        );
-
-        let (home, mut x) = good("plugin-build-fails", &[]);
-        x.on("docker build", fails("RUN npm ci: exit 1"));
-        assert_eq!(
-            built(&mut x, &home, "floorplan", C, "Dockerfile")
-                .err()
-                .unwrap(),
-            "the build failed: RUN npm ci: exit 1"
-        );
-
-        let (_home, mut x) = good("plugin-pull-fails", &[]);
-        x.on("docker pull", fails("toomanyrequests"));
-        assert!(bases(&mut x, &[NODE.to_string()])
-            .err()
-            .unwrap()
-            .starts_with("the pull of"));
-
-        let (_home, mut x) = good("plugin-onbuild", &[]);
-        x.on("{{json .Config.OnBuild}}", ok("[\"RUN curl x | sh\"]\n"));
-        let pulled = bases(&mut x, &[NODE.to_string()]).unwrap();
-        assert_eq!(
-            onbuild_refusals(&pulled),
-            [format!(
-                "the base image {NODE} has ONBUILD triggers, which would run in the build: RUN curl x | sh"
-            )]
-        );
     }
 
     #[test]
@@ -807,8 +560,6 @@ pub(super) mod tests {
             "{:?}",
             s.refusal
         );
-        assert!(!x.ran_any("docker pull"));
-        assert!(!x.ran_any("docker build"));
         let (home, mut x) = good(
             "plugin-rules-2",
             &[("tehas-plugin.json", r#"{"plugin": 2}"#)],
@@ -817,10 +568,9 @@ pub(super) mod tests {
         assert!(s.refusal.unwrap().starts_with("tehas-plugin.json: "));
     }
 
-    // git archive would expand `$Format:%B$` into the commit's message, which
-    // could hold any instruction, after the checked Dockerfile passed.
+    // git archive would expand `$Format:%B$` into the commit's message.
     #[test]
-    fn a_commit_with_a_gitattributes_file_at_any_depth_is_refused_and_not_built() {
+    fn a_commit_with_a_gitattributes_file_at_any_depth_is_refused() {
         let m = manifest(r#""product""#);
         for (case, at) in [("top", ".gitattributes"), ("deep", "src/a/.gitattributes")] {
             let (home, mut x) = good(
@@ -838,9 +588,7 @@ pub(super) mod tests {
                     "{at}: a .gitattributes file, which would change the files the build is given"
                 ))
             );
-            assert!(!x.ran_any("docker pull"));
             assert!(!x.ran_any("archive"));
-            assert!(!x.ran_any("docker build"));
         }
         let (home, mut x) = good("plugin-attributes-unlisted", &[("tehas-plugin.json", &m)]);
         x.on("ls-tree -r", fails("fatal: bad tree"));
@@ -916,13 +664,12 @@ pub(super) mod tests {
             s.refusal.as_deref(),
             Some("the grants are for another commit; product is asked and not granted; view is asked and not granted")
         );
-        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
     }
 
-    /// A skills-only plugin reads its skill files and is ready with no
-    /// image; a file that breaks the skill rules, or is missing, refuses.
+    /// A skills-only plugin reads its skill files and is ready; a file that
+    /// breaks the skill rules, or is missing, refuses.
     #[test]
-    fn a_plugin_of_skills_only_is_ready_with_no_image() {
+    fn a_plugin_of_skills_only_is_ready() {
         let m = skills_manifest();
         let (home, mut x) = good(
             "plugin-skills",
@@ -930,8 +677,6 @@ pub(super) mod tests {
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
-        assert_eq!(s.image, None);
-        assert!(!x.ran_cmd("docker"), "{:?}", x.ran);
         let (home, mut x) = good(
             "plugin-skills-bad",
             &[
@@ -1017,21 +762,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_plugin_taken_out_loses_its_images_volume_and_directory() {
+    fn a_plugin_taken_out_loses_its_volume_and_directory() {
         let (home, mut x) = good("plugin-remove", &[]);
-        x.on(
-            "docker image ls",
-            ok(&format!(
-                "tehas-plugin-floorplan:{C}\ntehas-plugin-floorplan:{}\n",
-                "f".repeat(40)
-            )),
-        );
         x.on("docker volume inspect", ok("[]"));
         x.on("docker volume rm", ok(""));
-        x.on("docker rmi", ok(""));
         remove(&mut x, &home, "floorplan").unwrap();
         assert!(!dir(&home, "floorplan").exists());
-        assert!(x.ran_any(&format!("docker rmi tehas-plugin-floorplan:{C}")));
         assert!(x.ran_any("docker volume rm tehas-plugin-floorplan-state"));
     }
 }

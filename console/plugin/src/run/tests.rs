@@ -180,10 +180,6 @@ impl Exec for X {
         self.0.run(cmd)
     }
 
-    fn pipe(&mut self, from: &Cmd, to: &Cmd) -> tehas_ops::plugin::exec::Done {
-        self.0.pipe(from, to)
-    }
-
     fn attached(
         &mut self,
         argv: &[String],

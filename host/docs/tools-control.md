@@ -374,23 +374,20 @@ tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]
 ```
 
 The plugins of this factory, as its settings set them: each one's pin, what
-is granted at the pin, its state: `unbuilt`, `building`, `ready` or
-`refused` with why, as the last `tehas update` left it, its last run and the
+is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, its last run and the
 model tokens its runs used today, from the state store, and why its hook's
 last commit status could not be written, when it could not. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
-checks its manifest, skills, Dockerfile and `dist/`, pulls its base images by digest
-and builds its image with no network, then prunes the repository to the pin's
-commit. A plugin that breaks a rule is refused and left off, and the update
-exits 1 at the end. A plugin taken out of `TEHAS_PLUGINS` loses its images
-and its directory.
+checks its manifest, skills and `dist/`, then prunes the repository to the
+pin's commit. It builds no image. A plugin that breaks a rule is refused and
+left off, and the update exits 1 at the end. A plugin taken out of
+`TEHAS_PLUGINS` loses its state volume and its directory.
 
 `review` fetches a commit, the pin by default, and prints what it asks, what
-each ask lets it do and whether it is granted, the base images and their
-ONBUILD triggers, where the model runs (the provider of
+each ask lets it do and whether it is granted, where the model runs (the provider of
 `PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), the hash of
-`dist/` (below), what changed since the pin and the lines to write. It writes nothing but the fetched objects and
-the base images.
+`dist/` (below), what changed since the pin and the lines to write. It
+writes nothing but the fetched objects.
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
 
 `run` asks for a refresh now and `hook` for the plugin's hook on an open pull
@@ -412,7 +409,9 @@ request; 1 GitHub or systemd failed; 64; 78. A plugin refused because its
 last refresh's, or with `--hook` the last hook's on that pull request.
 Exit 0; 3 none; 64; 78.
 
-A run is one container of the plugin's image, started by `tehas-plugin`:
+A run is one container of the plugin's image, started by `tehas-plugin`.
+tehas builds no image now, so every run stops with "it has no build, so
+there is nothing to run" before any of this:
 the arguments of [the security part of the
 spec](https://github.com/tehas-app/tehas-factory/blob/main/docs/specs/2026-11-21-plugins-security.md),
 a row in `plugin_runs`, a clone of the product's mirror at the run's head

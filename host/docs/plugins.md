@@ -60,10 +60,10 @@ each setting.
    the factory's GitHub App is installed on it.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
-   table](#what-each-capability-gives), the Dockerfile's base images, whether
-   the model runs on this host or another, the hash of `dist/` with what its
-   rules refuse, what changed since the pin and the grants line to write. It writes nothing but the fetched objects and the
-   base images it pulls.
+   table](#what-each-capability-gives), whether the model runs on this host
+   or another, the hash of `dist/` with what its rules refuse, what changed
+   since the pin and the grants line to write. It writes nothing but the
+   fetched objects.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives
    nothing. An ask that is not granted refuses the plugin.
@@ -78,17 +78,18 @@ each setting.
    default `memory=2 cpus=2 disk=4` (GiB, cpus, GiB). `model:<tokens>` is
    the most one run may spend, and `TEHAS_PLUGIN_MODEL_DAY` the most all
    plugins spend in a day, by default 5000000.
-6. **Build it.** `tehas update` fetches the pin, checks the manifest, the
-   skills, the Dockerfile and `dist/` ([the rules](/tools-control#tehas-plugin)),
-   pulls the base images by digest and builds the image. A plugin that breaks a rule is refused and left off; the rest of the
-   update goes on, and it exits 1 at the end. `tehas plugin` shows each
-   plugin's state: `unbuilt`, `building`, `ready`, or `refused` with why.
+6. **Fetch it.** `tehas update` fetches the pin and checks the manifest,
+   the skills and `dist/` ([the rules](/tools-control#tehas-plugin)). It
+   builds no image. A plugin that breaks a rule is refused and left off;
+   the rest of the update goes on, and it exits 1 at the end. `tehas
+   plugin` shows each plugin's state: `unbuilt`, `ready`, or `refused` with
+   why.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the
 pin. A grant taken away applies at the next `tehas update`. A plugin taken
-out of `TEHAS_PLUGINS` loses its images, its view, its menu entry and its
-directory at the next update; its rows in the state store stay.
+out of `TEHAS_PLUGINS` loses its view, its menu entry and its directory at
+the next update; its rows in the state store stay.
 
 ### What the model costs
 
@@ -105,6 +106,10 @@ request at a time, so a plugin slows the cycles down but does not take their
 slots.
 
 ## What a run gets
+
+tehas builds no plugin image, so no plugin has one, and every run stops
+before it starts with "it has no build, so there is nothing to run". What
+follows is what the code of the run gives a container.
 
 Every run, whatever is granted:
 
@@ -225,27 +230,15 @@ too: a list item with nothing in it after a marker on a line of its
 own, and a `---` or `===` line right under a link reference definition.
 The reason names the rule.
 
-### The build
+### The fetch
 
-The image is built at `tehas update` from the pinned commit and nothing
+`tehas update` and `tehas plugin review` read the pinned commit and nothing
 else:
 
 - The fetch is over https only, with no submodules and no LFS.
-- The build context is `git archive` of the commit: no `.git`, no file
-  outside it. A commit with a `.gitattributes` file anywhere is refused:
-  `git archive` would apply it, and the files built would not be the files
-  checked.
-- The Dockerfile and each skill file must be regular files in the commit,
-  not links.
-- Every `FROM` names an image by `@sha256:` digest, except an earlier stage
-  and `scratch`. No `# syntax=` line, no `ADD` of a URL, and `COPY --from`
-  names a stage of the file. No `RUN --mount` of a cache, an SSH agent or a
-  secret: a cache is shared by every build on the host. A line that breaks a
-  rule refuses the plugin and is named.
-- A base image with an `ONBUILD` trigger is refused: its steps would run
-  outside these rules.
-- The build runs with BuildKit and `--network none`. A plugin that needs
-  packages carries them in its repository.
+- A commit with a `.gitattributes` file anywhere is refused: `git archive`
+  would apply it, and the files given would not be the files checked.
+- Each skill file must be a regular file in the commit, not a link.
 
 ### The view and the sign-in
 

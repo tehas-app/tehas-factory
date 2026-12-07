@@ -10,7 +10,9 @@
 
 use super::super::exec::fake::Fake;
 use super::super::exec::{Called, Cmd, Done, Exec};
-use super::super::prepare::tests::{good, C, ID, URL};
+use super::super::prepare::tests::{good, C, URL};
+
+const ID: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 use super::super::ready::ready;
 use super::*;
 use tehas_core::access::{AccountId, Permission};
@@ -59,10 +61,6 @@ impl Exec for Peek {
                 .push(held("slot-0.lock") && held("by-host.lock"));
         }
         self.x.run(cmd)
-    }
-
-    fn pipe(&mut self, from: &Cmd, to: &Cmd) -> Done {
-        self.x.pipe(from, to)
     }
 
     fn attached(&mut self, argv: &[String], limit: Duration, max: usize, cid: &Path) -> Called {

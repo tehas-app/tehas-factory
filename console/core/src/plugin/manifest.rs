@@ -295,16 +295,14 @@ pub struct Tool {
 /// and which this reader therefore never sets: each is refused as an unknown
 /// field before anything is read from it.
 ///
-/// They stay because the gate and the runner still read them. Taking the
-/// image build, `tehas plugin call` and the needs graph out is the contract
-/// step that follows this reader (R9), not a part of it, and pulling that
-/// forward would put several commands' output schemas into a manifest
-/// change. Nothing can reach these fields: a manifest that names one of them
-/// is refused for naming it.
+/// They stay because the gate still reads them. Taking `tehas plugin
+/// call` and the needs graph out is the contract step that follows this
+/// reader (R9), not a part of it, and pulling that forward would put several
+/// commands' output schemas into a manifest change. Nothing can reach these
+/// fields: a manifest that names one of them is refused for naming it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct V1 {
     pub license: Option<String>,
-    pub build: Option<String>,
     pub kit: bool,
     pub view: Option<String>,
     pub tools: Vec<Tool>,

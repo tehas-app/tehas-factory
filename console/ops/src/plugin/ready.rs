@@ -1,5 +1,5 @@
 //! A plugin as a call or a chat takes it: pinned, granted at the pin, ready
-//! as `tehas update` left it, its image there when it has a build, and its
+//! as `tehas update` left it, and its
 //! manifest read again from the commit and still the one update read.
 
 use super::exec::Exec;
@@ -52,9 +52,6 @@ pub(crate) fn ready(
         return Err(r.refusals.join("; "));
     }
     let manifest = r.manifest.ok_or("the manifest could not be read")?;
-    if manifest.v1.build.is_some() && state.image.is_none() {
-        return Err("it has a build and no image: run tehas update".into());
-    }
     Ok(Ready {
         pin,
         grants,

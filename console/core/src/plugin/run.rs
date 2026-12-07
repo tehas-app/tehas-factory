@@ -343,7 +343,6 @@ pub(crate) mod tests {
             origins: vec![],
             adapter: None,
             v1: V1 {
-                build: Some("Dockerfile".into()),
                 tools: asks
                     .iter()
                     .filter_map(|a| a.strip_prefix("tool:"))

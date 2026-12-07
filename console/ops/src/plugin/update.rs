@@ -1,6 +1,5 @@
 //! The plugins' part of `tehas update`: with the feature on, each plugin of
-//! TEHAS_PLUGINS fetched, checked and built when its image of the pin is not
-//! there, its repository pruned to the pin's commit, and what is left of a
+//! TEHAS_PLUGINS fetched and checked, its repository pruned to the pin's commit, and what is left of a
 //! plugin taken out of the settings removed
 //! (docs/specs/2026-11-21-plugins.md, guarantees 4 and 9). A plugin that is
 //! refused is skipped, never the update; the caller exits 1 at the end.
@@ -351,7 +350,6 @@ mod tests {
         let (home, mut x) = good("plugin-update-gone", &[]);
         x.on("systemctl", ok(""));
         fs::create_dir_all(prepare::root(&home).join("not-a-name")).unwrap();
-        x.on("docker image ls", ok(""));
         x.on("docker volume inspect", ok("[]"));
         x.on("docker volume rm", ok(""));
         let get = on(&[]);
@@ -368,7 +366,6 @@ mod tests {
     #[test]
     fn a_running_gate_is_restarted_and_a_failure_said() {
         let (home, mut x) = good("plugin-update-gate", &[]);
-        x.on("docker image ls", ok(""));
         x.on("docker volume inspect", ok("[]"));
         x.on("docker volume rm", ok(""));
         x.on("systemctl", ok(""));

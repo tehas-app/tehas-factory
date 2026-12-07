@@ -305,10 +305,6 @@ pub fn json(rows: &[Row]) -> J {
                 ("refusal", text_or_null(&r.state.refusal)),
                 ("image", text_or_null(&r.state.image)),
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
-                (
-                    "bases",
-                    J::Arr(r.state.bases.iter().map(|b| J::str(b.as_str())).collect()),
-                ),
                 ("last_run", r.last.as_ref().map_or(J::Null, last_json)),
                 ("tokens_today", J::int(r.tokens_today as i64)),
                 ("status_unwritten", text_or_null(&r.status_unwritten)),
@@ -937,7 +933,6 @@ mod tests {
             let mut s = State::new(Word::Ready, PIN);
             s.image = Some(format!("sha256:{}", "b".repeat(64)));
             s.manifest_sha256 = Some("c".repeat(64));
-            s.bases = vec![format!("node@sha256:{}", "a".repeat(64))];
             Some(s)
         };
         let ran = |_: &str| {

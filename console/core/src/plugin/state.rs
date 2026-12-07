@@ -1,7 +1,7 @@
-//! What the fetch and the build of a plugin came to, kept in
+//! What the fetch of a plugin came to, kept in
 //! `~/tehas/plugins/<name>/state.json` and read by `tehas plugin`: the state,
-//! why it was refused, the commit it is of, the local image id, the
-//! manifest's sha256 and the base images by digest.
+//! why it was refused, the commit it is of, the local image id and the
+//! manifest's sha256.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -15,14 +15,12 @@ struct StateFile<'a> {
     commit: &'a str,
     image: Option<&'a str>,
     manifest_sha256: Option<&'a str>,
-    bases: &'a [String],
 }
 
 /// The states of a plugin. `unbuilt` has no file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Word {
     Unbuilt,
-    Building,
     Ready,
     Refused,
 }
@@ -31,14 +29,13 @@ impl Word {
     pub fn word(self) -> &'static str {
         match self {
             Word::Unbuilt => "unbuilt",
-            Word::Building => "building",
             Word::Ready => "ready",
             Word::Refused => "refused",
         }
     }
 
     fn of(s: &str) -> Option<Word> {
-        [Word::Unbuilt, Word::Building, Word::Ready, Word::Refused]
+        [Word::Unbuilt, Word::Ready, Word::Refused]
             .into_iter()
             .find(|w| w.word() == s)
     }
@@ -49,11 +46,10 @@ pub struct State {
     pub state: Word,
     pub refusal: Option<String>,
     pub commit: String,
-    /// The image's id, for a plugin built. None for one with no build.
+    /// The image's id. None: nothing builds one, so a run refuses (the
+    /// container's run goes next, #3312).
     pub image: Option<String>,
     pub manifest_sha256: Option<String>,
-    /// The base images, each by digest.
-    pub bases: Vec<String>,
 }
 
 impl State {
@@ -64,7 +60,6 @@ impl State {
             commit: commit.to_string(),
             image: None,
             manifest_sha256: None,
-            bases: Vec::new(),
         }
     }
 
@@ -84,7 +79,6 @@ impl State {
             commit: &self.commit,
             image: self.image.as_deref(),
             manifest_sha256: self.manifest_sha256.as_deref(),
-            bases: &self.bases,
         };
         serde_json::to_string(&file).unwrap_or_default()
     }
@@ -107,19 +101,12 @@ impl State {
         if !crate::grammar::commit_id(commit) {
             return None;
         }
-        let bases = v
-            .get("bases")?
-            .as_array()?
-            .iter()
-            .map(|b| b.as_str().map(str::to_string))
-            .collect::<Option<Vec<_>>>()?;
         Some(State {
             state: Word::of(v.get("state")?.as_str()?)?,
             refusal: text_or_null("refusal")?,
             commit: commit.to_string(),
             image: text_or_null("image")?,
             manifest_sha256: text_or_null("manifest_sha256")?,
-            bases,
         })
     }
 }
@@ -135,7 +122,6 @@ mod tests {
         let mut s = State::new(Word::Ready, C);
         s.image = Some(format!("sha256:{}", "a".repeat(64)));
         s.manifest_sha256 = Some("b".repeat(64));
-        s.bases = vec![format!("node@sha256:{}", "c".repeat(64))];
         assert_eq!(State::read(&s.json()), Some(s));
         let r = State::refused(C, "the fetch failed");
         assert_eq!(State::read(&r.json()), Some(r));
@@ -146,12 +132,12 @@ mod tests {
         for bad in [
             "",
             "{}",
-            r#"{"api":2,"state":"ready","refusal":null,"commit":"x","image":null,"manifest_sha256":null,"bases":[]}"#,
+            r#"{"api":2,"state":"ready","refusal":null,"commit":"x","image":null,"manifest_sha256":null}"#,
             &format!(
-                r#"{{"api":1,"state":"done","refusal":null,"commit":"{C}","image":null,"manifest_sha256":null,"bases":[]}}"#
+                r#"{{"api":1,"state":"done","refusal":null,"commit":"{C}","image":null,"manifest_sha256":null}}"#
             ),
             &format!(
-                r#"{{"api":1,"state":"ready","refusal":1,"commit":"{C}","image":null,"manifest_sha256":null,"bases":[]}}"#
+                r#"{{"api":1,"state":"ready","refusal":1,"commit":"{C}","image":null,"manifest_sha256":null}}"#
             ),
         ] {
             assert_eq!(State::read(bad), None, "{bad}");
