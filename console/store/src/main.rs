@@ -164,6 +164,9 @@
 //!   store link-record <blueprint> --ticket <key> --by <account>
 //!                --realm code-host|tickets (--how opened|linked | --remove)
 //!                (the link of a ticket to a blueprint: src/link.rs)
+//!   store project-pin <id> | project-pin --show
+//!                (the project's id setup records, which a write is pinned
+//!                to: src/pin.rs)
 //!   store journal-record --poll <at> --kind <kind> --issue <n> --args <json>
 //!                --before <at>
 //!   store journal-record --poll <at> --write <json> --args <json> --before <at>
