@@ -72,6 +72,9 @@ pub enum Decision {
     Answered,
     /// The gate refused it before its first byte.
     Refused(Rule),
+    /// It went out, and the gate refused its answer or the next hop: the
+    /// adapter was told `refused-after-send`.
+    RefusedAfterSend(Rule),
     /// The gate let it go and the wire failed.
     Failed(Fault),
     /// It was not sent: the deadline, the credential, the paging limit or

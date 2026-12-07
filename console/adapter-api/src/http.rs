@@ -279,7 +279,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         loop {
             let path = url.path().to_string();
             let Some(f) = self.call.as_mut() else {
-                return Err(Error::Refused(Rule::NoCall));
+                return Err(self.refusal(req, &path, hops, Rule::NoCall, started));
             };
             let held = if f.made >= self.limits.call {
                 Some(Error::Cut)
@@ -296,8 +296,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // each redirect hop of a write is held to them again, and one
             // past them is not sent.
             if hops > 0 && b.write && f.writes >= f.call.writes {
-                self.refuse_last(Rule::Writes);
-                return Err(Error::Refused(Rule::Writes));
+                return Err(self.refusal(req, &path, hops, Rule::Writes, started));
             }
             let now = Instant::now();
             let end = f
@@ -310,7 +309,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return Err(Error::Timeout(w::Sent::No));
             }
             let Some(origin) = self.grant.origin_of(&url) else {
-                return Err(Error::Refused(Rule::Redirect));
+                return Err(self.refusal(req, &path, hops, Rule::Redirect, started));
             };
             let origin_id = origin.id.clone();
             let attach = origin.credential && origin_id == first;
@@ -387,7 +386,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .flatten();
                 let Some(next) = next else {
                     self.refuse_last(Rule::Redirect);
-                    return Err(Error::Refused(Rule::Redirect));
+                    return Err(Error::RefusedAfterSend(Rule::Redirect));
                 };
                 url = next;
                 method = if method == "HEAD" {
@@ -403,7 +402,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             if self.holds_secret(&incoming) {
                 self.refuse_last(Rule::Secret);
-                return Err(Error::Refused(Rule::Secret));
+                return Err(Error::RefusedAfterSend(Rule::Secret));
             }
             let headers = incoming
                 .headers
@@ -440,9 +439,30 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         ok.then_some(next)
     }
 
+    /// Marks the last record, a request that went out, as refused after
+    /// it was sent.
     fn refuse_last(&mut self, rule: Rule) {
         if let Some(r) = self.records.last_mut() {
-            r.decision = Decision::Refused(rule);
+            r.decision = Decision::RefusedAfterSend(rule);
+        }
+    }
+
+    /// The refusal of a request at its hop `hops`: `refused` while nothing
+    /// has left the host, `refused-after-send` once a hop went out.
+    fn refusal(
+        &mut self,
+        req: &Outbound,
+        path: &str,
+        hops: u32,
+        rule: Rule,
+        started: Instant,
+    ) -> Error {
+        if hops == 0 {
+            self.note(req, path, Decision::Refused(rule), started);
+            Error::Refused(rule)
+        } else {
+            self.refuse_last(rule);
+            Error::RefusedAfterSend(rule)
         }
     }
 

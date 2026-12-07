@@ -260,6 +260,13 @@ fn refused(r: Result<Answer, Error>) -> Rule {
     }
 }
 
+fn after_send(r: Result<Answer, Error>) -> Rule {
+    match r {
+        Err(Error::RefusedAfterSend(rule)) => rule,
+        other => panic!("not refused after the send: {other:?}"),
+    }
+}
+
 #[test]
 fn a_request_with_no_call_in_flight_is_refused_and_recorded() {
     let mut g = gate();
@@ -624,14 +631,17 @@ fn a_write_on_a_read_method_is_held_to_its_writes_at_every_redirect_hop() {
         redirect_to("/spaces/acme/widgets/items/8/lock"),
         redirect_to("/spaces/acme/widgets/items/9/lock"),
     ]);
-    assert_eq!(refused(g.request(lock("7"))), Rule::Writes);
+    assert_eq!(after_send(g.request(lock("7"))), Rule::Writes);
     assert_eq!(
         g.wire().seen.len(),
         1,
         "the hop past the writes is not sent"
     );
     assert_eq!(g.records().len(), 1);
-    assert_eq!(g.records()[0].decision, Decision::Refused(Rule::Writes));
+    assert_eq!(
+        g.records()[0].decision,
+        Decision::RefusedAfterSend(Rule::Writes)
+    );
     g.end();
     assert_eq!(g.left(), 4, "the write made is spent, and end never wraps");
 
@@ -773,7 +783,7 @@ fn a_redirect_to_a_route_of_the_call_is_followed_and_the_credential_stays_home()
 }
 
 #[test]
-fn a_redirect_off_the_grant_or_its_routes_is_refused() {
+fn a_redirect_off_the_grant_or_its_routes_is_refused_after_the_send() {
     for to in [
         "https://evil.example/assets/1",
         "http://api.example.com/assets/1",
@@ -787,9 +797,11 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused() {
         let mut g = gate();
         g.begin(reads(), soon(), None).unwrap();
         g.wire_mut().script.push_back(redirect_to(to));
-        assert_eq!(refused(g.request(asset("api"))), Rule::Redirect, "{to}");
+        assert_eq!(after_send(g.request(asset("api"))), Rule::Redirect, "{to}");
         assert_eq!(g.wire().seen.len(), 1, "{to}");
-        assert_eq!(g.records()[0].decision, Decision::Refused(Rule::Redirect));
+        let r = &g.records()[0];
+        assert_eq!(r.decision, Decision::RefusedAfterSend(Rule::Redirect));
+        assert_eq!(r.status, Some(302), "the record says it went out");
     }
     // Two hops are followed; a third is refused.
     let mut g = gate();
@@ -799,7 +811,7 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused() {
         redirect_to("/assets/2"),
         redirect_to("/assets/3"),
     ]);
-    assert_eq!(refused(g.request(asset("api"))), Rule::Redirect);
+    assert_eq!(after_send(g.request(asset("api"))), Rule::Redirect);
     assert_eq!(g.wire().seen.len(), 3);
     // A write's redirect is never followed, and its body never sent again.
     let mut g = gate();
@@ -814,7 +826,7 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused() {
         &[("Location", "/spaces/acme/widgets/items/7/marks/x")],
         b"",
     )));
-    assert_eq!(refused(g.request(label("x"))), Rule::Redirect);
+    assert_eq!(after_send(g.request(label("x"))), Rule::Redirect);
     assert_eq!(g.wire().seen.len(), 1);
     assert_eq!(g.wire().seen[0].method, "POST");
     assert_eq!(g.wire().seen[0].body.as_deref(), Some(&b"{}"[..]));
@@ -829,14 +841,155 @@ fn an_answer_holding_a_secret_never_reaches_the_adapter() {
         let mut g = gate();
         g.begin(reads(), soon(), None).unwrap();
         g.wire_mut().script.push_back(Ok(ok(body.as_bytes())));
-        assert_eq!(refused(g.request(item("7"))), Rule::Secret);
+        assert_eq!(after_send(g.request(item("7"))), Rule::Secret);
     }
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
     g.wire_mut()
         .script
         .push_back(Ok(answer(200, &[("ETag", FACTORY)], b"{}")));
-    assert_eq!(refused(g.request(item("7"))), Rule::Secret);
+    assert_eq!(after_send(g.request(item("7"))), Rule::Secret);
+    assert_eq!(
+        g.records()[0].decision,
+        Decision::RefusedAfterSend(Rule::Secret)
+    );
+}
+
+#[test]
+fn a_post_answered_303_is_refused_after_the_send_and_sent_once() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 2),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.push_back(Ok(answer(
+        303,
+        &[("Location", "/spaces/acme/widgets/items/7/marks/x")],
+        b"",
+    )));
+    assert_eq!(after_send(g.request(label("x"))), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 1, "the host sends it once");
+    let r = &g.records()[0];
+    assert_eq!(r.decision, Decision::RefusedAfterSend(Rule::Redirect));
+    assert_eq!((r.status, r.sent), (Some(303), 2));
+    // The adapter decides what comes next: the host holds nothing against
+    // the route, and sends again only when asked.
+    g.request(label("x")).unwrap();
+    assert_eq!(g.wire().seen.len(), 2);
+}
+
+#[test]
+fn a_write_answered_with_a_held_secret_is_refused_after_the_send_and_not_sent_again() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 2),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let body = format!("{{\"t\":\"{FACTORY}\"}}");
+    g.wire_mut().script.push_back(Ok(ok(body.as_bytes())));
+    assert_eq!(after_send(g.request(label("x"))), Rule::Secret);
+    assert_eq!(g.wire().seen.len(), 1, "the host does not send it again");
+    let r = &g.records()[0];
+    assert_eq!(r.decision, Decision::RefusedAfterSend(Rule::Secret));
+    assert_eq!(r.status, Some(200));
+}
+
+#[test]
+fn refused_is_never_returned_after_a_byte_left() {
+    let d = Limits::default();
+    let cut = Limits { call: 2, ..d };
+    let small = Limits { answer: 8, ..d };
+    let write = || call(Credential::Factory, vec![label_route(), lock_route()], 1);
+    let off = || Ok(answer(303, &[("Location", "https://evil.example/x")], b""));
+    let hop = |n: u32| redirect_to(&format!("/assets/{n}"));
+    type Case = (
+        &'static str,
+        Limits,
+        Call,
+        Outbound,
+        Vec<Result<Incoming, Fault>>,
+    );
+    let cases: Vec<Case> = vec![
+        ("off the grant", d, reads(), asset("api"), vec![off()]),
+        (
+            "to no route",
+            d,
+            reads(),
+            asset("api"),
+            vec![redirect_to("/secrets/1")],
+        ),
+        (
+            "past the redirects",
+            d,
+            reads(),
+            asset("api"),
+            vec![hop(1), hop(2), hop(3)],
+        ),
+        ("a write's redirect", d, write(), label("x"), vec![off()]),
+        (
+            "a hop past the writes",
+            d,
+            write(),
+            lock("7"),
+            vec![redirect_to("/spaces/acme/widgets/items/8/lock")],
+        ),
+        (
+            "a held secret",
+            d,
+            reads(),
+            item("7"),
+            vec![Ok(ok(FACTORY.as_bytes()))],
+        ),
+        (
+            "a key the host keeps",
+            d,
+            write(),
+            label("x"),
+            vec![Ok(answer(200, &[("ETag", "the-app-key")], b""))],
+        ),
+        (
+            "a hop past the paging limit",
+            cut,
+            reads(),
+            asset("api"),
+            vec![hop(1), hop(2)],
+        ),
+        (
+            "too large",
+            small,
+            reads(),
+            item("7"),
+            vec![Ok(ok(b"123456789"))],
+        ),
+        (
+            "a fault",
+            d,
+            write(),
+            label("x"),
+            vec![Err(Fault::Unavailable(Sent::Maybe))],
+        ),
+    ];
+    for (name, limits, c, req, script) in cases {
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(c, soon(), None).unwrap();
+        g.wire_mut().script.extend(script);
+        let got = g.request(req);
+        assert!(!g.wire().seen.is_empty(), "{name}: a byte left");
+        assert!(
+            !matches!(got, Ok(_) | Err(Error::Refused(_))),
+            "{name}: {got:?}"
+        );
+        assert!(
+            g.records()
+                .iter()
+                .all(|r| !matches!(r.decision, Decision::Refused(_))),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -948,6 +1101,28 @@ fn the_interface_is_one_function_whose_errors_carry_no_text() {
         panic!("error is not a variant");
     };
     assert!(error.cases.iter().all(|c| c.ty != Some(W::String)));
+    let names: Vec<&str> = error.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "refused",
+            "refused-after-send",
+            "timeout",
+            "unavailable",
+            "too-large",
+            "cut",
+            "spent"
+        ]
+    );
+    let rule_id = http.types["rule"];
+    for case in &error.cases[..2] {
+        assert_eq!(
+            case.ty,
+            Some(W::Id(rule_id)),
+            "{} carries a rule",
+            case.name
+        );
+    }
     let TypeDefKind::Record(outbound) = kind("outbound") else {
         panic!("outbound is not a record");
     };
