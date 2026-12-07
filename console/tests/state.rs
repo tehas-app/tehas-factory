@@ -16,7 +16,9 @@ use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tehas_core::home::{Home, State, TokenDir};
 
 /// The schema this build's store writes.
@@ -345,6 +347,21 @@ fn incoming(w: &World) -> usize {
                 .starts_with(".tehas-incoming-")
         })
         .count()
+}
+
+/// The directories an unpack left beside the home and did not remove.
+fn kept_incoming(w: &World) -> Vec<PathBuf> {
+    fs::read_dir(w.t().join("dst"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .starts_with(".tehas-incoming-")
+        })
+        .collect()
 }
 
 fn chmod(p: &Path, mode: u32) {
@@ -882,6 +899,122 @@ fn a_failed_swap_puts_the_old_state_back_with_the_host_tokens_in_place() {
         );
     }
     assert_eq!(incoming(&w), 0);
+}
+
+/// The swap fails and the rollback puts this host's tokens back. One of
+/// them cannot land: between the move into the staging directory and the
+/// put-back, a fresh token is written into the vacated place of the home,
+/// the race the words above `keep_tokens` guard. The case plays that
+/// fresh token: a thread fills the home's place of one token as soon as
+/// the move vacates it. The import must then keep the staging directory
+/// and name the stuck token where it stands. The thread reaches the gap
+/// by a wide margin; an attempt that misses it puts every token back
+/// cleanly, and the case begins again, a bounded number of times.
+#[test]
+fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named() {
+    if root() {
+        eprintln!("SKIP: root can move a directory it may not write");
+        return;
+    }
+    let w = host("swap-token-stuck");
+    rc(&pack(&w, ""), 0);
+    let live = lv(dst(&w));
+    let app = Home::new(dst(&w)).token_dir(TokenDir::App);
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        assert!(attempts <= 20, "the holder never reached the move's gap");
+        for p in kept_incoming(&w) {
+            let _ = fs::remove_dir_all(p);
+        }
+        // The host's own tokens, each with a file naming itself, and a
+        // live that refuses the swap's move.
+        for t in TokenDir::ALL {
+            let dir = Home::new(dst(&w)).token_dir(t);
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("token"), format!("{}\n", t.relative())).unwrap();
+        }
+        chmod(&live, 0o555);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (holding, holds) = (app.clone(), stop.clone());
+        let began = Instant::now();
+        let holder = std::thread::spawn(move || {
+            while !holds.load(Ordering::Relaxed) && began.elapsed() < Duration::from_secs(10) {
+                if !holding.exists() {
+                    let parent = holding.parent().unwrap();
+                    let _ = fs::create_dir_all(parent);
+                    // The token is written only when this thread made the
+                    // directory: a directory that came back under the
+                    // check is the import's own, and its file is no
+                    // holder's to touch.
+                    if fs::create_dir(&holding).is_ok() {
+                        let _ = fs::write(holding.join("token"), "fresh\n");
+                    }
+                }
+            }
+        });
+        let r = w.sh(&format!(
+            "TEHAS_HOME='{d}' \"$T_ROOT/bin/tehas\" state unpack - <'{t}' 2>&1\necho \"rc $?\"",
+            d = s(&dst(&w)),
+            t = s(&tar_file(&w))
+        ));
+        stop.store(true, Ordering::Relaxed);
+        holder.join().unwrap();
+        chmod(&live, 0o755);
+        if !r.out.contains("could not put back the tokens") {
+            continue;
+        }
+        // The stuck path was walked: the swap's refusal, then the words
+        // that name each token which stands stuck.
+        assert_eq!(
+            r.out.lines().last().unwrap_or_default(),
+            "rc 1",
+            "{}",
+            r.out
+        );
+        has(&r.out, "could not put back the tokens");
+        let kept = kept_incoming(&w);
+        assert_eq!(kept.len(), 1, "the staging directory is kept");
+        // It is named by its exact place: the token's directory inside
+        // the kept staging tree.
+        let staged = Home::new(kept[0].join("new")).token_dir(TokenDir::App);
+        has(&r.out, &s(&staged));
+        // The host's own token stands there as the move left it: the
+        // holder's fresh file stayed home, the import's own file stayed
+        // where the failed put-back left it.
+        assert_eq!(
+            read(staged.join("token")),
+            format!("{}\n", TokenDir::App.relative()),
+            "out:\n{}\nhome:\n{}\nscratch:\n{}",
+            r.out,
+            sh_ok(
+                &w,
+                &format!(
+                    "find '{}' -printf '%P %s\\n' | LC_ALL=C sort",
+                    s(&Home::new(dst(&w)).state_dir())
+                )
+            ),
+            sh_ok(
+                &w,
+                &format!("find '{}' -printf '%P %s\\n' | LC_ALL=C sort", s(&kept[0]))
+            )
+        );
+        assert_eq!(read(app.join("token")), "fresh\n");
+        // The five the put-back could carry are home with their files.
+        for t in TokenDir::ALL {
+            if t == TokenDir::App {
+                continue;
+            }
+            assert_eq!(
+                read(Home::new(dst(&w)).token_dir(t).join("token")),
+                format!("{}\n", t.relative()),
+                "the {} token is home",
+                t.relative()
+            );
+        }
+        break;
+    }
 }
 
 #[test]
