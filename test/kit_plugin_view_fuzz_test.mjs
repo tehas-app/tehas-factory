@@ -5,8 +5,9 @@
 // under fuzz/corpora/view_decoder_js/ and must answer every input with
 // a value of their own type: never a throw, never a polluted object,
 // never an address that carries credentials, never an equal-origin
-// frame. The same directory seeds the cargo-fuzz campaign of the view
-// channel when its Rust decoder lands (#3343).
+// frame. `decode`, which reads every message of a view on its port
+// (#3343), reads the same corpus and answers each value with ready, a
+// press or a refusal by a code it knows, never a throw.
 //
 //   node --test test/kit_plugin_view_fuzz_test.mjs
 import { test } from "node:test";
@@ -37,7 +38,7 @@ globalThis.CustomEvent = class {
   }
 };
 
-const { address, isReady } = await import("../host/fun/kit/plugin-view.js");
+const { address, isReady, decode, CODES } = await import("../host/fun/kit/plugin-view.js");
 
 const ORIGIN = "https://good.test";
 const corpus = new URL("../fuzz/corpora/view_decoder_js/", import.meta.url);
@@ -67,6 +68,45 @@ test("the ready decoder answers every corpus value with a plain boolean", () => 
   assert.equal(isReady(null), false);
   assert.equal(isReady("ready"), false);
   assert.equal(isReady(1), false);
+});
+
+test("the message decoder answers every corpus value with ready, a press or a known refusal", () => {
+  const dir = new URL("messages/", corpus);
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+  /** @type {Record<string, string>} */
+  const got = {};
+  for (const file of files) {
+    const text = readFileSync(new URL(file, dir), "utf8");
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    let answer;
+    assert.doesNotThrow(() => {
+      answer = decode(value);
+    }, file);
+    if (answer.type === "refused") {
+      assert.ok(Object.hasOwn(CODES, answer.code), `${file} refused with ${answer.code}`);
+      got[file] = answer.code;
+    } else {
+      assert.ok(answer.type === "ready" || answer.type === "press", file);
+      got[file] = answer.type;
+    }
+    assert.ok(!Object.prototype.polluted, `${file} polluted the prototypes`);
+  }
+  // Only the two well formed messages are taken.
+  assert.deepEqual(
+    Object.keys(got).filter((f) => got[f] === "ready" || got[f] === "press").sort(),
+    ["press-v1.json", "ready-v1.json"],
+  );
+  for (const file of ["press-confirmed.json", "press-nonce-capitals.json", "press-args-array.json", "press-action-long.json", "press-v2.json", "press-proto-args.json", "press-deep-args.json", "proto-ready.json", "ready-v2.json"]) {
+    assert.equal(got[file], "malformed", file);
+  }
+  for (const file of ["output-from-view.json", "module-from-view.json", "later-type.json"]) {
+    assert.equal(got[file], "unknown", file);
+  }
 });
 
 test("the address decoder never frames what it should not", () => {
