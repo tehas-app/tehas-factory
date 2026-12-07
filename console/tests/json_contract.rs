@@ -672,7 +672,8 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// api.schema.json; console/core/src/plugin/, console/ops/src/plugin.rs and
 /// console/tests/events_contract.rs the plugins, the adapter's route table
 /// and the events, console/core/src/plugin/schema.rs the messages of a
-/// plugin's view, and the last the work order id every surface names.
+/// plugin's view, and the last the work order id every surface names;
+/// console/tests/remote_contract.rs the runner commands' objects.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
@@ -690,6 +691,13 @@ const ELSEWHERE: &[&str] = &[
     "plugin-view-ready",
     "event",
     "gate-answer",
+    "remote-attempt",
+    "remote-check-in",
+    "remote-hold",
+    "remote-offers",
+    "remote-result",
+    "remote-state",
+    "remote-token",
 ];
 
 /// The keywords test/schema.jq knows.

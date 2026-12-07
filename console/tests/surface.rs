@@ -58,6 +58,13 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
     ("plugin-view-output", "plugins"),
     ("plugin-view-press", "plugins"),
     ("plugin-view-ready", "plugins"),
+    ("remote-attempt", "remote-runner"),
+    ("remote-check-in", "remote-runner"),
+    ("remote-hold", "remote-runner"),
+    ("remote-offers", "remote-runner"),
+    ("remote-result", "remote-runner"),
+    ("remote-state", "remote-runner"),
+    ("remote-token", "remote-runner"),
 ];
 
 /// Fields whose own fields may change: one driver's steps.

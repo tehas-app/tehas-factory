@@ -197,6 +197,7 @@ mod product;
 mod publish;
 mod question;
 mod queue;
+mod remote;
 mod render;
 mod review;
 mod run;

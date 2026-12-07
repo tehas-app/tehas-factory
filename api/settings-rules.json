@@ -438,6 +438,57 @@
       "building": true
     },
     {
+      "name": "TEHAS_REMOTE_RUNNER",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
+      "name": "TEHAS_PLACEMENT",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "local",
+        "remote",
+        "local-then-remote"
+      ],
+      "reason": "expected local, remote or local-then-remote",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_ROOM",
+      "rule": "count",
+      "when": "given",
+      "default": null,
+      "reason": "expected a positive whole number",
+      "building": true
+    },
+    {
+      "name": "TEHAS_LOCAL_SLOTS",
+      "rule": "slots",
+      "when": "given",
+      "default": null,
+      "reason": "expected a whole number of 0 or more",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_CHECKIN_S",
+      "rule": "count",
+      "when": "given",
+      "default": null,
+      "reason": "expected a positive whole number",
+      "building": true
+    },
+    {
       "name": "TEHAS_PREVIEW_MAX",
       "rule": "preview-max",
       "when": "always",

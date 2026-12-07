@@ -596,3 +596,24 @@ the URL `https://plugin-<name>.<domain>/` (`plugin-<name>-<sub>.<domain>`
 with `TEHAS_EDGE_ONE_LEVEL=on`), opening in the dock
 ([The plugins menu](/plugins#the-plugins-menu)). A plugin that goes or is
 refused leaves the menu, and so does every plugin while the feature is off.
+
+## tehas remote
+
+```
+tehas remote offers [--json]
+tehas remote take --blueprint <n> [--json]
+tehas remote download --cycle <id>
+tehas remote token --cycle <id> [--json]
+tehas remote check-in --cycle <id> [--json]
+tehas remote result --cycle <id> [--json]
+tehas remote stopped --cycle <id> --outcome <word> [--reason <text>] [--json]
+```
+
+The runner commands, which hand a prepared attempt to a runner outside the
+factory, of the feature `remote-runner`, still being built
+([what it leaves visible](/contract#remote-runner)). Only their shapes are in
+this release: each subcommand reads its arguments, 64 for a bad one, and
+exits 78, and nothing offers, takes or runs an attempt. The objects they will
+print and read are `api/remote-*.schema.json`, and their exit statuses are in
+[the contract](/contract#tehas-remote). A `--reason` that starts with `--` is
+refused with 64, so a flag is never taken for the reason.

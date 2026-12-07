@@ -1960,6 +1960,40 @@ exit 78 and says `work-orders` is still being built.
   feature, which adds the lines to the `api/surface-2.<n>.txt` of that
   minor. No command, no label, no MCP tool, no unit, no program.
 
+### remote-runner
+
+Building, for 2.1. The runner commands hand a prepared attempt to a runner
+outside the factory: a caller with the factory's user takes an attempt, says
+where it is, and hands back its result, and the factory keeps its queue, its
+attempts, the fence and the attempt's tokens. 2.1 holds their shapes only:
+nothing offers, takes or runs an attempt. Off by default;
+`TEHAS_REMOTE_RUNNER=on` stops every command with exit 78 and says
+`remote-runner` is still being built.
+
+- `tehas api --json` has `"remote-runner": false` in `flags`, and no word
+  `remote-runner` in `features`.
+- The settings `TEHAS_PLACEMENT` (`local`, which an instance that sets none
+  is, `remote` or `local-then-remote`), `TEHAS_REMOTE_ROOM`,
+  `TEHAS_LOCAL_SLOTS` and `TEHAS_REMOTE_CHECKIN_S` are in
+  `api/settings-rules.json`, marked `"building": true`, but they are not
+  contract: a line that gives one a value stops every command with exit 78
+  and names `remote-runner`.
+- `tehas remote offers`, `take`, `download`, `token`, `check-in`, `result`
+  and `stopped` are rows of `api/commands.txt` marked
+  `building=remote-runner`. Each reads its arguments, 64 for a bad one, and
+  exits 78. `tehas help remote` prints its text, and the list of `tehas
+  help` does not name it. An attempt is named by its cycle id and an offer
+  by its blueprint.
+- `api/remote-offers.schema.json`, `api/remote-attempt.schema.json`,
+  `api/remote-token.schema.json`, `api/remote-check-in.schema.json`,
+  `api/remote-hold.schema.json`, `api/remote-result.schema.json` and
+  `api/remote-state.schema.json`, with their samples, are the objects the
+  commands will print and read, and the types of `console/ports/src/remote.rs`
+  read and write them. Their shapes are frozen at 2.1.0 and only added to
+  after it, though the feature is still building.
+- No label, no `--json` field of another command, no MCP tool, no unit, no
+  program, no event.
+
 ## Exit statuses
 
 A status means the same in every public command, but for the exceptions a
@@ -2126,6 +2160,24 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 3 | No question waits on the issue |
 | 64 | A bad argument |
 | 78 | The settings are missing or malformed |
+
+### tehas remote
+
+Building ([remote-runner](#remote-runner)): while it builds every
+subcommand exits 64 or 78. The statuses it keeps for the release that ships
+it, in the constants of `exit::remote`:
+
+| Status | When |
+| --- | --- |
+| 0 | Done |
+| 3 | The attempt is not current: final, superseded or unknown. The caller stops and keeps nothing of it |
+| 4 | `take`: nothing to take |
+| 5 | `token`: too early for a renewal |
+| 64 | A bad argument |
+| 65 | `check-in` and `result`: the input on standard input does not fit its schema |
+| 69 | A service the factory needs is unavailable: the code host, for a token |
+| 75 | The attempt store is busy; the same command may pass later |
+| 78 | The feature is off or still being built, or the settings are missing or malformed |
 
 ### tehas refresh
 
