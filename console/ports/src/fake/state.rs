@@ -661,8 +661,11 @@ impl State {
     /// the site: the key changes and the item's own stable id keeps, and
     /// what named the old key names the new one. Where ticket and
     /// blueprint are one item the blueprint moves with it, so the item
-    /// stays one item. False where there is no ticket at `from`, or an
-    /// item already holds `to` or its blueprint number.
+    /// stays one item. False where there is no ticket at `from`, an item
+    /// already holds `to` or its blueprint number, or ticket and blueprint
+    /// are one item and `to` is a key, not a number. A move to a key the
+    /// fake would hand out later moves its counter past it, so no new
+    /// ticket gets the moved one's key.
     pub fn move_ticket(&mut self, from: &TicketKey, to: TicketKey) -> bool {
         let Some(at) = self.ticket_at(from) else {
             return false;
@@ -681,6 +684,16 @@ impl State {
             (Layout::SameItem, Some(_), TicketKey::Key(_)) => return false,
             (_, blueprint, _) => blueprint,
         };
+        let issued = match &to {
+            TicketKey::Number(n) => Some(n.get()),
+            TicketKey::Key(k) => k
+                .as_str()
+                .strip_prefix(KEY_PREFIX)
+                .and_then(|n| n.parse::<u64>().ok()),
+        };
+        if let Some(n) = issued {
+            self.next_ticket = self.next_ticket.max(n.saturating_add(1));
+        }
         self.items[at].ticket = Some(to.clone());
         self.items[at].blueprint = blueprint;
         for item in self.items.iter_mut() {

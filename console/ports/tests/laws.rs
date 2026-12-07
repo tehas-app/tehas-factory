@@ -925,6 +925,11 @@ fn tickets_a_move_leaves_no_two_items_sharing_an_id() {
             h.as_mut(),
             &[w.key(6), k2],
         ));
+        // A ticket filed after the move gets a key of its own.
+        let mut writes = site.ticket_writes(&full(), C).unwrap();
+        let filed = writes.file(&new_ticket()).unwrap();
+        assert_ne!(filed.id, w.key(6), "the filed ticket took the moved key");
+        assert_eq!(filed.id, w.key(7));
     }
 }
 

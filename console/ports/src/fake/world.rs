@@ -758,7 +758,9 @@ impl World {
     /// the site: the key changes, what named it names the new key, and the
     /// item's own stable id keeps. Where ticket and blueprint are one
     /// item the blueprint moves with it. False where there is no ticket at
-    /// `from`, or an item already holds `to`.
+    /// `from`, an item already holds `to` or its blueprint number, or
+    /// ticket and blueprint are one item and `to` is a key, not a number.
+    /// A ticket filed after the move never gets the moved one's key.
     pub fn move_ticket(&self, from: &TicketKey, to: TicketKey) -> bool {
         self.lock().move_ticket(from, to)
     }
