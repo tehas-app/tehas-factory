@@ -55,6 +55,9 @@ pub struct World {
     /// Methods not in the world yet, which the shim refuses
     /// `Refused(Unsupported)` until they join.
     pub later: &'static [(&'static str, &'static str)],
+    /// The interfaces the world imports, in its order: `outcome`, written
+    /// here, and those written by hand beside it (`http.wit`, `log.wit`).
+    pub imports: &'static [&'static str],
 }
 
 /// The world as it stands. The handles join one at a time; each holds its
@@ -80,6 +83,10 @@ pub const PORTS: World = World {
         ("CodeHost", "archive"),
         ("CodeHost", "remote"),
     ],
+    // The type owner, the one way to the network (10.3), and the pass's
+    // log. More imports join as minors when their host side lands: an
+    // older component imports less than the host links.
+    imports: &["outcome", "http", "log"],
 };
 
 const HEADER: &str = "\
@@ -761,6 +768,11 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
     };
     let site = w.site()?;
     let types = w.types()?;
+    let imports: String = world
+        .imports
+        .iter()
+        .map(|i| format!("  import {i};\n"))
+        .collect();
     Ok(format!(
         "{HEADER}\npackage {};\n\n\
          /// The ports' types, each written once, for both ways across. The\n\
@@ -769,7 +781,7 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
          {site}\n\
          /// An adapter plugin's world: it exports the site and imports only\n\
          /// what the host gives it.\n\
-         world adapter {{\n  import outcome;\n  export site;\n}}\n",
+         world adapter {{\n{imports}  export site;\n}}\n",
         package()
     ))
 }

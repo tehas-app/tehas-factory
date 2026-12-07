@@ -141,6 +141,7 @@ const SMALL: World = World {
     site: &["realms"],
     cores: &[("People", "token")],
     later: &[],
+    imports: &["outcome"],
 };
 
 fn small() -> String {
@@ -189,6 +190,25 @@ fn the_world_is_tehas_adapter_and_imports_its_type_owner_alone() {
     assert_eq!(
         block(&text, "world adapter {"),
         "world adapter {\n  import outcome;\n  export site;\n}"
+    );
+}
+
+#[test]
+fn the_world_imports_what_it_lists_in_order() {
+    let text = render(
+        &World {
+            imports: &["outcome", "http", "log"],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
+    )
+    .expect("the small world renders");
+    assert_eq!(
+        block(&text, "world adapter {"),
+        "world adapter {\n  import outcome;\n  import http;\n  import log;\n  export site;\n}"
     );
 }
 
@@ -348,7 +368,21 @@ fn a_type_it_cannot_write_is_an_error_naming_it() {
 
 #[test]
 fn the_ports_world_parses_as_wit() {
-    let text = generate(&root()).unwrap();
+    // With the files written by hand beside it, which the world imports.
+    let mut text = generate(&root()).unwrap();
+    let dir = root().join(OUT);
+    let dir = dir.parent().unwrap();
+    let mut hand: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "wit") && !p.ends_with(OUT))
+        .collect();
+    hand.sort();
+    assert!(!hand.is_empty(), "no WIT written by hand beside {OUT}");
+    for path in hand {
+        text.push('\n');
+        text.push_str(&std::fs::read_to_string(&path).unwrap());
+    }
     wit_parser::Resolve::new()
         .push_str(OUT, &text)
         .unwrap_or_else(|e| panic!("{OUT} does not parse: {e:?}\n{text}"));
