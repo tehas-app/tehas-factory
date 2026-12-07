@@ -6,13 +6,14 @@
 //! given and nothing else: the commands fetch them.
 
 mod js;
+mod routes;
 mod web;
 
 #[cfg(test)]
 mod samples;
 
 use super::grant::is_model_budget;
-use super::manifest::Manifest;
+use super::manifest::{Kind, Manifest};
 use super::page;
 use crate::sum::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -201,6 +202,14 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             }
             continue;
         }
+        if path == routes::ROUTES {
+            let why = match m.kind {
+                Kind::Adapter => routes::refused(bytes),
+                Kind::Plugin => Some("an adapter's route table, and this is a plugin".to_string()),
+            };
+            out.extend(why.map(|w| format!("{path}: {w}")));
+            continue;
+        }
         let side = if path.starts_with(VIEW) {
             Side::View
         } else {
@@ -228,7 +237,7 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
                 out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
             }
             _ => out.push(format!(
-                "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"
+                "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"
             )),
         }
     }
@@ -806,6 +815,38 @@ mod tests {
         );
     }
 
+    /// An adapter's release carries its route table at dist/routes.json,
+    /// read as the table, and no other JSON file.
+    #[test]
+    fn an_adapter_keeps_its_route_table_at_one_path() {
+        let m = manifest::read(
+            include_bytes!("../../../../api/fixtures/manifest/valid/adapter.json"),
+            "relay",
+        )
+        .unwrap();
+        let table = r#"{"mapping": 1,
+            "origins": [{"id": "api", "host": "api.github.com", "credential": "factory"}],
+            "routes": [{"operation": "issues.get", "kind": "rest", "origin": "api",
+                "pools": ["calls"], "credential": "factory"}]}"#;
+        let base = files(&[("dist/wasm/relay.wasm", "")]);
+        let got = with(base.clone(), "dist/routes.json", table.into());
+        assert_eq!(refused(&m, &got), Vec::<String>::new());
+        let got = with(
+            base.clone(),
+            "dist/routes.json",
+            table.replace("\"mapping\": 1", "\"mapping\": 2").into(),
+        );
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/routes.json: mapping is 1, as api/adapter-routes.schema.json has it"]
+        );
+        let got = with(base, "dist/wasm/routes.json", table.into());
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/wasm/routes.json: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"]
+        );
+    }
+
     #[test]
     fn only_known_files_are_kept() {
         let m = manifest(json!({"wasm": {"score": {"path": "dist/wasm/score.wasm"}}}));
@@ -813,10 +854,12 @@ mod tests {
         let ok = with(base.clone(), "dist/wasm/score.wasm", module(64));
         assert!(refused(&m, &ok).is_empty(), "{:?}", refused(&m, &ok));
         for (path, why) in [
-            ("dist/wasm/score.cwasm", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
-            ("dist/lib/native.so", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
-            ("dist/view/logo.png", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
-            ("dist/driver/main.js.map", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, or a vendor file it lists"),
+            ("dist/wasm/score.cwasm", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
+            ("dist/lib/native.so", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
+            ("dist/view/logo.png", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
+            ("dist/driver/main.js.map", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
+            ("dist/view/routes.json", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
+            ("dist/routes.json", "an adapter's route table, and this is a plugin"),
             ("dist/wasm/other.wasm", "a .wasm the manifest's wasm and view_wasm do not list"),
             ("dist/view/_kit/island.js", "the kit's place, which the gate serves"),
             ("dist/a\nb.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),

@@ -500,4 +500,5 @@ comes from.
 - [Features](/features): how far plugins are built and proven.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
-  `plugin-context.schema.json` and `plugin-verdict.schema.json`.
+  `plugin-context.schema.json`, `plugin-verdict.schema.json` and
+  `adapter-routes.schema.json`, an adapter's route table.

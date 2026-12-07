@@ -37,6 +37,7 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         "then",
         "else",
         "minItems",
+        "prefixItems",
         "maxProperties",
         "default",
     ];
@@ -138,6 +139,11 @@ pub fn fits(v: &Value, s: &Value) -> bool {
             && list.iter().enumerate().any(|(i, x)| list[..i].contains(x))
         {
             return false;
+        }
+        if let Some(prefix) = s.get("prefixItems").and_then(Value::as_array) {
+            if !list.iter().zip(prefix).all(|(x, p)| fits(x, p)) {
+                return false;
+            }
         }
         if let Some(item) = s.get("items") {
             if !list.iter().all(|x| fits(x, item)) {
