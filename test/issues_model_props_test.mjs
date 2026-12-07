@@ -46,7 +46,9 @@ const issue = fc.record(
 );
 // An item of a list: an issue, or what a list may hold that is not one.
 const item = fc.oneof({ weight: 4, arbitrary: issue }, fc.constant(null), fc.integer(), fc.string(), fc.array(fc.integer(), { maxLength: 2 }));
-const list = fc.oneof({ weight: 4, arbitrary: fc.array(item, { maxLength: 3 * MAX }) }, fc.constant(undefined), fc.string(), fc.constant({}));
+// size "max": by default fast-check draws at most 10 items, so a list would
+// never pass MAX and the row cap would go untested.
+const list = fc.oneof({ weight: 4, arbitrary: fc.array(item, { maxLength: 3 * MAX, size: "max" }) }, fc.constant(undefined), fc.string(), fc.constant({}));
 const status = fc.oneof(
   { weight: 6, arbitrary: fc.record({
     repo: fc.string(),

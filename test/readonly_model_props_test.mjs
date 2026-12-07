@@ -43,7 +43,9 @@ const status = fc.oneof(
     readOnly: fc.oneof(
       { weight: 4, arbitrary: fc.record({
         on: truthy,
-        starts: fc.oneof({ weight: 4, arbitrary: fc.array(entry, { maxLength: 3 * MAX }) }, fc.constant(null), fc.string(), fc.constant({})),
+        // size "max": by default fast-check draws at most 10 items, so the
+        // starts would never pass MAX and the row cap would go untested.
+        starts: fc.oneof({ weight: 4, arbitrary: fc.array(entry, { maxLength: 3 * MAX, size: "max" }) }, fc.constant(null), fc.string(), fc.constant({})),
       }, { requiredKeys: [] }) },
       fc.constant(null),
       fc.boolean(),
