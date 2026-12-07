@@ -2,12 +2,8 @@
 //! Plugins are a feature still being built: with it off the command says so
 //! and exits 78. `tehas plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
-//! fetches a commit and reads it for a person to grant. `run` and `hook` ask
-//! for a run, which a unit makes (runs.rs); `log` prints the last one's log.
-//! `call` runs one call of a tool, attached (call.rs).
+//! fetches a commit and reads it for a person to grant.
 
-mod ask;
-pub mod call;
 mod check;
 pub mod exec;
 pub mod narrow;
@@ -27,7 +23,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin run <name> | tehas plugin hook <name> <pr> | tehas plugin log <name> [--hook <pr>] | tehas plugin check <dir> [--json] | tehas plugin call <name> <tool> --args <json> [--login <login>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin check <dir> [--json]";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -44,34 +40,10 @@ pub enum Words {
         chat: Option<String>,
         json: bool,
     },
-    Run {
-        name: String,
-    },
-    Hook {
-        name: String,
-        pr: u64,
-    },
-    Log {
-        name: String,
-        hook: Option<u64>,
-    },
     Check {
         dir: String,
         json: bool,
     },
-    Call {
-        name: String,
-        tool: String,
-        args: Value,
-        login: Option<String>,
-        json: bool,
-    },
-}
-
-fn pr_number(s: &str) -> Option<u64> {
-    (s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0'))
-        .then(|| s.parse().ok())
-        .flatten()
 }
 
 /// What the arguments ask for, or 64 with the usage.
@@ -109,54 +81,6 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
                 chat: Some(chat.to_string()),
                 json,
             })
-        }
-        [verb, name] if !json && *verb == "run" && plugin::is_name(name) => Ok(Words::Run {
-            name: name.to_string(),
-        }),
-        [verb, name, pr] if !json && *verb == "hook" && plugin::is_name(name) => {
-            match pr_number(pr) {
-                Some(pr) => Ok(Words::Hook {
-                    name: name.to_string(),
-                    pr,
-                }),
-                None => Err(usage()),
-            }
-        }
-        [verb, name] if !json && *verb == "log" && plugin::is_name(name) => Ok(Words::Log {
-            name: name.to_string(),
-            hook: None,
-        }),
-        [verb, name, tool, flag, args, more @ ..]
-            if *verb == "call" && *flag == "--args" && plugin::is_name(name) =>
-        {
-            let login = match more {
-                [] => None,
-                [f, l] if *f == "--login" && tehas_core::settings::rules::is_login(l) => {
-                    Some(l.to_string())
-                }
-                _ => return Err(usage()),
-            };
-            match serde_json::from_str(args) {
-                Ok(args) => Ok(Words::Call {
-                    name: name.to_string(),
-                    tool: tool.to_string(),
-                    args,
-                    login,
-                    json,
-                }),
-                Err(_) => Err(usage()),
-            }
-        }
-        [verb, name, flag, pr]
-            if !json && *verb == "log" && *flag == "--hook" && plugin::is_name(name) =>
-        {
-            match pr_number(pr) {
-                Some(pr) => Ok(Words::Log {
-                    name: name.to_string(),
-                    hook: Some(pr),
-                }),
-                None => Err(usage()),
-            }
         }
         [verb, dir] if *verb == "check" && !dir.is_empty() => Ok(Words::Check {
             dir: dir.to_string(),
@@ -210,9 +134,6 @@ pub struct Row {
     pub last: Option<Value>,
     /// The model tokens of its runs that started today, UTC.
     pub tokens_today: u64,
-    /// Why the last hook's commit status could not be written; None when it
-    /// was, or none was tried.
-    pub status_unwritten: Option<String>,
 }
 
 /// What the store's runs of a plugin come to: its last run and today's tokens.
@@ -238,7 +159,6 @@ pub fn rows(
                     grants: Vec::new(),
                     last,
                     tokens_today,
-                    status_unwritten: None,
                 },
                 g => Row {
                     state: state(&pin.name)
@@ -248,7 +168,6 @@ pub fn rows(
                     grants: g.map(|g| g.words).unwrap_or_default(),
                     last,
                     tokens_today,
-                    status_unwritten: None,
                 },
             }
         })
@@ -303,11 +222,9 @@ pub fn json(rows: &[Row]) -> J {
                 ),
                 ("state", J::str(r.state.state.word())),
                 ("refusal", text_or_null(&r.state.refusal)),
-                ("image", text_or_null(&r.state.image)),
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
                 ("last_run", r.last.as_ref().map_or(J::Null, last_json)),
                 ("tokens_today", J::int(r.tokens_today as i64)),
-                ("status_unwritten", text_or_null(&r.status_unwritten)),
             ])
         })
         .collect();
@@ -339,12 +256,8 @@ pub fn text(rows: &[Row]) -> Vec<String> {
                     l["result"].as_str().unwrap_or("running")
                 ),
             };
-            let unwritten = match &r.status_unwritten {
-                Some(why) => format!("\tthe status could not be written: {why}"),
-                None => String::new(),
-            };
             format!(
-                "{}\t{}@{}\t{state}\tgrants: {grants}\t{last}\ttokens today: {}{unwritten}",
+                "{}\t{}@{}\t{state}\tgrants: {grants}\t{last}\ttokens today: {}",
                 r.pin.name, r.pin.url, r.pin.commit, r.tokens_today
             )
         })
@@ -419,31 +332,8 @@ fn review_main(
     }
 }
 
-/// What a board handle is made of for `tehas plugin hook`: the project,
-/// the gh that asks it, each call's bound, and the factory's account, its
-/// login and the id `state/account-ids` records for it. The console's wiring
-/// makes the handle, the one place that names the adapter.
-pub struct HandleAsk<'a> {
-    pub repo: &'a str,
-    pub program: &'a str,
-    pub bound: std::time::Duration,
-    pub bot: &'a str,
-    pub bot_id: u64,
-}
-
-/// What a call with `--login` asks the code host through, from the
-/// wiring: for a repository and the console that prints the installation
-/// token, or None for a repository it cannot ask.
-type AccessOf = dyn Fn(&str, &Path) -> Option<Box<dyn tehas_core::access::GitHub>>;
-
-/// `tehas plugin`. `word` is the program a hook asks GitHub with: the
-/// console's main gives the adapter's own word for it.
-pub fn main(
-    given: &[String],
-    board: &dyn Fn(&HandleAsk) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>,
-    access: &AccessOf,
-    word: &str,
-) -> u8 {
+/// `tehas plugin`.
+pub fn main(given: &[String]) -> u8 {
     let asked = match words(given) {
         Ok(w) => w,
         Err(rc) => return rc,
@@ -458,11 +348,7 @@ pub fn main(
         Words::List { .. } => "tehas plugin",
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
-        Words::Run { .. } => "tehas plugin run",
-        Words::Hook { .. } => "tehas plugin hook",
-        Words::Log { .. } => "tehas plugin log",
         Words::Check { .. } => return exit::USAGE,
-        Words::Call { .. } => "tehas plugin call",
     };
     if let Err(why) = features::needs("plugins", what, &get) {
         eprintln!("{what}: {why}");
@@ -474,12 +360,9 @@ pub fn main(
     };
     match asked {
         Words::List { json: json_out } => {
-            let mut rows = rows(&get, &|name| prepare::read_state(&home, name), &|name| {
+            let rows = rows(&get, &|name| prepare::read_state(&home, name), &|name| {
                 store_runs(&home, name)
             });
-            for r in &mut rows {
-                r.status_unwritten = runs::status_unwritten(&home, &r.pin.name);
-            }
             if json_out {
                 outln!("{}", json(&rows).dump());
             } else {
@@ -508,103 +391,6 @@ pub fn main(
             }
             exit::OK
         }
-        Words::Run { name } => ask::run(&mut exec::Host, &home, &get, &name),
-        Words::Hook { name, pr } => {
-            let program = match crate::forge::gh_program(
-                Some(&home.display().to_string()),
-                &get("PATH"),
-                word,
-            ) {
-                Ok(Some(program)) => program,
-                Ok(None) => {
-                    eprintln!("tehas plugin hook: no gh to ask GitHub with");
-                    return exit::FAILED;
-                }
-                Err(why) => {
-                    eprintln!("tehas plugin hook: {why}");
-                    return exit::SETTINGS;
-                }
-            };
-            let make = |repo: &str, bot: &str, bot_id: u64| {
-                board(&HandleAsk {
-                    repo,
-                    program: &program,
-                    bound: crate::forge::CALL_BOUND,
-                    bot,
-                    bot_id,
-                })
-            };
-            ask::hook(&mut exec::Host, &make, &home, &get, &name, pr)
-        }
-        Words::Log { name, hook } => ask::log(&home, &get, &name, hook),
-        Words::Call {
-            name,
-            tool,
-            args,
-            login,
-            json,
-        } => {
-            let gh = access(&get("TEHAS_REPO"), &home.join("libexec/console"));
-            call_main(&home, &get, gh.as_deref(), &name, &tool, &args, login, json)
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn call_main(
-    home: &Path,
-    get: &dyn Fn(&str) -> String,
-    gh: Option<&dyn tehas_core::access::GitHub>,
-    name: &str,
-    tool: &str,
-    args: &Value,
-    login: Option<String>,
-    json_out: bool,
-) -> u8 {
-    let pins = plugin::pins(&get("TEHAS_PLUGINS")).unwrap_or_default();
-    let got = if pins.iter().any(|p| p.name == name) {
-        let caller = login.map_or(call::Caller::Host, call::Caller::Login);
-        call::call(&mut exec::Host, gh, home, get, name, tool, args, &caller)
-    } else {
-        Err(call::Failed::Args(format!(
-            "TEHAS_PLUGINS names no plugin {name}"
-        )))
-    };
-    let (rc, out, err) = call_said(&got, json_out);
-    if let Some(line) = out {
-        outln!("{line}");
-    }
-    if let Some(why) = err {
-        eprintln!("tehas plugin call: {name}/{tool}: {why}");
-    }
-    rc
-}
-
-/// What a call came to as its exit, its line on stdout and its reason on
-/// stderr. With `--json` every outcome is one object on stdout, so a host
-/// reads a refusal as it reads a failure.
-fn call_said(
-    got: &Result<Value, call::Failed>,
-    json_out: bool,
-) -> (u8, Option<String>, Option<String>) {
-    let (rc, why, said) = match got {
-        Ok(answer) if json_out => {
-            return (
-                exit::OK,
-                Some(format!(r#"{{"api":1,"answer":{answer}}}"#)),
-                None,
-            )
-        }
-        Ok(answer) => return (exit::OK, Some(answer.to_string()), None),
-        Err(call::Failed::Tool(why)) => (exit::FAILED, why, why.clone()),
-        Err(call::Failed::Refused(why)) => (exit::NO, why, format!("refused: {why}")),
-        Err(call::Failed::Args(why)) => (exit::USAGE, why, why.clone()),
-    };
-    if json_out {
-        let line = format!(r#"{{"api":1,"error":{}}}"#, Value::String(why.clone()));
-        (rc, Some(line), None)
-    } else {
-        (rc, None, Some(said))
     }
 }
 
@@ -680,49 +466,7 @@ mod tests {
         assert_eq!(words_of(&["review", "Floor"]), Err(64));
         assert_eq!(words_of(&["review", "floorplan", "0123abc"]), Err(64));
         assert_eq!(words_of(&["review", "floorplan", PIN, "x"]), Err(64));
-        assert_eq!(words_of(&["run"]), Err(64));
-        assert_eq!(words_of(&["run", "floorplan", "--json"]), Err(64));
-    }
-
-    #[test]
-    fn the_words_of_run_hook_and_log() {
-        let name = || "floorplan".to_string();
-        assert_eq!(
-            words_of(&["run", "floorplan"]),
-            Ok(Words::Run { name: name() })
-        );
-        assert_eq!(
-            words_of(&["hook", "floorplan", "42"]),
-            Ok(Words::Hook {
-                name: name(),
-                pr: 42
-            })
-        );
-        assert_eq!(
-            words_of(&["log", "floorplan"]),
-            Ok(Words::Log {
-                name: name(),
-                hook: None
-            })
-        );
-        assert_eq!(
-            words_of(&["log", "floorplan", "--hook", "42"]),
-            Ok(Words::Log {
-                name: name(),
-                hook: Some(42)
-            })
-        );
-        for bad in [
-            &["hook", "floorplan"][..],
-            &["hook", "floorplan", "042"],
-            &["hook", "floorplan", "x"],
-            &["hook", "floorplan", "0"],
-            &["log", "floorplan", "--hook"],
-            &["log", "floorplan", "42"],
-            &["log", "floorplan", "--json"],
-        ] {
-            assert_eq!(words_of(bad), Err(64), "{bad:?}");
-        }
+        assert_eq!(words_of(&["run", "floorplan"]), Err(64));
     }
 
     /// A manifest the reader refuses is the command's 3, never 78: 78 is a
@@ -782,90 +526,6 @@ mod tests {
         );
         assert_eq!(words_of(&["check"]), Err(64));
         assert_eq!(words_of(&["check", "a", "b"]), Err(64));
-    }
-
-    #[test]
-    fn with_json_every_outcome_of_a_call_is_one_object_on_stdout() {
-        use call::Failed;
-        let one = |got: Result<Value, Failed>| call_said(&got, true);
-        let o = |s: &str| Some(s.to_string());
-        assert_eq!(
-            one(Ok(serde_json::json!({"doc": "x"}))),
-            (0, o(r#"{"api":1,"answer":{"doc":"x"}}"#), None)
-        );
-        assert_eq!(
-            one(Err(Failed::Tool("the tool exited 2".into()))),
-            (1, o(r#"{"api":1,"error":"the tool exited 2"}"#), None)
-        );
-        assert_eq!(
-            one(Err(Failed::Refused("busy".into()))),
-            (3, o(r#"{"api":1,"error":"busy"}"#), None)
-        );
-        assert_eq!(
-            one(Err(Failed::Args("q: expected a string".into()))),
-            (64, o(r#"{"api":1,"error":"q: expected a string"}"#), None)
-        );
-        assert_eq!(
-            call_said(&Err(Failed::Refused("busy".into())), false),
-            (3, None, o("refused: busy"))
-        );
-        assert_eq!(
-            call_said(&Ok(serde_json::json!({})), false),
-            (0, o("{}"), None)
-        );
-    }
-
-    #[test]
-    fn the_words_of_a_call_take_its_arguments_as_json_and_a_login() {
-        let args = r#"{"q": "install"}"#;
-        assert_eq!(
-            words_of(&["call", "floorplan", "find-doc", "--args", args, "--json"]),
-            Ok(Words::Call {
-                name: "floorplan".into(),
-                tool: "find-doc".into(),
-                args: serde_json::json!({"q": "install"}),
-                login: None,
-                json: true
-            })
-        );
-        assert_eq!(
-            words_of(&[
-                "call",
-                "floorplan",
-                "find-doc",
-                "--args",
-                "{}",
-                "--login",
-                "octocat"
-            ]),
-            Ok(Words::Call {
-                name: "floorplan".into(),
-                tool: "find-doc".into(),
-                args: serde_json::json!({}),
-                login: Some("octocat".into()),
-                json: false
-            })
-        );
-        for bad in [
-            &["call", "floorplan", "find-doc"][..],
-            &["call", "floorplan", "find-doc", "--args"],
-            &["call", "floorplan", "find-doc", "--args", "{"],
-            &["call", "floorplan", "find-doc", "--args", "{} {}"],
-            &["call", "Floor", "find-doc", "--args", "{}"],
-            &["call", "floorplan", "find-doc", "--args", "{}", "--login"],
-            &[
-                "call",
-                "floorplan",
-                "find-doc",
-                "--args",
-                "{}",
-                "--login",
-                "-x",
-            ],
-            &["call", "floorplan", "find-doc", "--args", "{}", "--by", "x"],
-        ] {
-            assert_eq!(words_of(bad), Err(64), "{bad:?}");
-        }
     }
 
     #[test]
@@ -931,7 +591,6 @@ mod tests {
         ]);
         let ready = |_: &str| {
             let mut s = State::new(Word::Ready, PIN);
-            s.image = Some(format!("sha256:{}", "b".repeat(64)));
             s.manifest_sha256 = Some("c".repeat(64));
             Some(s)
         };
@@ -976,20 +635,5 @@ mod tests {
         let rows = rows(&vars(&[("TEHAS_PLUGINS", &floorplan())]), &none, &never);
         assert_eq!(rows[0].state.state, Word::Unbuilt);
         assert!(rows[0].grants.is_empty());
-    }
-
-    #[test]
-    fn a_status_the_hook_could_not_write_is_said() {
-        let mut rows = rows(&vars(&[("TEHAS_PLUGINS", &floorplan())]), &none, &never);
-        assert_eq!(rows[0].status_unwritten, None);
-        rows[0].status_unwritten = Some("GitHub refused it: this actor may not do this".into());
-        let v: Value = serde_json::from_str(&json(&rows).dump()).unwrap();
-        assert_eq!(
-            v["plugins"][0]["status_unwritten"],
-            "GitHub refused it: this actor may not do this"
-        );
-        assert!(text(&rows)[0].ends_with(
-            "\tthe status could not be written: GitHub refused it: this actor may not do this"
-        ));
     }
 }

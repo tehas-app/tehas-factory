@@ -1,7 +1,6 @@
 //! What the fetch of a plugin came to, kept in
 //! `~/tehas/plugins/<name>/state.json` and read by `tehas plugin`: the state,
-//! why it was refused, the commit it is of, the local image id and the
-//! manifest's sha256.
+//! why it was refused, the commit it is of and the manifest's sha256.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -13,7 +12,6 @@ struct StateFile<'a> {
     state: &'a str,
     refusal: Option<&'a str>,
     commit: &'a str,
-    image: Option<&'a str>,
     manifest_sha256: Option<&'a str>,
 }
 
@@ -46,9 +44,6 @@ pub struct State {
     pub state: Word,
     pub refusal: Option<String>,
     pub commit: String,
-    /// The image's id. None: nothing builds one, so a run refuses (the
-    /// container's run goes next, #3312).
-    pub image: Option<String>,
     pub manifest_sha256: Option<String>,
 }
 
@@ -58,7 +53,6 @@ impl State {
             state,
             refusal: None,
             commit: commit.to_string(),
-            image: None,
             manifest_sha256: None,
         }
     }
@@ -77,7 +71,6 @@ impl State {
             state: self.state.word(),
             refusal: self.refusal.as_deref(),
             commit: &self.commit,
-            image: self.image.as_deref(),
             manifest_sha256: self.manifest_sha256.as_deref(),
         };
         serde_json::to_string(&file).unwrap_or_default()
@@ -105,7 +98,6 @@ impl State {
             state: Word::of(v.get("state")?.as_str()?)?,
             refusal: text_or_null("refusal")?,
             commit: commit.to_string(),
-            image: text_or_null("image")?,
             manifest_sha256: text_or_null("manifest_sha256")?,
         })
     }
@@ -120,7 +112,6 @@ mod tests {
     #[test]
     fn a_state_reads_back_as_it_was_written() {
         let mut s = State::new(Word::Ready, C);
-        s.image = Some(format!("sha256:{}", "a".repeat(64)));
         s.manifest_sha256 = Some("b".repeat(64));
         assert_eq!(State::read(&s.json()), Some(s));
         let r = State::refused(C, "the fetch failed");
@@ -132,12 +123,12 @@ mod tests {
         for bad in [
             "",
             "{}",
-            r#"{"api":2,"state":"ready","refusal":null,"commit":"x","image":null,"manifest_sha256":null}"#,
+            r#"{"api":2,"state":"ready","refusal":null,"commit":"x","manifest_sha256":null}"#,
             &format!(
-                r#"{{"api":1,"state":"done","refusal":null,"commit":"{C}","image":null,"manifest_sha256":null}}"#
+                r#"{{"api":1,"state":"done","refusal":null,"commit":"{C}","manifest_sha256":null}}"#
             ),
             &format!(
-                r#"{{"api":1,"state":"ready","refusal":1,"commit":"{C}","image":null,"manifest_sha256":null}}"#
+                r#"{{"api":1,"state":"ready","refusal":1,"commit":"{C}","manifest_sha256":null}}"#
             ),
         ] {
             assert_eq!(State::read(bad), None, "{bad}");

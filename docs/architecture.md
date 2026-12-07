@@ -189,7 +189,7 @@ of a manifest changes the table in the same commit.
 | tehas-dispatch | attach, tehas-core, tehas-github, tehas-ports | tehas-core |
 | tehas-mcp | tehas-core, tehas-github, tehas-ports | tehas-core |
 | tehas-ops | store, tehas-core, tehas-cycle, tehas-ports | tehas-core, tehas-dispatch |
-| tehas-plugin | tehas-core, tehas-github, tehas-ops, tehas-ports | tehas-ops |
+| tehas-plugin | tehas-core, tehas-ops, tehas-ports | |
 | tehas-xtask | tehas-core, tehas-github, tehas-ops, tehas-ports | |
 | console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
 | tehas-plugin-gate | tehas-core, tehas-github, tehas-ops, tehas-plugin, tehas-ports | |

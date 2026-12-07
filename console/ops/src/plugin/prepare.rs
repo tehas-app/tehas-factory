@@ -386,23 +386,9 @@ pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin) -> Result<(), String> {
     Ok(())
 }
 
-/// A plugin no longer in the settings: its state volume and its directory.
+/// A plugin no longer in the settings: its directory.
 /// Err: what could not be removed.
-pub fn remove(x: &mut dyn Exec, home: &Path, name: &str) -> Result<(), String> {
-    let volume = format!("tehas-plugin-{name}-state");
-    let has = x.run(&Cmd::new(
-        "docker",
-        vec!["volume".into(), "inspect".into(), volume.clone()],
-    ));
-    if has.ok {
-        let rm = x.run(&Cmd::new(
-            "docker",
-            vec!["volume".into(), "rm".into(), volume.clone()],
-        ));
-        if !rm.ok {
-            return Err(format!("docker volume rm {volume} failed: {}", rm.err));
-        }
-    }
+pub fn remove(home: &Path, name: &str) -> Result<(), String> {
     let d = dir(home, name);
     match fs::symlink_metadata(&d) {
         Ok(m) if m.is_dir() => {
@@ -762,12 +748,9 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_plugin_taken_out_loses_its_volume_and_directory() {
-        let (home, mut x) = good("plugin-remove", &[]);
-        x.on("docker volume inspect", ok("[]"));
-        x.on("docker volume rm", ok(""));
-        remove(&mut x, &home, "floorplan").unwrap();
+    fn a_plugin_taken_out_loses_its_directory() {
+        let (home, _) = good("plugin-remove", &[]);
+        remove(&home, "floorplan").unwrap();
         assert!(!dir(&home, "floorplan").exists());
-        assert!(x.ran_any("docker volume rm tehas-plugin-floorplan-state"));
     }
 }

@@ -204,14 +204,6 @@
       "building": true
     },
     {
-      "name": "TEHAS_PLUGIN_LIMITS",
-      "rule": "plugin-limits",
-      "when": "always",
-      "default": "memory=2 cpus=2 disk=4",
-      "reason": "expected memory=<GiB> cpus=<n> disk=<GiB>, each a whole number from 1 to 999",
-      "building": true
-    },
-    {
       "name": "TEHAS_PLUGIN_MODEL_DAY",
       "rule": "count",
       "when": "always",

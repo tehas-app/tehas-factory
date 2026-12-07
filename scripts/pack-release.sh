@@ -55,9 +55,9 @@
 #                cycle's start, supervision and report; a host installed from
 #                a release packed without it starts no cycle, tehasbot cycle
 #                stops with 78
-#   --plugin     the built tehas-plugin, copied to libexec/tehas-plugin: the
-#                runner of plugins. install.sh installs it only while
-#                TEHAS_PLUGIN is on
+#   --plugin     the built tehas-plugin, copied to libexec/tehas-plugin: a
+#                legacy stub, since the runner of plugins is gone (#3312).
+#                install.sh installs it only while TEHAS_PLUGIN is on
 #   --plugin-gate the built tehas-plugin-gate, copied to
 #                libexec/tehas-plugin-gate: the gate of the plugins' views.
 #                install.sh installs it only while TEHAS_PLUGIN is on

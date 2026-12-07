@@ -74,10 +74,9 @@ each setting.
    dispatcher. On a public repository every GitHub account has `read`, so
    the gate lets no one in with `read` or `triage` while the repository is
    public.
-5. **Bound it.** `TEHAS_PLUGIN_LIMITS` is the most one run may have, by
-   default `memory=2 cpus=2 disk=4` (GiB, cpus, GiB). `model:<tokens>` is
-   the most one run may spend, and `TEHAS_PLUGIN_MODEL_DAY` the most all
-   plugins spend in a day, by default 5000000.
+5. **Bound it.** `model:<tokens>` is the most one run may spend, and
+   `TEHAS_PLUGIN_MODEL_DAY` the most all plugins spend in a day, by default
+   5000000.
 6. **Fetch it.** `tehas update` fetches the pin and checks the manifest,
    the skills and `dist/` ([the rules](/tools-control#tehas-plugin)). It
    builds no image. A plugin that breaks a rule is refused and left off;
@@ -107,37 +106,9 @@ slots.
 
 ## What a run gets
 
-tehas builds no plugin image, so no plugin has one, and every run stops
-before it starts with "it has no build, so there is nothing to run". What
-follows is what the code of the run gives a container.
-
-Every run, whatever is granted:
-
-- One container of the plugin's image, by image id, as uid 10001, with a
-  read-only root, every capability dropped and no new privileges.
-- No network at all (`--network none`).
-- Memory and cpus bounded by `TEHAS_PLUGIN_LIMITS`, at most 512
-  processes, in `tehas.slice`, so a run counts in the room cycles are admitted by
-  ([Limits that hold work back](/operating#limits-that-hold-work-back)).
-- `/work` and `/out`, new for the run, and `/state`, which a refresh keeps
-  for the next one and a hook reads only. All three are Docker volumes. Past
-  `disk` the run fails; a `/state` past it is emptied and the plugin waits
-  for `tehas plugin run`.
-- `/run/context.json`: the kind of run, the plugin's commit, and what its
-  grants make of it. A hook a cycle asked for has the envelope of its
-  event, `change.offered`, as `event`. Nothing about a person.
-- `docker kill` at the manifest's timeout.
-
-No grant gives, in any version: a GitHub token or the App's key, the Docker
-socket, an SSH key or agent, anything of `~/.config/tehas` or of `~/tehas`
-past its own mounts, the host's network, a write to the product, GitHub, the
-state store or another plugin's files, `--privileged`, a device or a host
-path. A plugin never runs in a cycle's container, and a cycle's container is
-given nothing new for it.
-
-What a run leaves is read as a tar stream, never as a path on the host:
-regular files and directories only, at most 5000 entries and 256 MiB. A link
-or anything else fails the run and keeps the last good view.
+tehas runs no plugin now. The 1.x run path is gone (#3312): its runner and
+units, the container of a run, its volumes and limits, the model socket, the
+reader of `/out` and the hook. What a grant means for a plugin is below.
 
 ### What each capability gives
 
@@ -315,61 +286,6 @@ way still finish, so a flood of requests cannot end a person's sign-in. A
 flood can hold off new sign-ins, though: about 1024 requests fill the gate
 for 10 minutes, and until they age out only people who already have a
 session get in.
-
-### The model
-
-A plugin never holds the model's key and never reaches the endpoint. With
-`model:<tokens>` granted, a refresh gets a unix socket made for that run,
-`/run/tehas/model.sock`, which answers chat completions for one model id.
-Each request's tokens are held against the run's grant and the day's total
-before it is sent, and a request that would pass either is refused unsent.
-The socket checks the request's fields, passes it to the main endpoint of
-the product model's provider in `models.json`, and keeps counts, not bodies.
-A hook gets no model.
-
-## Running
-
-A refresh makes the view. A hook reports on a pull request.
-
-- **When the default branch moves.** `tehas-plugin.timer` runs `tehasbot
-  plugin tick` every 10 minutes. It asks for a refresh of each ready plugin
-  whose last refresh began at another head, from the head the poll already
-  fetched. It starts nothing while the factory is paused, drained, read-only,
-  or while `tehas update` runs. A failed refresh is not tried again at the
-  same head.
-- **On demand.** `tehas plugin run <name>`, or a press of the view's button.
-  One refresh of a plugin runs at a time.
-- **After a cycle.** A cycle that offers a change, its event
-  `change.offered`, asks each ready plugin granted `hook:after:change.offered` for a
-  hook on the pull request while it is open, and waits for none. A hook holds no slot, lock or label. By hand: `tehas plugin
-  hook <name> <pr>`.
-- **What it said.** `tehas plugin log <name>` prints the last refresh's log,
-  and `--hook <pr>` the last hook's on that pull request. Each control
-  character but newline and tab is printed as U+FFFD, so a plugin's output
-  sends no escape sequence to your terminal.
-
-The runs, the tick and why it did nothing are logged in
-`~/tehas/logs/plugins.log`. [tehas plugin](/tools-control#tehas-plugin) has
-the units, the exit statuses and the order hooks run in.
-
-### What a hook posts
-
-One commit status on the head the hook read, and nothing else: never a
-comment.
-
-| | |
-| --- | --- |
-| Context | `tehas/plugin/<name>` |
-| State | `success` for a `pass` or `note` verdict; `error` when the hook failed, ran out of time or left a verdict that breaks its schema |
-| Description | The verdict's summary, cleaned (check boxes, markers and `@` mentions disarmed, secret-looking text masked) and cut at 140 characters |
-| Link | With `view` granted, `https://plugin-<name>.<domain>/_hooks/<pr>`: the findings, behind the sign-in |
-
-A hook never fails a status, so a plugin's status made a required check
-fails only on `error`. A head that moved while the hook ran gets the status
-on the commit the hook read, then a new hook on the new head. When GitHub
-refuses the status, `tehas plugin` says "the status could not be written"
-until one is written. The tick removes a hook's findings when its head is in
-the default branch, or after 30 days.
 
 ### The gate and the menu
 

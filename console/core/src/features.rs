@@ -47,8 +47,8 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
-    // docs/specs/2026-11-21-plugins.md: the runner's program and units, and
-    // the gate's.
+    // docs/specs/2026-11-21-plugins.md: the gate's program and unit, and
+    // tehas-plugin, a legacy stub the release workflow still builds (#3312).
     Feature {
         name: "plugins",
         stage: Stage::Building,
@@ -57,19 +57,12 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_PLUGINS",
             "TEHAS_PLUGIN_GRANTS_<NAME>",
             "TEHAS_PLUGIN_ACCESS",
-            "TEHAS_PLUGIN_LIMITS",
             "TEHAS_PLUGIN_MODEL_DAY",
             "TEHAS_PLUGIN_GATE_ADDR",
         ],
         since: "v1.2.0",
         programs: &["tehas-plugin", "tehas-plugin-gate"],
-        units: &[
-            "tehas-plugin@.service",
-            "tehas-plugin-hook@.service",
-            "tehas-plugin.service",
-            "tehas-plugin.timer",
-            "tehas-plugin-gate.service",
-        ],
+        units: &["tehas-plugin-gate.service"],
     },
     // The adapter of 2.1: the upstream it speaks to, its pinning and its
     // egress refusals, and each plugin's origin. Nothing is built yet: the
@@ -526,7 +519,6 @@ mod tests {
         for setting in [
             "TEHAS_PLUGINS",
             "TEHAS_PLUGIN_ACCESS",
-            "TEHAS_PLUGIN_LIMITS",
             "TEHAS_PLUGIN_MODEL_DAY",
         ] {
             assert!(building_setting(setting), "{setting}");
@@ -765,35 +757,32 @@ mod tests {
         assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])), none);
         let off = vars(&[("TEHAS_PLUGIN", "off"), (TEST_VAR, "plugins")]);
         assert_eq!(installs_in(&off), none);
-        assert_eq!(
-            units().collect::<Vec<_>>(),
-            [
-                "tehas-plugin@.service",
-                "tehas-plugin-hook@.service",
-                "tehas-plugin.service",
-                "tehas-plugin.timer",
-                "tehas-plugin-gate.service"
-            ]
-        );
+        assert_eq!(units().collect::<Vec<_>>(), ["tehas-plugin-gate.service"]);
     }
 
     #[test]
-    fn plugins_install_their_program_runs_and_timer_only_while_on() {
+    fn plugins_install_their_gate_only_while_on() {
         let on = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
         let (programs, units) = installs_in(&on);
         assert_eq!(programs, ["tehas-plugin", "tehas-plugin-gate"]);
-        assert_eq!(units.len(), 5);
+        assert_eq!(units, ["tehas-plugin-gate.service"]);
         // The gate is a service of its own: neither a timer's nor a template.
         assert!(!timed("tehas-plugin-gate.service", &units));
         assert!(!template("tehas-plugin-gate.service"));
         assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).0.len(), 0);
-        // The timer's service is the timer's; the runs are templates.
-        assert!(timed("tehas-plugin.service", &units));
-        for u in ["tehas-plugin@.service", "tehas-plugin-hook@.service"] {
-            assert!(template(u), "{u}");
-            assert!(!timed(u, &units), "{u}");
-        }
-        for u in ["tehas-plugin.timer", "tehas-cycle.service", "a@b.service"] {
+    }
+
+    #[test]
+    fn a_timers_service_is_timed_and_a_template_is_named_by_its_at() {
+        let units = [
+            "tehas-tick.timer",
+            "tehas-tick.service",
+            "tehas-run@.service",
+        ];
+        assert!(timed("tehas-tick.service", &units));
+        assert!(!timed("tehas-run@.service", &units));
+        assert!(template("tehas-run@.service"));
+        for u in ["tehas-tick.timer", "tehas-cycle.service", "a@b.service"] {
             assert!(!template(u), "{u}");
         }
     }

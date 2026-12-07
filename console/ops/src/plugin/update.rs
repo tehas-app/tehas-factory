@@ -158,10 +158,9 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
                 menu.push(entry);
             }
         }
-        let line = match (s.state, &s.image, &s.refusal) {
-            (Word::Ready, Some(id), _) => format!("plugin {}: ready, image {id}", pin.name),
-            (Word::Ready, None, _) => format!("plugin {}: ready, no image", pin.name),
-            (_, _, why) => {
+        let line = match (s.state, &s.refusal) {
+            (Word::Ready, _) => format!("plugin {}: ready", pin.name),
+            (_, why) => {
                 said.refused = true;
                 format!(
                     "plugin {}: refused and left off: {}",
@@ -182,7 +181,7 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         .collect();
     gone.sort();
     for name in gone {
-        said.lines.push(match prepare::remove(x, home, &name) {
+        said.lines.push(match prepare::remove(home, &name) {
             Ok(()) => format!("plugin {name}: removed, as TEHAS_PLUGINS no longer names it"),
             Err(why) => {
                 said.refused = true;
@@ -309,7 +308,6 @@ mod tests {
         );
         let s = prepare::read_state(&home, "floorplan").unwrap();
         assert_eq!(s.state, Word::Refused);
-        assert_eq!(s.image, None);
     }
 
     #[test]
@@ -330,7 +328,7 @@ mod tests {
         assert_eq!(
             step(&mut x, &home, &get),
             Said {
-                lines: vec!["plugin floorplan: ready, no image".to_string()],
+                lines: vec!["plugin floorplan: ready".to_string()],
                 refused: false
             }
         );
@@ -350,8 +348,6 @@ mod tests {
         let (home, mut x) = good("plugin-update-gone", &[]);
         x.on("systemctl", ok(""));
         fs::create_dir_all(prepare::root(&home).join("not-a-name")).unwrap();
-        x.on("docker volume inspect", ok("[]"));
-        x.on("docker volume rm", ok(""));
         let get = on(&[]);
         let said = step(&mut x, &home, &get);
         assert_eq!(
@@ -366,8 +362,6 @@ mod tests {
     #[test]
     fn a_running_gate_is_restarted_and_a_failure_said() {
         let (home, mut x) = good("plugin-update-gate", &[]);
-        x.on("docker volume inspect", ok("[]"));
-        x.on("docker volume rm", ok(""));
         x.on("systemctl", ok(""));
         let get = on(&[]);
         step(&mut x, &home, &get);
@@ -422,7 +416,7 @@ mod tests {
         };
         // The manifest asks for debts too; a grant without it refuses the plugin.
         let said = step(&mut x, &home, &set("menu view:map view:health view:debts"));
-        assert_eq!(said.lines, ["plugin floorplan: ready, no image"]);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
         let base = "https://plugin-floorplan-demo.example.org";
         assert_eq!(
             menu_file(&home).unwrap(),
@@ -474,7 +468,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready, no image"]);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(
             menu_file(&home).unwrap(),
             serde_json::json!({"api": 1, "plugins": [{"name": "floorplan", "label": "Floorplan", "views": [
@@ -490,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_that_moved_takes_the_old_view_and_the_tried_head_away() {
+    fn a_pin_that_moved_takes_the_old_view_away() {
         let old = "1".repeat(40);
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["view:map"],
@@ -509,13 +503,12 @@ mod tests {
             ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
         ]);
-        // Built, refreshed and tried at the old pin.
+        // Fetched and refreshed at the old pin.
         let made = |at: &str| {
             let view = runs::view(&home, "floorplan");
             fs::create_dir_all(view.join("_tehas")).unwrap();
             fs::write(view.join("index.html"), "<p>map</p>").unwrap();
             fs::write(runs::view_commit(&view), format!("{at}\n")).unwrap();
-            fs::write(runs::tried(&home, "floorplan"), "head\n").unwrap();
         };
         prepare::write_state(
             &home,
@@ -529,21 +522,18 @@ mod tests {
             said.lines,
             [
                 "plugin floorplan: its view was made at another commit and is removed until a refresh at the pin".to_string(),
-                "plugin floorplan: ready, no image".to_string(),
+                "plugin floorplan: ready".to_string(),
             ]
         );
         assert!(!runs::view(&home, "floorplan").exists());
-        assert!(!runs::tried(&home, "floorplan").exists());
-        // A view made at the pin stays, and so does the head it was tried at.
+        // A view made at the pin stays.
         made(C);
         let said = step(&mut x, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready, no image"]);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(runs::view_made_at(&home, "floorplan").as_deref(), Some(C));
-        assert!(runs::tried(&home, "floorplan").exists());
         // A view that says no commit, from before the record, goes too.
         fs::remove_file(runs::view_commit(&runs::view(&home, "floorplan"))).unwrap();
         step(&mut x, &home, &get);
         assert!(!runs::view(&home, "floorplan").exists());
-        assert!(!runs::tried(&home, "floorplan").exists());
     }
 }

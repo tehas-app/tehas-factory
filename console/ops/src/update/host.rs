@@ -20,10 +20,8 @@
 //!
 //! `featured` prints what the features that are on install besides the rest
 //! (core/src/features.rs), one per line: `program <name>` for a program of the
-//! workspace, `unit <name>` for a unit of host/systemd. Then `idle <name>` for
-//! each timer of a feature that is off, which install.sh stops and disables
-//! where an earlier release left it enabled. It reads the settings from its
-//! environment. Exit 0, 64 usage.
+//! workspace, `unit <name>` for a unit of host/systemd. It reads the settings
+//! from its environment. Exit 0, 64 usage.
 //!
 //! `login` compares the command root installed for the other accounts,
 //! `<login command>` (/usr/local/bin/tehas), with `<root>/host/login/tehas`.
@@ -176,13 +174,9 @@ pub fn featured_verb(given: &[String]) -> u8 {
 
 fn featured(get: &dyn Fn(&str) -> String) -> Vec<String> {
     let (programs, units) = features::installs_in(get);
-    let idle: Vec<&str> = features::units()
-        .filter(|u| u.ends_with(".timer") && !units.contains(u))
-        .collect();
     let programs = programs.into_iter().map(|p| format!("program {p}"));
     programs
         .chain(units.into_iter().map(|u| format!("unit {u}")))
-        .chain(idle.into_iter().map(|u| format!("idle {u}")))
         .collect()
 }
 
@@ -395,14 +389,11 @@ mod tests {
     }
 
     #[test]
-    fn a_first_install_enables_the_plugins_timer_and_gate_and_no_template() {
+    fn a_first_install_enables_the_plugins_gate() {
         let base = "tehas-dispatch.timer tehas-dispatch.path";
         assert_eq!(units(&[("TEHAS_PLUGIN", "on")]), base);
         let on = [("TEHAS_PLUGIN", "on"), ("TEHAS_TEST_FEATURES", "plugins")];
-        assert_eq!(
-            units(&on),
-            format!("{base} tehas-plugin.timer tehas-plugin-gate.service")
-        );
+        assert_eq!(units(&on), format!("{base} tehas-plugin-gate.service"));
     }
 
     #[test]
@@ -416,17 +407,17 @@ mod tests {
                     .unwrap_or_default()
             }
         };
-        let idle = ["idle tehas-plugin.timer"];
-        assert_eq!(featured(&get(&[])), idle);
+        let none: [&str; 0] = [];
+        assert_eq!(featured(&get(&[])), none);
         // Outsource was dropped in 2.0: its switch installs nothing.
         assert_eq!(
             featured(&get(&[
                 ("TEHAS_OUTSOURCE", "on"),
                 ("TEHAS_TEST_FEATURES", "outsource")
             ])),
-            idle
+            none
         );
-        // On, the timer is installed and no longer idle.
+        // On, the gate's program and unit are installed.
         assert_eq!(
             featured(&get(&[
                 ("TEHAS_PLUGIN", "on"),
@@ -435,10 +426,6 @@ mod tests {
             [
                 "program tehas-plugin",
                 "program tehas-plugin-gate",
-                "unit tehas-plugin@.service",
-                "unit tehas-plugin-hook@.service",
-                "unit tehas-plugin.service",
-                "unit tehas-plugin.timer",
                 "unit tehas-plugin-gate.service"
             ]
         );
@@ -460,10 +447,7 @@ mod tests {
                 }
             };
             let installed = featured(&get);
-            assert!(
-                installed.iter().all(|l| l.starts_with("idle ")),
-                "{value}: {installed:?}"
-            );
+            assert!(installed.is_empty(), "{value}: {installed:?}");
             let units = first_units(|name| Some(get(name)));
             assert_eq!(units, ["tehas-dispatch.timer", "tehas-dispatch.path"]);
         }

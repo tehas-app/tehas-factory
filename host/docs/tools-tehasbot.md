@@ -33,8 +33,6 @@ tehasbot github-token --release [--check]  # the update's token: the contents of
 tehasbot github-writes        # tehas github writes, by its old name
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
-tehasbot plugin tick          # a refresh of each plugin whose default branch moved; what tehas-plugin.timer runs
-tehasbot plugin run <name> --kind refresh|hook  # one run of a plugin; what its units run
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -44,11 +42,9 @@ as a cycle ends), the previews' `tehas-preview.timer` and
 by a person), `tehas-mcp.service` (installed, and enabled by a person; it runs
 `tehasbot mcp serve` only while `TEHAS_MCP=1`, and
 [The MCP server](/mcp-server) is how it is switched on),
-the plugins' `tehas-plugin.timer` with
-`tehas-plugin@<name>.service` for a refresh and
-`tehas-plugin-hook@<name>-<pr>.service` for a hook, and the gate of their
-views, `tehas-plugin-gate.service`, which runs `tehasbot plugin-gate`
-([the plugins' gate](/tools-control#the-gate-of-the-views)); all installed only while
+the gate of the plugins' views, `tehas-plugin-gate.service`, which runs
+`tehasbot plugin-gate`
+([the plugins' gate](/tools-control#the-gate-of-the-views)), installed only while
 `TEHAS_PLUGIN` is on, which no release allows yet: [tehas plugin](/tools-control#tehas-plugin)), and one
 `tehas-cycle@<issue>.service` per running
 cycle. A cycle's container is `tehas-work-<issue>`.

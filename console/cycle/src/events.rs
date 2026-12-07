@@ -8,32 +8,18 @@
 //! listener never fails the cycle: its faults are logged, one WARN line each.
 //!
 //! The dispatcher is built once, at the cycle's wiring in src/main.rs: the
-//! log listener, one line per event with its envelope, and while plugins are
-//! on the plugins' bridge (src/hook.rs).
+//! log listener, one line per event with its envelope.
 
 use crate::after::log;
 use crate::host;
 use std::path::Path;
-use std::sync::Arc;
 use tehas_core::raise::{self, Ended, Writer};
 use tehas_core::verb::Verb;
 use tehas_ports::events::{Dispatcher, Payload};
 
-/// The settings the listeners read, as the cycle's environment has them.
-pub type Get = Arc<dyn Fn(&str) -> String + Send + Sync>;
-
-/// The dispatcher of a cycle: the log, and the plugins' bridge while the
-/// feature `plugins` is on, reading the change through `code_host`.
-pub fn wiring(home: &Path, get: Get, code_host: crate::hook::CodeHostOf) -> Dispatcher {
-    let mut b = raise::logged(log);
-    if tehas_core::features::on_in("plugins", &*get) {
-        b.on_any(
-            crate::hook::BRIDGE,
-            0,
-            crate::hook::bridge(home.to_path_buf(), get, code_host),
-        );
-    }
-    b.build()
+/// The dispatcher of a cycle: the log.
+pub fn wiring() -> Dispatcher {
+    raise::logged(log).build()
 }
 
 /// Raises `p`, and logs each listener that failed.
@@ -120,11 +106,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cycle_wires_the_log_alone_while_plugins_are_off() {
-        let off: Get = Arc::new(|_| String::new());
-        let unmade: crate::hook::CodeHostOf =
-            Arc::new(|_| panic!("no code host handle is made while plugins are off"));
-        let d = wiring(Path::new("/nonexistent"), off, unmade);
+    fn a_cycle_wires_the_log_alone() {
+        let d = wiring();
         let line = HistoryRow {
             kind: "cycle".into(),
             issue: 12,
@@ -138,10 +121,8 @@ mod tests {
             ..HistoryRow::default()
         };
         let e = ended(12, 3, &[line], None, Writer::Report, &mut |_| None);
-        // The bridge would read GitHub; with plugins off nothing but the
-        // log hears the offer.
+        // Nothing but the log hears the offer.
         let r = d.raise(e.offered.unwrap());
         assert_eq!(r, Default::default());
-        assert_ne!(raise::LOG, crate::hook::BRIDGE);
     }
 }

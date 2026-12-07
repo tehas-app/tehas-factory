@@ -14,11 +14,9 @@
       ],
       "state": "unbuilt",
       "refusal": null,
-      "image": null,
       "manifest_sha256": null,
       "last_run": null,
-      "tokens_today": 0,
-      "status_unwritten": null
+      "tokens_today": 0
     }
   ]
 }

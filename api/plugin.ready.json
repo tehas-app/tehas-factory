@@ -14,7 +14,6 @@
       ],
       "state": "ready",
       "refusal": null,
-      "image": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "manifest_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "last_run": {
         "kind": "refresh",
@@ -24,8 +23,7 @@
         "result": "done",
         "tokens": 120000
       },
-      "tokens_today": 120000,
-      "status_unwritten": null
+      "tokens_today": 120000
     }
   ]
 }
