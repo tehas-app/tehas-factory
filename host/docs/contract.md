@@ -192,6 +192,18 @@ a key. `rows` itself is public.
 - **Plugin tool names.** An MCP tool whose name starts `plugin_` is a
   plugin's. The server's own tools are named `factory_*`, and in 2.x core
   adds no tool whose name starts `plugin_`.
+- **A plugin view's messages.** From 2.1 a plugin's view and its
+  `<tehas-plugin-view>` element talk only on the port of each load, in the
+  messages of `api/plugin-view-*.schema.json`, each with `v` 1: `ready` and
+  `press` from the view, `output`, `answer` and `error` from the element.
+  The element refuses a view's message that fits none of its schemas, a
+  field it does not know among them, and refuses a type it does not take
+  from a view as `unknown`. The element's messages may gain a type, a field
+  or an error code in 2.x; a view ignores a field it does not know and reads
+  a type or a code it does not know as a refusal. A confirm is always the
+  element's own; no message of a view confirms. Plugins are being built, so
+  these may change until the release that ships them; the samples beside the
+  schemas are held by the tests of `console/core/src/plugin/schema.rs`.
 - **The merge is a person's.** The merge is a gate whose only policy in 2.x
   is a person. The grant word `merge` is reserved and refused with 78 as not
   in this release; a later release may open it behind an explicit owner
