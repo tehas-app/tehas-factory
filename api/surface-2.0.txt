@@ -1258,6 +1258,7 @@ field status.last.progress
 field status.last.since
 field status.last.status
 field status.last.statusText
+field status.last.title
 field status.last.updatedAt
 field status.running[].attempt
 field status.running[].console
@@ -1315,3 +1316,8 @@ field adapter-routes.routes[].variables[].ty
 field adapter-routes.routes[].when
 field adapter-routes.routes[].when.after
 field adapter-routes.routes[].when.status
+field status.queueTime
+field status.running[].title
+field console.continued
+field console.next
+flag console --after

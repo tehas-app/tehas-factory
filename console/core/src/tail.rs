@@ -11,6 +11,12 @@ use std::path::Path;
 /// whether they are the whole file. Only those bytes are read: a console only
 /// grows. None when the file cannot be opened or read.
 pub fn read_tail(path: &Path, n: u64) -> Option<(Vec<u8>, bool)> {
+    read_tail_len(path, n).map(|(bytes, whole, _)| (bytes, whole))
+}
+
+/// `read_tail`, and the length the file had when it was read: the bytes end
+/// there, so a reader can name the place of a byte it was given.
+pub fn read_tail_len(path: &Path, n: u64) -> Option<(Vec<u8>, bool, u64)> {
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(n))).ok()?;
@@ -20,12 +26,35 @@ pub fn read_tail(path: &Path, n: u64) -> Option<(Vec<u8>, bool)> {
         .iter()
         .position(|b| b & 0b1100_0000 != 0b1000_0000)
         .unwrap_or(bytes.len());
-    Some((bytes[start..].to_vec(), len <= n))
+    Some((bytes[start..].to_vec(), len <= n, len))
+}
+
+/// The bytes of a file from `from` up to `to`, or up to its end when it is
+/// shorter. None when the file cannot be opened or read.
+pub fn read_range(path: &Path, from: u64, to: u64) -> Option<Vec<u8>> {
+    let mut f = File::open(path).ok()?;
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let n = to.saturating_sub(from);
+    let mut bytes = Vec::with_capacity(n.min(1 << 24) as usize);
+    f.take(n).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::read_tail;
+    use super::{read_range, read_tail, read_tail_len};
+
+    #[test]
+    fn the_length_is_where_the_tail_ends_and_a_range_stops_at_the_end() {
+        let d = crate::testdir::TestDir::new("core-tail-len");
+        let p = d.path().join("some.txt");
+        std::fs::write(&p, "one\ntwo\n").expect("write");
+        assert_eq!(read_tail_len(&p, 4), Some((b"two\n".to_vec(), false, 8)));
+        assert_eq!(read_range(&p, 4, 6), Some(b"tw".to_vec()));
+        assert_eq!(read_range(&p, 4, 100), Some(b"two\n".to_vec()));
+        assert_eq!(read_range(&p, 9, 100), Some(Vec::new()));
+        assert_eq!(read_range(&d.path().join("none.txt"), 0, 1), None);
+    }
 
     #[test]
     fn a_window_that_reaches_the_start_is_the_whole_file() {

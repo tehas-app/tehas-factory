@@ -237,9 +237,10 @@ fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file
         "completed",
         "links",
         "noResources",
+        "queueTime",
     ];
     let fields = format!("[{}]", names.map(|n| format!("has(\"{n}\")")).join(","));
-    let absent = "[false,false,false,false,false,false]";
+    let absent = "[false,false,false,false,false,false,false]";
     assert_eq!(
         jq(&fields, &corrupt.out),
         absent,
@@ -254,7 +255,54 @@ fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file
     // for a file that cannot be read, not for a fixture that holds nothing.
     fs::copy(fixtures().join("busy.status.json"), &queue).unwrap();
     let full = w.summary(&["--json"]);
-    assert_eq!(jq(&fields, &full.out), "[true,true,true,true,true,true]");
+    assert_eq!(
+        jq(&fields, &full.out),
+        "[true,true,true,true,true,true,true]"
+    );
+    // The cycles' titles come from the same file and go with it.
+    let titles = "[(.running[], .last) | has(\"title\")]";
+    assert_eq!(jq(titles, &none.out), "[false,false,false]");
+    assert_eq!(jq(titles, &corrupt.out), "[false,false,false]");
+    assert_eq!(jq(titles, &full.out), "[true,false,true]");
+}
+
+#[test]
+fn a_cycle_takes_its_title_from_the_first_list_of_the_queue_file_that_names_it() {
+    // The dashboard shows the title of the issue beside its console, looked
+    // up in the queue's own file (#3897). A row with no number of its own in
+    // the lists keeps no title; a title that says nothing is no title, and
+    // the next list that names the issue answers.
+    let w = World::new("contract-cycle-titles");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("busy.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    fs::write(
+        w.live_file("status.json"),
+        r#"{"generatedAt":"2026-10-17T13:58:00Z",
+ "running":[{"number":12,"title":""},{"number":15,"title":"Fifteen runs"}],
+ "stopped":[{"number":12,"title":"Twelve stopped once"}],
+ "completed":[{"number":11,"title":"Eleven closed"},{"number":15,"title":"Not this one"}]}
+"#,
+    )
+    .unwrap();
+    let r = w.summary(&["--json"]);
+    assert_eq!(
+        jq("[(.running[], .last) | [.issue, .title]]", &r.out),
+        r#"[[12,"Twelve stopped once"],[15,"Fifteen runs"],[11,"Eleven closed"]]"#
+    );
+    // The title stands right after the issue, as the schema lists it.
+    assert_eq!(
+        jq(".last | keys_unsorted[:2]", &r.out),
+        r#"["issue","title"]"#
+    );
+    assert_eq!(jq(".queueTime", &r.out), r#""2026-10-17T13:58:00Z""#);
+    // A time that does not read as one is no time.
+    fs::write(w.live_file("status.json"), r#"{"generatedAt":"soon"}"#).unwrap();
+    let r = w.summary(&["--json"]);
+    assert_eq!(jq("has(\"queueTime\")", &r.out), "false");
 }
 
 #[test]

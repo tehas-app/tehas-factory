@@ -246,6 +246,7 @@ fn answer(file: &str, now: i64, lines: Option<(&str, Option<&str>)>, ends: &[Str
                 .and_then(|t| J::parse(&t));
             if let (J::Obj(o), Some(q)) = (&mut said, queue.as_ref()) {
                 let read_only = health.get("checks").get("readOnly").is_true();
+                titled(o, q);
                 o.extend(queue_fields(q, read_only));
             }
             tehas_core::outln!("{}", said.dump())
@@ -1208,11 +1209,60 @@ fn start_row(r: &J) -> Option<J> {
     Some(obj(f))
 }
 
+/// The lists of the queue's own file a cycle's title is looked up in, in
+/// the order the dashboard looks: the running list first.
+const TITLED: [&str; 6] = [
+    queue_lists::RUNNING,
+    queue_lists::QUEUED,
+    queue_lists::STOPPED,
+    queue_lists::AWAITING,
+    queue_lists::COMPLETED,
+    queue_lists::PLANNED,
+];
+
+/// The title of `issue` in the queue's own file: the first row of its lists
+/// that carries the number and a title that says something.
+fn title_of(q: &J, issue: &J) -> Option<J> {
+    let n = issue.as_f64()?;
+    TITLED.iter().find_map(|name| match q.get(name) {
+        J::Arr(rows) => rows
+            .iter()
+            .filter(|r| r.get(queue_lists::NUMBER).as_f64() == Some(n))
+            .find_map(|r| {
+                not_empty(r.get(queue_lists::TITLE)).then(|| r.get(queue_lists::TITLE).clone())
+            }),
+        _ => None,
+    })
+}
+
+/// Each running cycle and the last one take the title of their issue from
+/// the queue's own file, as the dashboard shows it beside the console
+/// (#3897), right after the issue. A row whose issue no list names is left
+/// as it is.
+fn titled(said: &mut [(String, J)], q: &J) {
+    let mut put = |row: &mut J| {
+        if let Some(t) = title_of(q, row.get("issue")) {
+            if let J::Obj(f) = row {
+                f.insert(1, (queue_lists::TITLE.to_string(), t));
+            }
+        }
+    };
+    for (k, v) in said.iter_mut() {
+        match (k.as_str(), v) {
+            ("running", J::Arr(rows)) => rows.iter_mut().for_each(&mut put),
+            ("last", row @ J::Obj(_)) => put(row),
+            _ => {}
+        }
+    }
+}
+
 /// The queue facts of the queue's own file beside the health file, as the
 /// dashboard draws them: the four lists, the links beside them, whether the
-/// last round found no resources, and the starts of a read-only instance.
-/// A list is there when the file names it as an array; the links and the
-/// word are left out when the file gives them incompletely, and all of it
+/// last round found no resources, the time the file was written
+/// (`queueTime`), and the starts of a read-only instance. A list is there
+/// when the file names it as an array; the links and the word are left out
+/// when the file gives them incompletely, the time when it does not read as
+/// one (it stands alone when the file gives nothing else), and all of it
 /// when the file is not there, cannot be read, or is not valid JSON, as on
 /// a host that never polled. `read_only` is what the health record says,
 /// and the starts follow it rather than the queue file's own word (#4080).
@@ -1254,6 +1304,16 @@ fn queue_fields(q: &J, read_only: bool) -> Vec<(String, J)> {
     }
     if matches!(q.get("noResources"), J::Bool(_)) {
         out.push(("noResources".to_string(), q.get("noResources").clone()));
+    }
+    // When the file was written, so a reader can tell how old the lists
+    // are: the dashboard's "queue read" (#3897). The health file's own
+    // time is another file's.
+    if q.get("generatedAt")
+        .as_str()
+        .and_then(from_iso_jq)
+        .is_some()
+    {
+        out.push(("queueTime".to_string(), q.get("generatedAt").clone()));
     }
     // The starts a read-only instance left. The word `readOnly` is what
     // health says, and this table follows it rather than the queue file's
@@ -1406,9 +1466,18 @@ mod tests {
         let f = queue_fields(&q, false);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, [queue_lists::QUEUED]);
-        // A file that is none of these gives nothing, as on a host that
-        // never polled.
-        assert!(queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#), false).is_empty());
+        // A file that holds only its time gives that time as queueTime and
+        // nothing else: no lists, no links, no word (#3897).
+        let f = queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#), false);
+        assert_eq!(
+            f,
+            vec![("queueTime".to_string(), J::str("2026-10-17T13:58:00Z"))]
+        );
+        // A time that does not read as one gives nothing, and a file that
+        // is none of these gives nothing, as on a host that never polled.
+        assert!(queue_fields(&h(r#"{"generatedAt":"soon"}"#), false).is_empty());
+        assert!(queue_fields(&h(r#"{"generatedAt":7}"#), false).is_empty());
+        assert!(queue_fields(&h("{}"), false).is_empty());
     }
 
     #[test]
