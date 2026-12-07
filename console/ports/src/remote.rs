@@ -6,8 +6,8 @@
 //!
 //! An attempt is named by its cycle id, `<blueprint>-<attempt>`, and an
 //! offer by its blueprint. Times are RFC 3339 in whole seconds and UTC, as
-//! every factory surface prints them. The objects name no industry, no
-//! annex and no runner.
+//! every factory surface prints them. The objects name no industry and no
+//! annex, and a node and a runner only by the caller's names.
 
 use std::fmt;
 
@@ -96,6 +96,9 @@ pub enum RemoteKind {
     Cycle,
     /// A test run.
     Test,
+    /// A kind this copy does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// An image, by its registry and its digest.
@@ -261,9 +264,10 @@ pub struct RemoteCheckIn {
     pub state: RemoteRunState,
     /// The node it runs on, by the caller's name.
     pub node: String,
-    /// What runs it on the node, by the caller's name.
-    pub worker: String,
-    /// Its progress lines since the last check-in, at most 64 KiB in all.
+    /// The runner that runs it on the node, by the caller's name.
+    pub runner: String,
+    /// Its progress lines since the last check-in: at most 64 lines of at
+    /// most 1024 characters each, 65536 characters in all.
     pub progress: Vec<String>,
 }
 
@@ -271,7 +275,7 @@ new!(
     RemoteCheckIn {
         state: RemoteRunState,
         node: String,
-        worker: String,
+        runner: String,
     },
     progress
 );
@@ -289,6 +293,9 @@ pub enum RemoteRunState {
     Running,
     /// Being stopped.
     Cancelling,
+    /// A state this copy does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What `tehas remote check-in --json` prints: whether the caller goes on.
@@ -335,8 +342,8 @@ pub struct RemoteResult<D> {
     pub facts: RemoteFacts,
     /// The node it ran on.
     pub node: String,
-    /// What ran it on the node, by the caller's name.
-    pub worker: String,
+    /// The runner that ran it on the node, by the caller's name.
+    pub runner: String,
     /// The runner's result document.
     pub document: D,
 }
@@ -347,14 +354,14 @@ impl<D> RemoteResult<D> {
         exit_status: u8,
         facts: RemoteFacts,
         node: String,
-        worker: String,
+        runner: String,
         document: D,
     ) -> Self {
         Self {
             exit_status,
             facts,
             node,
-            worker,
+            runner,
             document,
         }
     }
@@ -429,4 +436,7 @@ pub enum RemoteEnd {
     Lost,
     /// It was cancelled.
     Cancelled,
+    /// A final state this copy does not know.
+    #[serde(other)]
+    Unknown,
 }

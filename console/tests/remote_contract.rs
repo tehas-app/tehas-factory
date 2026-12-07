@@ -12,7 +12,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs;
 use tehas_ports::{
-    RemoteAttempt, RemoteCheckIn, RemoteHold, RemoteOffers, RemoteResult, RemoteState, RemoteToken,
+    RemoteAttempt, RemoteCheckIn, RemoteEnd, RemoteHold, RemoteKind, RemoteOffers, RemoteResult,
+    RemoteRunState, RemoteState, RemoteToken,
 };
 
 /// Each object, by its schema's name, with its samples: `api/<object>.<sample>.json`.
@@ -111,6 +112,96 @@ fn a_bent_sample_is_refused_by_its_schema() {
     assert_eq!(
         bent("remote-token", "\"api\": 1,", "\"api\": 1, \"jobId\": 3,"),
         ".jobId: not in the schema"
+    );
+}
+
+#[test]
+fn a_word_this_copy_does_not_know_reads_as_unknown() {
+    // The sample with the word of one field bent to a word no shape has.
+    fn bent<T: DeserializeOwned>(object: &str, field: &str, word: &str) -> T {
+        let text = read(&format!("api/{object}.sample.json"));
+        let from = format!("\"{field}\": \"{word}\"");
+        assert!(text.contains(&from), "{object}: {from}");
+        let to = format!("\"{field}\": \"later\"");
+        serde_json::from_str(&text.replacen(&from, &to, 1))
+            .unwrap_or_else(|e| panic!("{object}: {e}"))
+    }
+    let offers: RemoteOffers = bent("remote-offers", "kind", "cycle");
+    assert_eq!(offers.offers[0].kind, RemoteKind::Unknown);
+    let attempt: RemoteAttempt = bent("remote-attempt", "kind", "cycle");
+    assert_eq!(attempt.kind, RemoteKind::Unknown);
+    let check_in: RemoteCheckIn = bent("remote-check-in", "state", "running");
+    assert_eq!(check_in.state, RemoteRunState::Unknown);
+    let state: RemoteState = bent("remote-state", "state", "finished");
+    assert_eq!(state.state, RemoteEnd::Unknown);
+}
+
+#[test]
+fn the_schema_of_each_word_that_may_grow_says_so() {
+    let described = |object: &str, path: &[&str]| -> String {
+        let mut node: serde_json::Value =
+            serde_json::from_str(&read(&format!("api/{object}.schema.json"))).unwrap();
+        for key in path {
+            node = node[*key].take();
+        }
+        node["description"].as_str().unwrap_or_default().to_string()
+    };
+    for (object, path, open) in [
+        (
+            "remote-offers",
+            &["properties", "offers", "items", "properties", "kind"][..],
+            "An open list: a program accepts a kind it does not know.",
+        ),
+        (
+            "remote-attempt",
+            &["properties", "kind"][..],
+            "An open list: a program accepts a kind it does not know.",
+        ),
+        (
+            "remote-check-in",
+            &["properties", "state"][..],
+            "a program that reads the object through the ports reads one as unknown.",
+        ),
+        (
+            "remote-state",
+            &["properties", "state"][..],
+            "An open list: a program accepts a state it does not know.",
+        ),
+    ] {
+        let text = described(object, path);
+        assert!(text.contains(open), "{object} {path:?}: {text}");
+    }
+    // The answer of a check-in is one or the other, and says nothing of more.
+    let hold = described("remote-hold", &["properties", "hold"]);
+    assert!(!hold.contains("does not know"), "{hold}");
+}
+
+#[test]
+fn the_progress_of_a_check_in_is_bounded_in_lines_and_characters() {
+    let schema: serde_json::Value =
+        serde_json::from_str(&read("api/remote-check-in.schema.json")).unwrap();
+    let progress = &schema["properties"]["progress"];
+    let lines = progress["maxItems"].as_u64().unwrap();
+    let each = progress["items"]["maxLength"].as_u64().unwrap();
+    assert_eq!(
+        lines * each,
+        65536,
+        "the 65536 characters in all of its description"
+    );
+    let with = |given: Vec<String>| {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&read("api/remote-check-in.sample.json")).unwrap();
+        value["progress"] = serde_json::json!(given);
+        schema_errors("remote-check-in", &value.to_string())
+    };
+    assert_eq!(with(vec!["x".repeat(1024); 64]), "");
+    assert_eq!(
+        with(vec!["x".to_string(); 65]),
+        ".progress: more than 64 items"
+    );
+    assert_eq!(
+        with(vec!["x".repeat(1025)]),
+        ".progress[0]: longer than 1024"
     );
 }
 
