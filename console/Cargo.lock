@@ -3207,6 +3207,7 @@ name = "tehas-adapter-api"
 version = "0.1.0"
 dependencies = [
  "tehas-ports",
+ "url",
  "wasmtime",
  "wat",
  "wit-component 0.263.0",
