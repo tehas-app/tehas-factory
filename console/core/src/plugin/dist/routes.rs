@@ -4,9 +4,10 @@
 //! from the released package, by its vetted hash (#3345). Vetting reads it
 //! as data, every object closed, and holds it to the schema's words and
 //! patterns; a test holds this reader and the schema to the same samples.
-//! A `null` in an optional field reads as the field left out.
+//! A field left out is absent, and a `null` is refused in every field, as
+//! the schema refuses it.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// Where an adapter's release carries its route table: the one file of
 /// `dist/` that is neither code, a page nor a module.
@@ -43,8 +44,10 @@ struct Route {
     operation: String,
     #[serde(rename = "kind")]
     _kind: RouteKind,
+    #[serde(default, deserialize_with = "present")]
     #[serde(rename = "method")]
     _method: Option<Method>,
+    #[serde(default, deserialize_with = "present")]
     path: Option<String>,
     origin: String,
     #[serde(default)]
@@ -52,12 +55,16 @@ struct Route {
     pools: Vec<Pool>,
     #[serde(rename = "credential")]
     _credential: Credential,
+    #[serde(default, deserialize_with = "present")]
     #[serde(rename = "accept")]
     _accept: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     #[serde(rename = "expect_size")]
     _expect_size: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     #[serde(rename = "limit")]
     _limit: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     when: Option<When>,
     #[serde(default)]
     variables: Vec<Variable>,
@@ -112,6 +119,12 @@ struct Variable {
 enum Source {
     Instance,
     Argument,
+}
+
+/// An optional field that is there holds a value: a `null` is refused, as
+/// no type of the schema allows it, and only a field left out is absent.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// A word of the shape `first` then `rest`, each byte by its test.
@@ -264,6 +277,24 @@ mod tests {
             assert!(
                 refused(t.to_string().as_bytes()).is_some(),
                 "the reader took {at}"
+            );
+        }
+        for at in [
+            "/routes/0/method",
+            "/routes/0/path",
+            "/routes/0/keys",
+            "/routes/0/accept",
+            "/routes/0/expect_size",
+            "/routes/0/limit",
+            "/routes/0/when",
+            "/routes/0/variables",
+        ] {
+            let mut t: Value = serde_json::from_str(TABLE).unwrap();
+            *t.pointer_mut(at).unwrap() = Value::Null;
+            assert!(!fits(&t, &schema), "the schema took null at {at}");
+            assert!(
+                refused(t.to_string().as_bytes()).is_some(),
+                "the reader took null at {at}"
             );
         }
         for (at, key) in [
