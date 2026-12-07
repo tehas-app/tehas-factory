@@ -197,6 +197,13 @@ opaque!(
     /// An item as its site names it, for display. A caller never parses it.
     ItemName
 );
+opaque!(
+    /// A project's own id on its site, made by the adapter: it stays when
+    /// the project is renamed or moved, and a project made again under the
+    /// same name has another. Setup records it, and a pinned write handle
+    /// compares it before it writes (`laws::pin`). Stored and compared only.
+    ProjectId
+);
 
 opaque!(
     /// A comment's id, made by the adapter and read back. Stored and
