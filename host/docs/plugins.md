@@ -1,23 +1,23 @@
 ---
 title: Plugins
-description: "Programs from pinned git repositories that add a view and a check to a factory: how to set one up and run it, what each capability lets it do, and what no grant gives."
+description: "Programs from pinned git repositories that add a view and a check to a factory: how to set one up, what each capability lets it do, and what no grant gives."
 ---
 
 # Plugins
 
 A plugin is a program from a git repository, pinned by commit, that adds a
 view to the factory's dashboard and may report on the pull requests a cycle
-leaves. It runs on the factory's host, in a container of its own, outside
-every cycle. It gets nothing a person did not grant, by name, for that
-commit.
+leaves. It gets nothing a person did not grant, by name, for that commit.
+tehas fetches and checks a plugin but runs none now: the 1.x run path, with
+the container each run had, is gone ([What a run gets](#what-a-run-gets)).
 
 ## Not in a release yet
 
 `plugins` is a feature still being built. A release refuses
 `TEHAS_PLUGIN=on`, and any line of the other `TEHAS_PLUGIN*` settings, with
 exit 78. `tehas plugin` exits 78 too, except `tehas plugin check`. No release
-installs the runner, the gate or their units, and no plugin is fetched, built
-or run on a host. [Features](/features) says how far each part is built and
+installs the gate or its unit, and no plugin is fetched on a host. There is
+no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
 what has been seen working.
 
 What this means for you now:
@@ -96,9 +96,9 @@ tokens, 499 model requests and 78 minutes. That is why the example grants
 later refresh reads only the files that changed and should cost far less;
 that is not measured yet.
 
-The plugins share the model's endpoint with the cycles. A run sends one
-request at a time, so a plugin slows the cycles down but does not take their
-slots.
+No plugin uses the factory's model now: tehas runs no plugin, and the 1.x
+run path that sent a run's requests to the model's endpoint the cycles use
+is gone.
 
 ## What a run gets
 
@@ -312,8 +312,9 @@ release ships the feature.
 
 - Give the App "Commit statuses: Read and write" (its settings, Permissions
   and events, Repository permissions), then accept the new permission on the
-  installation. Without it a hook runs but its status is not written. An App
-  made with `tehas setup --new-app` from this release asks for it.
+  installation. A hook's status is written with it; tehas runs no hook now,
+  as the 1.x run path is gone. An App made with `tehas setup --new-app` from
+  this release asks for it.
 - The sign-in needs the App's callback URL and a client secret. `tehas setup
   --new-app` sets both when `instance.env` has `TEHAS_DOMAIN`. For an App
   made before, add the callback URL `https://plugins.<domain>/_auth/callback`,
@@ -390,8 +391,8 @@ comes from.
 
 ## Reference
 
-- [tehas plugin](/tools-control#tehas-plugin): the subcommands, runs, the
-  tick, hooks and their exit statuses.
+- [tehas plugin](/tools-control#tehas-plugin): the subcommands, the fetch at
+  `tehas update` and their exit statuses.
 - [The settings table](/tools#instance-settings): every `TEHAS_PLUGIN*` rule.
 - [tehasbot](/tools-tehasbot): the units' commands.
 - [A GitHub App](/github-app): its permissions and the sign-in's client.

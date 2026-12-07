@@ -506,7 +506,7 @@ against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
 Plugins are still being built in this release, so every subcommand but
-`check` exits 78. [Plugins](/plugins) says how to set one up and run it. See the
+`check` exits 78. [Plugins](/plugins) says how to set one up. See the
 `TEHAS_PLUGIN` rows of
 [the settings table](/tools#instance-settings) and [what the feature leaves
 visible](/contract#plugins).
