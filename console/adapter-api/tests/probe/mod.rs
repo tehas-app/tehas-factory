@@ -9,7 +9,7 @@
 
 pub(crate) mod blueprint_writes;
 pub(crate) mod blueprints;
-mod board;
+pub(crate) mod board;
 pub(crate) mod code_host;
 mod code_host_writes;
 mod ticket_writes;
@@ -602,6 +602,9 @@ pub enum Lie {
     /// The board's `open` answers this outcome in place of the site's
     /// board: `refused(unsupported)` leaves the board to the host.
     Board(Outcome),
+    /// The served board answers this item, a ticket of a per item read or
+    /// a change of `open-changes`, past what was asked (`board::Over`).
+    Item(tehas_ports::Item, board::Over),
     /// `propose` and `upload` count each call here as soon as they are
     /// asked, before they read a file: an adapter that sends its request
     /// before it reads every file it was given (one that posts each file
