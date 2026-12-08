@@ -356,10 +356,22 @@ a branch named `vX.Y`, so the name alone proves nothing. It reads the branch
 by its full name, `refs/remotes/origin/<branch>`, and refuses the tag when a
 tag or another ref has a name that reads as the same branch, as a tag named
 `origin/main` would. It builds the engine
-with the npm tree `tools/engine/`, removes standard input and output with
-WASI-Virt, and refuses an engine that imports anything but the plugin world,
-`wasi:random`, `wasi:clocks` and `wasi:io/poll`
-(`cargo xtask engine-check`). A job of its own makes the build provenance of
+for the `engine` world of `api/engine/engine.wit`, which stands in the
+plugin world's place: the engine keeps the driver forwarding to whichever
+plugin's JavaScript it loaded, and answers `tehas:engine/parse` itself, the
+operator's parse of one file's text that names the imports the source
+writes, or names the dynamic `import` it cannot name with its position, or
+says its syntax error with its position, and runs none of the source. The
+parse answers only on a fresh engine: once a script has been loaded it
+refuses, so the operator instantiates one engine per vetting. The parser,
+the npm package acorn (MIT), is bundled into the engine's bootstrap at the
+version the tree pins. The
+build runs on the npm tree `tools/engine/`, removes standard input and
+output with WASI-Virt, and
+refuses an engine that imports anything but the plugin world,
+`wasi:random`, `wasi:clocks` and `wasi:io/poll`, or that does not export
+exactly the plugin world's driver, jco's script-loader and one parse of the
+shape `api/engine/engine.wit` gives (`cargo xtask engine-check`). A job of its own makes the build provenance of
 `tehas-engine-<sha256>.wasm`, its `.sha256` and what it imports (`.wit`)
 through GitHub's artifact attestations. The last job runs in the `engine`
 environment, so it waits until a person approves the run, as a release of
