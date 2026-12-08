@@ -4,7 +4,8 @@
 //! on a route of the port call in flight, within the call's deadline, its
 //! paging limit, its writes and the pass's request budget. It records every
 //! request, refused ones too, while the pass's requests it answers without
-//! sending keep their cap: past it each is answered `cut`, unrecorded.
+//! sending keep their cap (`Limits::unsent`): past it each is answered
+//! `cut`, and only the first of those is recorded, as held.
 //!
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
