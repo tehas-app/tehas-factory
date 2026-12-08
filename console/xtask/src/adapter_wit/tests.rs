@@ -1053,3 +1053,44 @@ fn a_method_not_in_the_world_yet_stays_out() {
     assert!(!text.contains("is-group"), "{text}");
     assert!(text.contains("count: func("), "{text}");
 }
+
+#[test]
+fn the_held_world_holds_against_the_tree() {
+    check(&root()).expect("the held world is what the tree renders");
+}
+
+/// Copies the tree `from` to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &dest);
+        } else {
+            std::fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_stray_byte_in_the_held_world_is_refused_and_the_check_writes_nothing() {
+    let d = tehas_core::testdir::TestDir::new("adapter-wit-check");
+    copy_tree(&root().join(PORTS_SRC), &d.join(PORTS_SRC));
+    let held = d.join(OUT);
+    std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+    let good = generate(&d).unwrap();
+    std::fs::write(&held, format!("{good}\n")).unwrap();
+    let e = check(&d).expect_err("a stray byte is refused");
+    assert!(e.contains("is not the world the tree renders"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(&held).unwrap(),
+        format!("{good}\n"),
+        "the check never writes"
+    );
+    std::fs::remove_file(&held).unwrap();
+    assert!(check(&d).is_err(), "a missing file is refused");
+    assert!(!held.exists(), "the check never writes");
+    std::fs::write(&held, &good).unwrap();
+    check(&d).expect("the held bytes hold");
+}

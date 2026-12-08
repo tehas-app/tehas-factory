@@ -1005,6 +1005,24 @@ pub fn generate(root: &Path) -> Result<String, String> {
     render(&PORTS, &exported(sources(&root.join(PORTS_SRC))?)?)
 }
 
+/// `cargo xtask adapter-wit --check --root <dir>`: holds `OUT` under
+/// `<dir>` against what the tree renders, byte for byte, and writes
+/// nothing. A component is built against the held world, so a drift here
+/// is a drift between the host's door and the component's build.
+pub fn check(root: &Path) -> Result<(), String> {
+    let text = generate(root)?;
+    let out = root.join(OUT);
+    match std::fs::read(&out) {
+        Ok(held) if held == text.as_bytes() => Ok(()),
+        Ok(_) => Err(format!(
+            "{} is not the world the tree renders; write it with xtask adapter-wit --root {}",
+            out.display(),
+            root.display()
+        )),
+        Err(e) => Err(format!("{}: {e}", out.display())),
+    }
+}
+
 /// `cargo xtask adapter-wit --root <dir>`: writes `OUT` under `<dir>`.
 pub fn write(root: &Path) -> Result<(), String> {
     let text = generate(root)?;

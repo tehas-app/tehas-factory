@@ -1,6 +1,9 @@
-//! `cargo xtask plugin-shapes --root <dir>`: writes
-//! api/wit/shapes-2.0.0.txt, the shapes of the plugin world's package as
-//! the resolved WIT of api/wit gives them, in blocks. A block is a head
+//! The shapes lists of the two WIT packages, each written by one task from
+//! the resolved WIT of its folder: `cargo xtask plugin-shapes --root <dir>`
+//! writes api/wit/shapes-2.0.0.txt from api/wit, and `cargo xtask
+//! adapter-shapes --root <dir>` writes api/adapter/shapes-2.0.0.txt from
+//! api/adapter (the adapter's world with the http, log and blobs it
+//! imports). Both are made by the same code, in blocks. A block is a head
 //! line and its members, each member a line of its own indented by two
 //! spaces, in the WIT's order: the package and its interfaces; each
 //! interface and its items (each type, each use of another interface's
@@ -36,15 +39,38 @@ use wit_parser::{
     Function, FunctionKind, Handle, Resolve, Type, TypeDefKind, TypeId, TypeOwner, WorldItem,
 };
 
-/// The WIT, under the root.
-const WIT: &str = "api/wit";
+/// A package whose shapes are listed: the folder of its WIT and its list,
+/// under the root, and the first lines of the list, which name the package
+/// and the task that writes it.
+pub struct Package {
+    wit: &'static str,
+    out: &'static str,
+    intro: &'static str,
+}
 
-/// The list, under the root.
-pub const OUT: &str = "api/wit/shapes-2.0.0.txt";
-
-const HEADER: &str = "\
+/// The plugins' package, `tehas:plugin`.
+pub const PLUGIN: Package = Package {
+    wit: "api/wit",
+    out: "api/wit/shapes-2.0.0.txt",
+    intro: "\
 # The shapes of the plugins' WIT package, written by
 # `cargo xtask plugin-shapes --root .` from api/wit. Do not edit: change the
+",
+};
+
+/// The adapter's package, `tehas:adapter`: its world and the interfaces
+/// it imports, resolved together.
+pub const ADAPTER: Package = Package {
+    wit: "api/adapter",
+    out: "api/adapter/shapes-2.0.0.txt",
+    intro: "\
+# The shapes of the adapter's WIT package, written by
+# `cargo xtask adapter-shapes --root .` from api/adapter. Do not edit: change the
+",
+};
+
+/// The rest of every list's header, after its package's first lines.
+const HEADER: &str = "\
 # WIT and run it again. In blocks: a head line and its members, each
 # indented by two spaces, in the WIT's order. A head ends in its block's
 # law. closed: the members are exactly these, in this order. appends: these
@@ -279,9 +305,9 @@ fn anonymous(r: &Resolve, id: TypeId) -> String {
     }
 }
 
-/// The text of the list for the WIT under `dir`.
-fn text_of(dir: &Path) -> Result<String, String> {
-    let mut out = HEADER.to_string();
+/// The text of `package`'s list for the WIT under `dir`.
+fn text_of(package: &Package, dir: &Path) -> Result<String, String> {
+    let mut out = format!("{}{HEADER}", package.intro);
     for b in shapes_of(dir)? {
         out.push_str(&b.head);
         out.push('\n');
@@ -352,10 +378,11 @@ pub fn missing(text: &str, dir: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// `cargo xtask plugin-shapes --root <dir>`: writes the list under `<dir>`.
-pub fn write(root: &Path) -> Result<(), String> {
-    let text = text_of(&root.join(WIT))?;
-    let out = root.join(OUT);
+/// `cargo xtask plugin-shapes --root <dir>` and `cargo xtask adapter-shapes
+/// --root <dir>`: writes `package`'s list under `<dir>`.
+pub fn write(package: &Package, root: &Path) -> Result<(), String> {
+    let text = text_of(package, &root.join(package.wit))?;
+    let out = root.join(package.out);
     std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))
 }
 
@@ -368,32 +395,21 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    /// `package`'s committed list.
+    fn committed_of(package: &Package) -> String {
+        std::fs::read_to_string(root().join(package.out)).unwrap_or_default()
+    }
+
     fn committed() -> String {
-        std::fs::read_to_string(root().join(OUT)).unwrap_or_default()
+        committed_of(&PLUGIN)
     }
 
-    /// The WIT of api/wit copied to a folder of its own, with `from`
-    /// written as `to` in the file `file`.
-    fn bent(file: &str, from: &str, to: &str) -> tehas_core::testdir::TestDir {
-        let d = tehas_core::testdir::TestDir::new("plugin-shapes");
-        for e in std::fs::read_dir(root().join(WIT)).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "wit") {
-                let mut text = std::fs::read_to_string(&p).unwrap();
-                if p.file_name().unwrap() == file {
-                    assert_eq!(text.matches(from).count(), 1, "{from}");
-                    text = text.replace(from, to);
-                }
-                std::fs::write(d.join(p.file_name().unwrap()), text).unwrap();
-            }
-        }
-        d
-    }
-
-    /// The WIT with every `from` written as `to`, file by file.
-    fn bent_all(changes: &[(&str, &str, &str)]) -> tehas_core::testdir::TestDir {
-        let d = tehas_core::testdir::TestDir::new("plugin-shapes");
-        for e in std::fs::read_dir(root().join(WIT)).unwrap() {
+    /// The WIT of `package` copied to a folder of its own, with every
+    /// `from` written as `to`, file by file; each `from` is in its file
+    /// once.
+    fn bent_in(package: &Package, changes: &[(&str, &str, &str)]) -> tehas_core::testdir::TestDir {
+        let d = tehas_core::testdir::TestDir::new("shapes");
+        for e in std::fs::read_dir(root().join(package.wit)).unwrap() {
             let p = e.unwrap().path();
             if p.extension().is_some_and(|x| x == "wit") {
                 let mut text = std::fs::read_to_string(&p).unwrap();
@@ -409,18 +425,30 @@ mod tests {
         d
     }
 
+    /// The WIT of api/wit copied to a folder of its own, with `from`
+    /// written as `to` in the file `file`.
+    fn bent(file: &str, from: &str, to: &str) -> tehas_core::testdir::TestDir {
+        bent_in(&PLUGIN, &[(file, from, to)])
+    }
+
+    /// The WIT with every `from` written as `to`, file by file.
+    fn bent_all(changes: &[(&str, &str, &str)]) -> tehas_core::testdir::TestDir {
+        bent_in(&PLUGIN, changes)
+    }
+
     #[test]
     fn the_committed_list_is_what_plugin_shapes_writes() {
-        let want = text_of(&root().join(WIT)).unwrap();
+        let want = text_of(&PLUGIN, &root().join(PLUGIN.wit)).unwrap();
         assert!(
             committed() == want,
-            "{OUT} is not what api/wit makes: run `cargo xtask plugin-shapes --root .` and commit it"
+            "{} is not what api/wit makes: run `cargo xtask plugin-shapes --root .` and commit it",
+            PLUGIN.out
         );
     }
 
     #[test]
     fn every_listed_block_is_one_the_wit_makes() {
-        let gone = missing(&committed(), &root().join(WIT)).unwrap();
+        let gone = missing(&committed(), &root().join(PLUGIN.wit)).unwrap();
         assert_eq!(gone, Vec::<String>::new());
     }
 
@@ -597,7 +625,7 @@ mod tests {
             "enum kind { file, dir, other }",
             "enum kind { file, dir, unknown }",
         );
-        let text = text_of(&was).unwrap();
+        let text = text_of(&PLUGIN, &was).unwrap();
         assert!(text.contains("\nfs.kind enum, appends\n"), "{text}");
         assert_eq!(missing(&text, &was).unwrap(), Vec::<String>::new());
         let after = bent(
@@ -616,11 +644,145 @@ mod tests {
 
     #[test]
     fn a_member_with_no_head_or_a_head_with_no_law_fails_the_law() {
-        let dir = root().join(WIT);
+        let dir = root().join(PLUGIN.wit);
         assert_eq!(missing("  fs.kind.file\n", &dir).unwrap(), [""]);
         assert_eq!(
             missing("fs.kind enum\n  fs.kind.file\n", &dir).unwrap(),
             ["fs.kind enum"]
         );
+    }
+
+    /// The adapter's list, `api/adapter/shapes-2.0.0.txt`.
+    mod adapter {
+        use super::*;
+
+        fn committed() -> String {
+            committed_of(&ADAPTER)
+        }
+
+        fn bent(file: &str, from: &str, to: &str) -> tehas_core::testdir::TestDir {
+            bent_in(&ADAPTER, &[(file, from, to)])
+        }
+
+        #[test]
+        fn the_committed_list_is_what_adapter_shapes_writes() {
+            let want = text_of(&ADAPTER, &root().join(ADAPTER.wit)).unwrap();
+            assert!(
+                committed() == want,
+                "{} is not what api/adapter makes: run `cargo xtask adapter-shapes --root .` and commit it",
+                ADAPTER.out
+            );
+        }
+
+        #[test]
+        fn every_listed_block_is_one_the_wit_makes() {
+            let gone = missing(&committed(), &root().join(ADAPTER.wit)).unwrap();
+            assert_eq!(gone, Vec::<String>::new());
+        }
+
+        #[test]
+        fn the_list_holds_the_world_its_imports_and_the_site() {
+            let text = committed();
+            assert!(
+                text.starts_with(ADAPTER.intro),
+                "the list names its package and task"
+            );
+            let blocks = listed(&text);
+            let block = |head: &str| {
+                blocks
+                    .iter()
+                    .find(|b| b.head == head)
+                    .unwrap_or_else(|| panic!("{head}"))
+                    .members
+                    .clone()
+            };
+            // The package by its name and version, whose namespace the
+            // label words keep to their one module.
+            assert!(blocks[0].head.starts_with("package "), "{}", blocks[0].head);
+            assert!(
+                blocks[0].head.ends_with(":adapter@2.0.0, grows"),
+                "{}",
+                blocks[0].head
+            );
+            assert_eq!(
+                block("world adapter imports, grows"),
+                ["outcome", "http", "log", "blobs"]
+            );
+            assert_eq!(block("world adapter exports, closed"), ["site"]);
+            // http as http.wit gives it, log as log.wit gives it.
+            assert!(block("interface http, grows").contains(
+                &"http.request: func(req: http.outbound) -> result<http.answer, http.error>".into()
+            ));
+            assert_eq!(
+                block("http.outbound record, closed")[..3],
+                [
+                    "http.outbound.origin: string",
+                    "http.outbound.method: string",
+                    "http.outbound.path: string"
+                ]
+            );
+            assert_eq!(
+                block("interface log, grows"),
+                ["log.log: func(line: string)"]
+            );
+            let site = block("interface site, closed");
+            for line in [
+                "site.board resource",
+                "site.meter: func() -> list<site.meter-row>",
+                "site.board.open: static(by: site.actor, caller: site.caller) -> result<own<site.board>, site.outcome>",
+                "site.board.closed-work: method(self: borrow<site.board>, ask: site.board-ask, since: site.at, bound: site.bound) -> result<site.whole-tuple-ticket-key-result-work-item-outcome, site.outcome>",
+            ] {
+                assert!(site.contains(&line.to_string()), "{line}");
+            }
+        }
+
+        #[test]
+        fn a_removed_line_fails_the_law() {
+            let d = bent("log.wit", "  log: func(line: string);\n", "");
+            assert_eq!(missing(&committed(), &d).unwrap(), ["interface log, grows"]);
+            let d = bent(
+                "adapter.wit",
+                "  mark-name: func(mark: mark) -> string;\n",
+                "",
+            );
+            assert_eq!(
+                missing(&committed(), &d).unwrap(),
+                ["interface site, closed"]
+            );
+            let d = bent("http.wit", "    origin: string,\n", "");
+            assert_eq!(
+                missing(&committed(), &d).unwrap(),
+                ["http.outbound record, closed"]
+            );
+        }
+
+        #[test]
+        fn a_changed_line_fails_the_law() {
+            let d = bent(
+                "adapter.wit",
+                "closed-work: func(ask: board-ask, since: at, bound: bound)",
+                "closed-work: func(since: at, ask: board-ask, bound: bound)",
+            );
+            assert_eq!(
+                missing(&committed(), &d).unwrap(),
+                ["interface site, closed"]
+            );
+            let d = bent(
+                "log.wit",
+                "  log: func(line: string);",
+                "  log: func(line: list<u8>);",
+            );
+            assert_eq!(missing(&committed(), &d).unwrap(), ["interface log, grows"]);
+        }
+
+        #[test]
+        fn an_import_that_grows_keeps_the_law() {
+            let d = bent(
+                "log.wit",
+                "  log: func(line: string);\n",
+                "  log: func(line: string);\n  flush: func();\n",
+            );
+            assert_eq!(missing(&committed(), &d).unwrap(), Vec::<String>::new());
+        }
     }
 }
