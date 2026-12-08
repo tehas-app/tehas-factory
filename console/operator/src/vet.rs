@@ -34,17 +34,9 @@ use wasmparser::{Parser, Payload, TypeRef, Validator, WasmFeatures};
 /// engine is absent, and a parse says so by name: vetting reports each
 /// such file as not checked, never as kept.
 ///
-/// What the engine made of one JavaScript file: it parsed as a module, it
-/// did not, or the operator holds no engine to read it with.
+/// What was made of one JavaScript file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Parsed {
-    // The two answers of an engine that is there. The seam is built
-    // ahead of the release workflow that builds the component, so until
-    // that lands only Absent is ever said.
-    #[allow(dead_code)]
-    Ok,
-    #[allow(dead_code)]
-    No(String),
     /// There is no engine to read it with, named by why.
     Absent(&'static str),
 }
@@ -209,24 +201,12 @@ pub fn folder(dir: &Path) -> Result<Answer, String> {
                 continue;
             }
         };
-        match parse(text, s.library) {
-            Parsed::Ok => parsed.push(Fact {
-                file: s.file.clone(),
-                sha256: sha256_hex(&s.bytes),
-                ok: true,
-                whys: Vec::new(),
-            }),
-            Parsed::No(why) => parsed.push(Fact {
-                file: s.file.clone(),
-                sha256: sha256_hex(&s.bytes),
-                ok: false,
-                whys: vec![why],
-            }),
-            Parsed::Absent(why) => {
-                engine = Some(why.to_string());
-                break;
-            }
-        }
+        // The engine is not in the operator yet, so this is the only
+        // answer there is: the parse is left unchecked by name, on the
+        // first file, as `folder` answers with no parsed list.
+        let Parsed::Absent(why) = parse(text, s.library);
+        engine = Some(why.to_string());
+        break;
     }
     // Part 1.1 audits every module the manifest lists.
     let audited = listed
