@@ -142,11 +142,11 @@ t_case "the dashboard's canonical address is /, the one the sitemap lists, at / 
 t_contains "$(cat "$T_ROOT/host/docs/_layout.html")" '<link rel="canonical" href="{{ $base }}/{{ if not $isFrag }}{{ $path }}{{ end }}">'
 t_contains "$(cat "$T_ROOT/host/docs/_layout.html")" '<meta property="og:url" content="{{ $base }}/{{ if not $isFrag }}{{ $path }}{{ end }}">'
 
-t_case "the live list holds the 15 names the dashboard, the console and the server read"
-t_eq "$(printf '%s\n' "$table" | wc -l)" 15
+t_case "the live list holds the 16 names the dashboard, the dock, the console and the server read"
+t_eq "$(printf '%s\n' "$table" | wc -l)" 16
 for want in /status.json /running.json /endings.json /epics.json /health.json /health.down \
   /dispatch.json /demand.json \
-  /disk.json /platform.json /rukas.json /previews.json \
+  /disk.json /platform.json /rukas.json /previews.json /plugins.json \
   /cycles/*.json /console-*.txt /console-*.txt.now; do
   grep -qxF -- "$want" <<<"$table" || t_bad "the list does not name $want"
 done
@@ -403,13 +403,14 @@ t_eq "$((10#${respond_line%%:*} < 10#${server_line%%:*} ? 1 : 0))" 1
 t_contains "$(cat "$docs_compose")" 'TEHAS_SITE_CONSOLE: "${TEHAS_SITE_CONSOLE:-0}"'
 t_contains "$(cat "$T_ROOT/instances/example/optional.env")" '#TEHAS_SITE_CONSOLE=off'
 
-t_case "where there is a caddy and a curl, the server keeps the console out until the switch is 1"
+t_case "where there is a caddy and a curl, the server keeps the console out until the switch is 1 and serves the plugins menu"
 if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
   mkdir -p "$T/srv/live" "$T/srv/docs" "$T/srv/fun" "$T/xdg"
   printf 'line\n' >"$T/srv/live/console-7.txt"
   printf '{}\n' >"$T/srv/live/status.json"
-  serve() { # <TEHAS_SITE_CONSOLE value>: the codes for the console and status.json
-    local try port pid up console status
+  printf '{"plugins":[]}\n' >"$T/srv/live/plugins.json"
+  serve() { # <TEHAS_SITE_CONSOLE value>: the codes for the console, status.json and plugins.json
+    local try port pid up console status plugins
     # A random port can be taken: caddy then exits on the bind, so try another.
     for try in 1 2 3 4 5; do
       port=$((20000 + RANDOM % 20000))
@@ -434,14 +435,15 @@ if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     fi
     console=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/live/console-7.txt")
     status=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/live/status.json")
+    plugins=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/live/plugins.json")
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
-    echo "$console $status"
+    echo "$console $status $plugins"
   }
-  t_eq "$(serve '')" "404 200"
-  t_eq "$(serve 0)" "404 200"
-  t_eq "$(serve on)" "404 200"
-  t_eq "$(serve 1)" "200 200"
+  t_eq "$(serve '')" "404 200 200"
+  t_eq "$(serve 0)" "404 200 200"
+  t_eq "$(serve on)" "404 200 200"
+  t_eq "$(serve 1)" "200 200 200"
 fi
 
 t_done
