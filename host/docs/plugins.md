@@ -441,5 +441,6 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
   `plugin-context.schema.json`, `plugin-ctx.schema.json`,
-  `plugin-test.schema.json`, `plugin-verdict.schema.json` and
-  `adapter-routes.schema.json`, an adapter's route table.
+  `plugin-test.schema.json`, `plugin-verdict.schema.json`,
+  `adapter-routes.schema.json`, an adapter's route table, and
+  `adapter-operations.schema.json`, its persisted GraphQL operations.

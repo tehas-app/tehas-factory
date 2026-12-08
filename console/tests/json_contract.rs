@@ -671,12 +671,13 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// Held by Rust tests of their own: console/tests/api.rs holds
 /// api.schema.json; console/core/src/plugin/, console/ops/src/plugin.rs and
 /// console/tests/events_contract.rs the plugins, the adapter's route table
-/// and the events, console/core/src/plugin/schema.rs the messages of a
+/// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
 /// console/tests/remote_contract.rs the runner commands' objects.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
+    "adapter-operations",
     "adapter-routes",
     "plugin",
     "plugin-manifest",
