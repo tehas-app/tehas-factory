@@ -1,24 +1,24 @@
 {
-  "buildCommit": "ec611fa089b1c4d5c421184890bdf9215e578970",
-  "buildVersion": "0.16.0",
-  "subcommand": "work-lean",
-  "issue": 7,
-  "exitCode": 11,
-  "state": "not-ready",
-  "summary": "work-lean #7: not-ready (exit 11)",
-  "steps": 1,
   "schemaVersion": 5,
+  "buildCommit": "a4e3a72b15c8c95c3c1268bc85addc39cdb6b8f9",
+  "buildVersion": "1.0.0",
+  "exitCode": 11,
   "issues": [
     {
       "issue": 7,
       "status": "aborted",
       "stateFile": ".pi/lean-state/7.json",
-      "durationMs": 30000,
+      "durationMs": 90000,
       "steps": [
         {
           "step": "ready",
           "startedAt": "2026-11-01T09:28:20.000Z",
           "endedAt": "2026-11-01T09:28:50.000Z"
+        },
+        {
+          "step": "decline",
+          "startedAt": "2026-11-01T09:29:20.000Z",
+          "endedAt": "2026-11-01T09:29:50.000Z"
         }
       ],
       "exitCode": 11,
@@ -43,21 +43,24 @@
         "message": "no pi-spec v1 block",
         "step": "handoff"
       },
+      "handoff": {
+        "channel": "host",
+        "marker": "<!-- pi-rukas:handoff issue=7 cap=none -->",
+        "labelApplied": false,
+        "labelSkipped": "host-channel",
+        "body": "<!-- pi-rukas:handoff issue=7 cap=none -->\n\nno pi-spec v1 block"
+      },
       "gates": {
-        "specify": {
-          "frozen": null,
-          "tests": null
-        },
-        "challenge": null,
         "verify": [],
         "review": null,
         "handback": {
           "reason": null,
           "head": null,
-          "verified": null,
-          "unshipped": null
+          "verified": null
         }
-      }
+      },
+      "state": "not-ready",
+      "summary": "work-lean #7: not-ready (exit 11)"
     }
   ]
 }

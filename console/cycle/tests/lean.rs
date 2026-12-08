@@ -370,10 +370,13 @@ fn the_setup_park_is_keyed_on_the_failure_kind() {
 }
 
 #[test]
-fn a_lean_run_with_a_red_test_gap_asks_to_restate_the_criterion() {
+fn a_lean_run_whose_direct_attempt_kept_nothing_says_it_built_nothing() {
     let r = read(
-        "redgap",
-        &with_message("redgap", "criterion AC2 has no red test HIDDEN-WORDS"),
+        "directempty",
+        &with_message(
+            "directempty",
+            "the direct attempt kept no source change HIDDEN-WORDS",
+        ),
         10,
         json!([]),
         "lean",
@@ -382,16 +385,16 @@ fn a_lean_run_with_a_red_test_gap_asks_to_restate_the_criterion() {
     let (added, comment) = said(&r);
     assert_eq!(added, [Mark::State(State::NeedsPerson)]);
     assert!(
-        comment.contains("Lean could not write a failing test for a criterion"),
+        comment.contains("Lean's direct attempt kept no change, so it built nothing"),
         "{comment}"
     );
-    assert!(comment.contains("restate it"), "{comment}");
-    assert!(comment.contains("close the issue"), "{comment}");
+    assert!(comment.contains("restate the issue"), "{comment}");
+    assert!(comment.contains("close it"), "{comment}");
     assert!(!comment.contains("It failed"), "{comment}");
     assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
-    // The rules come once, in lean's handback.
+    // The words of the empty attempt come once, in lean's handback.
     assert_eq!(
-        comment.matches("criterion AC2 has no red test").count(),
+        comment.matches("this is still needed").count(),
         1,
         "{comment}"
     );
@@ -480,7 +483,9 @@ fn a_no_spec_end_of_the_default_s_lean_start_parks_for_classic_in_fixed_words() 
     assert!(!p.asks(), "no question");
     assert_eq!(p.auto, CLASSIC_NEXT);
     let (_, comment) = said(&r);
-    assert!(comment.starts_with("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
+    // At 1.0 a `no-spec` end is reported on the issue, so its handback body
+    // comes along under pi-rukas's marker.
+    assert!(comment.contains("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
     assert!(comment.contains("): it read no `pi-spec v1` block in this issue's text, though tehas's poll saw one. Either the text changed since, or the block has a shape lean does not read (a fence that does not close, or words after `pi-spec v1`). Classic does not need the block."), "{comment}");
     assert!(comment.contains(CLASSIC_NEXT), "{comment}");
     assert!(!comment.contains(&retry_line()), "{comment}");
@@ -507,7 +512,7 @@ fn no_other_end_of_the_default_s_lean_start_parks_for_classic() {
         .replace("\"kind\":\"setup\"", "\"kind\":\"provider\"");
     assert!(provider.contains("\"kind\":\"provider\""), "{provider}");
     for (case, result, rc) in [
-        ("default-redgap", doc("redgap"), 10),
+        ("default-directempty", doc("directempty"), 10),
         ("default-draft", doc("draft"), 10),
         ("default-provider", provider, 10),
     ] {

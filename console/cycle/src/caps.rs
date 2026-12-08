@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn work_lean_is_asked_its_own_flags_and_its_result_schema() {
         let a = with(
-            r#""version":"0.16.0","verbs":{"work-classic":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
+            r#""version":"1.0.0","verbs":{"work-classic":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
             "features":{"workLeanResultSchema":5,"leanHandoffHost":true}"#,
         );
         assert_eq!(
@@ -588,7 +588,7 @@ mod tests {
             "the flag --restart\n"
         );
         let old = with(
-            r#""version":"0.16.0","verbs":{"work-classic":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
+            r#""version":"1.0.0","verbs":{"work-classic":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
         );
         assert_eq!(
             unsupported(&old, "work-lean", "--timeout 360 --json", "", "leanDeadline").unwrap(),
@@ -609,21 +609,21 @@ mod tests {
             ));
             unsupported(&a, verb, "", "", "").unwrap()
         };
-        for ok in [r#""version":"0.16.0","#, r#""version":"0.16.2","#] {
+        for ok in [r#""version":"1.0.0","#, r#""version":"1.0.2","#] {
             assert_eq!(said("work-lean", ok), "", "{ok}");
         }
         assert_eq!(
-            said("work-lean", r#""version":"0.15.13","#),
-            "pi-rukas 0.15.13, older than 0.16.0\n"
+            said("work-lean", r#""version":"0.18.0","#),
+            "pi-rukas 0.18.0, older than 1.0.0\n"
         );
-        for unread in ["", r#""version":null,"#, r#""version":"0.16; x","#] {
+        for unread in ["", r#""version":null,"#, r#""version":"1.0; x","#] {
             assert_eq!(
                 said("work-lean", unread),
-                "a pi-rukas version that cannot be read, not known to be 0.16.0 or later\n",
+                "a pi-rukas version that cannot be read, not known to be 1.0.0 or later\n",
                 "{unread}"
             );
         }
-        for classic in [r#""version":"0.15.13","#, ""] {
+        for classic in [r#""version":"0.18.0","#, ""] {
             assert_eq!(said("work", classic), "", "{classic}");
         }
     }

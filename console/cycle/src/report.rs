@@ -689,8 +689,8 @@ enum LeanKind {
     /// `ready` refused the repository's `.pi/work.json`: exit 10, nothing
     /// reported.
     Setup,
-    /// `specify` could not prove a criterion red: exit 10, with a handback.
-    RedTestGap,
+    /// `direct` kept no change: exit 10, with a handback, nothing built.
+    DirectEmpty,
 }
 
 impl LeanKind {
@@ -698,7 +698,7 @@ impl LeanKind {
         match kind {
             "no-spec" => Some(Self::NoSpec),
             "setup" => Some(Self::Setup),
-            "red-test-gap" => Some(Self::RedTestGap),
+            "direct-empty" => Some(Self::DirectEmpty),
             _ => None,
         }
     }
@@ -710,7 +710,7 @@ impl LeanKind {
         match self {
             Self::Setup => Some(format!("this repository's `.pi/work.json` cannot run lean (it does not load, sets no `verify.test`, or that command writes no test report lean can read). The issue's text is fine. For lean to take this repository's issues, a person fixes `.pi/work.json`: see [the lean driver's settings]({LEAN_SETTINGS_DOC}).")),
             Self::NoSpec => Some("it read no `pi-spec v1` block in this issue's text, though tehas's poll saw one. Either the text changed since, or the block has a shape lean does not read (a fence that does not close, or words after `pi-spec v1`). Classic does not need the block.".into()),
-            Self::RedTestGap => None,
+            Self::DirectEmpty => None,
         }
     }
 
@@ -719,7 +719,7 @@ impl LeanKind {
         match self {
             Self::NoSpec => " tehas reads one before it starts a lean cycle, so either the text changed since, or lean did not read the block tehas saw. Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run /plan to write it, then retry.",
             Self::Setup => " The repository's `.pi/work.json` cannot run lean: it does not load, it sets no `verify.test` (the command that runs one test file, which lean uses to prove its acceptance tests red before it builds), or that command writes no test report lean can read.",
-            Self::RedTestGap => " Lean could not write a failing test for a criterion of this issue, so it built nothing: restate it so a test can fail on today's code, or close the issue if it already holds, else retry.",
+            Self::DirectEmpty => " Lean's direct attempt kept no change, so it built nothing: restate the issue so an attempt can keep a change, or close it if it already holds, else retry.",
         }
     }
 }
@@ -1430,8 +1430,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         };
         why += &format!(" It failed: kind `{failure_kind}`{role}{cause}{rs}.");
     }
-    if lean_kind == Some(LeanKind::RedTestGap) {
-        why += LeanKind::RedTestGap.said();
+    if lean_kind == Some(LeanKind::DirectEmpty) {
+        why += LeanKind::DirectEmpty.said();
     }
     let marker = if handoff.is_empty() {
         String::new()

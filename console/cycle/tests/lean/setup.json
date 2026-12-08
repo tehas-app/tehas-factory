@@ -1,13 +1,8 @@
 {
-  "buildCommit": "ec611fa089b1c4d5c421184890bdf9215e578970",
-  "buildVersion": "0.16.0",
-  "subcommand": "work-lean",
-  "issue": 7,
-  "exitCode": 10,
-  "state": "handed-back",
-  "summary": "work-lean #7: handed-back (exit 10)",
-  "steps": 1,
   "schemaVersion": 5,
+  "buildCommit": "a4e3a72b15c8c95c3c1268bc85addc39cdb6b8f9",
+  "buildVersion": "1.0.0",
+  "exitCode": 10,
   "issues": [
     {
       "issue": 7,
@@ -17,8 +12,8 @@
       "steps": [
         {
           "step": "ready",
-          "startedAt": "2026-11-01T09:29:20.000Z",
-          "endedAt": "2026-11-01T09:29:50.000Z"
+          "startedAt": "2026-11-01T09:30:20.000Z",
+          "endedAt": "2026-11-01T09:30:50.000Z"
         }
       ],
       "exitCode": 10,
@@ -44,20 +39,16 @@
         "step": "handoff"
       },
       "gates": {
-        "specify": {
-          "frozen": null,
-          "tests": null
-        },
-        "challenge": null,
         "verify": [],
         "review": null,
         "handback": {
           "reason": null,
           "head": null,
-          "verified": null,
-          "unshipped": null
+          "verified": null
         }
-      }
+      },
+      "state": "handed-back",
+      "summary": "work-lean #7: handed-back (exit 10)"
     }
   ]
 }
