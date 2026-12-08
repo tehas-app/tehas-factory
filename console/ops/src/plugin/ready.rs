@@ -23,7 +23,7 @@ pub(crate) fn ready(
     get: &dyn Fn(&str) -> String,
     name: &str,
 ) -> Result<Ready, String> {
-    let pin = plugin::pins(&get("TEHAS_PLUGINS"))
+    let pin = plugin::pins_of(&get("TEHAS_PLUGINS"), super::allowed(get))
         .unwrap_or_default()
         .into_iter()
         .find(|p| p.name == name)
@@ -35,6 +35,13 @@ pub(crate) fn ready(
     let state = prepare::read_state(home, name)
         .filter(|s| s.commit == pin.commit)
         .ok_or("it is unbuilt at its pin: run tehas update")?;
+    // A plugin the host keeps off lends nothing to a chat either, by the
+    // same rule as the gate: only a record that reads as enabled serves.
+    if !prepare::read_enablement(home, name).is_some_and(|e| e.enabled) {
+        return Err(
+            "this host keeps it off: its enablement.json does not read as enabled".to_string(),
+        );
+    }
     if state.state != Word::Ready {
         let word = state.state.word();
         return Err(match &state.refusal {
@@ -61,6 +68,8 @@ pub(crate) fn ready(
 mod tests {
     use super::super::prepare::tests::{good, manifest, C, URL};
     use super::*;
+    use std::fs;
+    use tehas_core::plugin::enablement::Enablement;
     use tehas_core::plugin::state::State;
 
     fn settings(grants: &str) -> impl Fn(&str) -> String {
@@ -87,6 +96,7 @@ mod tests {
         let mut s = State::new(Word::Ready, C);
         s.manifest_sha256 = Some(prepare::sha256(m.as_bytes()));
         prepare::write_state(&home, "floorplan", &s).unwrap();
+        prepare::write_enablement(&home, "floorplan", &Enablement::on()).unwrap();
         let r = ready(&mut x, &home, &get, "floorplan").unwrap();
         assert_eq!(r.pin.commit, C);
         assert_eq!(r.manifest.label, "Floorplan");
@@ -104,5 +114,39 @@ mod tests {
         let held = State::refused(C, "the disk");
         prepare::write_state(&home, "floorplan", &held).unwrap();
         assert_eq!(why(&mut x, &get), "it is refused: the disk");
+    }
+
+    /// The record is the guard that keeps an off plugin's skills out of a
+    /// chat: an off record, a dropped file and a file of another shape each
+    /// refuse, and only a record of on lets the chat read it.
+    #[test]
+    fn only_a_record_that_reads_as_enabled_leaves_the_chat_ready() {
+        let m = manifest(r#""product""#);
+        let (home, mut x) = good("ready-records", &[("tehas-plugin.json", &m)]);
+        let get = settings(&format!("{C} product"));
+        let why = |x: &mut dyn Exec, get: &dyn Fn(&str) -> String| {
+            ready(x, &home, get, "floorplan").err().unwrap_or_default()
+        };
+        let mut s = State::new(Word::Ready, C);
+        s.manifest_sha256 = Some(prepare::sha256(m.as_bytes()));
+        prepare::write_state(&home, "floorplan", &s).unwrap();
+        let record = prepare::dir(&home, "floorplan").join("enablement.json");
+        let keeps = "this host keeps it off: its enablement.json does not read as enabled";
+        // No record at all: not taken for served.
+        assert_eq!(why(&mut x, &get), keeps);
+        // An off record, as the update step writes one for an off name.
+        prepare::write_enablement(
+            &home,
+            "floorplan",
+            &Enablement::off("named in TEHAS_PLUGINS_OFF"),
+        )
+        .unwrap();
+        assert_eq!(why(&mut x, &get), keeps);
+        // A file dropped to something unreadable: the same.
+        fs::write(&record, "{ not a record\n").unwrap();
+        assert_eq!(why(&mut x, &get), keeps);
+        // And the record of on lets the chat read it again.
+        prepare::write_enablement(&home, "floorplan", &Enablement::on()).unwrap();
+        assert!(ready(&mut x, &home, &get, "floorplan").is_ok());
     }
 }

@@ -168,6 +168,14 @@ pub struct Row {
 /// What the store's runs of a plugin come to: its last run and today's tokens.
 pub type Runs<'a> = &'a dyn Fn(&str) -> (Option<Value>, u64);
 
+/// How many plugins the instance allows: TEHAS_PLUGINS_MAX as the load left
+/// it, the default when the reader has no setting to ask.
+pub(crate) fn allowed(get: &dyn Fn(&str) -> String) -> usize {
+    get("TEHAS_PLUGINS_MAX")
+        .parse()
+        .unwrap_or(plugin::MAX_DEFAULT)
+}
+
 /// The plugins of the settings `get` gives, which the load has checked, the
 /// state `state` reads of each and what `runs` reads of its runs.
 pub fn rows(
@@ -175,7 +183,7 @@ pub fn rows(
     state: &dyn Fn(&str) -> Option<State>,
     runs: Runs,
 ) -> Vec<Row> {
-    let pins = plugin::pins(&get("TEHAS_PLUGINS")).unwrap_or_default();
+    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), allowed(get)).unwrap_or_default();
     pins.into_iter()
         .map(|pin| {
             let line = get(&plugin::grants_setting(&pin.name));
@@ -321,7 +329,7 @@ fn review_main(
     json_out: bool,
     operator: Option<&Path>,
 ) -> u8 {
-    let pins = plugin::pins(&get("TEHAS_PLUGINS")).unwrap_or_default();
+    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), allowed(get)).unwrap_or_default();
     let Some(pin) = pins.into_iter().find(|p| p.name == name) else {
         eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}");
         return exit::USAGE;
