@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 use tehas_core::home::{Home, Live};
 use tehas_core::plugin::enablement::Enablement;
-use tehas_core::plugin::state::Word;
+use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{self, is_name, needs, Cap, Pin};
 use tehas_core::settings::rules::switch;
 
@@ -64,6 +64,35 @@ fn weighed(
             })
             .collect(),
     }
+}
+
+/// The second weighing of needs, after the build loop: each built plugin as
+/// its build came out, and each plugin the host keeps off weighed from the
+/// enablement record, with the state the record gives. Left out of this
+/// weighing, an off plugin read as missing from the settings and its
+/// dependant was refused with "needs `x`, which is not in TEHAS_PLUGINS";
+/// the plugin is in TEHAS_PLUGINS and turned off, and `resolve` names it by
+/// that state: "needs `x`, which is off".
+fn second_weighing<'a>(
+    x: &mut dyn Exec,
+    home: &Path,
+    get: &dyn Fn(&str) -> String,
+    built_states: &[(&Pin, State, Option<Shown>, Vec<Cap>)],
+    kept_off: impl Iterator<Item = &'a Pin>,
+) -> Vec<needs::Plugin> {
+    let mut weighing: Vec<needs::Plugin> = built_states
+        .iter()
+        .map(|(pin, s, _, _)| {
+            let state = if s.state == Word::Ready {
+                needs::State::Ready
+            } else {
+                needs::State::Refused
+            };
+            weighed(x, home, get, pin, state)
+        })
+        .collect();
+    weighing.extend(kept_off.map(|pin| weighed(x, home, get, pin, needs::State::Off)));
+    weighing
 }
 
 /// The gate reads its settings once, at start. `try-restart` restarts it
@@ -115,8 +144,9 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
     }
     // Dependencies first, by the needs of each manifest a fetch already
     // brought; then the needs weighed again on what the builds came to. A
-    // plugin that is off weighs as refused, so a plugin that needs it says
-    // so instead of running on a disabled dependency.
+    // plugin the host keeps off weighs as off, from the record, in both
+    // weightings, so a plugin that needs it says so instead of running on
+    // a disabled dependency.
     let first: Vec<needs::Plugin> = pins
         .iter()
         .map(|p| {
@@ -126,7 +156,7 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
                 get,
                 p,
                 if is_off(&p.name) {
-                    needs::State::Refused
+                    needs::State::Off
                 } else {
                     needs::State::Ready
                 },
@@ -160,17 +190,13 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         let caps = grants.map(|g| g.caps).unwrap_or_default();
         states.push((pin, s, view, caps));
     }
-    let built: Vec<needs::Plugin> = states
-        .iter()
-        .map(|(pin, s, _, _)| {
-            let state = if s.state == Word::Ready {
-                needs::State::Ready
-            } else {
-                needs::State::Refused
-            };
-            weighed(x, home, get, pin, state)
-        })
-        .collect();
+    let built = second_weighing(
+        x,
+        home,
+        get,
+        &states,
+        pins.iter().filter(|p| is_off(&p.name)),
+    );
     let whys = needs::resolve(&built);
     let mut menu = Vec::new();
     for (pin, mut s, shown, caps) in states {
@@ -672,5 +698,74 @@ mod tests {
             Word::Ready
         );
         assert_eq!(menu_names(&home), ["github", "floorplan"]);
+    }
+
+    /// A plugin that sits in TEHAS_PLUGINS and TEHAS_PLUGINS_OFF at once is
+    /// kept off, not missing: the second weighing of needs holds it by the
+    /// record, so a dependant that needs it is refused as needing a plugin
+    /// that is off, and never as needing one TEHAS_PLUGINS does not name.
+    #[test]
+    fn a_dependant_of_an_off_plugin_is_refused_as_off_not_as_missing() {
+        let c2 = "1".repeat(40);
+        let m = manifest(r#""product""#);
+        let gm =
+            r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "github", "label": "Github", "asks": []}"#;
+        let (home, mut x) = good("plugin-update-off-needs", &[("tehas-plugin.json", &m)]);
+        commit_files(&mut x, &c2, &[("tehas-plugin.json", gm)]);
+        let gh = Pin {
+            name: "github".into(),
+            url: URL.into(),
+            commit: c2.clone(),
+        };
+        let fp = Pin {
+            name: "floorplan".into(),
+            url: URL.into(),
+            commit: C.into(),
+        };
+        // floorplan as the build loop left it; github kept off by the
+        // record, which left it out of `states`, as the loop does.
+        let states = vec![(&fp, State::new(Word::Ready, C), None, Vec::<Cap>::new())];
+        let get = on(&[(
+            "TEHAS_PLUGINS",
+            format!("github={URL}@{c2} floorplan={URL}@{C}"),
+        )]);
+        let built = second_weighing(&mut x, &home, &get, &states, std::iter::once(&gh));
+        // The record puts the kept-off plugin in the weighing, weighed off.
+        assert_eq!(
+            built.iter().find(|p| p.name == "github").map(|p| p.state),
+            Some(needs::State::Off),
+            "an off dependency must weigh off, not stand out of the weighing"
+        );
+        // A dependant that needs it. The 2.2 reader reads no needs: they
+        // went with the 1.x run path, so the need goes on the weighing by
+        // hand, as the manifest's would.
+        let needing = |p: &needs::Plugin| needs::Plugin {
+            needs: vec![needs::Need {
+                name: "github".into(),
+                skills: vec![],
+            }],
+            granted: vec!["github".into()],
+            ..p.clone()
+        };
+        let gh_built = built.iter().find(|p| p.name == "github").unwrap().clone();
+        let fp_built = built.iter().find(|p| p.name == "floorplan").unwrap();
+        let whys = needs::resolve(&[gh_built, needing(fp_built)]);
+        assert_eq!(
+            whys.iter()
+                .find(|(n, _)| n == "floorplan")
+                .and_then(|(_, w)| w.clone()),
+            Some("needs `github`, which is off".to_string()),
+            "{whys:?}"
+        );
+        // Out of the weighing, as before the record reached it, the same
+        // dependant called the plugin missing: the wording this keeps out.
+        let whys = needs::resolve(&[needing(fp_built)]);
+        assert!(
+            whys[0]
+                .1
+                .as_deref()
+                .is_some_and(|w| w.contains("not in TEHAS_PLUGINS")),
+            "{whys:?}"
+        );
     }
 }
