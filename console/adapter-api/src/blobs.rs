@@ -2,11 +2,12 @@
 //! write call in flight was given (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
 //! 10.2; `api/adapter/blobs.wit`). The shim gives a write call's files
 //! (`CodeHostWrites::propose` and `upload`) for that call alone, each read
-//! whole from the caller's `Blobs` and checked against its sum first, so
-//! bytes that do not match never reach the adapter. Outside a write call
-//! given files, and for a sum the call was not given, every read is
-//! `refused(invalid)`. The adapter host links it beside `http`'s gate
-//! (#3339).
+//! whole from the caller's `Blobs` and checked against its sum before the
+//! adapter is entered: a call with a file not given whole is refused there,
+//! so bytes that do not match never reach the adapter and it sends nothing
+//! for them. Outside a write call given files, and for a sum the call was
+//! not given, every read is `refused(invalid)`. The adapter host links it
+//! beside `http`'s gate (#3339).
 
 use std::io::Read;
 
@@ -17,8 +18,13 @@ use crate::bindings::tehas::adapter::blobs::Host;
 use crate::bindings::tehas::adapter::outcome as w;
 use crate::cross::{from, to};
 
-/// What a read the call was not given answers.
+/// What a read the call was not given answers, and a call given a file
+/// not whole.
 const INVALID: Outcome = Outcome::Refused(Refusal::Invalid);
+
+/// The most bytes a given file may hold, 4 GiB: `blobs.read` takes its
+/// offset as a u32, so it reaches no byte past this.
+const MOST: u64 = 1 << 32;
 
 /// The files of the write call in flight, by sum; none outside one.
 #[derive(Debug, Default)]
@@ -43,25 +49,39 @@ fn matches(sum: &Sum, bytes: &[u8]) -> bool {
     u64::try_from(bytes.len()).is_ok_and(|n| n == sum.len) && digest == sum.sha256.as_str()
 }
 
-impl Files {
-    /// The files of one write call: each of `sums` that `files` holds,
-    /// read whole and checked against its sum. One it does not hold, or
-    /// whose bytes do not match, is left out, so a read of it is refused.
-    pub(crate) fn give(&mut self, sums: &[&Sum], files: &dyn Blobs) {
-        let mut given = Vec::new();
-        for sum in sums {
-            if given.iter().any(|(s, _)| s == *sum) {
-                continue;
-            }
-            let Some(mut reader) = files.open(sum) else {
-                continue;
-            };
-            let mut bytes = Vec::new();
-            if reader.read_to_end(&mut bytes).is_ok() && matches(sum, &bytes) {
-                given.push(((*sum).clone(), bytes));
-            }
+/// The files `sums` name, each read whole from `files` and checked
+/// against its sum, before the call that names them enters the adapter.
+/// `Refused(Invalid)` when one is not given whole: a sum past `MOST`, one
+/// the caller does not hold, or bytes that do not match it. No more than
+/// the sum's length and one byte is read of any file, so a longer one is a
+/// mismatch. A sum named twice is read once.
+fn whole(sums: &[&Sum], files: &dyn Blobs) -> Got<Vec<(Sum, Vec<u8>)>> {
+    let mut given: Vec<(Sum, Vec<u8>)> = Vec::new();
+    for sum in sums {
+        if given.iter().any(|(s, _)| s == *sum) {
+            continue;
         }
-        self.given = Some(given);
+        if sum.len > MOST {
+            return Err(INVALID);
+        }
+        let reader = files.open(sum).ok_or(INVALID)?;
+        let mut bytes = Vec::new();
+        if reader.take(sum.len + 1).read_to_end(&mut bytes).is_err() || !matches(sum, &bytes) {
+            return Err(INVALID);
+        }
+        given.push(((*sum).clone(), bytes));
+    }
+    Ok(given)
+}
+
+impl Files {
+    /// The files of one write call: each of `sums`, read whole from
+    /// `files` and checked against its sum (`whole`). `Refused(Invalid)`,
+    /// and none given, when one is not given whole.
+    pub(crate) fn give(&mut self, sums: &[&Sum], files: &dyn Blobs) -> Got<()> {
+        self.given = None;
+        self.given = Some(whole(sums, files)?);
+        Ok(())
     }
 
     /// The write call is over: no file is given.
@@ -128,7 +148,9 @@ mod tests {
         let bytes = b"2.0.0\n".to_vec();
         let sum = sum_of(&bytes);
         let mut files = Files::default();
-        files.give(&[&sum], &Held(vec![(sum.clone(), bytes.clone())]));
+        files
+            .give(&[&sum], &Held(vec![(sum.clone(), bytes.clone())]))
+            .unwrap();
         assert_eq!(files.piece(&sum, 0, 3), Ok(b"2.0".to_vec()));
         assert_eq!(files.piece(&sum, 3, 100), Ok(b".0\n".to_vec()));
         assert_eq!(files.piece(&sum, 6, 1), Ok(Vec::new()));
@@ -147,9 +169,9 @@ mod tests {
         let mut files = Files::default();
         let refused = Err(INVALID);
         assert_eq!(files.piece(&sum, 0, 3), refused);
-        files.give(&[], &held);
+        files.give(&[], &held).unwrap();
         assert_eq!(files.piece(&sum, 0, 3), refused, "a call given no file");
-        files.give(&[&sum], &held);
+        files.give(&[&sum], &held).unwrap();
         assert!(files.piece(&sum, 0, 3).is_ok());
         files.end();
         assert_eq!(files.piece(&sum, 0, 3), refused, "after the call");
@@ -173,10 +195,15 @@ mod tests {
             (longer.clone(), bytes.clone()),
             (other.clone(), bytes.clone()),
         ]);
-        let mut files = Files::default();
-        files.give(&[&longer, &other, &sum], &held);
         for s in [&longer, &other, &sum] {
-            assert_eq!(files.piece(s, 0, 3), Err(INVALID), "{s:?}");
+            assert_eq!(whole(&[s], &held).map(drop), Err(INVALID), "{s:?}");
         }
+        let good = Held(vec![(sum.clone(), bytes.clone()), (other.clone(), bytes)]);
+        assert!(whole(&[&sum, &sum], &good).is_ok(), "a sum named twice");
+        assert_eq!(
+            whole(&[&sum, &other], &good).map(drop),
+            Err(INVALID),
+            "one file not whole refuses the call"
+        );
     }
 }

@@ -3,6 +3,8 @@
 //! `upload` take no files: the host's method reads them as an adapter
 //! does, through the store's `blobs` by the sums the call names, a piece
 //! at a time (`super::given`), and gives the fake only what it read there.
+//! Where the host lies so, each first counts the request an eager adapter
+//! would send (`super::eager`).
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
@@ -128,6 +130,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, p): (H, w::Proposal)| {
             let p = arg(from::proposal(p))?;
             let sums: Vec<_> = p.files.iter().map(|(_, sum)| sum.clone()).collect();
+            super::eager(s.data());
             let files = super::given(s.data_mut(), &sums)?;
             let answer = s.data_mut().handle::<Handles>(h.rep())?.propose(&p, &files);
             Ok((answer
@@ -166,6 +169,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, release, name, file): (H, String, String, w::Sum)| {
             let name = arg(FileName::new(name).map_err(|_| from::MALFORMED))?;
             let file = arg(from::sum(file))?;
+            super::eager(s.data());
             let files = super::given(s.data_mut(), std::slice::from_ref(&file))?;
             let answer = s.data_mut().handle::<Handles>(h.rep())?.upload(
                 &ReleaseId::new(release),
