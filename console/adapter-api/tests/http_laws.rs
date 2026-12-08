@@ -855,6 +855,76 @@ fn two_write_routes_that_differ_in_idempotence_and_name_one_path_never_begin() {
 }
 
 #[test]
+fn routes_a_supplier_may_read_as_one_path_never_begin() {
+    // A read route ending in a slash beside a write route on the same
+    // method: a supplier that drops the slash serves the write route's
+    // path to a read. The overlap test reads a trailing slash as absent.
+    let slashed = Route {
+        path: s("/spaces/{space}/{project}/items/{item}/{what}/"),
+        ..item_route("{what}", false, true)
+    };
+    // And a read route that is the write route's path with a slash.
+    let lock_slash = Route {
+        path: s("/spaces/{space}/{project}/items/{item}/lock/"),
+        write: false,
+        ..lock_route()
+    };
+    // A read route and a write route whose literals differ in case alone:
+    // a supplier may read them as one path. They overlap.
+    let upper = item_route("Lock", false, true);
+    for routes in [
+        vec![slashed.clone(), lock_route()],
+        vec![lock_route(), slashed.clone()],
+        vec![lock_slash.clone(), lock_route()],
+        vec![lock_route(), lock_slash],
+        vec![upper.clone(), lock_route()],
+        vec![lock_route(), upper],
+        vec![
+            item_route("UNLOCK", true, true),
+            item_route("unlock", true, false),
+        ],
+    ] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 1), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert_eq!(g.left(), Limits::default().pass, "nothing was reserved");
+        assert_eq!(refused(g.request(lock("8"))), Rule::NoCall);
+        assert!(g.wire().seen.is_empty());
+    }
+
+    // A template that ends in a slash is accepted, and its request is sent
+    // as the template names it.
+    let mut g = gate();
+    g.begin(call(Credential::Factory, vec![slashed], 0), soon(), None)
+        .unwrap();
+    let notes = get(
+        "/spaces/{space}/{project}/items/{item}/{what}/",
+        &[("item", "7"), ("what", "notes")],
+    );
+    g.request(notes).unwrap();
+    assert_eq!(
+        g.wire().seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/items/7/notes/"
+    );
+
+    // A redirect onto the write route's path with a trailing slash, or in
+    // another case, fits no route as it was written: refused after the
+    // send.
+    for to in [
+        "/spaces/acme/widgets/items/8/lock/",
+        "/spaces/acme/widgets/items/8/LOCK",
+    ] {
+        let mut g = gate();
+        g.begin(read_and_lock(1), soon(), None).unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        assert_eq!(after_send(g.request(lock("7"))), Rule::Redirect, "{to}");
+        assert_eq!(g.wire().seen.len(), 1, "{to}");
+    }
+}
+
+#[test]
 fn a_route_set_without_overlap_still_works() {
     // Different segment counts, different literals, or different methods
     // never name one path, whatever their classes.
@@ -959,6 +1029,57 @@ fn every_hop_the_first_included_is_charged_to_the_routes_its_path_names() {
     assert_eq!(g.wire().seen.len(), 2);
     g.end();
     assert_eq!(g.left(), 3, "no read was charged, no write given back");
+}
+
+#[test]
+fn a_path_two_write_routes_name_is_held_to_the_strictest_whatever_their_order() {
+    // The example of the issue: an idempotent write route whose last
+    // segment the adapter fills, and a write route that is not idempotent
+    // and names one of its paths. Listed either way, the call never
+    // begins, so no request can be held to the laxer route's flags.
+    let lax = || item_route("{what}", true, true);
+    let strict = || item_route("unlock", true, false);
+    for routes in [vec![lax(), strict()], vec![strict(), lax()]] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 3), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert_eq!(refused(g.request(unlock("5"))), Rule::NoCall);
+        assert!(g.wire().seen.is_empty());
+    }
+
+    // Routes of one class that name one path: a maybe on that path holds
+    // every route that names it, listed either way, at the first hop and
+    // at a redirect hop alike.
+    let mut close = lock_route();
+    close.path = s("/spaces/{space}/{project}/close/{item}");
+    let both = || item_route("{what}", true, false);
+    for routes in [
+        vec![both(), strict(), close.clone()],
+        vec![strict(), both(), close.clone()],
+    ] {
+        let mut g = gate();
+        g.begin(call(Credential::Factory, routes, 3), soon(), None)
+            .unwrap();
+        g.wire_mut()
+            .script
+            .push_back(Err(Fault::Timeout(Sent::Maybe)));
+        assert_eq!(g.request(unlock("5")), Err(Error::Timeout(WSent::Maybe)));
+        assert_eq!(refused(g.request(what("5", "unlock"))), Rule::Writes);
+        g.wire_mut()
+            .script
+            .push_back(redirect_to("/spaces/acme/widgets/items/5/unlock"));
+        let shut = get("/spaces/{space}/{project}/close/{item}", &[("item", "6")]);
+        assert_eq!(after_send(g.request(shut)), Rule::Writes);
+        let unlocks = g
+            .wire()
+            .seen
+            .iter()
+            .filter(|w| w.url.ends_with("/items/5/unlock"))
+            .count();
+        assert_eq!(unlocks, 1, "the path that may be done is sent once");
+    }
 }
 
 #[test]
@@ -1081,6 +1202,28 @@ fn past_the_calls_deadline_nothing_is_sent() {
         .unwrap();
     assert_eq!(g.request(item("7")), Err(Error::Timeout(WSent::No)));
     assert!(g.wire().seen.is_empty());
+}
+
+#[test]
+fn a_call_that_pages_past_its_deadline_sends_nothing_past_it() {
+    // The deadline a call opens with holds every request of it, not the
+    // first alone: a component that entered before it and pages on is
+    // answered `timeout`, sent no, for the request past it.
+    let limits = Limits {
+        margin: Duration::ZERO,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    // Ten seconds: the first request must leave before the deadline even
+    // when a loaded runner stalls the test thread for seconds, and the law
+    // waits out only what is left of them.
+    let end = Instant::now() + Duration::from_secs(10);
+    g.begin(reads(), end, None).unwrap();
+    g.request(item("1")).unwrap();
+    std::thread::sleep(end.saturating_duration_since(Instant::now()) + Duration::from_millis(50));
+    assert_eq!(g.request(item("2")), Err(Error::Timeout(WSent::No)));
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(g.records()[1].decision, Decision::Held);
 }
 
 #[test]
@@ -1255,6 +1398,40 @@ fn a_redirect_is_held_to_the_fill_rules_and_the_routes_query() {
         let r = g.request(get("/items/{item}", &[]));
         assert_eq!(r.is_ok(), followed, "{to}");
         assert_eq!(g.wire().seen.len(), 1 + usize::from(followed), "{to}");
+    }
+}
+
+#[test]
+fn a_followed_redirect_sends_the_query_it_checked_never_the_raw_one() {
+    // A route whose query keys take a branch name and a text: a decoded
+    // check splits on `&` alone, so the pair `ref=main;sig=abc` keeps the
+    // branch rules while a raw `;` would carry a key the route does not
+    // list to a server that also splits on it.
+    let tree = Route {
+        path: s("/trees"),
+        vars: vec![],
+        query: vec![(s("ref"), Type::Ref), (s("note"), Type::Text(64))],
+        ..read_route()
+    };
+    let base = "https://api.example.com/trees";
+    for (to, sent) in [
+        ("/trees?ref=main;sig=abc", "?ref=main%3Bsig%3Dabc"),
+        ("/trees?note=a;b%3Bc", "?note=a%3Bb%3Bc"),
+        ("/trees?ref=main&note=x%20y", "?ref=main&note=x+y"),
+        ("/trees?", ""),
+        ("/trees", ""),
+    ] {
+        let mut g = gate();
+        g.begin(
+            call(Credential::Factory, vec![tree.clone()], 0),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        g.request(get("/trees", &[])).unwrap();
+        let urls: Vec<&str> = g.wire().seen.iter().map(|w| w.url.as_str()).collect();
+        assert_eq!(urls, [base.to_string(), format!("{base}{sent}")], "{to}");
     }
 }
 

@@ -221,7 +221,8 @@ impl Call {
     /// each with a source, a segment type, no body on a read method, no
     /// write in a call of no writes, and no two routes of one origin and
     /// method of another class (write or idempotent) that can name one
-    /// path, so a request is charged the same whichever route names it.
+    /// path, a trailing slash read as absent and a literal in any case, so
+    /// a request is charged the same whichever route names it.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
         for (i, r) in self.routes.iter().enumerate() {
             let at = format!("{} {} {}", self.method, r.method, r.path);
