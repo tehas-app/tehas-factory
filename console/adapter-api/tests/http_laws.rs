@@ -1259,6 +1259,40 @@ fn a_redirect_is_held_to_the_fill_rules_and_the_routes_query() {
 }
 
 #[test]
+fn a_followed_redirect_sends_the_query_it_checked_never_the_raw_one() {
+    // A route whose query keys take a branch name and a text: a decoded
+    // check splits on `&` alone, so the pair `ref=main;sig=abc` keeps the
+    // branch rules while a raw `;` would carry a key the route does not
+    // list to a server that also splits on it.
+    let tree = Route {
+        path: s("/trees"),
+        vars: vec![],
+        query: vec![(s("ref"), Type::Ref), (s("note"), Type::Text(64))],
+        ..read_route()
+    };
+    let base = "https://api.example.com/trees";
+    for (to, sent) in [
+        ("/trees?ref=main;sig=abc", "?ref=main%3Bsig%3Dabc"),
+        ("/trees?note=a;b%3Bc", "?note=a%3Bb%3Bc"),
+        ("/trees?ref=main&note=x%20y", "?ref=main&note=x+y"),
+        ("/trees?", ""),
+        ("/trees", ""),
+    ] {
+        let mut g = gate();
+        g.begin(
+            call(Credential::Factory, vec![tree.clone()], 0),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        g.request(get("/trees", &[])).unwrap();
+        let urls: Vec<&str> = g.wire().seen.iter().map(|w| w.url.as_str()).collect();
+        assert_eq!(urls, [base.to_string(), format!("{base}{sent}")], "{to}");
+    }
+}
+
+#[test]
 fn an_answer_holding_a_secret_never_reaches_the_adapter() {
     for body in [
         format!("{{\"t\":\"{FACTORY}\"}}"),

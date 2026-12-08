@@ -484,7 +484,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// redirect never changes what a request is charged to. One of those
     /// routes must also hold the target as it holds a request: its path
     /// filled by the fill rules (the host's values equal, the adapter's
-    /// typed) and its query on the route's keys, typed, each once.
+    /// typed) and its query on the route's keys, typed, each once. The hop
+    /// goes out with the query rebuilt from the pairs checked, encoded as
+    /// the host encodes a request's, never as the server wrote it: text the
+    /// decoded check does not see, such as a raw `;`, never reaches the
+    /// wire.
     fn redirect(
         &self,
         url: &Url,
@@ -495,7 +499,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let to = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("location"))?;
-        let next = url.join(&to.1).ok()?;
+        let mut next = url.join(&to.1).ok()?;
         let origin = self.grant.origin_of(&next)?;
         let f = self.call.as_ref()?;
         let hit = Hit::of(&f.call.routes, &origin.id, method, next.path())?;
@@ -509,6 +513,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             && rules::path_ok(next.path())
             && hit.write == write
             && filled;
+        if query.is_empty() {
+            next.set_query(None);
+        } else {
+            next.query_pairs_mut().clear().extend_pairs(&query);
+        }
         ok.then_some((next, hit))
     }
 
