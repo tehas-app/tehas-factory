@@ -8154,13 +8154,15 @@ fn a_plans_issue_edit_is_settled_by_its_body_not_its_title() {
     }
 }
 
-/// A lock of `t`'s home for the issue: held for as long as the file lives.
-fn cycle_lock(t: &World, n: u64) -> fs::File {
+/// A lock of `t`'s home for the issue: held for as long as the value lives.
+/// A `Held`, not the bare file: a close alone can leave the flock held by a
+/// child another thread forked until that child execs, and the settle of the
+/// case after the drop then reads the cycle as live and settles nothing.
+fn cycle_lock(t: &World, n: u64) -> tehas_core::lock::Held {
     let dir = Home::new(&t.w.home).cycles_dir();
     fs::create_dir_all(&dir).unwrap();
     let f = fs::File::create(dir.join(format!("{n}.lock"))).unwrap();
-    f.try_lock().unwrap();
-    f
+    tehas_core::lock::Held::try_take(f).unwrap()
 }
 
 #[test]
