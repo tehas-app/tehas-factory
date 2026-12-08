@@ -206,6 +206,43 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - `tehas plugin` says a 2.x plugin's views by their ids, and a 2.x manifest is read without a build, so an update fetches, reads and marks it ready without touching docker.
 - A cycle's pi children load pi-rukas from its prebuilt JavaScript bundles instead of the shipped jiti compile cache: about 0.8 s per child instead of about 1.4 s. The sandbox image sets `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot`, and its build fails if the bundles are missing (#4245).
 - tehas follows the 0.16 line of pi-rukas, whose `install.sh` registers the extension at those bundles (trail-openers/pi-rukas#2829).
+- `tehas plugin check`, `tehas plugin review` and `tehas update` keep an adapter's route table at `dist/routes.json`, the one file of `dist/` that is neither code, a page nor a module, and read it as `api/adapter-routes.schema.json` describes it, every object closed. The plugin renders the table, and tehas reads it only from the released package, by its vetted hash. A plugin that is not an adapter, or a route table at any other path, is refused (#3301).
+- Plugins, still being built: the 1.x plugin image build and run path are gone. `tehas update` builds no plugin image; `tehas plugin run`, `hook`, `log` and `call`, `tehasbot plugin` and the runner's units are gone; a line of `TEHAS_PLUGIN_LIMITS` or `TEHAS_PLUGIN_MODEL_DAY` is dropped with a warning (#3312).
+- `<tehas-plugin-view>` carries a plugin view's channel on each load's port: the view sends `ready` and `press`, the element sends `output`, `answer` and `error`, each by its schema in `api/plugin-view-*.schema.json`. A view's message is at most 64 KiB, 20 a second and 2,000 a load, with one press in flight; one past a limit, malformed or of a type the element does not take is dropped and the view is told why by code. A press uses the single use nonce the element issued last on that load, and its answer goes to that load alone. An action that acts as the person runs only after a confirm the element draws in its own page, naming the action's label, and a draft a pressed run left is filed only after a confirm that shows its exact title and body. No message of a view confirms, and no text of a view enters the page (#3343).
+- A skill's `description` that YAML reads as a date or a number, such as `2026-11-30`, `1:30` or `+.inf`, must be quoted, as a null, a bool or a number already must, so the line a chat shows is the line GitHub's frontmatter table shows (#3591).
+- A plugin's `clock:` ask may name up to 24 times in one word; it was refused past 64 characters, about 10 times. A word of more than 24 times is refused by its own rule. The check of an admin's outside page (`frame:<id>=<url>`, not served yet) refuses an IPv6 address written without brackets as a literal IP, a URL holding a quote, a backtick, `<` or `>`, and every page while `TEHAS_DOMAIN` is empty; it compares a domain with a trailing dot as the same name, and writes the page's origin as a browser does, the port as its number and none for 443 (#3599).
+- `tehas status --json` says when the queue's own file was last written, `queueTime`, which the dashboard shows as when the queue was read, and gives each running cycle and the last one the `title` of its issue, as the dashboard shows it beside the console (#3897).
+- `tehas console <issue> --json` gives `next`, where to read on from, and `tehas console <issue> --after <next> --json` gives the whole lines that came after it, each once, so a program follows a cycle's console from its start as the dashboard does instead of seeing only its last 200 lines. `next` names the cycle's attempt too, so a place kept from an earlier cycle of the issue starts the new cycle's file over with `continued` false (#3897).
+- The runner commands of 2.1 have their shapes, under the feature `remote-runner`, still being built: `tehas remote offers`, `take`, `download`, `token`, `check-in`, `result` and `stopped` in `api/commands.txt`, the objects they print and read in `api/remote-*.schema.json` with samples and their types in the ports, the settings `TEHAS_REMOTE_RUNNER`, `TEHAS_PLACEMENT`, `TEHAS_REMOTE_ROOM`, `TEHAS_LOCAL_SLOTS` and `TEHAS_REMOTE_CHECKIN_S`, and `"remote-runner": false` in the `flags` of `tehas api --json`. Every subcommand exits 78, and a line of one of the settings stops every command with 78; nothing offers, takes or runs an attempt yet (#4210).
+- Vetting reads each JavaScript file of a plugin's `dist/view/` as a classic script too, where it parses as one, since a view's module can load any of them with a `<script src>`: a `/` after `await` divides in a script and starts a pattern in a module, so code that one read takes for a pattern is refused if the other finds `eval`, `Function` or a computed `import()` in it. The gate places the kit's import map in a page with the same HTML tokenizer that reads the page for its policy, so text before a `<head>` tag no longer moves the map after it (#4212).
+- `tehas status --json` names the program the cycles run in as `versions.harness`, with its `name` (`pi-rukas` today), `version`, `commit`, the `image` the sandbox runs, `latest` and `behind`, each `null` when it cannot be read and never left out. It replaces `versions.rukas`, which is gone. The health file says the same as `checks.harness`, with what is pi-rukas's own (what the host follows, the commit it names, the clone's commit and the instance layer) under `checks.harness.detail`, in place of `checks.rukas`. The MCP `factory_status` answers `harness` with the six values in place of `rukas`, and the footer of the front page names the harness by its own name (#4241).
+- Work orders have their shape (#4290): the feature `work-orders` is
+  registered as still being built, so `TEHAS_WORK_ORDERS=on` stops every
+  command with 78 and `tehas api --json` lists `"work-orders": false` in
+  `flags`. An optional `workOrder`, the canonical lowercase text of a
+  version 7 UUID by the new `api/work-order.schema.json`, is named in the
+  payloads of `cycle.started`, `cycle.ended`, `cycle.parked`,
+  `question.asked`, `change.offered`, `change.merged` and the gate before
+  `cycle.started`, each with a new `.wo.json` sample, in `running` and
+  `last` of `tehas status --json`, in the lines of `tehas history --json`
+  and `tehas export --json`, and in the answers of `factory_status`,
+  `factory_issue`, `factory_sessions`, `factory_session` and
+  `factory_events`. Nothing fills it yet, and none of it is on the
+  surface list until the feature ships.
+- This release does not load the GitHub adapter plugin (tehas-app/tehas-plugin-github). The built in GitHub adapter stays the only code host, issues and tickets supplier, and `TEHAS_ADAPTER` stays off: a line that turns it on is still refused. The first release candidate of 2.1 pins a release candidate of the plugin and checks in its release gate that the plugin's component fits the adapter world of that release.
+- `/floor` is no longer served. Since 2.0 it only sent a reader to `/` with a permanent redirect; the factory floor it named left core in 2.0.
+- From 2.1 the repository follows tehas-standard std4, the line, not a
+  pinned stamp. The architecture test takes the check library from the
+  line's latest stamp at each run: it fetches the public standard once
+  per run and keeps the last resolution in a cache, where the pinned run
+  needed no network. `.tehas/checks/rust.toml` and the stamp pin are
+  gone, and every count holds where it stood. What std4 adds that is not
+  met yet is written as a departure in `docs/architecture.md`, each with
+  the issue that meets it: property tests for the page models (#4356),
+  the property tests at their larger number in the release gate of a
+  release candidate (#4357), the proofs run last and no option of the
+  tag task skips them (#4358), and Kani proofs for the decisions with
+  weight (#4359). The review questions take std4's two new ones.
 
 ### Adopter action
 
@@ -237,6 +274,18 @@ If your instance's `sandbox.Dockerfile` runs `docker`, install the Docker client
 Third-party and own plugins still shipping a `plugin: 1` manifest are refused until their manifest carries the 2.2 fields; `tehas plugin check <dir>` names each rule a manifest breaks.
 
 To keep children compiling from TypeScript, set `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=source` in the instance settings. If your instance sets `PI_RUKAS_FOLLOW` itself, move it to the 0.16 line or to a pi-rukas commit v0.16.11 or later: a too-old pi-rukas has no bundles, and the base build stops on it. Otherwise nothing, as the next `tehas update` rebuilds the image.
+
+A release no longer ships the program `tehas-plugin`, and `tehasbot plugin` is no command any more. Remove any line of `TEHAS_PLUGIN_LIMITS` or `TEHAS_PLUGIN_MODEL_DAY` from `instance.env`; nothing reads them.
+
+None. An instance sets none of these lines.
+
+A program that reads `versions.rukas` of `tehas status --json`, `checks.rukas` of the health file or `rukas` of `factory_status` reads `versions.harness`, `checks.harness` or `harness` instead: `image` there is `commit`, `imageVersion` is `version`, `targetVersion` is `latest`, and the image's name is the new `image`. The rest of `checks.rukas` is under `checks.harness.detail`, which is not contract.
+
+None. Nothing writes the field yet.
+
+None. Keep `TEHAS_ADAPTER` off, or leave the line out.
+
+Point a link or bookmark to `/floor` at `/`.
 
 ## v2.0.1 (2026-12-03)
 
