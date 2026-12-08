@@ -65,13 +65,19 @@ pub fn template_ok(template: &str) -> bool {
 }
 
 /// Whether `a` and `b`, each a template or a filled path, can name one
-/// path: as many segments, and each pair the same once percent-decoded,
-/// or one of the two a variable and the other not empty. The one test of
-/// which routes a path is charged to, and of which routes overlap.
+/// path: as many segments, a trailing slash read as absent, and each pair
+/// the same once percent-decoded, in any ASCII case, or one of the two a
+/// variable and the other not empty. The one test of which routes a path
+/// is charged to, and of which routes overlap: it errs on the side of
+/// overlap, as a supplier may serve a path with a trailing slash as the
+/// path without it and read a literal in either case, so a route set it
+/// cannot tell apart never begins.
 pub fn overlap(a: &str, b: &str) -> bool {
-    let a: Vec<&str> = a.split('/').collect();
-    let b: Vec<&str> = b.split('/').collect();
-    let same = |x: &str, y: &str| x == y || decode(x).is_some_and(|d| Some(d) == decode(y));
+    let (a, b) = (segments(a), segments(b));
+    let same = |x: &str, y: &str| {
+        x.eq_ignore_ascii_case(y)
+            || decode(x).is_some_and(|d| decode(y).is_some_and(|e| d.eq_ignore_ascii_case(&e)))
+    };
     a.len() == b.len()
         && a.iter()
             .zip(&b)
@@ -79,6 +85,16 @@ pub fn overlap(a: &str, b: &str) -> bool {
                 (None, None) => same(x, y),
                 _ => !x.is_empty() && !y.is_empty(),
             })
+}
+
+/// The segments of `path` split on `/`, a trailing empty one dropped but
+/// the root's.
+fn segments(path: &str) -> Vec<&str> {
+    let mut s: Vec<&str> = path.split('/').collect();
+    if s.len() > 2 && s.last() == Some(&"") {
+        s.pop();
+    }
+    s
 }
 
 /// Why a template could not be filled.
@@ -376,8 +392,17 @@ mod tests {
         assert!(overlap("/items/kind:bug", "/items/kind%3Abug"));
         assert!(!overlap("/items/{item}", "/items/{item}/lock"));
         assert!(!overlap("/items/{item}/lock", "/items/{item}/unlock"));
-        assert!(!overlap("/items/{item}/lock", "/items/9/Lock"));
+        assert!(overlap("/items/{item}/lock", "/items/9/Lock"));
+        assert!(overlap("/items/{item}/Lock", "/items/{item}/lock"));
+        assert!(overlap("/items/{item}/LOCK", "/items/{item}/%6Cock"));
+        assert!(!overlap("/items/{item}/lock", "/items/{item}/locks"));
         assert!(!overlap("/items/{item}", "/items/"));
+        assert!(overlap("/items/{item}/{what}/", "/items/{item}/lock"));
+        assert!(overlap("/items/{item}/lock", "/items/9/lock/"));
+        assert!(overlap("/x/", "/x"));
+        assert!(overlap("/", "/"));
+        assert!(!overlap("/", "/x"));
+        assert!(!overlap("/x//", "/x"));
     }
 
     #[test]
@@ -548,6 +573,9 @@ mod tests {
     #[test]
     fn templates_name_whole_segments() {
         assert!(template_ok("/r/{space}/items/{item}"));
+        assert!(template_ok("/"));
+        assert!(template_ok("/r/{space}/"));
+        assert!(template_ok("/items/{item}/{what}/"));
         for t in [
             "/r/x{space}",
             "/r/{Space}",

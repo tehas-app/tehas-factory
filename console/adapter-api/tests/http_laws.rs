@@ -855,6 +855,76 @@ fn two_write_routes_that_differ_in_idempotence_and_name_one_path_never_begin() {
 }
 
 #[test]
+fn routes_a_supplier_may_read_as_one_path_never_begin() {
+    // A read route ending in a slash beside a write route on the same
+    // method: a supplier that drops the slash serves the write route's
+    // path to a read. The overlap test reads a trailing slash as absent.
+    let slashed = Route {
+        path: s("/spaces/{space}/{project}/items/{item}/{what}/"),
+        ..item_route("{what}", false, true)
+    };
+    // And a read route that is the write route's path with a slash.
+    let lock_slash = Route {
+        path: s("/spaces/{space}/{project}/items/{item}/lock/"),
+        write: false,
+        ..lock_route()
+    };
+    // A read route and a write route whose literals differ in case alone:
+    // a supplier may read them as one path. They overlap.
+    let upper = item_route("Lock", false, true);
+    for routes in [
+        vec![slashed.clone(), lock_route()],
+        vec![lock_route(), slashed.clone()],
+        vec![lock_slash.clone(), lock_route()],
+        vec![lock_route(), lock_slash],
+        vec![upper.clone(), lock_route()],
+        vec![lock_route(), upper],
+        vec![
+            item_route("UNLOCK", true, true),
+            item_route("unlock", true, false),
+        ],
+    ] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 1), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert_eq!(g.left(), Limits::default().pass, "nothing was reserved");
+        assert_eq!(refused(g.request(lock("8"))), Rule::NoCall);
+        assert!(g.wire().seen.is_empty());
+    }
+
+    // A template that ends in a slash is accepted, and its request is sent
+    // as the template names it.
+    let mut g = gate();
+    g.begin(call(Credential::Factory, vec![slashed], 0), soon(), None)
+        .unwrap();
+    let notes = get(
+        "/spaces/{space}/{project}/items/{item}/{what}/",
+        &[("item", "7"), ("what", "notes")],
+    );
+    g.request(notes).unwrap();
+    assert_eq!(
+        g.wire().seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/items/7/notes/"
+    );
+
+    // A redirect onto the write route's path with a trailing slash, or in
+    // another case, fits no route as it was written: refused after the
+    // send.
+    for to in [
+        "/spaces/acme/widgets/items/8/lock/",
+        "/spaces/acme/widgets/items/8/LOCK",
+    ] {
+        let mut g = gate();
+        g.begin(read_and_lock(1), soon(), None).unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        assert_eq!(after_send(g.request(lock("7"))), Rule::Redirect, "{to}");
+        assert_eq!(g.wire().seen.len(), 1, "{to}");
+    }
+}
+
+#[test]
 fn a_route_set_without_overlap_still_works() {
     // Different segment counts, different literals, or different methods
     // never name one path, whatever their classes.
