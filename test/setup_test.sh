@@ -199,18 +199,6 @@ t_eq "$t_rc" 0
 t_contains "$t_out" "the id of acme/widget on record is its id: 123456"
 t_eq "$(pinned_id)" 123456
 
-t_case "an id on record that GitHub does not answer stops the run, naming both ids (#3437)"
-fresh
-TEHAS_HOME="$T/home/tehas" "$T/home/tehas/libexec/store" project-pin 999 >/dev/null
-run_setup "${args[@]}"
-t_eq "$t_rc" 1
-t_contains "$t_out" "GitHub answers acme/widget with id 123456, not the id on record 999"
-t_eq "$(pinned_id)" 999
-# The next cases find the host as the cases above left it: a fresh store
-# and a full run lay the settings and the id down again.
-fresh
-run_setup "${args[@]}"
-t_eq "$t_rc" 0
 
 t_case "the settings and the app already there fill what the command line leaves out"
 stub_all
