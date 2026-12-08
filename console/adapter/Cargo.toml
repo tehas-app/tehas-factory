@@ -29,3 +29,11 @@ tehas-ports = { path = "../ports" }
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
 # The peer credentials of a served connection, without unsafe.
 rustix = { version = "1", default-features = false, features = ["std", "net", "process"] }
+
+[dev-dependencies]
+# The laws write their fixture components from the world's own WIT, the
+# way the component's own build does: WAT for the core module, the world's
+# types around it (tests/fixture).
+wat = "1"
+wit-component = { version = "0.263", default-features = false }
+wit-parser = { version = "0.263", default-features = false, features = ["std"] }

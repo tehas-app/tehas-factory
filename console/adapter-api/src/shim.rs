@@ -25,16 +25,18 @@
 //! too (10.2): the view `Site::until` makes carries it, and at or past it
 //! every call of its handles answers `Unavailable { why: Timeout, sent:
 //! No }` without entering the adapter, so no request leaves. A call that
-//! enters before it is not yet bounded by it: once the adapter host opens
-//! the `http` gate for each port call (#3339), it will open it with the
-//! earlier of the call's deadline and the view's, and the gate will refuse
-//! each request past that, as it refuses one past the deadline it opened
-//! with today.
+//! enters before it is bounded by it as well (`bound_pass`, the serve
+//! side's clock check, and the epoch of the adapter host, #3339): every
+//! entry bounds the pass's store to the earlier of the call's deadline
+//! and the view's, the `http` gate of the call in flight answers every
+//! request past it `timeout` with `sent no`, as the gate holds each
+//! request to the deadline it opened with, and the epoch cuts the
+//! component's run there and it answers the same timeout.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
@@ -156,6 +158,43 @@ fn taken(len: usize, more: bool, window: Option<Window>) -> Got<()> {
     }
 }
 
+/// The epoch's stride: the adapter host's ticker advances the engine's
+/// epoch this often (10.9: nothing of the adapter's run is unbounded), and
+/// a call's deadline is held to it. The engine is made by the host, which
+/// ticks it, and the deadline is set here, so the stride is stated once,
+/// in this crate, and the host's ticker keeps to it.
+pub const TICK: Duration = Duration::from_millis(500);
+
+/// The host's own bound of one call (10.9's 20 s request cap): a call
+/// whose caller gave no deadline is still bounded, and one whose caller
+/// gave a later one is bounded by this too. The call runs to the earlier
+/// of its own time and this, in the component as in the gate.
+const CALL_CAP: i64 = 20;
+
+/// The wall clock, seconds since the epoch: the component keeps none
+/// (10.2, "time is call input"), so the deadline is read by the host.
+fn secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The latest time the call now entering may run to: the earlier of the
+/// deadline it carries and the host's bound of one call.
+fn cap(until: Option<At>) -> At {
+    let host = At::new(secs().saturating_add(CALL_CAP));
+    until.map_or(host, |a| a.min(host))
+}
+
+/// The engine strides left till `end`: wasm is cut at the first stride
+/// past it, and two are given over the count so a deadline that falls
+/// inside one is not read as passed before it is.
+fn ticks_of(end: At) -> u64 {
+    let left = end.secs().saturating_sub(secs()).max(0) as u64;
+    let strides = Duration::from_secs(1).as_millis() as u64 / TICK.as_millis() as u64;
+    left * strides + 2
+}
+
 /// How a call of the adapter gave no answer.
 enum Fault {
     /// It trapped.
@@ -264,6 +303,17 @@ struct Pass<T: 'static> {
     world: bindings::Adapter,
 }
 
+/// The pass now entering a call of the adapter: its store is bounded to
+/// the earlier of the deadline the call carries and the host's bound of
+/// one call (10.9), both for the `http` gate the call runs under and for
+/// the epoch that cuts the component there. `until` is the handle's or the
+/// site's, the one the ports' deadline laws already hold the call to.
+fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>) {
+    let end = cap(until);
+    pass.store.data_mut().bounded(end);
+    pass.store.set_epoch_deadline(ticks_of(end));
+}
+
 /// One pass's instance of an adapter: its `Site`, which makes the
 /// handles of its site, or a view of it with a deadline (`Site::until`).
 pub struct Adapter<T: 'static> {
@@ -285,7 +335,7 @@ type Call<'a, T, W> = Box<
     dyn FnOnce(&Guest, &mut Store<T>, ResourceAny) -> wasmtime::Result<Result<W, w::Outcome>> + 'a,
 >;
 
-impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
+impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// The adapter of a pass: `component` instantiated in `store` through
     /// `linker`, and the realms it serves, asked once. The store's data
     /// gives the limiter of its memory, which holds the instance from its
@@ -308,6 +358,11 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     ) -> wasmtime::Result<Adapter<T>> {
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
+        // The instance's own making runs adapter code too: it is bounded
+        // by the host's bound of one call, the deadline no caller gave.
+        let end = cap(None);
+        store.data_mut().bounded(end);
+        store.set_epoch_deadline(ticks_of(end));
         let world = bindings::Adapter::instantiate(&mut store, component, linker)?;
         let realms = world
             .tehas_adapter_site()
@@ -331,6 +386,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
         call: impl FnOnce(&Guest, &mut Store<T>) -> wasmtime::Result<A>,
     ) -> Option<A> {
         let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until);
         let Pass { store, world } = &mut *pass;
         call(world.tehas_adapter_site(), store).ok()
     }
@@ -349,6 +405,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
         ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
     ) -> Got<Handle<T>> {
         let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until);
         let Pass { store, world } = &mut *pass;
         let opened = open(
             world.tehas_adapter_site(),
@@ -545,7 +602,7 @@ impl<T> Drop for Handle<T> {
     }
 }
 
-impl<T: Send + 'static> Handle<T> {
+impl<T: Given + Send + 'static> Handle<T> {
     /// A call of the handle's resource. Its answer is read by `read`; a
     /// trap is counted. At or past the handle's deadline it is not made.
     fn ask<W, R>(&mut self, call: Call<'_, T, W>, read: impl FnOnce(W) -> Got<R>) -> Got<R> {
@@ -553,7 +610,21 @@ impl<T: Send + 'static> Handle<T> {
         match self.raw(call) {
             Ok(Ok(value)) => read(value),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.failed(&fault)),
+            Err(fault) => Err(self.failed_at(&fault)),
+        }
+    }
+
+    /// What a call that gave no answer at or past its deadline is: the
+    /// ports' timeout with nothing sent. The call entered before its time
+    /// and the epoch cut it there, and the gate answers every request
+    /// past the same time unsent, so no reader of this outcome can be
+    /// holding a request the call made. Before its time it is the
+    /// adapter's own fault, counted as a trap or as an answer past
+    /// `ANSWER`.
+    fn failed_at(&self, fault: &Fault) -> Outcome {
+        match past(self.until) {
+            Err(o) => o,
+            Ok(()) => self.failed(fault),
         }
     }
 
@@ -574,6 +645,7 @@ impl<T: Send + 'static> Handle<T> {
     /// does: wasmtime enters it no more, and later calls trap.
     fn raw<W>(&self, call: Call<'_, T, W>) -> Result<Result<W, w::Outcome>, Fault> {
         let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until);
         let Pass { store, world } = &mut *pass;
         call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
@@ -598,7 +670,7 @@ impl<T: Send + 'static> Handle<T> {
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
             Err(fault) => {
-                let o = self.failed(&fault);
+                let o = self.failed_at(&fault);
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
         };
@@ -659,7 +731,7 @@ impl<T: Send + 'static> Handle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> Handle<T> {
+impl<T: Http + Given + Send + 'static> Handle<T> {
     /// A sink's request, sent through the store's `http`, the gate of the
     /// call in flight, on its routes, caps and deadline, and its answer
     /// written into `into` (10.2: the component never holds the bytes).
@@ -712,7 +784,7 @@ impl<T: Given + Send + 'static> Handle<T> {
 /// An identity handle over the adapter's `identity` resource.
 struct IdentityHandle<T: 'static>(Handle<T>);
 
-impl<T: Send + 'static> Reports for IdentityHandle<T> {
+impl<T: Given + Send + 'static> Reports for IdentityHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.identity().call_take_reports(s, h).map(Ok)
@@ -720,7 +792,7 @@ impl<T: Send + 'static> Reports for IdentityHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Identity for IdentityHandle<T> {
+impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
     fn me(&mut self) -> Got<Account> {
         self.0
             .ask(Box::new(|g, s, h| g.identity().call_me(s, h)), |a| {
@@ -809,7 +881,7 @@ fn keys(keys: &[TicketKey]) -> Vec<w::TicketKey> {
     keys.iter().map(to::ticket_key).collect()
 }
 
-impl<T: Send + 'static> Reports for TicketsHandle<T> {
+impl<T: Given + Send + 'static> Reports for TicketsHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.tickets().call_take_reports(s, h).map(Ok)
@@ -817,7 +889,7 @@ impl<T: Send + 'static> Reports for TicketsHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for TicketsHandle<T> {
+impl<T: Given + Send + 'static> Cites for TicketsHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.0
             .cite(what, |g, s, h, what| g.tickets().call_cite(s, h, what))
@@ -829,7 +901,7 @@ impl<T: Send + 'static> Cites for TicketsHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Tickets for TicketsHandle<T> {
+impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
         let key = to::ticket_key(key);
         // Without a window, `Depth::Cut`, the history holds none.
@@ -1168,14 +1240,14 @@ struct TicketWritesHandle<T: 'static> {
     reads: TicketsHandle<T>,
 }
 
-impl<T: Send + 'static> TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> TicketWritesHandle<T> {
     /// A call of the write resource that answers nothing but how it went.
     fn did(&mut self, call: Call<'_, T, ()>) -> Did {
         self.writes.ask(call, Ok)
     }
 }
 
-impl<T: Send + 'static> Reports for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> Reports for TicketWritesHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         let mut reports = self.reads.take_reports();
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
@@ -1185,7 +1257,7 @@ impl<T: Send + 'static> Reports for TicketWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> Cites for TicketWritesHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.reads.cite(what)
     }
@@ -1195,7 +1267,7 @@ impl<T: Send + 'static> Cites for TicketWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Tickets for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> Tickets for TicketWritesHandle<T> {
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
         self.reads.ticket(key, depth, history)
     }
@@ -1319,7 +1391,7 @@ impl<T: Send + 'static> Tickets for TicketWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     /// The answer of a step that never started, or whose answer did not
     /// read: nothing applied, stopped at the first part it asked.
     fn apply(
@@ -1576,7 +1648,7 @@ fn edits(answer: Result<Vec<w::Edit>, w::Outcome>, bound: Bound) -> Got<Whole<Ed
     from::whole(l, from::edit)
 }
 
-impl<T: Send + 'static> Reports for BlueprintsHandle<T> {
+impl<T: Given + Send + 'static> Reports for BlueprintsHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.blueprints().call_take_reports(s, h).map(Ok)
@@ -1584,7 +1656,7 @@ impl<T: Send + 'static> Reports for BlueprintsHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for BlueprintsHandle<T> {
+impl<T: Given + Send + 'static> Cites for BlueprintsHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.0
             .cite(what, |g, s, h, what| g.blueprints().call_cite(s, h, what))
@@ -1596,7 +1668,7 @@ impl<T: Send + 'static> Cites for BlueprintsHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
+impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         let asked = depth.notes();
         let no = to::blueprint_no(no);
@@ -1820,7 +1892,7 @@ struct BlueprintWritesHandle<T: 'static> {
     reads: BlueprintsHandle<T>,
 }
 
-impl<T: Send + 'static> Reports for BlueprintWritesHandle<T> {
+impl<T: Given + Send + 'static> Reports for BlueprintWritesHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         let mut reports = self.reads.take_reports();
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
@@ -1830,7 +1902,7 @@ impl<T: Send + 'static> Reports for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for BlueprintWritesHandle<T> {
+impl<T: Given + Send + 'static> Cites for BlueprintWritesHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.reads.cite(what)
     }
@@ -1840,7 +1912,7 @@ impl<T: Send + 'static> Cites for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
+impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         self.reads.blueprint(no, depth)
     }
@@ -1920,7 +1992,7 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
+impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
         let new = to::new_blueprint(new);
         self.writes.ask(
@@ -2008,7 +2080,7 @@ impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
 /// A code host read handle over the adapter's `code-host` resource.
 struct CodeHostHandle<T: 'static>(Handle<T>);
 
-impl<T: Send + 'static> Reports for CodeHostHandle<T> {
+impl<T: Given + Send + 'static> Reports for CodeHostHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.code_host().call_take_reports(s, h).map(Ok)
@@ -2016,7 +2088,7 @@ impl<T: Send + 'static> Reports for CodeHostHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for CodeHostHandle<T> {
+impl<T: Given + Send + 'static> Cites for CodeHostHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.0
             .cite(what, |g, s, h, what| g.code_host().call_cite(s, h, what))
@@ -2032,7 +2104,7 @@ fn commit(text: String) -> Got<CommitId> {
     CommitId::new(text).map_err(|_| from::MALFORMED)
 }
 
-impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
+impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         self.0.ask(
             Box::new(|g, s, h| g.code_host().call_facts(s, h)),
@@ -2331,7 +2403,7 @@ struct CodeHostWritesHandle<T: 'static> {
     reads: CodeHostHandle<T>,
 }
 
-impl<T: Send + 'static> Reports for CodeHostWritesHandle<T> {
+impl<T: Given + Send + 'static> Reports for CodeHostWritesHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         let mut reports = self.reads.take_reports();
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
@@ -2341,7 +2413,7 @@ impl<T: Send + 'static> Reports for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for CodeHostWritesHandle<T> {
+impl<T: Given + Send + 'static> Cites for CodeHostWritesHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.reads.cite(what)
     }
@@ -2351,7 +2423,7 @@ impl<T: Send + 'static> Cites for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
+impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         self.reads.facts()
     }
@@ -2746,7 +2818,7 @@ fn items_within(
 /// breaks a window, fails alone, as one past its bound does.
 struct BoardHandle<T: 'static>(Handle<T>);
 
-impl<T: Send + 'static> Reports for BoardHandle<T> {
+impl<T: Given + Send + 'static> Reports for BoardHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.board().call_take_reports(s, h).map(Ok)
@@ -2754,7 +2826,7 @@ impl<T: Send + 'static> Reports for BoardHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Board for BoardHandle<T> {
+impl<T: Given + Send + 'static> Board for BoardHandle<T> {
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
         let held = ask;
         let ask = to::board_ask(ask);

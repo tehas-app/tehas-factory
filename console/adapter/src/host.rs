@@ -12,8 +12,15 @@
 //! every call answers as a host that cannot be reached, so no caller
 //! reads a value and nothing is ever sent (10.7).
 //!
-//! The component runs under the store's limits: [`MEMORY`] of wasm memory
-//! per instance, and the answer budgets the shim holds itself. The
+//! The component runs under the store's limits (10.9): [`MEMORY`] of wasm
+//! memory per memory, [`MEMORIES`] memories, [`TABLES`] tables of at most
+//! [`TABLE_ELEMENTS`] elements, [`INSTANCES`] core instances, and the
+//! answer budgets the shim holds itself. Nothing of its run is unbounded
+//! either: the engine has epoch interruption on, one ticker thread
+//! advances it by [`shim::TICK`], and the shim arms every entry of the
+//! component with the call's deadline, the earlier of the caller's and
+//! the view's: a component that runs past it is cut there and its call
+//! answers the ports' timeout with nothing sent. The
 //! `http` import answers from a gate with no granted origins: the
 //! adapter's settings, its upstream and its tokens come with each call
 //! once the selector lands (10.5, #3338), and until then every request
@@ -35,8 +42,8 @@ use tehas_adapter_api::http::grant::{Grant, Limits};
 use tehas_adapter_api::http::wire::{Fault, Incoming, Keys, Outgoing, Wire};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::operator::Unreached;
-use tehas_adapter_api::{serve, sockets, Adapter};
-use tehas_ports::{self as p, SameItem, Sent, Token};
+use tehas_adapter_api::{serve, shim, sockets, Adapter};
+use tehas_ports::{self as p, At, SameItem, Sent, Token};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -45,6 +52,27 @@ use crate::peer;
 
 /// The memory of one instance of the adapter (10.9).
 pub const MEMORY: usize = 64 << 20;
+
+/// The linear memories of one instance: the adapter's own and the few the
+/// component model builds beside it, no more. Each is held to [`MEMORY`]
+/// and the unit's `MemoryMax` is the hard ceiling over all eight live
+/// instances; a wider count would only let a component make memories to
+/// reach that ceiling through several small ones. (Measured on the host's
+/// own fixture component; raise it only with the count of memories a real
+/// adapter's component shows it needs.)
+const MEMORIES: usize = 4;
+/// The tables of one instance, function tables of the component model's
+/// own and none the ports' answers ride, and the elements of one of them:
+/// 65536 at eight bytes is half a MiB, past which a component growing a
+/// table to hold an answer is trapped where it should have answered too
+/// large (10.9).
+const TABLES: usize = 16;
+/// The elements of one table (see [`TABLES`]).
+const TABLE_ELEMENTS: usize = 1 << 16;
+/// The core instances of one pass: the adapter's own and the component
+/// model's for its builtins. wasmtime's default of 10000 lets a component
+/// make instances to multiply every bound above.
+const INSTANCES: usize = 64;
 
 /// The instances at once in the adapter host (10.9): past it a further
 /// connection is closed unread, so one caller cannot make instances of
@@ -103,6 +131,10 @@ pub struct Data {
     limits: StoreLimits,
     logged: u64,
     instance: String,
+    /// The time the call in flight must end by, set as the shim enters
+    /// it: the earlier of the caller's deadline and the host's bound of
+    /// one call (10.9).
+    until: Option<At>,
 }
 
 impl Data {
@@ -117,15 +149,32 @@ impl Data {
                 NoKeys,
             ),
             files: Files::default(),
-            limits: StoreLimitsBuilder::new().memory_size(MEMORY).build(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(MEMORY)
+                .memories(MEMORIES)
+                .tables(TABLES)
+                .table_elements(TABLE_ELEMENTS)
+                .instances(INSTANCES)
+                .build(),
             logged: 0,
             instance: instance.to_string(),
+            until: None,
         })
     }
 }
 
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        // A request of the call in flight asked past its time was not
+        // sent and never will be: the gate holds every request to the
+        // deadline the call began with, and past the call's own time the
+        // answer is the ports' timeout with nothing sent (10.9, the
+        // paging case of 10.3: a component that enters just before its
+        // deadline and then pages reads its first past-deadline request
+        // as unsent).
+        if self.until.is_some_and(|end| end.secs() <= now_secs()) {
+            return Err(wh::Error::Timeout(w::Sent::No));
+        }
         wh::Host::request(&mut self.gate, req)
     }
 }
@@ -149,6 +198,17 @@ impl Given for Data {
     fn files(&mut self) -> &mut Files {
         &mut self.files
     }
+
+    fn bounded(&mut self, end: At) {
+        self.until = Some(end);
+    }
+}
+
+/// The wall clock, seconds since the epoch.
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 impl AsMut<dyn ResourceLimiter> for Data {
@@ -175,7 +235,18 @@ impl Runtime {
     pub fn open(component: &Path, plugin: &str, instance: &str) -> Result<Runtime, String> {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
+        // Nothing of a component's run is unbounded (10.9): the shim arms
+        // every entry with the call's deadline, the epoch cuts the
+        // component there, and this ticker is the clock that reaches the
+        // deadline. One thread for the engine's life, one stride each;
+        // the process ends with the host's.
+        config.epoch_interruption(true);
         let engine = Engine::new(&config).map_err(|why| format!("no engine: {why}"))?;
+        let tick = engine.clone();
+        std::thread::spawn(move || loop {
+            tick.increment_epoch();
+            std::thread::sleep(shim::TICK);
+        });
         let (made, why) = match std::fs::read(component)
             .map_err(|why| format!("the component {} does not read: {why}", component.display()))
             .and_then(|bytes| {

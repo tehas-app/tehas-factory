@@ -4164,6 +4164,9 @@ dependencies = [
  "tehas-core",
  "tehas-ports",
  "wasmtime",
+ "wat",
+ "wit-component 0.263.0",
+ "wit-parser 0.263.0",
 ]
 
 [[package]]

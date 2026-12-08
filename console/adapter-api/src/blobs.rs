@@ -12,7 +12,7 @@
 use std::io::Read;
 
 use sha2::{Digest, Sha256};
-use tehas_ports::{Blobs, Got, Outcome, Refusal, Sum};
+use tehas_ports::{At, Blobs, Got, Outcome, Refusal, Sum};
 
 use crate::bindings::tehas::adapter::blobs::Host;
 use crate::bindings::tehas::adapter::outcome as w;
@@ -32,12 +32,20 @@ pub struct Files {
     given: Option<Vec<(Sum, Vec<u8>)>>,
 }
 
-/// The store's data that holds the files of the write call in flight: the
-/// shim gives them there for the call, and the adapter's `blobs` import
-/// reads them there.
+/// The store's data of the call in flight: the shim gives its files there
+/// for the call, and the adapter's `blobs` import reads them there; the
+/// shim enters the call there too, with the time it must end by.
 pub trait Given {
     /// The files of the write call in flight.
     fn files(&mut self) -> &mut Files;
+
+    /// The call entering the adapter now must end by `end`, the earlier
+    /// of the deadline it carries and the host's bound of one call
+    /// (10.9): the adapter's requests past it are answered unsent, as the
+    /// gate holds each one to the deadline it opened with, and its run is
+    /// cut there. The data that keeps no clock of its own (a test's) says
+    /// nothing.
+    fn bounded(&mut self, _end: At) {}
 }
 
 /// Whether `bytes` are the file `sum` names: its length and its sha-256.
