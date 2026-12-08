@@ -88,6 +88,7 @@ pub const PORTS: World = World {
         ("BlueprintWrites", "blueprint_writes"),
         ("CodeHost", "code_host"),
         ("CodeHostWrites", "code_host_writes"),
+        ("Board", "board"),
     ],
     site: &["realms", "meter", "mark_name", "marker_text"],
     // No secret crosses into the engine (10.2): core mints the tokens and

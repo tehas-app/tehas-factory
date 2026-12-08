@@ -386,6 +386,7 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             ("BlueprintWrites", "blueprint_writes"),
             ("CodeHost", "code_host"),
             ("CodeHostWrites", "code_host_writes"),
+            ("Board", "board"),
         ]
     );
     let text = generate(&root()).unwrap();
@@ -437,6 +438,34 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             "{read} is in the write resource:\n{writes}"
         );
     }
+}
+
+/// The real ports: the board holds `Board`'s joined reads in the trait's
+/// order, and `as_blockers`, which the ports provide, crosses as the rest
+/// do: an adapter that serves the board answers it, and one that leaves
+/// the board to the host's `Join` refuses `open` alone.
+#[test]
+fn the_ports_board_holds_its_joined_reads_and_the_provided_as_blockers() {
+    let text = generate(&root()).unwrap();
+    let board = block(&text, "resource board {");
+    let fns: Vec<&str> = board
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains("func("))
+        .collect();
+    assert_eq!(
+        fns,
+        [
+            "open: static func(by: actor, caller: caller) -> result<board, outcome>;",
+            "take-reports: func() -> list<report>;",
+            "open-work: func(ask: board-ask, bound: bound) -> result<open-work, outcome>;",
+            "work-item: func(key: ticket-key, ask: board-ask) -> result<work-item, outcome>;",
+            "closed-work: func(ask: board-ask, since: at, bound: bound) -> result<whole-tuple-ticket-key-result-work-item-outcome, outcome>;",
+            "target-work: func(ask: board-ask, target: target-id, bound: bound) -> result<whole-tuple-ticket-key-result-work-item-outcome, outcome>;",
+            "open-changes: func(ask: change-ask, bound: bound) -> result<whole-change-item, outcome>;",
+            "as-blockers: func(numbers: list<string>) -> list<tuple<string, result<blocker, outcome>>>;",
+        ]
+    );
 }
 
 /// The real ports: the code host's `download` and `archive` are sinks,

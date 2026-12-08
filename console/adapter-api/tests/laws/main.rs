@@ -1,6 +1,8 @@
 //! The ports' laws run against a component, one module for each handle the
 //! adapter's world holds: the probe (`tests/probe`) answers the world from
 //! the ports' fakes, and the shim reads it back as the ports' traits.
+//! `board` runs the board's laws on two shapes of the probe: one that
+//! serves the board, and one that leaves it to the host's `Join`.
 //! `copy` holds what the host copies of an answer to its budget, counted
 //! by `Counted`, this binary's allocator. `stub` runs the laws against a
 //! component that answers nothing: they must break for it, so a passing
@@ -13,6 +15,7 @@
 mod probe;
 
 mod blueprints;
+mod board;
 mod code_host;
 mod code_host_writes;
 mod copy;

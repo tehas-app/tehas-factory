@@ -9,6 +9,7 @@
 
 pub(crate) mod blueprint_writes;
 pub(crate) mod blueprints;
+mod board;
 pub(crate) mod code_host;
 mod code_host_writes;
 mod ticket_writes;
@@ -27,8 +28,8 @@ use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, Blobs, Caller, Got, Identity, Login, Outcome, Refusal, SignInState, Site,
-    Sum, Took, Unread, Whole,
+    AccountId, Actor, Blobs, Caller, Got, Identity, Links, Login, Outcome, Refusal, SameItem,
+    SignInState, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -598,6 +599,9 @@ pub enum Lie {
     /// read is `refused(invalid)`: an adapter that reads a file outside a
     /// write call given it.
     Peek(Sum),
+    /// The board's `open` answers this outcome in place of the site's
+    /// board: `refused(unsupported)` leaves the board to the host.
+    Board(Outcome),
     /// `propose` and `upload` count each call here as soon as they are
     /// asked, before they read a file: an adapter that sends its request
     /// before it reads every file it was given (one that posts each file
@@ -753,6 +757,9 @@ pub(crate) struct HeldBlueprintWrites;
 
 /// The host's code host write handle, as the probe holds it.
 pub(crate) struct HeldCodeHostWrites;
+
+/// The host's board handle, as the probe holds it.
+pub(crate) struct HeldBoard;
 
 type Handles = Box<dyn Identity + Send>;
 
@@ -1012,6 +1019,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     blueprint_writes::link(&mut i)?;
     code_host::link(&mut i)?;
     code_host_writes::link(&mut i)?;
+    board::link(&mut i)?;
     Ok(())
 }
 
@@ -1023,6 +1031,13 @@ pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
 /// `adapter`, counting in `held` the handles its host holds.
 pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
     made(site, lie, held, MEMORY, Kind::Forward).expect("the probe answers the world")
+}
+
+/// `adapter`, the host's links `links`: what the host's `Join` reads where
+/// the probe leaves the board to it (`Lie::Board`).
+pub fn linked(site: impl Site + 'static, lie: Lie, links: Arc<dyn Links>) -> Adapter<Host> {
+    made_linked(site, lie, Arc::default(), MEMORY, Kind::Forward, links)
+        .expect("the probe answers the world")
 }
 
 /// An adapter of one pass through the aliased probe (`aliased_tags`), its
@@ -1056,13 +1071,26 @@ pub fn stub(site: impl Site + 'static) -> Adapter<Host> {
 pub const MEMORY: usize = 4 << 20;
 
 /// An adapter of one pass through the probe of `kind` over `site`, its
-/// store's memory held to `memory` bytes.
+/// store's memory held to `memory` bytes. The host's links are
+/// `SameItem`'s.
 pub fn made(
     site: impl Site + 'static,
     lie: Lie,
     held: Arc<AtomicUsize>,
     memory: usize,
     kind: Kind,
+) -> wasmtime::Result<Adapter<Host>> {
+    made_linked(site, lie, held, memory, kind, Arc::new(SameItem))
+}
+
+/// `made`, the host's links `links`.
+pub fn made_linked(
+    site: impl Site + 'static,
+    lie: Lie,
+    held: Arc<AtomicUsize>,
+    memory: usize,
+    kind: Kind,
+    links: Arc<dyn Links>,
 ) -> wasmtime::Result<Adapter<Host>> {
     let (engine, component, name) = probe(kind);
     let mut linker = Linker::new(engine);
@@ -1079,5 +1107,5 @@ pub fn made(
             files: Files::default(),
         },
     );
-    Adapter::new(store, component, &linker)
+    Adapter::new(store, component, &linker, links)
 }
