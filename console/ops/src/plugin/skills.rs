@@ -182,6 +182,7 @@ mod tests {
     use super::super::exec::fake::Fake;
     use super::super::prepare::tests::{good, C, URL};
     use super::*;
+    use std::fs;
     use tehas_core::plugin::enablement::Enablement;
     use tehas_core::plugin::state::State;
     use tehas_core::testdir::TestDir;
@@ -380,5 +381,39 @@ mod tests {
         assert_eq!(keys(&got), keys(&sample));
         assert_eq!(keys(&got["skills"][0]), keys(&sample["skills"][0]));
         assert_eq!(got["chat"], "wizard");
+    }
+
+    /// The chat's own guard beside the gate's 404: a plugin the host keeps
+    /// off lends no skills either. An off record, a dropped file and a file
+    /// of another shape each leave it out with the why; only a record of on
+    /// lists its skills.
+    #[test]
+    fn a_record_that_is_not_on_leaves_the_plugin_out() {
+        let (home, mut x) = ready("skills-record", &manifest(), &FILES);
+        let get = settings("skill:grill skill:spec");
+        let keeps = "this host keeps it off: its enablement.json does not read as enabled";
+        let record = prepare::dir(&home, "floorplan").join("enablement.json");
+        let off_line = vec![("floorplan".to_string(), keeps.to_string())];
+        prepare::write_enablement(
+            &home,
+            "floorplan",
+            &Enablement::off("named in TEHAS_PLUGINS_OFF"),
+        )
+        .unwrap();
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(l.entries, []);
+        assert_eq!(l.left_out, off_line);
+        fs::remove_file(&record).unwrap();
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(l.entries, []);
+        assert_eq!(l.left_out, off_line);
+        fs::write(&record, "{ not a record\n").unwrap();
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(l.entries, []);
+        assert_eq!(l.left_out, off_line);
+        prepare::write_enablement(&home, "floorplan", &Enablement::on()).unwrap();
+        let l = list(&mut x, &home, &get, None);
+        assert_eq!(l.left_out, []);
+        assert_eq!(l.entries.len(), 2);
     }
 }
