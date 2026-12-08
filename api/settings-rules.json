@@ -181,6 +181,22 @@
       "building": true
     },
     {
+      "name": "TEHAS_PLUGINS_MAX",
+      "rule": "count",
+      "when": "always",
+      "default": "42",
+      "reason": "expected a positive whole number",
+      "building": true
+    },
+    {
+      "name": "TEHAS_PLUGINS_OFF",
+      "rule": "plugin-off",
+      "when": "given",
+      "default": "",
+      "reason": "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
+      "building": true
+    },
+    {
       "name": "TEHAS_PLUGIN_GRANTS_<NAME>",
       "rule": "plugin-grants",
       "when": "given",
