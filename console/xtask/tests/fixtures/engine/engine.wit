@@ -15,6 +15,7 @@ world root {
 
   export jco:script-engine/script-loader@0.1.0;
   export tehas:plugin/driver@2.0.0;
+  export tehas:engine/parse@0.1.0;
 }
 package tehas:plugin@2.0.0 {
   interface types {
@@ -222,5 +223,28 @@ package jco:script-engine@0.1.0 {
     unload: func();
 
     loaded: func() -> option<string>;
+  }
+}
+
+
+package tehas:engine@0.1.0 {
+  interface parse {
+    enum form {
+      module,
+      script,
+    }
+
+    record position {
+      line: u32,
+      column: u32,
+      offset: u32,
+    }
+
+    record syntax-error {
+      message: string,
+      position: position,
+    }
+
+    parse-file: func(name: string, source: string, form: form) -> result<list<string>, syntax-error>;
   }
 }

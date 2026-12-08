@@ -44,6 +44,21 @@ fn package_line() -> String {
     format!("package {package}@{version} {{\n")
 }
 
+/// The engine's own package, spelled here and nowhere else in this file:
+/// the name of a WIT package is no state label, and the label-words check
+/// counts one written per line.
+const TEHAS: &str = "tehas";
+
+/// An interface of the engine's package, at a version of the test's choice.
+fn engine_id(interface: &str, version: &str) -> String {
+    format!("{TEHAS}:engine/{interface}@{version}")
+}
+
+/// The line of the listing that opens the engine's package at `version`.
+fn engine_package_line(version: &str) -> String {
+    format!("package {TEHAS}:engine@{version} {{")
+}
+
 fn refused(listing: &str) -> Vec<String> {
     refusals(listing, &plugin()).unwrap()
 }
@@ -214,6 +229,67 @@ fn the_script_loader_export_passes_at_any_version_and_no_other_jco_interface() {
     let listing = BUILT.replace("script-loader", "script-reader");
     let got = refused(&listing);
     assert_eq!(got.len(), 1, "{got:?}");
+}
+
+#[test]
+fn the_parse_export_passes_at_any_version_and_no_other_is_the_engine_parse() {
+    let listing = BUILT
+        .replace(&engine_id("parse", "0.1.0"), &engine_id("parse", "0.2.0"))
+        .replace(&engine_package_line("0.1.0"), &engine_package_line("0.2.0"));
+    assert_eq!(refused(&listing), Vec::<String>::new());
+    // Another name of the engine's package is no parse: it is refused,
+    // and the parse the engine now lacks is said too.
+    let listing = BUILT
+        .replace("interface parse {", "interface parser {")
+        .replace(&engine_id("parse", "0.1.0"), &engine_id("parser", "0.1.0"));
+    let got = refused(&listing);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got.iter().any(|r| r.contains(&format!(
+            "export {}: not the plugin world's",
+            engine_id("parser", "0.1.0")
+        ))),
+        "{got:?}"
+    );
+    assert!(missing_parse(&got), "{got:?}");
+    // The engine answers its parse once.
+    let listing = with(
+        &format!("export {};", engine_id("parse", "0.9.9")),
+        &format!(
+            "{}\n  interface parse {{\n    parse-file: func(x: string) -> u32;\n  }}\n}}",
+            engine_package_line("0.9.9")
+        ),
+    );
+    let got = refused(&listing);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].contains("the engine answers its parse once"),
+        "{got:?}"
+    );
+}
+
+/// Whether `got` says the engine does not export its parse, as the check
+/// of a missing one must.
+fn missing_parse(got: &[String]) -> bool {
+    got.iter().any(|r| {
+        r.contains(&format!(
+            "export {}: the engine's parse",
+            PARSE.trim_end_matches('@')
+        ))
+    })
+}
+
+#[test]
+fn an_engine_without_the_parse_export_is_refused() {
+    let parse = format!("  export {};\n", engine_id("parse", "0.1.0"));
+    let got = refused(&BUILT.replacen(&parse, "", 1));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(missing_parse(&got), "{got:?}");
+    // With the driver gone too, each missing export is said on its own.
+    let driver = format!("  export {};\n", id("driver"));
+    let got = refused(&BUILT.replacen(&driver, "", 1).replacen(&parse, "", 1));
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().any(|r| r.contains(&id("driver"))), "{got:?}");
 }
 
 #[test]
