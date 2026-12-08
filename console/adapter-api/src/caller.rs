@@ -22,8 +22,24 @@ use crate::sockets::{Port, Socket};
 
 /// The seconds a caller waits for the host's next frame before it calls
 /// the host down: kept short against the host's quiet limit, so a silent
-/// host stops a command at its start rather than mid-poll.
+/// host stops a command at its start rather than mid-poll. The same
+/// limit times four is the seconds a served connection waits for its
+/// caller (10.5), and the site gives up a connection idler than that
+/// minus one quiet limit before its next call, so the host's close of a
+/// silent connection is never the first thing a live caller meets.
 pub const QUIET: Duration = Duration::from_secs(5);
+
+/// The seconds a served connection waits for its caller's next call
+/// frame: four of the quiet limit. A caller that connects and says
+/// nothing is closed by the read timeout, so silence never holds a host
+/// thread for ever (10.5). The site gives up a connection idle past
+/// three of the limit, so a live call never meets this close mid-frame.
+pub(crate) const CALL_WAIT: Duration = Duration::from_secs(20);
+
+/// The seconds a served connection waits for its caller mid-exchange, an
+/// `ack` or a callback answer: one quiet limit. A caller that stops
+/// answering mid-stream is closed too.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The answer one call's `end` frame left: one of the ports' outcomes,
 /// with the host's diagnostic cause kept apart, or the typed answer (5.4).
@@ -79,7 +95,9 @@ fn wall() -> i64 {
 impl Connection {
     /// Connect to `socket` in `sock_dir`: no listener is a down host, and
     /// the words name the socket the command could not reach. The stream
-    /// carries a read timeout so silence reads as down, not as a wait.
+    /// carries a read timeout so silence reads as down, not as a wait,
+    /// and a write timeout so a host that stops reading does not leave a
+    /// frame waiting for ever.
     pub fn connect(sock_dir: &Path, socket: Socket) -> Result<Connection, Down> {
         Connection::connect_at(sock_dir, socket, wall)
     }
@@ -96,6 +114,9 @@ impl Connection {
         })?;
         stream.set_read_timeout(Some(QUIET)).map_err(|why| Down {
             why: format!("the socket will not take its timeout: {why}"),
+        })?;
+        stream.set_write_timeout(Some(QUIET)).map_err(|why| Down {
+            why: format!("the socket will not take its write timeout: {why}"),
         })?;
         Ok(Connection {
             stream,
@@ -130,7 +151,7 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<End, Outcome> {
-        self.streamed(port, method, args, until, deadline, renew)
+        self.stream(port, method, args, (until, deadline), renew, None)
             .map(|(end, _)| end)
     }
 
@@ -146,6 +167,23 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<(End, Vec<u8>), Outcome> {
+        self.stream(port, method, args, (until, deadline), renew, None)
+    }
+
+    /// The call with the stream's own limit added: gathered bytes past
+    /// `max_bytes`, when the call named one, answer `Unread(TooLarge)`
+    /// and leave the connection broken, never gathered on without end
+    /// (10.5: the caller holds the limit too, not only the host).
+    pub(crate) fn stream(
+        &mut self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Item)>,
+        at: (Option<At>, Option<At>),
+        renew: Renewer<'_>,
+        max_bytes: Option<u64>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
+        let (until, deadline) = at;
         if self.broken {
             // An earlier call left the connection out of step: nothing
             // more goes out on it, and nothing more is read from it.
@@ -186,7 +224,7 @@ impl Connection {
         }
         let answer = self
             .put(&frame, &encoded)
-            .and_then(|()| self.answer(call, renew));
+            .and_then(|()| self.answer(call, renew, max_bytes));
         if answer.is_err() {
             self.broken = true;
         }
@@ -194,8 +232,15 @@ impl Connection {
     }
 
     /// The frames of call `call` after its `call` frame went out, up to its
-    /// `end`: any error leaves the connection out of step.
-    fn answer(&mut self, call: u64, renew: Renewer<'_>) -> Result<(End, Vec<u8>), Outcome> {
+    /// `end`: any error leaves the connection out of step. The stream's
+    /// bytes are gathered only to `max_bytes`: past it the call answers
+    /// the ports' too large, and what went unsaid stays unread.
+    fn answer(
+        &mut self,
+        call: u64,
+        renew: Renewer<'_>,
+        max_bytes: Option<u64>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
         let mut bytes = Vec::new();
         loop {
             let frame = self.recv()?;
@@ -226,8 +271,19 @@ impl Connection {
                 }
                 Kind::Chunk => {
                     // The credit is owed for every chunk (10.2); the bytes
-                    // are the stream's, handed back beside the end.
+                    // are the stream's, handed back beside the end, and
+                    // held to the limit the call itself named: a host
+                    // that sends past it is answered too large here,
+                    // unread on, never gathered without end.
                     if let Some(chunk) = frame.body.item_of().bytes() {
+                        let past = max_bytes.is_some_and(|max| {
+                            u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+                                + u64::try_from(chunk.len()).unwrap_or(u64::MAX)
+                                > max
+                        });
+                        if past {
+                            return Err(Outcome::Unread(Unread::TooLarge));
+                        }
                         bytes.extend_from_slice(chunk);
                     }
                     self.send(Kind::Ack, call, Body::empty())?;
@@ -253,7 +309,9 @@ impl Connection {
         }
     }
 
-    /// One frame out, numbered on this end and held to the profile.
+    /// One frame out, numbered on this end and held to the profile. A
+    /// frame after the call's own is part of an open exchange, so its
+    /// failed write leaves the connection out of step.
     fn send(&mut self, kind: Kind, call: u64, body: Body) -> Result<(), Outcome> {
         let frame = self.numbered(kind, call, body);
         let encoded = frame::encode(&frame);
@@ -265,14 +323,30 @@ impl Connection {
         self.put(&frame, &encoded)
     }
 
-    /// A numbered frame held to the profile, then written whole.
+    /// A numbered frame held to the profile, then written whole. A write
+    /// that took part of the frame and stalls past the quiet limit (10.5)
+    /// leaves the connection out of step: the call may have reached the
+    /// host, so the answer is broken with the call maybe sent, never an
+    /// unsent refusal. A peer that is gone before the first byte keeps
+    /// the ports' words: a closed write is broken, a reset before the
+    /// call is unreachable, each with its verdict on the call.
     fn put(&mut self, frame: &Frame, encoded: &[u8]) -> Result<(), Outcome> {
         self.out
             .take(frame, &mut self.inflight)
             .map_err(|_| broken("this end broke the profile's numbering"))?;
-        self.stream
-            .write_all(encoded)
-            .map_err(|why| send_failed(&why))?;
+        let mut written = 0;
+        while written < encoded.len() {
+            match self.stream.write(&encoded[written..]) {
+                Ok(0) => return Err(send_failed(&io::Error::from(ErrorKind::BrokenPipe))),
+                Ok(n) => written += n,
+                Err(why) => {
+                    if written > 0 {
+                        return Err(broken("part of the frame went out, and no more will"));
+                    }
+                    return Err(send_failed(&why));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -311,10 +385,11 @@ impl Connection {
                     sent: Sent::Maybe,
                 })
             }
-            Err(why) if why.kind() == ErrorKind::UnexpectedEof => {
-                Err(broken("the adapter host closed the connection"))
-            }
-            Err(why) => Err(send_failed(&why)),
+            // The call frame has already gone out: a close, a reset or
+            // any other read error means the host may have taken the
+            // call and the answer will never come. Nothing here may
+            // claim such a call was not sent.
+            Err(_) => Err(broken("the adapter host broke the connection mid-call")),
         }
     }
 }
@@ -330,7 +405,10 @@ fn broken(_why: &str) -> Outcome {
 }
 
 fn send_failed(why: &io::Error) -> Outcome {
-    if matches!(why.kind(), ErrorKind::BrokenPipe | ErrorKind::NotConnected) {
+    if matches!(
+        why.kind(),
+        ErrorKind::BrokenPipe | ErrorKind::NotConnected | ErrorKind::ConnectionReset
+    ) {
         broken("the adapter host closed the connection")
     } else {
         Outcome::Unavailable {
