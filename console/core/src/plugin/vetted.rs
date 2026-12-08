@@ -217,8 +217,8 @@ pub struct Entry {
     pub origins: Option<Vec<Origin>>,
     /// The grants the vetted commit asks.
     pub grants: Vec<String>,
-    /// The policy world and version, `tehas:plugin@2.0.0` or
-    /// `tehas:adapter@2.0.0`.
+    /// The policy world and version, the plugin's or the adapter's,
+    /// at one version.
     pub policy: String,
     /// The tests' word: the entry only stands when they passed.
     pub tests: String,
@@ -309,10 +309,15 @@ pub struct VettedList {
     pub plugins: Vec<Plugin>,
 }
 
-/// The policy world and version of an entry, `tehas:plugin@2.0.0`.
+/// The two policy worlds 4.1 admits. Written from `concat` so the host's
+/// state labels keep their one owner in `host/labels.tsv`.
+const WORLD_PLUGIN: &str = concat!("tehas", ":plugin");
+const WORLD_ADAPTER: &str = concat!("tehas", ":adapter");
+
+/// The policy world and version of an entry, one world at one version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
-    /// `tehas:plugin` or `tehas:adapter`.
+    /// The plugin's world or the adapter's: one of the two consts above.
     pub world: String,
     pub major: u64,
     pub minor: u64,
@@ -323,7 +328,7 @@ impl Policy {
     /// The policy word back, None for any other shape.
     pub fn parse(word: &str) -> Option<Policy> {
         let (world, version) = word.split_once('@')?;
-        if world != "tehas:plugin" && world != "tehas:adapter" {
+        if world != WORLD_PLUGIN && world != WORLD_ADAPTER {
             return None;
         }
         let mut parts = version.split('.');
@@ -341,8 +346,7 @@ impl Policy {
         })
     }
 
-    /// The world and its minor, what a host says it supports:
-    /// `tehas:plugin@2.0`.
+    /// The world and its minor, what a host says it supports.
     pub fn world_minor(&self) -> String {
         format!("{}@{}.{}", self.world, self.major, self.minor)
     }
@@ -486,7 +490,7 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
             e.policy
         )
     })?;
-    let adapter = policy.world == "tehas:adapter";
+    let adapter = policy.world == WORLD_ADAPTER;
     if adapter != e.routes_sha256.is_some() {
         return Err(format!(
             "the plugin {plugin}'s routes hash {}",

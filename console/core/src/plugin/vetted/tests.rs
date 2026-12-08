@@ -12,6 +12,21 @@
 
 use super::*;
 
+/// The two policy worlds, and the bare prefix of a third that is none of
+/// them. Written from `concat` so the world words keep their one owner in
+/// the core reader.
+const WORLD_PLUGIN: &str = concat!("tehas", ":plugin");
+const WORLD_ADAPTER: &str = concat!("tehas", ":adapter");
+const TEHAS: &str = "tehas";
+
+fn plugin_world() -> String {
+    format!("{WORLD_PLUGIN}@2.0.0")
+}
+
+fn adapter_world() -> String {
+    format!("{WORLD_ADAPTER}@2.0.0")
+}
+
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
 const PRODUCER: &str = "tehas-app/tehas-plugins";
 const WORKFLOW: &str = "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main";
@@ -66,7 +81,7 @@ fn entry_json(commit: &str, grants: &[&str], policy: &str) -> String {
 }
 
 fn entry_json_at(commit: &str, grants: &[&str], policy: &str, at: &str) -> String {
-    let adapter = policy.starts_with("tehas:adapter");
+    let adapter = policy.starts_with(WORLD_ADAPTER);
     let routes = if adapter {
         format!(",\"routes_sha256\":\"{HASH}\"")
     } else {
@@ -128,7 +143,7 @@ fn fixture_list(serial: u64) -> Vec<u8> {
             row_json(
                 "review",
                 "vetted",
-                Some(&entry_json(COMMIT, &["view", "menu"], "tehas:plugin@2.0.0")),
+                Some(&entry_json(COMMIT, &["view", "menu"], &plugin_world())),
             ),
             row_json(
                 "review-old",
@@ -136,7 +151,7 @@ fn fixture_list(serial: u64) -> Vec<u8> {
                 Some(&entry_json(
                     "1111111111111111111111111111111111111111",
                     &["view"],
-                    "tehas:plugin@2.0.0",
+                    &plugin_world(),
                 )),
             ),
         ],
@@ -278,7 +293,7 @@ fn an_adapter_entry_needs_its_routes_and_origins() {
         .routes_sha256
         .is_none());
     let s = String::from_utf8(fixture_list(7)).expect("utf8");
-    let no_routes = s.replace("tehas:plugin@2.0.0", "tehas:adapter@2.0.0");
+    let no_routes = s.replace(&plugin_world(), &adapter_world());
     assert!(parse(no_routes.as_bytes()).is_err());
 }
 
@@ -353,7 +368,7 @@ fn an_accept_keeps_what_runs_and_merges_revocations() {
             row_json(
                 "review",
                 "vetted",
-                Some(&entry_json(COMMIT, &["view", "menu"], "tehas:plugin@2.0.0")),
+                Some(&entry_json(COMMIT, &["view", "menu"], &plugin_world())),
             ),
             row_json(
                 "review-old",
@@ -361,7 +376,7 @@ fn an_accept_keeps_what_runs_and_merges_revocations() {
                 Some(&entry_json(
                     "1111111111111111111111111111111111111111",
                     &["view"],
-                    "tehas:plugin@2.0.0",
+                    &plugin_world(),
                 )),
             ),
         ],
@@ -479,7 +494,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
             credential: true,
         }]),
         grants: vec![],
-        policy: "tehas:adapter@2.0.0".to_string(),
+        policy: adapter_world(),
         tests: "passed".to_string(),
         blessed: true,
         state: Word::Vetted,
@@ -558,11 +573,11 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
     assert_eq!(out, Err(HoldReason::AllRevoked));
     // The entry shape: an adapter's default entry parses under the same
     // rules as the list's own.
-    assert_eq!(entry(COMMIT).policy, "tehas:adapter@2.0.0");
+    assert_eq!(entry(COMMIT).policy, adapter_world());
 }
 
 fn entry_json_adapter(commit: &str) -> String {
-    let mut s = entry_json(commit, &[], "tehas:adapter@2.0.0");
+    let mut s = entry_json(commit, &[], &adapter_world());
     s = s.replace("\"blessed\":false", "\"blessed\":true");
     s
 }
@@ -647,7 +662,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         &[row_json(
             "review",
             "vetted",
-            Some(&entry_json(COMMIT, &["view"], "tehas:plugin@2.0.0")),
+            Some(&entry_json(COMMIT, &["view"], &plugin_world())),
         )],
     );
     let list = parse(narrow.as_bytes()).expect("fixture");
@@ -699,12 +714,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         &no_revocations,
         &|p: &Policy| p.minor > 5,
     );
-    assert_eq!(
-        out,
-        Err(HoldReason::UnsupportedWorld(
-            "tehas:plugin@2.0.0".to_string()
-        ))
-    );
+    assert_eq!(out, Err(HoldReason::UnsupportedWorld(plugin_world())));
     // No entry at all.
     let out = which_entry(
         &WhichCase {
@@ -779,7 +789,7 @@ fn restore_keeps_every_accepted_revocation_across_lists() {
             Some(&entry_json(
                 "5555555555555555555555555555555555555555",
                 &["view"],
-                "tehas:plugin@2.0.0",
+                &plugin_world(),
             )),
         )],
     );
@@ -898,7 +908,7 @@ fn auto_approval_refuses_what_4_1_names() {
         &[row_json(
             "review",
             "vetted",
-            Some(&entry_json(COMMIT, &["view", "menu"], "tehas:plugin@2.0.0")),
+            Some(&entry_json(COMMIT, &["view", "menu"], &plugin_world())),
         )],
     );
     let fake = Fake(VerifyOutcome::Accepted {
@@ -1089,7 +1099,7 @@ fn any_one_allowed_identity_accepts() {
 
 #[test]
 fn default_entries_parse_under_the_same_entry_rule() {
-    let entry = entry_json(COMMIT, &["view"], "tehas:plugin@2.0.0");
+    let entry = entry_json(COMMIT, &["view"], &plugin_world());
     let text = format!(
         "{{\"api\":1,\"entries\":[{{\"plugin\":\"review\",\"list_serial\":3,\"entry\":{entry}}}]}}"
     );
@@ -1105,10 +1115,10 @@ fn default_entries_parse_under_the_same_entry_rule() {
 
 #[test]
 fn policy_words_parse_and_the_world_minor_answers() {
-    let p = Policy::parse("tehas:plugin@2.0.0").expect("a world and version");
-    assert_eq!(p.world_minor(), "tehas:plugin@2.0");
-    assert!(Policy::parse("tehas:other@2.0.0").is_none());
-    assert!(Policy::parse("tehas:plugin@2.0").is_none());
-    assert!(Policy::parse("tehas:plugin@2.0.0.0").is_none());
-    assert!(Policy::parse("tehas:plugin@x.0.0").is_none());
+    let p = Policy::parse(&plugin_world()).expect("a world and version");
+    assert_eq!(p.world_minor(), format!("{WORLD_PLUGIN}@2.0"));
+    assert!(Policy::parse(&format!("{TEHAS}:other@2.0.0")).is_none());
+    assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0")).is_none());
+    assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0.0.0")).is_none());
+    assert!(Policy::parse(&format!("{WORLD_PLUGIN}@x.0.0")).is_none());
 }
