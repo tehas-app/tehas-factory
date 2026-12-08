@@ -54,8 +54,8 @@ TEHAS_PLUGIN_ACCESS=write
 lines. [The settings table](/tools#instance-settings) has every rule of
 each setting.
 
-1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most four
-   plugins, each an `https://` address. A private repository works only when
+1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
+   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
    the factory's GitHub App is installed on it.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
