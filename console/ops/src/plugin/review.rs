@@ -545,7 +545,7 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::super::exec::fake::{fails, ok};
-    use super::super::prepare::tests::{commit_files, good, manifest, pin, C};
+    use super::super::prepare::tests::{commit_files, good, manifest, pin, C, URL};
     use super::*;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
@@ -1056,6 +1056,44 @@ mod tests {
             !r.text().iter().any(|l| l.contains("needs your grant")),
             "{:?}",
             r.text()
+        );
+    }
+
+    /// With no vetted entry the review text is the words it always
+    /// wrote, line for line: the held block and the turn-on's refusing
+    /// of non-grants change nothing for a host that runs no entry.
+    #[test]
+    fn the_review_text_of_a_host_with_no_vetted_entry_is_byte_unchanged() {
+        let m = manifest(r#""product""#);
+        let (home, mut x) = good("review-novetted", &[("tehas-plugin.json", &m)]);
+        let get = vars(&[]);
+        let models = ModelFile { json: Value::Null };
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+            vetted: None,
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert_eq!(
+            r.text(),
+            [
+                format!("floorplan {URL}@{C} (the pin)"),
+                "label: Floorplan; license: not given".to_string(),
+                "asks:".to_string(),
+                "  product (not granted): reads all of the product's code, read only, in every run"
+                    .to_string(),
+                format!(
+                    "dist/: sha256 {}",
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                ),
+                "to grant it, write:".to_string(),
+                format!("  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{C} product\""),
+                "not checked here: that the plugin's tests pass, which run in tehas plugin test"
+                    .to_string(),
+            ],
         );
     }
 

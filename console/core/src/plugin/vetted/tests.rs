@@ -795,9 +795,10 @@ fn a_before_hook_a_phase_and_an_answer_are_never_given_and_a_hook_after_is() {
         "the click gives the ordinary words only"
     );
     // The held families, and the words that hold for nothing. A near
-    // miss like `phase:1` is no grant: the load refuses it, so it needs
-    // no hold here. `issue:advisory` is guard's own question, and
-    // `device:` stays reserved: neither is this predicate's.
+    // miss like `phase:1` is no grant: grants_at_turn_on refuses it at
+    // its own edge, so it needs no hold here. `issue:advisory` is
+    // guard's own question, and `device:` stays reserved: neither is
+    // this predicate's.
     assert!(held("hook:before:change.offered"));
     assert!(held("phase:review"));
     assert!(held("answer:review"));
@@ -808,6 +809,45 @@ fn a_before_hook_a_phase_and_an_answer_are_never_given_and_a_hook_after_is() {
     assert!(!held("hook:before"));
     assert!(!held("issue:advisory"));
     assert!(!held("device:camera"));
+}
+
+/// The admin's own forms of the held families, case variants and words
+/// that are no grant at all ride neither the turn-on nor the held block:
+/// `grant::check` refuses them, `held` holds nothing for them, and
+/// `grants_at_turn_on` refuses them at its own edge. The ordinary words
+/// and the well-formed held families keep behaving as tested.
+#[test]
+fn the_turn_on_refuses_words_that_are_no_grant_at_all() {
+    let (_, entry) = entry_of(&[
+        "view",
+        "hook:after:change.offered",
+        "answer:review",
+        "hook:before:change.offered=policy",
+        "phase:review=pass",
+        "HOOK:after:change.offered",
+        "hook:after:Change.offered",
+        "not-a-grant-at-all",
+    ]);
+    let given = grants_at_turn_on(&entry);
+    assert_eq!(
+        given,
+        ["view".to_string(), "hook:after:change.offered".to_string()],
+        "the click gives the words the checker accepts, minus the held ones"
+    );
+    // Refused words are not held either, so no review lists them under
+    // "needs your grant".
+    assert!(!held("hook:before:change.offered=policy"));
+    assert!(!held("phase:review=pass"));
+    assert!(!held("HOOK:after:change.offered"));
+    assert!(!held("hook:after:Change.offered"));
+    assert!(!held("not-a-grant-at-all"));
+    // The families keep their hold when the words read as grants, and
+    // an answer grant is held as its own family says.
+    assert!(held("hook:before:change.offered"));
+    assert!(held("phase:review"));
+    assert!(held("answer:review"));
+    assert!(!held("hook:after:change.offered"));
+    assert!(!held("view"));
 }
 
 #[test]
