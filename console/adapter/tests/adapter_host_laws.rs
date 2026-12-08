@@ -28,7 +28,24 @@ const C: Caller = Caller::new("test.adapter");
 
 static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-fn temp(name: &str) -> PathBuf {
+/// A temporary directory of a case, removed when the case lets go of it:
+/// the gate runs the workspace's tests in a TMPDIR that must be left empty.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for Temp {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn temp(name: &str) -> Temp {
     let dir = std::env::temp_dir().join(format!(
         "adhost-{}-{}-{name}",
         std::process::id(),
@@ -38,7 +55,7 @@ fn temp(name: &str) -> PathBuf {
         .mode(0o700)
         .create(&dir)
         .expect("a temporary directory");
-    dir
+    Temp(dir)
 }
 
 fn full() -> Actor {
