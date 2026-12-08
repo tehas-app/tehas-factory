@@ -33,9 +33,11 @@ struct Table {
 struct PortMethod {
     #[serde(rename = "credential")]
     _credential: Credential,
-    #[serde(rename = "writes")]
-    _writes: u32,
+    writes: u32,
     operations: Vec<String>,
+    /// A write method's typed intent: each field by its name, with its ty.
+    #[serde(default, deserialize_with = "present")]
+    intent: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +294,19 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
         {
             return say("a port method names only operations of the table's routes");
         }
+        if m.writes == 0 && m.intent.is_some() {
+            return say("a port method of no writes has no intent");
+        }
+        for (field, ty_word) in m.intent.iter().flatten() {
+            if !word(field, lower, |b| {
+                lower(b) || b.is_ascii_digit() || b == b'_'
+            }) {
+                return say("an intent field's name is a-z, then a-z, 0-9 and _");
+            }
+            if !ty(ty_word) {
+                return say("an intent field's ty is a word of host/docs/contract.md");
+            }
+        }
     }
     None
 }
@@ -372,6 +387,27 @@ mod tests {
                 "/methods/tickets.extras/operations/1",
                 json!("_TicketExtras"),
             ),
+            (
+                "/methods/tickets.extras/intent",
+                json!({"change": "number"}),
+            ),
+            ("/methods/code-host-writes.mark_change/intent", json!([])),
+            (
+                "/methods/code-host-writes.mark_change/intent",
+                json!("number"),
+            ),
+            (
+                "/methods/code-host-writes.mark_change/intent/Change",
+                json!("number"),
+            ),
+            (
+                "/methods/code-host-writes.mark_change/intent/9change",
+                json!("number"),
+            ),
+            (
+                "/methods/code-host-writes.mark_change/intent/change",
+                json!(7),
+            ),
         ];
         for (at, v) in bent {
             let mut t = sample.clone();
@@ -393,6 +429,8 @@ mod tests {
             "/routes/0/variables",
             "/routes/2/type",
             "/methods",
+            "/methods/code-host-writes.mark_change/intent",
+            "/methods/code-host-writes.mark_change/intent/mark",
         ] {
             let mut t = sample.clone();
             *t.pointer_mut(at).unwrap() = Value::Null;
@@ -408,7 +446,8 @@ mod tests {
             ("/routes/0", "body"),
             ("/routes/0/when", "then"),
             ("/routes/0/variables/0", "default"),
-            ("/methods/tickets.extras", "intent"),
+            ("/methods/tickets.extras", "answer"),
+            ("/methods/code-host-writes.mark_change", "answer"),
         ] {
             let mut t = sample.clone();
             t.pointer_mut(at).unwrap()[key] = json!("x");
@@ -456,8 +495,9 @@ mod tests {
         }
     }
 
-    /// What the schema leaves to the reader: a variable's ty is a word of
-    /// the contract's list, and a port method names only the table's routes.
+    /// What the schema leaves to the reader: a variable's ty and an intent
+    /// field's are words of the contract's list, and a port method names
+    /// only the table's routes.
     #[test]
     fn the_reader_holds_the_words_and_names_the_schema_leaves_open() {
         let sample = api("adapter-routes.sample.json");
@@ -513,6 +553,12 @@ mod tests {
                 "{word:?}"
             );
         }
+        let mut t = sample.clone();
+        t["methods"]["code-host-writes.mark_change"]["intent"]["mark"] = json!("string");
+        assert_eq!(
+            said(&t).as_deref(),
+            Some("an intent field's ty is a word of host/docs/contract.md, as api/adapter-routes.schema.json has it")
+        );
         let mut t = sample.clone();
         t["methods"]["tickets.extras"]["operations"][1] = json!("TicketNotes");
         assert_eq!(

@@ -91,13 +91,15 @@
       }
     },
     "methods": {
-      "description": "Each port method the adapter supports, by its name, such as code-host-writes.mark_change: its credential kind, the most writes one call of it may make, a conditional one too, and the route operations it may send. A method the table leaves out is unsupported.",
+      "description": "Each port method the adapter supports, by its name, such as code-host-writes.mark_change: its credential kind, the most writes one call of it may make, a conditional one too, the route operations it may send, and for a write method its typed intent. A method the table leaves out is unsupported.",
       "type": "object",
       "propertyNames": {"pattern": "^[a-z][a-z-]*\\.[a-z_]+$"},
       "additionalProperties": {
         "type": "object",
         "required": ["credential", "writes", "operations"],
         "additionalProperties": false,
+        "if": {"properties": {"writes": {"const": 0}}},
+        "then": {"not": {"required": ["intent"]}},
         "properties": {
           "credential": {"enum": ["factory", "person", "none"]},
           "writes": {"type": "integer", "minimum": 0, "maximum": 4294967295},
@@ -106,6 +108,12 @@
             "minItems": 1,
             "uniqueItems": true,
             "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"}
+          },
+          "intent": {
+            "description": "A write method's typed intent (spec 10.3): each field core sends with a call of it, such as change, by its name, with its type, a ty word of the contract's list as a variable's. The list is closed: a call whose intent holds a field it does not name, or a value outside the field's type, is refused. A method of no writes has none.",
+            "type": "object",
+            "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+            "additionalProperties": {"type": "string"}
           }
         }
       }

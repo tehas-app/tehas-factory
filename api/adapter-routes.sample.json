@@ -88,7 +88,11 @@
       "writes": 2,
       "operations": [
         "events.post"
-      ]
+      ],
+      "intent": {
+        "change": "number",
+        "mark": "label"
+      }
     }
   }
 }
