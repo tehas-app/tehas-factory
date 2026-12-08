@@ -9,7 +9,10 @@
 //! and caller. `download` and `archive` are sinks, `remote` answers the URL
 //! alone, and `propose` and `upload` read their files through `blobs`.
 
+use std::cell::Cell;
 use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use crate::probe::{self, Lie};
 use sha2::{Digest, Sha256 as Sha};
@@ -761,9 +764,8 @@ fn a_write_call_given_files_reads_them_through_blobs() {
 }
 
 /// Bytes that do not match their sum never reach the adapter: the host
-/// leaves the file out, so the adapter's read of it is refused and the
-/// write is the adapter's `Refused(Invalid)`. The fake alone checks only
-/// a file's length, and takes the same bytes.
+/// refuses the write `Refused(Invalid)` before the adapter is asked. The
+/// fake alone checks only a file's length, and takes the same bytes.
 #[test]
 fn bytes_that_do_not_match_their_sum_never_reach_the_adapter() {
     for w in both() {
@@ -801,6 +803,133 @@ fn bytes_that_do_not_match_their_sum_never_reach_the_adapter() {
             "the fake checks the length alone"
         );
     }
+}
+
+/// A caller's one file that counts each open and each byte read of it:
+/// its bytes under `sum`, then `more` zeros past them.
+struct Tallied {
+    sum: Sum,
+    bytes: Vec<u8>,
+    more: u64,
+    opened: Cell<usize>,
+    read: Cell<u64>,
+}
+
+impl Tallied {
+    fn new(sum: Sum, bytes: &[u8], more: u64) -> Self {
+        Tallied {
+            sum,
+            bytes: bytes.to_vec(),
+            more,
+            opened: Cell::new(0),
+            read: Cell::new(0),
+        }
+    }
+}
+
+/// A reader that counts in its cell each byte it gives.
+struct Tally<'a, R>(&'a Cell<u64>, R);
+
+impl<R: Read> Read for Tally<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.1.read(buf)?;
+        self.0.set(self.0.get() + n as u64);
+        Ok(n)
+    }
+}
+
+impl Blobs for Tallied {
+    fn open(&self, sum: &Sum) -> Option<Box<dyn Read + '_>> {
+        if *sum != self.sum {
+            return None;
+        }
+        self.opened.set(self.opened.get() + 1);
+        let tail = std::io::repeat(0).take(self.more);
+        Some(Box::new(Tally(&self.read, (&self.bytes[..]).chain(tail))))
+    }
+}
+
+/// A proposal and an upload that name `sum`, given `files`, each answer
+/// as a write given a file not whole does, through the component on both
+/// fake shapes: the proposal nothing done, stopped at its branch with
+/// `Refused(Invalid)`, the upload `Refused(Invalid)`. The adapter is never
+/// asked: an eager one (`Lie::Eager`) sends no request, and nothing is
+/// written. Then a proposal given its file whole is asked, once.
+fn refused_before_the_adapter(sum: &Sum, files: &dyn Blobs) {
+    for w in both() {
+        let w = with_release(w);
+        let release = FakeSite::new(&w)
+            .code_host(&full(), C)
+            .unwrap()
+            .release(&tag("v2.0.0"))
+            .unwrap()
+            .id;
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (_a, mut h) = writes(&w, &full(), Lie::Eager(sent.clone()));
+        let named = vec![(RepoPath::new("VERSION").unwrap(), sum.clone())];
+        let p = proposal(&w, "unchecked", &named);
+        let mut stopped = Applied::default();
+        stopped.stopped = Some((ProposalPart::Branch, Outcome::Refused(Refusal::Invalid)));
+        assert_eq!(h.propose(&p, files), Err(stopped));
+        assert_eq!(
+            h.upload(&release, &file_name("unchecked.txt"), sum, files),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "the adapter was asked");
+        assert!(w.wrote().is_empty(), "{:?}", w.wrote());
+        assert_eq!(h.branch(&p.branch), Ok(None));
+        let (blobs, whole) = version_file();
+        assert!(h.propose(&proposal(&w, "whole", &whole), &blobs).is_ok());
+        assert_eq!(sent.load(Ordering::SeqCst), 1, "a whole file is asked");
+    }
+}
+
+/// A file the caller does not hold refuses the write before the adapter
+/// is asked.
+#[test]
+fn a_write_given_a_file_the_caller_does_not_hold_is_refused_before_the_adapter() {
+    let (_, files) = version_file();
+    refused_before_the_adapter(&files[0].1, &NoBlobs);
+}
+
+/// Bytes of the sum's length that do not match it refuse the write before
+/// the adapter is asked.
+#[test]
+fn a_write_given_bytes_that_do_not_match_is_refused_before_the_adapter() {
+    let (_, files) = version_file();
+    let wrong = Tallied::new(files[0].1.clone(), b"9.9.9\n", 0);
+    refused_before_the_adapter(&files[0].1, &wrong);
+    assert!(wrong.opened.get() > 0, "the file was read");
+}
+
+/// A reader longer than its sum is read no more than one byte past the
+/// sum's length, and refuses the write before the adapter is asked.
+#[test]
+fn a_reader_longer_than_its_sum_is_read_one_byte_past_it_and_refused() {
+    let (_, files) = version_file();
+    let sum = files[0].1.clone();
+    let longer = Tallied::new(sum.clone(), b"2.0.0\n", 1 << 20);
+    refused_before_the_adapter(&sum, &longer);
+    let opened = u64::try_from(longer.opened.get()).unwrap();
+    assert!(opened > 0, "the file was read");
+    assert!(
+        longer.read.get() <= opened * (sum.len + 1),
+        "{} bytes read in {opened} opens",
+        longer.read.get()
+    );
+}
+
+/// A sum past 4 GiB, which `blobs.read` cannot reach, refuses the write
+/// before the adapter is asked, and the caller's file is never opened, so
+/// nothing of that size is read or held.
+#[test]
+fn a_sum_past_4_gib_is_refused_unread() {
+    let (_, files) = version_file();
+    let mut huge = files[0].1.clone();
+    huge.len = (1 << 32) + 1;
+    let file = Tallied::new(huge.clone(), b"", 0);
+    refused_before_the_adapter(&huge, &file);
+    assert_eq!(file.opened.get(), 0, "the file was opened");
 }
 
 /// A read of a file outside a write call given it is `refused(invalid)`:
