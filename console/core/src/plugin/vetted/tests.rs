@@ -12,11 +12,9 @@
 
 use super::*;
 
-/// The two policy worlds, and the bare prefix of a third that is none of
-/// them. Written from `concat` so the world words keep their one owner in
-/// the core reader.
-const WORLD_PLUGIN: &str = concat!("tehas", ":plugin");
-const WORLD_ADAPTER: &str = concat!("tehas", ":adapter");
+/// The bare prefix of a third world that is neither of the two. The
+/// policy-world words come from the reader's own constants, not a second
+/// writing of them here.
 const TEHAS: &str = "tehas";
 
 fn plugin_world() -> String {
