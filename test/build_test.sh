@@ -121,7 +121,7 @@ t_stub docker 'case "$1" in
         exit 0
       fi
     done
-    if [ -n "${CAPS:-}" ]; then echo "$CAPS"; else cat "$T_ROOT/test/fixtures/headless-c5ddc0a/capabilities.json"; fi ;;
+    if [ -n "${CAPS:-}" ]; then echo "$CAPS"; else cat "$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json"; fi ;;
 esac'
 # Six builds before this one, oldest first; the last also had the uid tag, which
 # the build moves. A build stages beside itself: the host's copy, not the tree's.

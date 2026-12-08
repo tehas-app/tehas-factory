@@ -114,7 +114,7 @@ t_stub docker 'case "$1" in
     fi
     # A smoke run asked of bash: the layer above the image answers from a file of
     # its own, so one case can let the image start a step and refuse the layer.
-    if [[ $* == "run --pull=never --rm --init --network none "*" --entrypoint bash "*"pi-rukas-headless work 1 --json"* ]]; then
+    if [[ $* == "run --pull=never --rm --init --network none "*" --entrypoint bash "*"pi-rukas-headless work-classic 1 --json"* ]]; then
       answer=$T/fx/smoke
       if [[ $* == *"-product "* && -e $T/fx/smoke-product ]]; then
         answer=$T/fx/smoke-product
@@ -139,7 +139,7 @@ t_stub docker 'case "$1" in
     # "docker inspect", which asks what those containers were made from.
     [ ! -e "$T/fx/no-containers" ] || exit 0 ;;
 esac'
-caps=$T_ROOT/test/fixtures/headless-c5ddc0a/capabilities.json
+caps=$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json
 reset() {
   rm -f "$T"/calls/* "$fx"/*
   echo "$head" >"$fx/head"

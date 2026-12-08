@@ -20,7 +20,7 @@
   containers on one host.
 - Pi (https://pi.dev, source https://github.com/earendil-works/pi) is the
   coding agent. Tehas runs it in a container through pi-rukas's headless
-  runner: `pi-rukas-headless work` for a cycle, `pi-rukas-headless plan` for
+  runner: `pi-rukas-headless work-classic` (or `work-lean`) for a cycle, `pi-rukas-headless plan` for
   a planning turn.
 - pi-rukas (https://github.com/trail-openers/pi-rukas) is the Pi extension
   that runs the work cycle: explore, plan, develop, the repository's own gates,

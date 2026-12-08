@@ -2,8 +2,8 @@
 //! sandbox image, to its end.
 //!
 //! The container's command is pi-rukas's one-shot runner, `pi-rukas-headless
-//! work <issue> --timeout <minutes> --json`, or `work-lean` in place of `work`
-//! when the start's driver is lean: the approval's, or --driver by hand. It writes one JSON result to its
+//! work-classic <issue> --timeout <minutes> --json`, or `work-lean` in place of
+//! `work-classic` when the start's driver is lean: the approval's, or --driver by hand. It writes one JSON result to its
 //! standard output and NDJSON progress to its error stream, and exits with a
 //! status of its own. Nothing is read from the cycle's tree: the outcome is the
 //! result, which this command writes to state/cycles/<issue>.result.json.

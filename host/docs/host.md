@@ -1676,7 +1676,7 @@ removed by its own name (see [tehasbot clean](/tools-clean#tehasbot-clean)).
 A build first asks the base image's runner what it supports,
 `pi-rukas-headless --capabilities`. A base that does not speak the contract
 versions `tehas work` reads (exit codes 1, result schema 5, stable NDJSON 1),
-or whose `work` verb does not take `--timeout`, `--json` and `--restart`, is
+or whose `work-classic` verb does not take `--timeout`, `--json` and `--restart`, is
 not built on: the build exits 1 and names each gap. Whether the answer lists
 `PI_ENSEMBLE_ISSUE_IMAGES` for manifest format 1, the manifest tehas writes
 beside a cycle's images, is recorded as the label `tehas.rukas.images`. The
@@ -1689,7 +1689,7 @@ build cannot see from an answer alone: pi-rukas v0.14.30 to v0.14.40 passed the
 check above and every `work` run on it ended at once, three cycles on
 one host before anyone saw it. So before the uid tag moves onto an image this
 build made, or onto the instance's layer above it, the build smoke-runs that
-image: one `work` turn started inside it, in a container with no network
+image: one `work-classic` turn started inside it, in a container with no network
 (`--network none`), no token and no model, small memory and pids bounds of its
 own, and at most 40 seconds. A good image prints a `step-started` line within a
 few seconds, the run ends there, and the tag moves; an image that prints no

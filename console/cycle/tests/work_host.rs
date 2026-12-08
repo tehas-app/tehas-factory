@@ -302,7 +302,7 @@ fn under_tehasbot_cycle_the_lock_it_holds_is_handed_down_as_fd_9_and_the_cycle_s
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &w.cycle_args().join(" "),
-        &format!("{RUNNER} work 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
     );
 }
 
@@ -653,7 +653,7 @@ fn the_images_id_and_the_pi_rukas_commit_of_its_label_are_on_record_read_before_
     let inspect = docker.lines().position(|l| l.starts_with("image inspect"));
     let run = docker
         .lines()
-        .position(|l| l.contains("pi-rukas-headless work "));
+        .position(|l| l.contains("pi-rukas-headless work-classic "));
     assert!(
         matches!((inspect, run), (Some(a), Some(b)) if a < b),
         "{docker}"

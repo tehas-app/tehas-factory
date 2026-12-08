@@ -29,7 +29,7 @@ impl Driver {
     /// The runner's verb.
     pub const fn verb(self) -> &'static str {
         match self {
-            Driver::Classic => "work",
+            Driver::Classic => "work-classic",
             Driver::Lean => "work-lean",
         }
     }
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn a_driver_is_a_verb_of_the_runner_and_a_label() {
-        assert_eq!(Driver::Classic.verb(), "work");
+        assert_eq!(Driver::Classic.verb(), "work-classic");
         assert_eq!(Driver::Lean.verb(), "work-lean");
         assert_eq!(Driver::Classic.label(), "tehas:classic");
         assert_eq!(Driver::Lean.label(), "tehas:lean");
