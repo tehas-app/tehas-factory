@@ -481,12 +481,14 @@ fn an_over_cap_connection_is_refused() {
     }
     // A connection past the bound is closed on sight: the read that
     // answers so arrives at once, not one quiet limit later when the
-    // host would close a silent connection of its own accord. Two
-    // seconds tell the two closes apart.
+    // host would close a silent connection of its own accord. The
+    // whole read here stays far inside that limit, so only the close
+    // on sight can answer it: half a second for each of the twenty
+    // four is still less than the twenty the host waits on silence.
     let mut refused = 0;
     for stream in streams.iter_mut() {
         stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_millis(500)))
             .expect("a wait for a close that must come at once");
         let mut byte = [0u8; 1];
         if matches!(stream.read(&mut byte), Ok(0)) {
