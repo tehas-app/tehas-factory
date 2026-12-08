@@ -66,8 +66,10 @@ esac
 # answers APP_ANSWER, by default the slug tehas-app; a minted token has the
 # permissions PERMS, by default write on all three that setup needs; the app is
 # installed on APP_REPOS (acme/widget acme/other), else GitHub answers 404;
-# GET /users/<owner> says OWNER_TYPE (Organization); a conversion answers
-# CONVERSION, or 404 with CONVERT_FAIL=1.
+# the installation's list of repositories names acme/widget with its own id
+# 123456, the one setup records (#3437); GET /users/<owner> says OWNER_TYPE
+# (Organization); a conversion answers CONVERSION, or 404 with
+# CONVERT_FAIL=1.
 stub_curl() {
   t_stub curl 'in=$(cat)
 case "$*" in
@@ -81,6 +83,7 @@ case "$*" in
   done
   echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
 */app) printf "%s\n" "$in" >>"$T/calls/app-auth"; printf "%s\n" "${APP_ANSWER:-{\"slug\":\"tehas-app\"\}}"; exit 0 ;;
+*/installation/repositories*) printf "{\"repositories\":[{\"id\":123456,\"full_name\":\"acme/widget\"}]}\n"; exit 0 ;;
 esac
 case $in in
 */app-manifests/*)
@@ -103,8 +106,20 @@ stub_all() {
   t_stub systemctl
   t_stub openssl 'case "$1" in dgst) cat >/dev/null; printf signature ;; esac'
 }
+# The real store in the home, as install.sh leaves it: setup records the
+# repository's id in it, and the cases read it back (#3437).
+t_store || t_bad "no store: $t_store_why"
+mkdir -p "$T/home/tehas/libexec"
+ln "$T_STORE" "$T/home/tehas/libexec/store" 2>/dev/null || cp "$T_STORE" "$T/home/tehas/libexec/store"
+# What the store holds as the repository's id, or null for none.
+pinned_id() {
+  TEHAS_HOME="$T/home/tehas" "$T/home/tehas/libexec/store" project-pin --show |
+    jq -r .id
+}
+
 fresh() {
   rm -rf "$cfg" "$T/home/.gitconfig" "$T/home/tehas/repos" "$T/home/tehas/state"
+  t_store_db "$T/home/tehas" || t_bad "the store's init failed in $T/home/tehas"
   stub_all
 }
 
@@ -171,6 +186,31 @@ t_eq "$t_rc" 0
 t_eq "$(cd "$cfg" && sha256sum instance.env models.json github-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
 t_lacks "$(t_calls gh)" "issue create"
 t_contains "$(t_calls steps)" "build --if-moved"
+
+t_case "setup records the repository's id, and a setup that runs again keeps it (#3437)"
+fresh
+run_setup "${args[@]}"
+t_eq "$t_rc" 0
+t_contains "$t_out" "the id of acme/widget is on record: 123456"
+t_eq "$(pinned_id)" 123456
+stub_all
+run_setup "${args[@]}"
+t_eq "$t_rc" 0
+t_contains "$t_out" "the id of acme/widget on record is its id: 123456"
+t_eq "$(pinned_id)" 123456
+
+t_case "an id on record that GitHub does not answer stops the run, naming both ids (#3437)"
+fresh
+TEHAS_HOME="$T/home/tehas" "$T/home/tehas/libexec/store" project-pin 999 >/dev/null
+run_setup "${args[@]}"
+t_eq "$t_rc" 1
+t_contains "$t_out" "GitHub answers acme/widget with id 123456, not the id on record 999"
+t_eq "$(pinned_id)" 999
+# The next cases find the host as the cases above left it: a fresh store
+# and a full run lay the settings and the id down again.
+fresh
+run_setup "${args[@]}"
+t_eq "$t_rc" 0
 
 t_case "the settings and the app already there fill what the command line leaves out"
 stub_all
@@ -496,6 +536,9 @@ t_eq "$(ls "$T"/home/tehas/state/github{,-release}/installation 2>/dev/null)" ""
 
 t_case "an app not installed on the repository stops with 1, names it and the link, and writes nothing"
 fresh
+# The store's own database is the harness's, laid by fresh before the run:
+# what the case asks is that the run adds nothing to the state.
+before=$(ls -A "$T/home/tehas/state" 2>/dev/null)
 T_ENV=(APP_REPOS=acme/other)
 run_setup "${app_args[@]}" --no-build
 T_ENV=()
@@ -503,7 +546,7 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "the GitHub App is not installed on acme/widget; install it at https://github.com/apps/tehas-app/installations/new"
 t_contains "$t_out" "nothing was written"
 t_eq "$([ -e "$cfg" ] && echo written)" ""
-t_eq "$([ -e "$T/home/tehas/state" ] && echo written)" ""
+t_eq "$(ls -A "$T/home/tehas/state" 2>/dev/null)" "$before"
 t_lacks "$(t_calls gh)" "issue create"
 
 t_case "another repository the instance names that the app does not reach is named with the link"
