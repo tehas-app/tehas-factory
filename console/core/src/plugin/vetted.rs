@@ -954,6 +954,42 @@ pub fn which_entry(
     ))
 }
 
+/// Whether the turning-on click never gives `word`, of the narrowing of
+/// decision 28 (operator spec part 4, "Except grants on a person's
+/// path"). The held families are the gate grant `hook:before:<event>`,
+/// whose policy the admin chooses; the phase grant `phase:<id>`, whose
+/// policy is pass or hold; and the answer grant `answer:<kind>`. Each
+/// needs the admin's own grant and is listed apart under "needs your
+/// grant". A `hook:after:` grant is ordinary and not held. The shape of
+/// each family is `grant::check`'s own arms: the word must read as that
+/// family's grant there before its front and, for a hook, its when
+/// decide. So the two read one grammar by that call, and a word that is
+/// no grant at all is not held: the load refuses it whatever this says.
+pub fn held(word: &str) -> bool {
+    let Some((front, _)) = word.split_once(':') else {
+        return false;
+    };
+    if super::grant::check(word).is_err() {
+        return false;
+    }
+    match front {
+        "phase" | "answer" => true,
+        "hook" => word.starts_with("hook:before:"),
+        _ => false,
+    }
+}
+
+/// The grants the turning-on click gives of `entry`: its grant words
+/// except the held ones (part 4, decision 28 as the plugins lead
+/// narrowed it). This is the one
+/// path by which a vetted entry widens what a plugin may do on the
+/// factory, and it widens nothing past the entry itself: growth beyond
+/// this list keeps holding for the admin, in the shape `which_entry`
+/// already answers with `HoldReason::GrantsBeyond`.
+pub fn grants_at_turn_on(entry: &Entry) -> Vec<String> {
+    entry.grants.iter().filter(|g| !held(g)).cloned().collect()
+}
+
 fn running(e: &Entry, source: EntrySource) -> Running {
     Running {
         commit: e.commit.clone(),

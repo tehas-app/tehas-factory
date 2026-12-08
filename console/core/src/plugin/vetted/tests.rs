@@ -729,6 +729,140 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
     assert_eq!(out, Err(HoldReason::NoEntry));
 }
 
+// ---- turning one of our own plugins on gives its vetted grants ----
+
+fn entry_of(grants: &[&str]) -> (VettedList, Entry) {
+    let s = list_json(
+        8,
+        "2026-12-31T00:00:00Z",
+        &[row_json(
+            "review",
+            "vetted",
+            Some(&entry_json(COMMIT, grants, &plugin_world())),
+        )],
+    );
+    let list = parse(s.as_bytes()).expect("fixture");
+    let entry = list.plugins[0].vetted.as_ref().expect("vetted").clone();
+    (list, entry)
+}
+
+fn run_of(list: &VettedList, plugin: &str, grants_given: &[String]) -> Result<Running, HoldReason> {
+    which_entry(
+        &WhichCase {
+            list,
+            defaults: &defaults_none(),
+            plugin,
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given,
+        },
+        &no_revocations,
+        &supports_all,
+    )
+}
+
+#[test]
+fn turning_on_gives_the_ordinary_grants_of_the_vetted_entry_and_it_runs() {
+    let (list, entry) = entry_of(&["view", "menu", "action:run", "hook:after:change.offered"]);
+    let given = grants_at_turn_on(&entry);
+    assert_eq!(
+        given,
+        [
+            "view".to_string(),
+            "menu".to_string(),
+            "action:run".to_string(),
+            "hook:after:change.offered".to_string()
+        ]
+    );
+    let run = run_of(&list, "review", &given).expect("the turn-on grants cover the entry");
+    assert_eq!(run.commit, COMMIT);
+    assert_eq!(run.source, EntrySource::List);
+}
+
+#[test]
+fn a_before_hook_a_phase_and_an_answer_are_never_given_and_a_hook_after_is() {
+    let (_, entry) = entry_of(&[
+        "view",
+        "hook:before:change.offered",
+        "hook:after:change.offered",
+        "phase:review",
+        "answer:review",
+    ]);
+    let given = grants_at_turn_on(&entry);
+    assert_eq!(
+        given,
+        ["view".to_string(), "hook:after:change.offered".to_string()],
+        "the click gives the ordinary words only"
+    );
+    // The held families, and the words that hold for nothing. A near
+    // miss like `phase:1` is no grant: the load refuses it, so it needs
+    // no hold here. `issue:advisory` is guard's own question, and
+    // `device:` stays reserved: neither is this predicate's.
+    assert!(held("hook:before:change.offered"));
+    assert!(held("phase:review"));
+    assert!(held("answer:review"));
+    assert!(!held("hook:after:change.offered"));
+    assert!(!held("view"));
+    assert!(!held("model:2000"));
+    assert!(!held("phase:1"));
+    assert!(!held("hook:before"));
+    assert!(!held("issue:advisory"));
+    assert!(!held("device:camera"));
+}
+
+#[test]
+fn growth_beyond_the_vetted_entry_still_waits_for_the_admin() {
+    // The turn-on recorded the older commit's grants; a newer vetted
+    // commit asks one more, and that one waits for the admin (part 4:
+    // growth waits for the admin, the last commit that fits keeps
+    // running).
+    let (list, _) = entry_of(&["view", "menu"]);
+    let out = run_of(&list, "review", &["view".to_string()]);
+    assert_eq!(out, Err(HoldReason::GrantsBeyond(vec!["menu".to_string()])));
+    // The admin's grant moves it.
+    let run = run_of(&list, "review", &["view".to_string(), "menu".to_string()])
+        .expect("the wider line covers the entry");
+    assert_eq!(run.commit, COMMIT);
+}
+
+#[test]
+fn a_plugin_with_no_vetted_entry_gains_nothing_and_its_admin_line_still_decides() {
+    let list = parse(&fixture_list(8)).expect("fixture");
+    // A plugin the list does not hold has no entry, so nothing to give
+    // at a turn-on: the hold names that, whatever the line gave.
+    let out = run_of(&list, "outside", &["view".to_string()]);
+    assert_eq!(out, Err(HoldReason::NoEntry));
+    // An ordinary plugin still runs on its line alone: the entry's
+    // words reach the factory through no path but the turn-on's.
+    let run =
+        run_of(&list, "review-old", &["view".to_string()]).expect("the line covers the entry");
+    assert_eq!(run.commit, "1111111111111111111111111111111111111111");
+    let out = run_of(&list, "review-old", &[]);
+    assert_eq!(out, Err(HoldReason::GrantsBeyond(vec!["view".to_string()])));
+}
+
+#[test]
+fn the_held_words_never_satisfy_a_run_on_their_own() {
+    // Every other grant given, and the run that needs a held word still
+    // holds: the entry's held words count as given by nothing but the
+    // admin's own grant, and the hold is the shape growth already wears.
+    let (list, entry) = entry_of(&["view", "menu", "phase:review"]);
+    let mut given = grants_at_turn_on(&entry);
+    assert_eq!(
+        given,
+        ["view".to_string(), "menu".to_string()],
+        "the phase never rides the turn-on"
+    );
+    let out = run_of(&list, "review", &given);
+    assert_eq!(
+        out,
+        Err(HoldReason::GrantsBeyond(vec!["phase:review".to_string()]))
+    );
+    given.push("phase:review".to_string());
+    let run = run_of(&list, "review", &given).expect("the admin's grant runs it");
+    assert_eq!(run.commit, COMMIT);
+}
+
 // ---- the record, offline restart and rebuild ----
 
 #[test]
