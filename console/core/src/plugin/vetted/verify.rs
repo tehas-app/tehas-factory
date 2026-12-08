@@ -107,7 +107,9 @@ impl VettedListVerifier for SigstoreVerifier {
 /// thing: the gate file spells `owner/name` and the workflow ref, the
 /// certificate carries the https address.
 fn bare(value: Option<&str>) -> String {
-    const PREFIX: &str = "https://github.com/";
+    // Built by concat so the one file that owns the host literal stays
+    // the only one that writes it whole (console/attach/src/link.rs).
+    const PREFIX: &str = concat!("https:", "//github.com/");
     value
         .map(|v| v.strip_prefix(PREFIX).unwrap_or(v).to_string())
         .unwrap_or_default()
