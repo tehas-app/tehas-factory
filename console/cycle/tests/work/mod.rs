@@ -281,7 +281,7 @@ for a in "$@"; do
   prev=$a
 done
 case " $* " in
-  *"pi-rukas-headless work "*)
+  *"pi-rukas-headless work-classic "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
@@ -305,7 +305,7 @@ esac"#;
 /// that ignores TERM and never ends while `$T/client-hangs` names a sleep.
 const DOCKER_HANGS: &str = r#"nap=$(cat "$T/client-hangs" 2>/dev/null)
 case "$*" in
-  *"pi-rukas-headless work "*)
+  *"pi-rukas-headless work-classic "*)
     [ -z "$nap" ] || { echo "$$" >"$T/client-hangs.pid"; trap '' TERM; exec "$nap" 30; } ;;
 esac
 "#;
@@ -970,7 +970,7 @@ impl World {
             "schemaVersion": 2, "version": "0.12.80", "commit": null,
             "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
                 "ndjson": {"version": 1, "stable": {"version": 1}}},
-            "verbs": {"work": {"flags": ["--restart", "--json", "--timeout"]}},
+            "verbs": {"work-classic": {"flags": ["--restart", "--json", "--timeout"]}},
             "inputs": inputs,
             "features": {"resultFromMemory": true, "cycleDeadline": true,
                 "handoffChannel": true, "restartClearsAttention": true}
@@ -994,10 +994,10 @@ impl World {
         self.set_caps(&v);
     }
 
-    /// The flag a runner that can continue a pull request adds to work.
+    /// The flag a runner that can continue a pull request adds to work-classic.
     pub fn caps_continue(&self) {
         self.caps_edit(|v| {
-            v["verbs"]["work"]["flags"]
+            v["verbs"]["work-classic"]["flags"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!("--continue-pr"))

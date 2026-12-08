@@ -10,6 +10,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# The operator's adapter and the caller side of its sockets, which the gate
+# reads through when the adapter setting is on (src/main.rs, adapter-api).
+tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core" }
 tehas-github = { path = "../github" }
 # The instance's gh shim and the forge's bound of a call, for the site the

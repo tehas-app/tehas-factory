@@ -30,7 +30,7 @@ t_eq "$t_rc" 0
 # The run is asked of bash in the image this build made, with no network, and
 # it is asked before the tag moves.
 t_contains "$(t_calls docker)" "run --pull=never --rm --init --network none --memory 2g --pids-limit 512 --entrypoint bash tehas/pi-rukas:"
-t_contains "$(t_calls docker)" "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work 1 --json 2>&1 | sed "
+t_contains "$(t_calls docker)" "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 | sed "
 t_contains "$t_out" "smoke-ran tehas/pi-rukas:"
 smoke_at=$(t_calls docker | grep -n -m1 '^run --pull=never --rm --init --network none ' | cut -d: -f1)
 tag_at=$(t_calls docker | grep -n -m1 '^tag ' | cut -d: -f1)
@@ -85,7 +85,7 @@ vipune_run=$(t_calls docker | grep -m1 -e ' --cpuset-cpus ')
 t_contains "$vipune_run" "--user $uid -e HOME=/home/vscode --entrypoint bash tehas/pi-rukas:"
 t_contains "$vipune_run" "vipune search "
 t_lacks "$vipune_run" "ORT_INTRA_OP_NUM_THREADS"
-work_at=$(t_calls docker | grep -n -m1 'pi-rukas-headless work 1' | cut -d: -f1)
+work_at=$(t_calls docker | grep -n -m1 'pi-rukas-headless work-classic 1' | cut -d: -f1)
 vipune_at=$(t_calls docker | grep -n -m1 -e ' --cpuset-cpus ' | cut -d: -f1)
 t_eq "$([ -n "$work_at" ] && [ -n "$vipune_at" ] && [ "$work_at" -lt "$vipune_at" ] && echo after)" after
 
@@ -324,7 +324,7 @@ printf 'ARG TEHAS_BASE\nFROM $TEHAS_BASE\n' >"$layer_file"
 "$home/libexec/console" sandbox layer "$layer_file" >"$fx/layer-label"
 t_run "$build --if-moved"
 t_eq "$t_rc" 0
-t_contains "$t_out" "is on $head, release v0.16.80"
+t_contains "$t_out" "is on $head, release v1.0.80"
 t_lacks "$(t_calls docker)" "build"
 
 t_case "with --if-moved a changed sandbox.Dockerfile is rebuilt and the layer labelled with its sum (#2496)"

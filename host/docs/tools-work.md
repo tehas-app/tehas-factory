@@ -14,9 +14,9 @@ tehas work <issue> [--restart] [--driver lean|classic]
 ```
 
 The container's command is pi-rukas's one-shot runner,
-`/opt/pi-rukas/bin/pi-rukas-headless work <issue> --timeout <minutes> --json`,
+`/opt/pi-rukas/bin/pi-rukas-headless work-classic <issue> --timeout <minutes> --json`,
 with `--restart` added for `--restart`. On driver lean the verb is `work-lean`
-in place of `work`, with the same flags, mounts and variables. The driver is
+in place of `work-classic`, with the same flags, mounts and variables. The driver is
 the one the start's approval binds (`tehas:lean`, see
 [Choosing the driver](/operating#choosing-the-driver)), else classic.
 `--driver` names it by hand and wins over the approval's; any other word is
@@ -58,7 +58,7 @@ step waits on the pull request's checks inside that limit.
 
 Before anything is moved or fetched, it asks the image what it supports,
 `pi-rukas-headless --capabilities`. The cycle starts only when the image speaks
-exit codes 1, result schema 5 and stable NDJSON 1, the `work` verb takes the
+exit codes 1, result schema 5 and stable NDJSON 1, the driver's verb takes the
 flags passed, and every `PI_ENSEMBLE_*` variable the container would be given
 is an input the image lists for a host to set (scope `cycle` or `sandbox`; a
 family such as `PI_ENSEMBLE_MODEL_<ROLE>` covers the members the image lists

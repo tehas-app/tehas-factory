@@ -542,7 +542,7 @@ fn an_image_of_other_contract_versions_stops_the_cycle_del_contracts() {
 fn a_flag_the_runner_does_not_take_stops_the_cycle_and_only_when_it_is_passed() {
     let w = world("flag");
     caps_fresh(&w);
-    w.caps_edit(|v| v["verbs"]["work"]["flags"] = json!(["--json", "--timeout"]));
+    w.caps_edit(|v| v["verbs"]["work-classic"]["flags"] = json!(["--json", "--timeout"]));
     let r = w.work(&["7", "--restart"]);
     caps_refused(&w, &r);
     has(&r.out, "the flag --restart");
@@ -625,7 +625,7 @@ fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and
     assert_eq!(
         from_image(&w),
         format!(
-            "{} {RUNNER} work 7 --timeout 360 --json --continue-pr ",
+            "{} {RUNNER} work-classic 7 --timeout 360 --json --continue-pr ",
             w.image
         )
     );
@@ -644,7 +644,8 @@ fn a_refresh_on_an_image_that_does_not_take_continue_pr_starts_nothing() {
 }
 
 #[test]
-fn a_lean_refresh_is_78_before_anything_moves_though_the_image_takes_continue_pr_for_work() {
+fn a_lean_refresh_is_78_before_anything_moves_though_the_image_takes_continue_pr_for_work_classic()
+{
     let w = world("lean-refresh");
     caps_fresh(&w);
     w.caps_continue();

@@ -124,7 +124,8 @@
 //!                                     standard input, as every caps verb
 //!                                     takes it: what it does not support,
 //!                                     one line each (src/caps.rs). <flags>
-//!                                     are the work arguments, <names> the
+//!                                     are the arguments of the classic
+//!                                     driver's verb, <names> the
 //!                                     inputs, <features> the features, each
 //!                                     space separated. Exits 1 on an answer
 //!                                     that cannot be read
@@ -772,7 +773,7 @@ fn caps_verb(rest: &[&str], args: &[String]) {
     match rest {
         ["unsupported", flags, names, features @ ..] if features.len() < 2 => {
             let features = features.first().copied().unwrap_or("");
-            match caps::unsupported(&text, "work", flags, names, features) {
+            match caps::unsupported(&text, Driver::Classic.verb(), flags, names, features) {
                 Some(lines) => tehas_core::out!("{lines}"),
                 None => std::process::exit(1),
             }

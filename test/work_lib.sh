@@ -181,7 +181,7 @@ for a in "$@"; do
   prev=$a
 done
 case " $* " in
-  *"pi-rukas-headless work "*)
+  *"pi-rukas-headless work-classic "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
@@ -216,7 +216,7 @@ docker_hangs() {
   # shellcheck disable=SC2016  # the body is a program the stub runs, not this shell's
   t_stub docker "nap=\$(cat \"\$T/client-hangs\" 2>/dev/null)
 case \"\$*\" in
-  *\"pi-rukas-headless work \"*)
+  *\"pi-rukas-headless work-classic \"*)
     [ -z \"\$nap\" ] || { echo \"\$\$\" >\"\$T/client-hangs.pid\"; trap '' TERM; exec \"\$nap\" 30; } ;;
 esac
 $DOCKER_STUB_BASE"
@@ -239,7 +239,7 @@ printf '[user]\n\tname = Test Bot\n\temail = bot@example.com\n' >"$T/home/.gitco
 caps_good() {
   jq -n '{schemaVersion: 2, version: "0.12.80", commit: null,
     contracts: {exitCodes: {version: 1}, resultSchema: {version: 5}, ndjson: {version: 1, stable: {version: 1}}},
-    verbs: {work: {flags: ["--restart", "--json", "--timeout"]}},
+    verbs: {"work-classic": {flags: ["--restart", "--json", "--timeout"]}},
     inputs: ([("SANDBOX_MODE", "WORKSPACE_ROOT") | {name: "PI_ENSEMBLE_\(.)", scope: "sandbox"}]
       + [("MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS", "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS", "SUBAGENT_MODEL",
           "SUBAGENT_PROVIDER", "MODEL_<ROLE>", "PROVIDER_<ROLE>", "EXTRA_IMAGE_DIRS", "COMMENT_RETENTION",
@@ -252,7 +252,7 @@ caps_good() {
 caps_good
 # The flag a runner that can continue a pull request adds to work.
 caps_continue() {
-  jq '.verbs.work.flags += ["--continue-pr"]' "$T/caps.json" >"$T/caps.new" && mv "$T/caps.new" "$T/caps.json"
+  jq '.verbs["work-classic"].flags += ["--continue-pr"]' "$T/caps.json" >"$T/caps.new" && mv "$T/caps.new" "$T/caps.json"
 }
 # Pi's settings as install.sh leaves them on a host.
 mkdir -p "$T/home/.pi/agent"

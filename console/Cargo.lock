@@ -3397,6 +3397,7 @@ dependencies = [
 name = "tehas-plugin-gate"
 version = "0.1.0"
 dependencies = [
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-github",
  "tehas-ops",

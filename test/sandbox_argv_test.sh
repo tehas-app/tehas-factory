@@ -78,7 +78,7 @@ for a in "$@"; do
 done
 case " $* " in
   *" --capabilities "*) cat "$T/caps.json" ;;
-  *"pi-rukas-headless work "*) echo cycle >&2 ;;
+  *"pi-rukas-headless work-classic "*) echo cycle >&2 ;;
   *"pi-rukas-headless plan "*)
     mkdir -p "$T/home/tehas/work/widget-plan-7/.git/pi-plan-sessions/abc-123"
     echo "{}" >"$T/home/tehas/work/widget-plan-7/.git/pi-plan-sessions/abc-123/session.json"

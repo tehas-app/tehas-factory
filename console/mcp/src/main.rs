@@ -20,7 +20,19 @@
 //! are served only the three tools of `mcp::tools::DASHBOARD`. One of the two
 //! must hold a key, and no key may be in both. One line per request on stderr
 //! names the key by fingerprint and the key's scope.
-//! Exit 78 when the keys or the arguments are wrong, 1 when it cannot listen.
+//!
+//! The links of a repository come from the built-in code host site made of
+//! the repository's own name, which asks GitHub nothing. With TEHAS_ADAPTER
+//! on they come from the operator's adapter instead, over the server's own
+//! caller socket (console/adapter-api, 10.5): the realm question is asked on
+//! the bare connection before the server listens, and a host that is down,
+//! silent or unreadable stops the command there. The adapter is still being
+//! built, so a release refuses the setting and the built-in site links every
+//! host today.
+//!
+//! Exit 78 when the keys or the arguments are wrong, or, with the adapter
+//! setting on, when the operator's adapter cannot be reached; 1 when it
+//! cannot listen.
 //!
 //!   tehas-mcp egress --listen <addr:port> [--allow <host:port>]...
 //!
@@ -28,11 +40,11 @@
 //! same exit statuses.
 
 use mcp::keys::{parse_keys, Keys, Setting};
-use mcp::tools::Dirs;
+use mcp::tools::{Dirs, Links};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Connections served at once; one more is answered 503 and closed. Each is a
@@ -53,6 +65,13 @@ fn usage(why: &str) -> ! {
     eprintln!(
         "usage: tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port> --server-version <v> [--io-timeout <seconds>] [--private <name>]... [--checkout <dir> [--checkout-fetch <socket>]]"
     );
+    std::process::exit(78);
+}
+
+/// The command's 78 where the usage line is no help: the operator's adapter,
+/// which the server was told to read its ports from and cannot reach.
+fn stop(why: &str) -> ! {
+    eprintln!("tehas-mcp: {why}");
     std::process::exit(78);
 }
 
@@ -168,6 +187,14 @@ fn main() {
     // The host keeps the outcomes counts beside the snapshot and gives the
     // container that one directory, so it is asked for no second one.
     let sessions_dir = dir(sessions, "--sessions");
+    // The links' maker is settled before anything is served: with the
+    // adapter setting on, the operator's realms are asked on the bare
+    // connection here, so a host that is down, silent or unreadable stops
+    // the server before the fetch socket is served and before it listens.
+    let links = match links_of(&|name| std::env::var(name).ok(), github_site) {
+        Ok(links) => links,
+        Err(why) => stop(&format!("the adapter is not reachable: {why}")),
+    };
     if let Some(socket) = fetch {
         if !mcp::git::serving() {
             usage("--checkout-fetch needs --checkout");
@@ -178,7 +205,7 @@ fn main() {
         live: dir(live, "--live"),
         sessions: sessions_dir,
         logs: dir(logs, "--logs"),
-        links: github_site,
+        links,
     };
     let listen = listen.unwrap_or_else(|| usage("--listen is missing"));
     let version = version.unwrap_or_else(|| usage("--server-version is missing"));
@@ -236,9 +263,59 @@ fn main() {
     }
 }
 
+/// Whether the instance put its callers on the operator's adapter: on only
+/// at exactly 1, as the load leaves a switch. The adapter is still being
+/// built, so a release refuses the setting.
+fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
+    lookup("TEHAS_ADAPTER").is_some_and(|v| v == "1")
+}
+
+/// The site the operator's adapter gave at start-up, kept while the setting
+/// is on. The links' maker below runs for every session it answers, so the
+/// answer of the one preflight serves them all rather than a connection and
+/// a realm question per session. It is set once, before the server listens,
+/// as the mask's sums and the served checkout are.
+static OPERATOR: OnceLock<Arc<dyn tehas_ports::Site>> = OnceLock::new();
+
+/// The links of the operator's realm, from the site the preflight kept. The
+/// server reads the code host's links alone, and the server's socket serves
+/// no write port (10.5), so nothing here asks for one.
+fn operator_links(_: &str) -> Option<Arc<dyn tehas_ports::Site>> {
+    OPERATOR.get().cloned()
+}
+
+/// The server's site from the operator's adapter, over the server's own
+/// socket (10.6). The realm question is the preflight, asked on the bare
+/// connection before any handle opens: `Err` names a host that is down,
+/// silent or unreadable, and the server stops on it before it listens, with
+/// no request of its own sent and no write handle asked anywhere.
+fn adapter_site(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Arc<dyn tehas_ports::Site>, String> {
+    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Mcp)
+        .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
+        .map_err(|down| down.why)
+}
+
+/// The links' maker the server is served with: the operator's site over the
+/// server's own socket when the setting is on, and `built_in` of the
+/// repository otherwise. On, the operator's site is preflighted and kept for
+/// the maker above, and the built-in maker is never installed, so no site of
+/// a repository and no runner of gh is made at all. `lookup` is a parameter
+/// so that a test hands the maker the directory of a host it serves itself.
+fn links_of(lookup: &dyn Fn(&str) -> Option<String>, built_in: Links) -> Result<Links, String> {
+    if !adapter_on(lookup) {
+        return Ok(built_in);
+    }
+    let site = adapter_site(lookup)?;
+    let _ = OPERATOR.set(site);
+    Ok(operator_links)
+}
+
 /// The site of `repo`: GitHub's, whose code host's read handle makes the
 /// links with no request. The server asks GitHub nothing, so the site's
-/// runner of gh runs none, and no account of its own is named.
+/// runner of gh runs none, and no account of its own is named. The built-in
+/// maker, which the server is served with unless the adapter setting is on.
 fn github_site(repo: &str) -> Option<Arc<dyn tehas_ports::Site>> {
     let make: tehas_github::MakeRunner =
         Arc::new(|_| Ok(Box::new(NoCalls) as Box<dyn tehas_core::forge::GhRunner>));
@@ -258,10 +335,189 @@ impl tehas_core::forge::GhRunner for NoCalls {
 
 #[cfg(test)]
 mod tests {
-    use super::{github_site, NoCalls};
+    use super::{adapter_on, github_site, links_of, NoCalls};
     use mcp::sessions::Linker;
+    use mcp::tools::Links;
+    use std::io::Read as _;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use tehas_adapter_api::operator::SOCK_DIR;
+    use tehas_adapter_api::serve::Served;
+    use tehas_adapter_api::sockets::{serves, Port, Socket};
     use tehas_core::forge::GhRunner;
-    use tehas_ports::{Actor, Caller, Outcome, Scope, Site};
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{
+        Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
+        Identity, Mark, MeterRow, Outcome, Realm, Scope, Site, TicketWrites, Tickets,
+    };
+
+    /// The repository the tests link.
+    const REPO: &str = "acme/widget";
+
+    /// A lookup over fixed pairs: what tehas_load and the operator leave in
+    /// the environment for a test.
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| {
+            owned
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        }
+    }
+
+    /// The names a test's lookup was asked for, so one can say that the
+    /// built-in branch went looking for no socket directory at all.
+    static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A lookup that writes down each name it is asked and answers none.
+    fn asked_nothing() -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            ASKED.lock().unwrap().push(name.to_string());
+            None
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "mc-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            name
+        ))
+    }
+
+    /// A directory holding an `mcp.sock` that takes the bytes sent and
+    /// answers nothing: a host that is up and broken.
+    fn broken_host() -> PathBuf {
+        let dir = temp("broken");
+        std::fs::create_dir_all(&dir).expect("the directory is made");
+        let listener = UnixListener::bind(dir.join(Socket::Mcp.name())).expect("the socket binds");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 256];
+                let _ = stream.read(&mut buf);
+            }
+        });
+        dir
+    }
+
+    /// The site the tests' maker hands out. The server's own maker keeps the
+    /// preflighted site for the process; a test keeps its own here, so the
+    /// server's path is what runs over a served host.
+    static HELD: OnceLock<Arc<dyn Site>> = OnceLock::new();
+
+    fn held(_: &str) -> Option<Arc<dyn Site>> {
+        HELD.get().cloned()
+    }
+
+    /// The handles the site of a repository was asked for, by port.
+    static HANDLES: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+    fn handles(repo: &str) -> Vec<&'static str> {
+        HANDLES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r == repo)
+            .map(|(port, _)| *port)
+            .collect()
+    }
+
+    /// A site that writes down the handle it was asked for, so a test can
+    /// name the ports the server's own path opened.
+    struct Recorded {
+        repo: String,
+        inner: Arc<dyn Site>,
+    }
+
+    impl Recorded {
+        fn note(&self, port: &'static str) {
+            HANDLES.lock().unwrap().push((port, self.repo.clone()));
+        }
+    }
+
+    impl Site for Recorded {
+        fn realms(&self) -> &[Realm] {
+            self.inner.realms()
+        }
+        fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+            self.note("tickets");
+            self.inner.tickets(by, caller)
+        }
+        fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+            self.note("ticket-writes");
+            self.inner.ticket_writes(by, caller)
+        }
+        fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+            self.note("blueprints");
+            self.inner.blueprints(by, caller)
+        }
+        fn blueprint_writes(
+            &self,
+            by: &Actor,
+            caller: Caller,
+        ) -> Got<Box<dyn BlueprintWrites + Send>> {
+            self.note("blueprint-writes");
+            self.inner.blueprint_writes(by, caller)
+        }
+        fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+            self.note("code-host");
+            self.inner.code_host(by, caller)
+        }
+        fn code_host_writes(
+            &self,
+            by: &Actor,
+            caller: Caller,
+        ) -> Got<Box<dyn CodeHostWrites + Send>> {
+            self.note("code-host-writes");
+            self.inner.code_host_writes(by, caller)
+        }
+        fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+            self.note("identity");
+            self.inner.identity(by, caller)
+        }
+        fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+            self.note("board");
+            self.inner.board(by, caller)
+        }
+        fn meter(&self) -> Vec<MeterRow> {
+            self.inner.meter()
+        }
+        fn mark_name(&self, mark: &Mark) -> String {
+            self.inner.mark_name(mark)
+        }
+        fn until(&self, until: At) -> Arc<dyn Site> {
+            self.inner.until(until)
+        }
+    }
+
+    #[test]
+    fn the_setting_is_on_only_at_exactly_one() {
+        assert!(!adapter_on(&lookup(&[])));
+        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "0")])));
+        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "on")])));
+        assert!(adapter_on(&lookup(&[("TEHAS_ADAPTER", "1")])));
+    }
+
+    #[test]
+    fn the_default_is_the_built_in_maker_and_asks_no_socket_directory() {
+        ASKED.lock().unwrap().clear();
+        let links = links_of(&asked_nothing(), github_site).expect("the built-in branch answers");
+        // The one question the environment was asked was the setting: the
+        // built-in branch looks for no socket directory of the operator.
+        assert_eq!(*ASKED.lock().unwrap(), vec!["TEHAS_ADAPTER".to_string()]);
+        assert_eq!(
+            (Linker::of(links, Some(REPO)).issue(7),),
+            (Some("https://github.com/acme/widget/issues/7".to_string()),)
+        );
+    }
 
     #[test]
     fn the_links_are_githubs_made_with_no_request() {
@@ -300,5 +556,110 @@ mod tests {
             site.ticket_writes(&by, caller).err(),
             Some(Outcome::Forbidden)
         );
+    }
+
+    #[test]
+    fn the_server_takes_its_links_from_the_served_operator() {
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        let found = lookup(&[("TEHAS_ADAPTER", "1"), (name, dir.to_str().unwrap())]);
+        let links = links_of(&found, github_site).expect("the operator answers");
+        let site = links(REPO).expect("the operator gives a site of its realm");
+        // The realms came from the preflight on the bare connection.
+        assert!(!site.realms().is_empty());
+        let site = Arc::new(Recorded {
+            repo: REPO.to_string(),
+            inner: site,
+        });
+        assert!(HELD.set(site).is_ok(), "one test holds the site");
+        let links: Links = held;
+        let linker = Linker::of(links, Some(REPO));
+        // The built-in maker would have linked the name at github.com, so
+        // what the answer carries can only have come over the socket.
+        assert_eq!(
+            (linker.issue(7), linker.pr(8)),
+            (
+                Some("https://fake.test/acme/widget/b/7".to_string()),
+                Some("https://fake.test/acme/widget/c/8".to_string())
+            )
+        );
+        // The server's path opened the code host's read handle alone, and the
+        // served host recorded no write.
+        assert_eq!(handles(REPO), vec!["code-host"]);
+        assert!(w.wrote().is_empty());
+        drop(served);
+    }
+
+    #[test]
+    fn the_mcp_socket_serves_every_port_but_the_three_writes() {
+        // Every port the world exports, opened as the server's caller over
+        // its own socket, answers exactly as the table of 10.5 says.
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let site = served.site(Socket::Mcp);
+        let by = Actor::Ours(Scope::Read);
+        let caller = Caller::new("test.mcp");
+        for word in [
+            "site",
+            "tickets",
+            "ticket-writes",
+            "blueprints",
+            "blueprint-writes",
+            "code-host",
+            "code-host-writes",
+            "identity",
+            "board",
+        ] {
+            let port = Port::parse(word).expect(word);
+            let opened = match port {
+                Port::Site => !site.realms().is_empty(),
+                Port::Tickets => site.tickets(&by, caller).is_ok(),
+                Port::TicketWrites => site.ticket_writes(&by, caller).is_ok(),
+                Port::Blueprints => site.blueprints(&by, caller).is_ok(),
+                Port::BlueprintWrites => site.blueprint_writes(&by, caller).is_ok(),
+                Port::CodeHost => site.code_host(&by, caller).is_ok(),
+                Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
+                Port::Identity => site.identity(&by, caller).is_ok(),
+                Port::Board => site.board(&by, caller).is_ok(),
+            };
+            assert_eq!(opened, serves(Socket::Mcp, port), "{word}");
+        }
+        // A write handle is refused before it opens, so the three that the
+        // server's socket does not serve cannot be asked at all.
+        assert!(w.wrote().is_empty());
+    }
+
+    #[test]
+    fn a_down_or_broken_adapter_is_a_stop_before_any_write() {
+        // A live host sits in another directory: none of the paths below
+        // reaches it, so nothing is sent to it and nothing is written.
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+
+        // The setting is on and the operator gave no directory.
+        let found = lookup(&[("TEHAS_ADAPTER", "1")]);
+        assert!(links_of(&found, github_site).is_err());
+
+        // A directory given that holds no sockets.
+        let empty = temp("empty");
+        std::fs::create_dir_all(&empty).expect("the directory is made");
+        let found = lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, empty.to_str().unwrap())]);
+        assert!(links_of(&found, github_site).is_err());
+
+        // A host bound that takes the bytes and answers nothing.
+        let broken = broken_host();
+        let found = lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, broken.to_str().unwrap())]);
+        let Err(why) = links_of(&found, github_site) else {
+            panic!("a silent host answered");
+        };
+        // The realm preflight refused it, before any handle of the server.
+        assert!(why.contains("adapter"), "{why}");
+
+        assert_eq!(w.sent(), 0);
+        assert!(w.wrote().is_empty());
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&broken);
+        drop(served);
     }
 }

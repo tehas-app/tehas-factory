@@ -360,7 +360,7 @@ fn a_term_as_soon_as_the_container_starts_is_caught_interrupted_and_the_containe
 fn a_container_left_under_the_issues_name_is_removed_before_the_cycles_starts() {
     let (w, _) = term_at_start("stop-rm-first");
     let rm = docker_at(&w, |l| l == "rm -f tehas-work-7");
-    let run = docker_at(&w, |l| l.contains("pi-rukas-headless work "));
+    let run = docker_at(&w, |l| l.contains("pi-rukas-headless work-classic "));
     assert!(
         matches!((rm, run), (Some(a), Some(b)) if a < b),
         "{}",

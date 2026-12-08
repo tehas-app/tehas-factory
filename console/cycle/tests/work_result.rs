@@ -604,11 +604,11 @@ fn the_runner_is_given_the_time_limit_in_whole_minutes_at_least_one() {
     w.fresh();
     w.minimal(&["TEHAS_WORK_TIMEOUT=61", "TEHAS_CHILD_TIMEOUT=61"]);
     w.work7();
-    has(&cycle_line(&w), "work 7 --timeout 2 --json");
+    has(&cycle_line(&w), "work-classic 7 --timeout 2 --json");
     w.minimal(&["TEHAS_WORK_TIMEOUT=1", "TEHAS_CHILD_TIMEOUT=1"]);
     w.fresh();
     w.work7();
-    has(&cycle_line(&w), "work 7 --timeout 1 --json");
+    has(&cycle_line(&w), "work-classic 7 --timeout 1 --json");
 }
 
 #[test]
@@ -616,5 +616,8 @@ fn a_restart_is_passed_to_the_runner_as_its_flag() {
     let w = World::new("result-restart");
     w.fresh();
     w.work(&["7", "--restart"]);
-    has(&cycle_line(&w), "work 7 --timeout 360 --json --restart");
+    has(
+        &cycle_line(&w),
+        "work-classic 7 --timeout 360 --json --restart",
+    );
 }

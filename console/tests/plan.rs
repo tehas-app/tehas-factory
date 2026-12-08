@@ -158,7 +158,7 @@ fn work_caps() -> String {
     json!({
         "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
                       "ndjson": {"stable": {"version": 1}}},
-        "verbs": {"work": {"flags": ["--restart", json_flag, "--timeout"]}},
+        "verbs": {"work-classic": {"flags": ["--restart", json_flag, "--timeout"]}},
         "inputs": inputs,
         "features": {"handoffChannel": true, "cycleDeadline": true},
     })
@@ -1207,7 +1207,12 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
     );
     assert_eq!(
         p.tail(),
-        format!("{} {} work 7 --timeout 360 --{} ", image(), RUNNER, "json")
+        format!(
+            "{} {} work-classic 7 --timeout 360 --{} ",
+            image(),
+            RUNNER,
+            "json"
+        )
     );
 }
 
