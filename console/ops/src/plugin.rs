@@ -27,7 +27,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -654,9 +654,26 @@ mod tests {
                 json: false
             })
         );
-        let chats = tehas_core::plugin::manifest::CHATS.join("|");
-        assert!(USAGE.contains(&format!("[--chat {chats}]")), "{USAGE}");
-        assert_eq!(words_of(&["skills", "--chat", "slack"]), Err(64));
+        // #4479: an annex's chat is named by the annex's name, so any name
+        // of the grammar passes and the usage says `<chat>`, not a list.
+        assert_eq!(
+            words_of(&["skills", "--chat", "obeya"]),
+            Ok(Words::Skills {
+                chat: Some("obeya".into()),
+                json: false
+            })
+        );
+        assert_eq!(
+            words_of(&["skills", "--chat", "bodyshop"]),
+            Ok(Words::Skills {
+                chat: Some("bodyshop".into()),
+                json: false
+            })
+        );
+        assert!(USAGE.contains("[--chat <chat>]"), "{USAGE}");
+        assert_eq!(words_of(&["skills", "--chat", "Slack"]), Err(64));
+        assert_eq!(words_of(&["skills", "--chat", "a_b"]), Err(64));
+        assert_eq!(words_of(&["skills", "--chat", "annex"]), Err(64));
         assert_eq!(words_of(&["skills", "--chat"]), Err(64));
         assert_eq!(words_of(&["skills", "floorplan"]), Err(64));
     }

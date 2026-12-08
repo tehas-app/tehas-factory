@@ -332,14 +332,26 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
     let mut long = sample.clone();
     long["skills"][0]["text"] = json!("x".repeat(8192));
     assert!(fits(&long, &s));
-    // A skill may name every chat the host has.
+    // A skill may name every chat the host has, the annexes' included
+    // (#4479): a chat is a host's own name or an annex name of the grammar.
     let mut every = sample.clone();
-    every["skills"][0]["chats"] = json!(super::manifest::CHATS);
+    let mut hosts: Vec<&str> = super::manifest::CHATS.to_vec();
+    hosts.push("obeya");
+    hosts.push("bodyshop");
+    every["skills"][0]["chats"] = json!(hosts);
     assert!(fits(&every, &s));
-    for chat in super::manifest::CHATS {
+    for chat in super::manifest::CHATS.iter().chain(["obeya"].iter()) {
         let mut one = sample.clone();
         one["chat"] = json!(chat);
         assert!(fits(&one, &s), "{chat}");
+    }
+    for not in ["annex", "Slack", "a_b", "2obeya"] {
+        let mut one = sample.clone();
+        one["chat"] = json!(not);
+        assert!(!fits(&one, &s), "{not} is no chat host");
+        let mut many = sample.clone();
+        many["skills"][0]["chats"] = json!([not]);
+        assert!(!fits(&many, &s), "{not} in chats");
     }
 }
 

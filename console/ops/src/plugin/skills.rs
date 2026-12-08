@@ -9,7 +9,7 @@ use super::prepare;
 use super::ready::ready;
 use std::path::Path;
 use tehas_core::jq::{obj, J};
-use tehas_core::plugin::manifest::{skill_id, CHATS};
+use tehas_core::plugin::manifest::{self, skill_id};
 use tehas_core::plugin::state::Word;
 use tehas_core::plugin::Cap;
 
@@ -38,9 +38,10 @@ pub struct Listing {
     pub left_out: Vec<(String, String)>,
 }
 
-/// Whether `chat` names a chat host.
+/// Whether `chat` names a chat host: the host's own parts, or an annex by
+/// its name (#4479).
 pub fn is_chat(chat: &str) -> bool {
-    CHATS.contains(&chat)
+    manifest::is_chat(chat)
 }
 
 /// The skills of the plugins of `get`'s settings, for `chat` or for all.
@@ -251,7 +252,10 @@ mod tests {
         );
         assert_eq!(l.entries[1].id, "spec");
         assert_eq!(l.entries[1].about, "Write the spec");
-        assert_eq!(l.entries[1].chats, CHATS);
+        assert_eq!(
+            l.entries[1].chats,
+            ["obeya", "wizard", "assistant", "plugin"]
+        );
         assert_eq!(l.entries.len(), 2);
     }
 
