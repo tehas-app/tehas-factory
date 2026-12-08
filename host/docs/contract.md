@@ -1827,10 +1827,28 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `api/plugin-verdict.schema.json` and
   their samples are not contract until the release that ships the feature.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
-  the shape is frozen at 2.1.0 and is only added to after it, and its 24
+  the shape is frozen at 2.1.0 and is only added to after it, and its 26
   fields are on the surface list now. Its enums are closed and fail
   closed, with no room for a value they do not name: a table with a new
-  value needs a newer factory, which an older one refuses.
+  value needs a newer factory, which an older one refuses. A route's
+  `operation` is a letter, then letters, digits, `_` and `.`, so a graphql
+  route names its document by the document's own name. A graphql route's
+  `type` is `query` or `mutation`, a query when left out, and no other
+  kind of route has one. `methods` maps each port method the adapter
+  supports, such as `code-host-writes.mark_change`, to its credential
+  kind, its `writes` and the route operations it may send; a table of no
+  `methods` holds as it did. A variable's `ty` is one of `number`,
+  `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `text(max)`,
+  `bool`, `id` (an opaque ASCII node id) and `list(ty)` of any of them,
+  each with a `?` after it for a value that may be null.
+- `api/adapter-operations.schema.json`, an adapter's persisted GraphQL
+  operations at `dist/operations.json`, ships in 2.1 on the same terms:
+  frozen at 2.1.0 and only added to after it, its 6 fields on the surface
+  list now, its enums closed and failing closed. Each operation holds its
+  name, its type, `query` or `mutation`, the sha256 of its text and the
+  text, one document of exactly that one operation. The adapter names an
+  operation by a request body of exactly `operation`, its name, and
+  `variables`, never a document, and the host sends the text it holds.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu`, so a release writes none. Its

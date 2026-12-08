@@ -5,9 +5,12 @@
 //! as data, every object closed, and holds it to the schema's words and
 //! patterns; a test holds this reader and the schema to the same samples.
 //! A field left out is absent, and a `null` is refused in every field, as
-//! the schema refuses it.
+//! the schema refuses it. A graphql route names a persisted operation of
+//! `dist/operations.json` (#3341), and `methods` lists each port method's
+//! routes; vetting holds the two files to each other.
 
 use serde::{Deserialize, Deserializer};
+use std::collections::BTreeMap;
 
 /// Where an adapter's release carries its route table: the one file of
 /// `dist/` that is neither code, a page nor a module.
@@ -19,6 +22,20 @@ struct Table {
     mapping: u8,
     origins: Vec<Origin>,
     routes: Vec<Route>,
+    #[serde(default, deserialize_with = "present")]
+    methods: Option<BTreeMap<String, PortMethod>>,
+}
+
+/// What one port method may send: the schema's one definition of
+/// `methods`, kept whole so its shape can change in one place.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortMethod {
+    #[serde(rename = "credential")]
+    _credential: Credential,
+    #[serde(rename = "writes")]
+    _writes: u32,
+    operations: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -42,8 +59,10 @@ enum Credential {
 #[serde(deny_unknown_fields)]
 struct Route {
     operation: String,
-    #[serde(rename = "kind")]
-    _kind: RouteKind,
+    kind: RouteKind,
+    #[serde(default, deserialize_with = "present")]
+    #[serde(rename = "type")]
+    op_type: Option<OperationType>,
     #[serde(default, deserialize_with = "present")]
     #[serde(rename = "method")]
     _method: Option<Method>,
@@ -70,12 +89,20 @@ struct Route {
     variables: Vec<Variable>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum RouteKind {
     Rest,
     Graphql,
     Sink,
+}
+
+/// A graphql route's operation type: a query when left out.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum OperationType {
+    Query,
+    Mutation,
 }
 
 #[derive(Deserialize)]
@@ -142,9 +169,22 @@ fn id(s: &str) -> bool {
     word(s, lower, |b| lower(b) || b.is_ascii_digit() || b == b'-')
 }
 
-/// `^[a-z][a-z0-9.]*$`: an operation.
+/// `^[A-Za-z][A-Za-z0-9_.]*$`: an operation, which for a graphql route is
+/// its document's own name.
 fn operation(s: &str) -> bool {
-    word(s, lower, |b| lower(b) || b.is_ascii_digit() || b == b'.')
+    word(s, |b| b.is_ascii_alphabetic(), |b| {
+        b.is_ascii_alphanumeric() || b == b'_' || b == b'.'
+    })
+}
+
+/// `^[a-z][a-z-]*\.[a-z_]+$`: a port method, such as
+/// `code-host-writes.mark_change`.
+fn port_method(s: &str) -> bool {
+    s.split_once('.').is_some_and(|(port, method)| {
+        word(port, lower, |b| lower(b) || b == b'-')
+            && !method.is_empty()
+            && method.bytes().all(|b| lower(b) || b == b'_')
+    })
 }
 
 /// Why `bytes` is not a route table of mapping 1, or None when it is.
@@ -175,7 +215,10 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
     }
     for r in &t.routes {
         if !operation(&r.operation) || r.when.as_ref().is_some_and(|w| !operation(&w.after)) {
-            return say("an operation is a-z, then a-z, 0-9 and .");
+            return say("an operation is A-Z or a-z, then those, 0-9, _ and .");
+        }
+        if r.op_type.is_some() && r.kind != RouteKind::Graphql {
+            return say("only a route of kind GraphQL has a type");
         }
         if !id(&r.origin) {
             return say("a route's origin is a-z, then a-z, 0-9 and -");
@@ -204,61 +247,73 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
             return say("a variable's name is a-z, then a-z, 0-9 and _");
         }
     }
+    for (name, m) in t.methods.iter().flatten() {
+        if !port_method(name) {
+            return say("a port method is a-z, then a-z and -, a ., then a-z and _");
+        }
+        if m.operations.is_empty() {
+            return say("a port method names one or more operations");
+        }
+        if m.operations.iter().any(|o| !operation(o)) {
+            return say("an operation is A-Z or a-z, then those, 0-9, _ and .");
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !m.operations.iter().all(|o| seen.insert(o)) {
+            return say("a port method names each operation once");
+        }
+    }
     None
 }
 
 #[cfg(test)]
 mod tests {
     use super::refused;
-    use crate::plugin::schema::{api, fits};
+    use crate::plugin::schema::{api, closed, fits};
     use serde_json::{json, Value};
 
-    /// A table of every field the schema has.
-    const TABLE: &str = r#"{
-            "mapping": 1,
-            "origins": [
-                {"id": "api", "host": "api.example.com", "credential": "factory"},
-                {"id": "assets", "host": "objects.example.com", "credential": "none"}
-            ],
-            "routes": [{
-                "operation": "issues.get",
-                "kind": "rest",
-                "method": "GET",
-                "path": "/items/{owner}/{number}",
-                "origin": "api",
-                "keys": [["number", "u64"]],
-                "pools": ["calls"],
-                "credential": "factory",
-                "accept": "application/json",
-                "expect_size": "small",
-                "limit": "one page",
-                "when": {"after": "issues.list", "status": 304},
-                "variables": [{"name": "owner", "ty": "string", "source": "instance"}]
-            }, {
-                "operation": "events.post",
-                "kind": "sink",
-                "origin": "api",
-                "pools": ["priced", "calls"],
-                "credential": "person"
-            }]
-        }"#;
 
     /// Each change the schema refuses, the reader refuses too, and the
-    /// whole table fits both.
+    /// sample of api/, a table of every field the schema has, fits both.
     #[test]
     fn the_reader_and_the_schema_take_the_same_tables() {
         let schema = api("adapter-routes.schema.json");
-        let t: Value = serde_json::from_str(TABLE).unwrap();
+        closed(&schema);
+        let sample = api("adapter-routes.sample.json");
+        let t = sample.clone();
+        // Puts `v` at `at`, an object's field or an array's item, which may
+        // be new.
+        let set = |t: &mut Value, at: &str, v| {
+            let (up, key) = at.rsplit_once('/').unwrap();
+            let up = t.pointer_mut(up).unwrap();
+            match key.parse::<usize>() {
+                Ok(i) if up.is_array() => up[i] = v,
+                _ => up[key] = v,
+            }
+        };
         assert!(fits(&t, &schema));
         assert_eq!(refused(t.to_string().as_bytes()), None);
-        let bent: [(&str, Value); 17] = [
+        // Only added to: a table of before #3341, of no type and no methods,
+        // still fits both, and so do a GraphQL document's own names.
+        let mut before = t.clone();
+        before.as_object_mut().unwrap().remove("methods");
+        before["routes"][2].as_object_mut().unwrap().remove("type");
+        for name in ["BoardMoreFiles", "code_host.releases", "tickets.notes"] {
+            before["routes"][2]["operation"] = json!(name);
+            before["routes"][0]["when"]["after"] = json!(name);
+            assert!(fits(&before, &schema), "the schema left {name}");
+            assert_eq!(refused(before.to_string().as_bytes()), None, "{name}");
+        }
+        let bent = [
             ("/mapping", json!(2)),
             ("/origins", json!([])),
             ("/routes", json!([])),
             ("/origins/0/id", json!("Api")),
             ("/origins/0/host", json!("api.example.com:443")),
             ("/origins/0/credential", json!("app")),
-            ("/routes/0/operation", json!("Issues.get")),
+            ("/routes/0/operation", json!("9issues.get")),
+            ("/routes/0/operation", json!("issues-get")),
+            ("/routes/0/type", json!("query")),
+            ("/routes/2/type", json!("subscription")),
             ("/routes/0/kind", json!("soap")),
             ("/routes/0/method", json!("HEAD")),
             ("/routes/0/path", json!("repos")),
@@ -266,13 +321,22 @@ mod tests {
             ("/routes/0/keys", json!([["9n", "u64"]])),
             ("/routes/0/pools", json!([])),
             ("/routes/0/when/status", json!(600)),
-            ("/routes/0/when/after", json!("Issues")),
+            ("/routes/0/when/after", json!("_issues")),
             ("/routes/0/variables/0/name", json!("Owner")),
             ("/routes/0/variables/0/source", json!("env")),
+            ("/methods", json!([])),
+            ("/methods/tickets.extras/credential", json!("app")),
+            ("/methods/tickets.extras/writes", json!(-1)),
+            ("/methods/tickets.extras/writes", json!(1u64 << 32)),
+            ("/methods/tickets.extras/writes", json!("0")),
+            ("/methods/tickets.extras/operations", json!([])),
+            ("/methods/tickets.extras/operations", json!(["issues.get", "issues.get"])),
+            ("/methods/tickets.extras/operations/1", json!("Ticket Extras")),
+            ("/methods/tickets.extras/operations/1", json!("_TicketExtras")),
         ];
         for (at, v) in bent {
-            let mut t: Value = serde_json::from_str(TABLE).unwrap();
-            *t.pointer_mut(at).unwrap() = v;
+            let mut t = sample.clone();
+            set(&mut t, at, v);
             assert!(!fits(&t, &schema), "the schema took {at}");
             assert!(
                 refused(t.to_string().as_bytes()).is_some(),
@@ -288,8 +352,10 @@ mod tests {
             "/routes/0/limit",
             "/routes/0/when",
             "/routes/0/variables",
+            "/routes/2/type",
+            "/methods",
         ] {
-            let mut t: Value = serde_json::from_str(TABLE).unwrap();
+            let mut t = sample.clone();
             *t.pointer_mut(at).unwrap() = Value::Null;
             assert!(!fits(&t, &schema), "the schema took null at {at}");
             assert!(
@@ -303,13 +369,35 @@ mod tests {
             ("/routes/0", "body"),
             ("/routes/0/when", "then"),
             ("/routes/0/variables/0", "default"),
+            ("/methods/tickets.extras", "intent"),
         ] {
-            let mut t: Value = serde_json::from_str(TABLE).unwrap();
+            let mut t = sample.clone();
             t.pointer_mut(at).unwrap()[key] = json!("x");
             assert!(!fits(&t, &schema), "the schema took {key} at {at:?}");
             assert!(
                 refused(t.to_string().as_bytes()).is_some(),
                 "the reader took {key} at {at:?}"
+            );
+        }
+        for field in ["credential", "writes", "operations"] {
+            let mut t = sample.clone();
+            t["methods"]["tickets.extras"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(!fits(&t, &schema), "the schema took a method of no {field}");
+            assert!(
+                refused(t.to_string().as_bytes()).is_some(),
+                "the reader took a method of no {field}"
+            );
+        }
+        for name in ["tickets", "Tickets.extras", "tickets.Extras", "tickets.", ".extras", "-t.x", "tickets.extras.more"] {
+            let mut t = sample.clone();
+            t["methods"][name] = t["methods"]["tickets.extras"].clone();
+            assert!(!fits(&t, &schema), "the schema took the method {name}");
+            assert!(
+                refused(t.to_string().as_bytes()).is_some(),
+                "the reader took the method {name}"
             );
         }
         for bytes in [&b"not json"[..], b"[]", b"{\"mapping\": 1}"] {

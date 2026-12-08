@@ -6,6 +6,7 @@
 //! given and nothing else: the commands fetch them.
 
 mod js;
+mod operations;
 mod routes;
 mod web;
 
@@ -210,6 +211,16 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             out.extend(why.map(|w| format!("{path}: {w}")));
             continue;
         }
+        if path == operations::OPERATIONS {
+            let why = match m.kind {
+                Kind::Adapter => operations::refused(bytes),
+                Kind::Plugin => {
+                    Some("an adapter's persisted operations, and this is a plugin".to_string())
+                }
+            };
+            out.extend(why.map(|w| format!("{path}: {w}")));
+            continue;
+        }
         let side = if path.starts_with(VIEW) {
             Side::View
         } else {
@@ -237,7 +248,7 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
                 out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
             }
             _ => out.push(format!(
-                "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"
+                "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"
             )),
         }
     }
@@ -815,8 +826,9 @@ mod tests {
         );
     }
 
-    /// An adapter's release carries its route table at dist/routes.json,
-    /// read as the table, and no other JSON file.
+    /// An adapter's release carries its route table at dist/routes.json and
+    /// its persisted operations at dist/operations.json, each read as its
+    /// schema has it, and no other JSON file.
     #[test]
     fn an_adapter_keeps_its_route_table_at_one_path() {
         let m = manifest::read(
@@ -840,10 +852,27 @@ mod tests {
             refused(&m, &got),
             ["dist/routes.json: mapping is 1, as api/adapter-routes.schema.json has it"]
         );
-        let got = with(base, "dist/wasm/routes.json", table.into());
+        let got = with(base.clone(), "dist/wasm/routes.json", table.into());
         assert_eq!(
             refused(&m, &got),
-            ["dist/wasm/routes.json: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"]
+            ["dist/wasm/routes.json: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"]
+        );
+        let list = include_str!("../../../../api/adapter-operations.sample.json");
+        let got = with(base.clone(), "dist/operations.json", list.into());
+        assert_eq!(refused(&m, &got), Vec::<String>::new());
+        let got = with(
+            base.clone(),
+            "dist/operations.json",
+            list.replace("\"corpus\": 1", "\"corpus\": 2").into(),
+        );
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it"]
+        );
+        let got = with(base, "dist/view/operations.json", list.into());
+        assert_eq!(
+            refused(&m, &got),
+            ["dist/view/operations.json: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"]
         );
     }
 
@@ -854,12 +883,13 @@ mod tests {
         let ok = with(base.clone(), "dist/wasm/score.wasm", module(64));
         assert!(refused(&m, &ok).is_empty(), "{:?}", refused(&m, &ok));
         for (path, why) in [
-            ("dist/wasm/score.cwasm", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
-            ("dist/lib/native.so", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
-            ("dist/view/logo.png", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
-            ("dist/driver/main.js.map", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
-            ("dist/view/routes.json", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json"),
+            ("dist/wasm/score.cwasm", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"),
+            ("dist/lib/native.so", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"),
+            ("dist/view/logo.png", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"),
+            ("dist/driver/main.js.map", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"),
+            ("dist/view/routes.json", "not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"),
             ("dist/routes.json", "an adapter's route table, and this is a plugin"),
+            ("dist/operations.json", "an adapter's persisted operations, and this is a plugin"),
             ("dist/wasm/other.wasm", "a .wasm the manifest's wasm and view_wasm do not list"),
             ("dist/view/_kit/island.js", "the kit's place, which the gate serves"),
             ("dist/a\nb.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
