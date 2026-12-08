@@ -10,7 +10,7 @@
 use super::manifest::Required;
 
 /// The part of [`super::manifest::PARTS`] tehas checks itself.
-pub const TEHAS: &str = "tehas";
+const TEHAS: &str = "tehas";
 
 /// The `<major>.<minor>` of a release as `docs/version.txt` names it: its
 /// first line, such as `v2.1.0-alpha.2+abc1234`, read up to the `+`. None
