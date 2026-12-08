@@ -8,6 +8,14 @@ package tehas:adapter@2.0.0;
 /// The ports' types, each written once, for both ways across. The
 /// world's one type owner: it holds no function.
 interface outcome {
+  /// What git is to do at a remote.
+  enum access {
+    /// Fetch.
+    fetch,
+    /// Push.
+    push,
+  }
+
   /// An account, with its realm and the supplier's stable id.
   record account {
     /// The supplier it belongs to.
@@ -88,6 +96,14 @@ interface outcome {
     /// refuses them. An adapter may answer more reads; one that does not
     /// answers any other call `Refused(Unsupported)`.
     anonymous,
+  }
+
+  /// A write of several parts, applied in order, that says how far it got.
+  record applied-proposal-part {
+    /// The parts applied, in order.
+    done: list<proposal-part>,
+    /// The part that stopped it, and why. None when every part was applied.
+    stopped: option<tuple<proposal-part, outcome>>,
   }
 
   /// A write of several parts, applied in order, that says how far it got.
@@ -818,6 +834,11 @@ interface outcome {
     stopped,
   }
 
+  /// A git remote, `https` or `ssh`, returned for git alone, never taken by
+  /// a port. Checked when made: `https://`, `ssh://`, or the short ssh form
+  /// `user@host:path`.
+  type git-remote = string;
+
   /// What happened to a ticket.
   variant happened {
     /// A mark went on.
@@ -1236,6 +1257,23 @@ interface outcome {
   /// checked when made.
   type marker-word = string;
 
+  /// How a change merges. It may grow: an adapter's match on it has an arm
+  /// for the rest, and that arm refuses the merge.
+  enum merge-how {
+    /// A merge commit.
+    merge,
+    /// The change's commits as one commit.
+    squash,
+    /// Its commits on top of the base.
+    rebase,
+    /// The way the site's settings for the project make the default: a
+    /// caller that keeps no rule of its own leaves it to the project.
+    site,
+    /// A way this copy does not know: `Refused(Invalid)` before any
+    /// request, never written.
+    unknown,
+  }
+
   /// Whether a change can merge now. A conflict wins: a change whose
   /// branch conflicts with its base is `No(Conflict)`, whatever else holds
   /// it. While the site has not worked out whether it conflicts, the answer
@@ -1303,6 +1341,38 @@ interface outcome {
     body: body,
     /// Our markers, beside the body.
     markers: list<marker>,
+  }
+
+  /// A change to open.
+  record new-change {
+    /// The branch it merges from.
+    head: branch,
+    /// The branch it merges into.
+    base: branch,
+    /// Its title.
+    title: string,
+    /// Its body.
+    body: body,
+    /// Open it as a draft.
+    draft: bool,
+    /// The blueprints this change closes when it merges. The adapter writes
+    /// them in its site's syntax, apart from `body`, and keeps them when an
+    /// `edit_change` replaces the body.
+    closes: list<blueprint-no>,
+  }
+
+  /// A release to make.
+  record new-release {
+    /// The tag it is of.
+    tag: tag-name,
+    /// Its title.
+    title: string,
+    /// Its notes.
+    notes: body,
+    /// Make it as a draft.
+    draft: bool,
+    /// Mark it as a prerelease.
+    prerelease: bool,
   }
 
   /// A ticket to file.
@@ -1484,9 +1554,25 @@ interface outcome {
   }
 
   /// A write's answer: what it made, and where a person opens it.
+  record posted-change-no {
+    /// What it made.
+    id: change-no,
+    /// Where a person opens it.
+    link: web-link,
+  }
+
+  /// A write's answer: what it made, and where a person opens it.
   record posted-comment-id {
     /// What it made.
     id: comment-id,
+    /// Where a person opens it.
+    link: web-link,
+  }
+
+  /// A write's answer: what it made, and where a person opens it.
+  record posted-release-id {
+    /// What it made.
+    id: release-id,
     /// Where a person opens it.
     link: web-link,
   }
@@ -1515,6 +1601,48 @@ interface outcome {
 
   /// A project as its site names it, for display. A caller never parses it.
   type project-name = string;
+
+  /// Files committed on a fresh branch from `base`, and a change opened for
+  /// them. Asked twice with the same inputs, it answers the same change while
+  /// that change is open or merged. Once it was closed unmerged, the next ask
+  /// moves `branch` to a fresh commit of the same files from `base` and opens
+  /// a new change; the closed one is never reopened or answered again. The
+  /// branch is the proposal's own then, so `takeover` is not asked. The
+  /// files are named by sum; their bytes come from the caller's `Blobs`.
+  record proposal {
+    /// The commit the branch starts from.
+    base: commit-id,
+    /// The branch.
+    branch: branch,
+    /// The files, each by its sum.
+    files: list<tuple<repo-path, sum>>,
+    /// The commit's message, written as given, with one line end after it.
+    /// One commit, with `base` its one parent.
+    message: string,
+    /// The change to open.
+    change: new-change,
+    /// What to do when `branch` is already there and is not this proposal.
+    takeover: takeover,
+  }
+
+  /// One part of a `Proposal`.
+  enum proposal-part {
+    /// The branch.
+    branch,
+    /// The commit.
+    commit,
+    /// The change.
+    change,
+  }
+
+  /// What `propose` made: the change, and the head commit it opened at, so a
+  /// caller merges at that head without a read that races an outside push.
+  record proposed {
+    /// The change.
+    change: posted-change-no,
+    /// The commit it opened at.
+    head: commit-id,
+  }
 
   /// What a question of the factory's is for.
   enum question-kind {
@@ -1857,6 +1985,31 @@ interface outcome {
     unknown,
   }
 
+  /// A status tehas posts on a commit, as a plugin's hook does. `link` is
+  /// the one `WebLink` a port takes: shown beside the status, never called.
+  record status {
+    /// Its name. The newest status of a name on a commit wins.
+    name: string,
+    /// Its state.
+    state: status-state,
+    /// One line about it.
+    about: string,
+    /// A link shown beside it, never called.
+    link: option<web-link>,
+  }
+
+  /// The state of a status.
+  enum status-state {
+    /// Not finished.
+    pending,
+    /// Passed.
+    passed,
+    /// Failed.
+    failed,
+    /// Ended in error.
+    errored,
+  }
+
   /// The parts of one press or one decision, applied in this order. The one
   /// path by which marks go on and off a ticket, acts included. The note part
   /// is written when `note` or `markers` is given: its text, and its markers
@@ -1910,6 +2063,47 @@ interface outcome {
 
   /// A tag. Checked when made: git's rules for a ref name.
   type tag-name = string;
+
+  /// The caller's rule for a branch that is already there, applied by the
+  /// adapter as written, so the adapter decides nothing of its own.
+  variant takeover {
+    /// Never move it: `Refused(Exists)`.
+    never,
+    /// Move it when every commit on it past `base`'s history is by this
+    /// handle's account and no open change uses it: an earlier proposal of
+    /// the caller's own that was left. Else `Refused(Exists)`.
+    own-without-change,
+    /// Move it when exactly one commit on it is past `base`'s history, as
+    /// `OwnWithoutChange` counts them, that commit has one parent, its
+    /// message is `message`, and no open change uses it, whoever wrote the
+    /// commit: a proposal left by one account and pressed again by another.
+    /// `base` may have moved on since that commit was made: its parent is
+    /// then an older commit of `base`'s history. The two messages compare
+    /// as bytes once white space at the end of each (spaces, tabs, line
+    /// ends) is taken off; nothing else is folded, not case, not inner
+    /// white space, not a trailer. A caller that passes its
+    /// `Proposal.message` matches the commit `propose` left. Else
+    /// `Refused(Exists)`.
+    same-shape(takeover-same-shape),
+    /// A rule this copy does not know: `Refused(Invalid)` before any request.
+    unknown,
+  }
+
+  /// Move it when exactly one commit on it is past `base`'s history, as
+  /// `OwnWithoutChange` counts them, that commit has one parent, its
+  /// message is `message`, and no open change uses it, whoever wrote the
+  /// commit: a proposal left by one account and pressed again by another.
+  /// `base` may have moved on since that commit was made: its parent is
+  /// then an older commit of `base`'s history. The two messages compare
+  /// as bytes once white space at the end of each (spaces, tabs, line
+  /// ends) is taken off; nothing else is folded, not case, not inner
+  /// white space, not a trailer. A caller that passes its
+  /// `Proposal.message` matches the commit `propose` left. Else
+  /// `Refused(Exists)`.
+  record takeover-same-shape {
+    /// The message the one commit must have.
+    message: string,
+  }
 
   /// A target: a set of tickets with a title and maybe a due date.
   record target {
@@ -2357,7 +2551,7 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{account, account-id, actor, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, filed, filter, happened-kind, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, meter-row, new-blueprint, new-ticket, outcome, part, posted-blueprint-no, posted-comment-id, posted-ticket-key, priority, realm, release, repo-path, report, rev, review-comment, revision, sign-in-state, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
+  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, bound, branch, caller, change, change-delta, change-digest, change-event, change-filter, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, new-blueprint, new-change, new-release, new-ticket, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-release-id, posted-ticket-key, priority, proposal, proposal-part, proposed, realm, release, release-id, repo-path, report, rev, review-comment, revision, sign-in-state, standing, status, step, step-part, sum, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, window, with-closer, within};
   use http.{outbound};
 
   /// The realms this site serves: a code host serves all three where
@@ -2818,6 +3012,19 @@ interface site {
     latest-release: func() -> result<option<release>, outcome>;
     /// The release of a tag.
     release: func(tag: tag-name) -> result<release, outcome>;
+    /// One release file into `into`, within a size and time limit. The
+    /// credential goes to the site's own hosts only.
+    ///
+    /// A sink: the adapter answers the request that fetches the bytes, and the
+    /// host sends it through the gate on the call's route and streams the
+    /// answer to the caller (10.2). The component never holds the bytes.
+    download: func(tag: tag-name, file: file-name, limit: string) -> result<outbound, outcome>;
+    /// The source at a commit as a tarball.
+    ///
+    /// A sink: the adapter answers the request that fetches the bytes, and the
+    /// host sends it through the gate on the call's route and streams the
+    /// answer to the caller (10.2). The component never holds the bytes.
+    archive: func(at: commit-id, limit: string) -> result<outbound, outcome>;
     /// Has anything changed since this token.
     changed: func(since: option<change-token>) -> result<tuple<bool, change-token>, outcome>;
     /// Changes and their comments changed since the cursor, with bodies,
@@ -2827,6 +3034,53 @@ interface site {
     /// A page with `more` holds at most `bound` changes and never none; it
     /// may hold fewer.
     delta: func(%from: option<cursor>, bound: bound) -> result<change-delta, outcome>;
+    /// The remote for git, with a credential for this handle's actor.
+    remote: func(access: access) -> result<git-remote, outcome>;
+  }
+
+  /// The code host port's writes.
+  resource code-host-writes {
+    /// A code host write handle.
+    open: static func(by: actor, caller: caller) -> result<code-host-writes, outcome>;
+    /// The reports since the last take, each kind once with its count.
+    take-reports: func() -> list<report>;
+    /// Open a change.
+    open-change: func(new: new-change) -> result<posted-change-no, outcome>;
+    /// The title and body. Keeps `closes`, and the markers not named in
+    /// `markers`.
+    edit-change: func(no: change-no, title: option<string>, body: option<string>, markers: marker-edit) -> result<web-link, outcome>;
+    /// Put a mark on a change.
+    mark-change: func(no: change-no, mark: mark) -> result<_, outcome>;
+    /// Take a mark off a change.
+    unmark-change: func(no: change-no, mark: mark) -> result<_, outcome>;
+    /// Write a comment on a change, its markers beside it.
+    comment-change: func(no: change-no, body: string, markers: list<marker>) -> result<posted-comment-id, outcome>;
+    /// Close a change unmerged.
+    close-change: func(no: change-no) -> result<_, outcome>;
+    /// Merge only if the head is still `head`: `Conflict(HeadMoved)` if not.
+    merge: func(no: change-no, head: commit-id, how: merge-how) -> result<_, outcome>;
+    /// The whole bump, idempotent by its inputs while its change is open
+    /// or merged (see `Proposal`). A branch already there is handled by
+    /// `p.takeover`. Answers the change and its head.
+    ///
+    /// Its files are not arguments: the adapter reads them through `blobs`, by
+    /// the sums the call names, while the call is in flight (10.2).
+    propose: func(p: proposal) -> result<proposed, applied-proposal-part>;
+    /// Same tag on the same commit is done; elsewhere `Conflict(Elsewhere)`.
+    tag: func(name: tag-name, at: commit-id) -> result<_, outcome>;
+    /// The newest status of this name on a commit wins.
+    set-status: func(at: commit-id, status: status) -> result<_, outcome>;
+    /// A release of a tag, as a draft or published. The same tag twice is
+    /// the same release.
+    new-release: func(new: new-release) -> result<posted-release-id, outcome>;
+    /// One file of a release, its bytes from `files` by its sum. The same
+    /// name with the same length is done; with another, `Refused(Exists)`.
+    ///
+    /// Its files are not arguments: the adapter reads them through `blobs`, by
+    /// the sums the call names, while the call is in flight (10.2).
+    upload: func(release: release-id, name: file-name, file: sum) -> result<_, outcome>;
+    /// A draft made public. Already published is done.
+    publish-release: func(release: release-id) -> result<_, outcome>;
   }
 }
 
@@ -2836,5 +3090,6 @@ world adapter {
   import outcome;
   import http;
   import log;
+  import blobs;
   export site;
 }

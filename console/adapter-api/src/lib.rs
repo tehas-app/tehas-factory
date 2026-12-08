@@ -4,6 +4,8 @@
 //! and the caller's side of the adapter host's sockets (10.6).
 //!
 //! - `bindings`: what wasmtime generates from the WIT.
+//! - `blobs`: `blobs.read`, the files the write call in flight was given,
+//!   each checked against its sum before the adapter reads it.
 //! - `cross`: each port type to the world's and back, every answer held to
 //!   the ports' rules on the way in.
 //! - `imports`: the check the host's loader runs on a component's imports
@@ -36,6 +38,7 @@
 //! `tests/caller_laws.rs`.
 
 pub mod bindings;
+pub mod blobs;
 pub mod caller;
 pub mod cross;
 pub mod frame;

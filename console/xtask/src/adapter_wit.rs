@@ -32,7 +32,12 @@
 //! - a sink, a `&mut dyn Write` argument, is not written: the method
 //!   answers the request to make, `result<outbound, outcome>` with
 //!   `outbound` from `http`, and the host sends it and streams the answer
-//!   to the caller (10.2). Its answer in the ports is `Did`.
+//!   to the caller (10.2). Its answer in the ports is `Did`;
+//! - the files a write sends, a `&dyn Blobs` argument, are not written:
+//!   the adapter reads them through the imported `blobs`, by the sums the
+//!   call names (10.2);
+//! - a `Remote` crosses as its URL, `git-remote`: it holds a credential,
+//!   which the host fills (10.2), and no secret crosses.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,7 +72,8 @@ pub struct World {
     /// `Refused(Unsupported)` until they join.
     pub later: &'static [(&'static str, &'static str)],
     /// The interfaces the world imports, in its order: `outcome`, written
-    /// here, and those written by hand beside it (`http.wit`, `log.wit`).
+    /// here, and those written by hand beside it (`http.wit`, `log.wit`,
+    /// `blobs.wit`).
     pub imports: &'static [&'static str],
 }
 
@@ -81,6 +87,7 @@ pub const PORTS: World = World {
         ("Blueprints", "blueprints"),
         ("BlueprintWrites", "blueprint_writes"),
         ("CodeHost", "code_host"),
+        ("CodeHostWrites", "code_host_writes"),
     ],
     site: &["realms", "meter", "mark_name", "marker_text"],
     // No secret crosses into the engine (10.2): core mints the tokens and
@@ -93,20 +100,16 @@ pub const PORTS: World = World {
         ("Identity", "signed_in"),
         ("Site", "until"),
     ],
-    // A file's bytes into a writer cross as a stream, and a remote crosses
-    // as its URL with the host's credential (10.2): both to come.
     later: &[
-        ("CodeHost", "download"),
-        ("CodeHost", "archive"),
-        ("CodeHost", "remote"),
         // The code host's public fact, asked of identity by the plugin
         // gate: answered by the adapter host until the world holds it.
         ("Identity", "public"),
     ],
-    // The type owner, the one way to the network (10.3), and the pass's
-    // log. More imports join as minors when their host side lands: an
-    // older component imports less than the host links.
-    imports: &["outcome", "http", "log"],
+    // The type owner, the one way to the network (10.3), the pass's log,
+    // and the files the write call in flight was given. More imports join
+    // as minors when their host side lands: an older component imports
+    // less than the host links.
+    imports: &["outcome", "http", "log", "blobs"],
 };
 
 const HEADER: &str = "\
@@ -339,6 +342,8 @@ struct Writer<'a> {
     inner: RefCell<BTreeMap<String, String>>,
     /// Whether a method of `site` is a sink, so `site` uses `outbound`.
     sinks: RefCell<bool>,
+    /// Whether a method drops its files, so the world must import `blobs`.
+    blobs: RefCell<bool>,
 }
 
 /// The constructor's name, which no method of a resource may take.
@@ -352,6 +357,11 @@ const SINK_DOCS: &str = "A sink: the adapter answers the request that fetches th
                          host sends it through the gate on the call's route and streams the\n\
                          answer to the caller (10.2). The component never holds the bytes.";
 
+/// What the writer says of a write that sends files, after its own docs.
+const BLOBS_DOCS: &str =
+    "Its files are not arguments: the adapter reads them through `blobs`, by\n\
+                          the sums the call names, while the call is in flight (10.2).";
+
 /// Whether `ty` is a sink: a `&mut dyn Write` the method writes into.
 fn sink(ty: &Type) -> bool {
     let Type::Reference(r) = ty else { return false };
@@ -364,6 +374,24 @@ fn sink(ty: &Type) -> bool {
             _ => false,
         })
 }
+
+/// Whether `ty` is the files a write sends: a `&dyn Blobs`, read through
+/// the imported `blobs` and never written.
+fn blobs(ty: &Type) -> bool {
+    let Type::Reference(r) = ty else { return false };
+    let Type::TraitObject(t) = &*r.elem else {
+        return false;
+    };
+    r.mutability.is_none()
+        && t.bounds.iter().any(|b| match b {
+            TypeParamBound::Trait(t) => last(&t.path).is_some_and(|s| s.ident == "Blobs"),
+            _ => false,
+        })
+}
+
+/// A port type that crosses as another: a `Remote` holds a credential, so
+/// it crosses as its URL and the host fills the credential (10.2).
+const CROSSES_AS: &[(&str, &str)] = &[("Remote", "GitRemote")];
 
 /// Each line of `text` as a `///` line at `indent`.
 fn doc_lines(text: &str, indent: &str) -> String {
@@ -478,6 +506,13 @@ impl Writer<'_> {
         if let Some(s) = simple {
             return Ok(s.to_string());
         }
+        if let Some((_, to)) = CROSSES_AS.iter().find(|(from, _)| *from == name) {
+            if !a.is_empty() {
+                return Err(format!("no WIT for {}", show(whole)));
+            }
+            let to: Type = syn::parse_str(to).map_err(|e| format!("{to}: {e}"))?;
+            return self.ty(&to);
+        }
         match (name.as_str(), a.as_slice()) {
             ("Option", [t]) => return Ok(format!("option<{}>", self.ty(t)?)),
             ("Vec", [t]) => return Ok(format!("list<{}>", self.ty(t)?)),
@@ -579,6 +614,10 @@ impl Writer<'_> {
                 let syn::Pat::Ident(id) = &*t.pat else {
                     return Err(format!("{name}: an argument without a name"));
                 };
+                if blobs(&t.ty) {
+                    *self.blobs.borrow_mut() = true;
+                    continue;
+                }
                 if sink(&t.ty) {
                     if sinks {
                         return Err(format!("{name}: two sinks"));
@@ -662,6 +701,14 @@ impl Writer<'_> {
             if line.ends_with(&format!("-> {SINK};")) {
                 out.push_str(&format!("{indent}///\n"));
                 out.push_str(&doc_lines(SINK_DOCS, indent));
+            }
+            let sends = f.sig.inputs.iter().any(|i| match i {
+                FnArg::Typed(t) => blobs(&t.ty),
+                FnArg::Receiver(_) => false,
+            });
+            if sends {
+                out.push_str(&format!("{indent}///\n"));
+                out.push_str(&doc_lines(BLOBS_DOCS, indent));
             }
             out.push_str(&format!("{indent}{line}\n"));
         }
@@ -873,10 +920,14 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
         writing: RefCell::new(String::new()),
         inner: RefCell::new(BTreeMap::new()),
         sinks: RefCell::new(false),
+        blobs: RefCell::new(false),
     };
     let site = w.site()?;
     if *w.sinks.borrow() && !world.imports.contains(&"http") {
         return Err("a sink answers an http outbound, and the world imports no http".into());
+    }
+    if *w.blobs.borrow() && !world.imports.contains(&"blobs") {
+        return Err("a write reads its files through blobs, and the world imports no blobs".into());
     }
     let types = w.types()?;
     let imports: String = world

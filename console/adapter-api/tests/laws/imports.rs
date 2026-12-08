@@ -2,8 +2,9 @@
 //! it instantiates it (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
 //! 10.2: "Imports, what the host provides, and nothing else"; 10.1's
 //! check of the built component's imports held at the door). The allowed
-//! set is the world's own `outcome`, `http` and `log` at its version, and
-//! `http` must be among them. No WASI crosses, clocks and random included.
+//! set is the world's own `outcome`, `http`, `log` and `blobs` at its
+//! version, and `http` must be among them. No WASI crosses, clocks and
+//! random included.
 //!
 //! The components of `tests/imports/*.wat` name their imports by hand. The
 //! probe of `Kind::Foreign` is built against one world of
@@ -46,14 +47,18 @@ fn refused_naming(text: &str, named: &[&str]) {
 }
 
 #[test]
-fn the_world_is_outcome_http_and_log_and_http_is_needed() {
-    assert_eq!(imports::WORLD, ["outcome", "http", "log"]);
+fn the_world_is_outcome_http_log_and_blobs_and_http_is_needed() {
+    assert_eq!(imports::WORLD, ["outcome", "http", "log", "blobs"]);
     assert_eq!(imports::NEEDED, "http");
 }
 
 #[test]
 fn a_component_of_the_worlds_imports_passes() {
     checked(include_str!("../imports/of-the-world.wat")).expect("the world's imports pass");
+    assert!(
+        include_str!("../imports/of-the-world.wat").contains(&imports::import_of("blobs")),
+        "the fixture imports blobs"
+    );
 }
 
 #[test]
@@ -74,7 +79,7 @@ fn a_component_with_no_http_is_refused() {
 fn an_extra_import_of_the_worlds_package_is_refused() {
     refused_naming(
         include_str!("../imports/extra-import.wat"),
-        &[&imports::import_of("blobs")],
+        &[&imports::import_of("ledger")],
     );
 }
 

@@ -567,28 +567,6 @@ fn a_commit_that_does_not_read_is_unread_never_a_value() {
 }
 
 #[test]
-fn what_is_not_in_the_world_yet_is_unsupported_and_never_asked() {
-    let w = World::new();
-    let at = w.head("main").unwrap();
-    let (_a, mut h) = through(&w, Lie::Trap);
-    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
-    let mut sink = Vec::new();
-    assert_eq!(
-        h.download(
-            &TagName::new("v1.0.0").unwrap(),
-            &FileName::new("a.txt").unwrap(),
-            10,
-            &mut sink
-        ),
-        unsupported
-    );
-    assert_eq!(h.archive(&at, 10, &mut sink), unsupported);
-    assert_eq!(h.remote(Access::Fetch).map(|_| ()), unsupported);
-    // The host traps on every call it is asked: none of these was asked.
-    assert_eq!(h.take_reports(), Vec::new());
-}
-
-#[test]
 fn a_trap_is_the_ports_failure_and_its_report() {
     let w = World::new();
     let (_a, mut h) = through(&w, Lie::Trap);
