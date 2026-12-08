@@ -1836,8 +1836,9 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `type` is `query` or `mutation`, a query when left out, and no other
   kind of route has one. `methods` maps each port method the adapter
   supports, such as `code-host-writes.mark_change`, to its credential
-  kind, its `writes` and the route operations it may send; a table of no
-  `methods` holds as it did. A variable's `ty` is one of `number`,
+  kind, its `writes` and the route operations it may send, each the
+  `operation` of a route of the table; a table of no `methods` holds as it
+  did. A variable's `ty` is one of `number`,
   `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `text(max)`,
   `bool`, `id` (an opaque ASCII node id) and `list(ty)` of any of them,
   each with a `?` after it for a value that may be null.

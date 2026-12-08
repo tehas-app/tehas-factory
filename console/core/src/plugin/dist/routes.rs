@@ -135,8 +135,7 @@ struct When {
 #[serde(deny_unknown_fields)]
 struct Variable {
     name: String,
-    #[serde(rename = "ty")]
-    _ty: String,
+    ty: String,
     #[serde(rename = "source")]
     _source: Source,
 }
@@ -172,9 +171,11 @@ fn id(s: &str) -> bool {
 /// `^[A-Za-z][A-Za-z0-9_.]*$`: an operation, which for a graphql route is
 /// its document's own name.
 fn operation(s: &str) -> bool {
-    word(s, |b| b.is_ascii_alphabetic(), |b| {
-        b.is_ascii_alphanumeric() || b == b'_' || b == b'.'
-    })
+    word(
+        s,
+        |b| b.is_ascii_alphabetic(),
+        |b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.',
+    )
 }
 
 /// `^[a-z][a-z-]*\.[a-z_]+$`: a port method, such as
@@ -185,6 +186,26 @@ fn port_method(s: &str) -> bool {
             && !method.is_empty()
             && method.bytes().all(|b| lower(b) || b == b'_')
     })
+}
+
+/// A variable's type, as host/docs/contract.md lists the words: one of
+/// them, or `list(` one of them `)`, each with an optional `?` after it for
+/// a value that may be null. `text(max)` takes a `max` of 1 or more, with
+/// no leading 0.
+fn ty(s: &str) -> bool {
+    let s = s.strip_suffix('?').unwrap_or(s);
+    let s = match s.strip_prefix("list(").and_then(|r| r.strip_suffix(')')) {
+        Some(item) => item.strip_suffix('?').unwrap_or(item),
+        None => s,
+    };
+    if let Some(max) = s.strip_prefix("text(").and_then(|r| r.strip_suffix(')')) {
+        return word(max, |b| matches!(b, b'1'..=b'9'), |b| b.is_ascii_digit())
+            && max.parse::<u32>().is_ok();
+    }
+    matches!(
+        s,
+        "number" | "bigid" | "sha" | "ref" | "tag" | "label" | "login" | "datetime" | "bool" | "id"
+    )
 }
 
 /// Why `bytes` is not a route table of mapping 1, or None when it is.
@@ -246,6 +267,9 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
         if r.variables.iter().any(|v| !word(&v.name, lower, name)) {
             return say("a variable's name is a-z, then a-z, 0-9 and _");
         }
+        if r.variables.iter().any(|v| !ty(&v.ty)) {
+            return say("a variable's ty is a word of host/docs/contract.md");
+        }
     }
     for (name, m) in t.methods.iter().flatten() {
         if !port_method(name) {
@@ -261,6 +285,13 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
         if !m.operations.iter().all(|o| seen.insert(o)) {
             return say("a port method names each operation once");
         }
+        if !m
+            .operations
+            .iter()
+            .all(|o| t.routes.iter().any(|r| r.operation == *o))
+        {
+            return say("a port method names only operations of the table's routes");
+        }
     }
     None
 }
@@ -270,7 +301,6 @@ mod tests {
     use super::refused;
     use crate::plugin::schema::{api, closed, fits};
     use serde_json::{json, Value};
-
 
     /// Each change the schema refuses, the reader refuses too, and the
     /// sample of api/, a table of every field the schema has, fits both.
@@ -330,9 +360,18 @@ mod tests {
             ("/methods/tickets.extras/writes", json!(1u64 << 32)),
             ("/methods/tickets.extras/writes", json!("0")),
             ("/methods/tickets.extras/operations", json!([])),
-            ("/methods/tickets.extras/operations", json!(["issues.get", "issues.get"])),
-            ("/methods/tickets.extras/operations/1", json!("Ticket Extras")),
-            ("/methods/tickets.extras/operations/1", json!("_TicketExtras")),
+            (
+                "/methods/tickets.extras/operations",
+                json!(["issues.get", "issues.get"]),
+            ),
+            (
+                "/methods/tickets.extras/operations/1",
+                json!("Ticket Extras"),
+            ),
+            (
+                "/methods/tickets.extras/operations/1",
+                json!("_TicketExtras"),
+            ),
         ];
         for (at, v) in bent {
             let mut t = sample.clone();
@@ -391,7 +430,15 @@ mod tests {
                 "the reader took a method of no {field}"
             );
         }
-        for name in ["tickets", "Tickets.extras", "tickets.Extras", "tickets.", ".extras", "-t.x", "tickets.extras.more"] {
+        for name in [
+            "tickets",
+            "Tickets.extras",
+            "tickets.Extras",
+            "tickets.",
+            ".extras",
+            "-t.x",
+            "tickets.extras.more",
+        ] {
             let mut t = sample.clone();
             t["methods"][name] = t["methods"]["tickets.extras"].clone();
             assert!(!fits(&t, &schema), "the schema took the method {name}");
@@ -407,5 +454,70 @@ mod tests {
                 String::from_utf8_lossy(bytes)
             );
         }
+    }
+
+    /// What the schema leaves to the reader: a variable's ty is a word of
+    /// the contract's list, and a port method names only the table's routes.
+    #[test]
+    fn the_reader_holds_the_words_and_names_the_schema_leaves_open() {
+        let sample = api("adapter-routes.sample.json");
+        let said = |t: &Value| refused(t.to_string().as_bytes());
+        for word in [
+            "number",
+            "bigid",
+            "sha",
+            "ref",
+            "tag",
+            "label",
+            "login",
+            "datetime",
+            "bool",
+            "id",
+            "text(1)",
+            "text(4294967295)",
+            "number?",
+            "list(label)",
+            "list(label?)",
+            "list(id)?",
+            "list(text(255)?)?",
+        ] {
+            let mut t = sample.clone();
+            t["routes"][0]["variables"][0]["ty"] = json!(word);
+            assert_eq!(said(&t), None, "{word}");
+        }
+        for word in [
+            "",
+            "string",
+            "u64",
+            "Number",
+            "number??",
+            "?number",
+            "text",
+            "text()",
+            "text(0)",
+            "text(05)",
+            "text(+5)",
+            "text(4294967296)",
+            "list()",
+            "list(list(label))",
+            "list(label",
+            "list(string)",
+            "number ",
+            "bool?x",
+        ] {
+            let mut t = sample.clone();
+            t["routes"][0]["variables"][0]["ty"] = json!(word);
+            assert_eq!(
+                said(&t).as_deref(),
+                Some("a variable's ty is a word of host/docs/contract.md, as api/adapter-routes.schema.json has it"),
+                "{word:?}"
+            );
+        }
+        let mut t = sample.clone();
+        t["methods"]["tickets.extras"]["operations"][1] = json!("TicketNotes");
+        assert_eq!(
+            said(&t).as_deref(),
+            Some("a port method names only operations of the table's routes, as api/adapter-routes.schema.json has it")
+        );
     }
 }
