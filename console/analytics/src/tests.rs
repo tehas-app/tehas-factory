@@ -1383,6 +1383,16 @@ fn slow_disk_wait(conn: &Connection) {
 /// its holder, not SQLite's own retry.
 const OPEN_BUSY: std::time::Duration = db::BUSY_TIMEOUT;
 
+/// Opens the database as `db::open` does, but waits up to 60 s for the
+/// turn. On a loaded runner one holder's step can stall past the 10 s that
+/// db::open waits with no word from the holder, and the openers queued
+/// behind it then fail though the holder was at work. These tests check
+/// that every opener gets the one database; that a silent holder times its
+/// waiters out is checked by the tests of the open's wait.
+fn slow_runner_open(home: &Path, now: i64) -> Result<(Connection, Option<PathBuf>), String> {
+    db::open_inner(home, now, std::time::Duration::from_secs(60), OPEN_BUSY)
+}
+
 #[test]
 fn programs_that_open_a_new_database_at_once_all_get_it() {
     // The journal switch is where the openers contend, so the eight-opener
@@ -1401,7 +1411,7 @@ fn programs_that_open_a_new_database_at_once_all_get_it() {
                     gate.wait();
                     let start = std::time::Instant::now();
                     let ms = || start.elapsed().as_millis();
-                    let (conn, moved) = db::open(&home_path, 1_792_000_000)
+                    let (conn, moved) = slow_runner_open(&home_path, 1_792_000_000)
                         .map_err(|e| format!("opener {i}: open failed at {} ms: {e}", ms()))?;
                     let opened = ms();
                     slow_disk_wait(&conn);
@@ -5588,7 +5598,7 @@ fn programs_that_open_a_schema_4_file_at_once_all_get_it_migrated() {
                 std::thread::spawn(move || {
                     let start = std::time::Instant::now();
                     let ms = || start.elapsed().as_millis();
-                    let (conn, moved) = db::open(&home_path, 1_792_000_000).map_err(|e| {
+                    let (conn, moved) = slow_runner_open(&home_path, 1_792_000_000).map_err(|e| {
                         format!("opener {i}: open failed at {} ms: {e}", ms())
                     })?;
                     let opened = ms();
