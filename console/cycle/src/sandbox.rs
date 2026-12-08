@@ -78,10 +78,13 @@ fn smoke_verdict(text: &str) -> Smoke {
 /// (stdout) on one stream, and `sed` ends the stream at the first `step-started`
 /// line, so the turn stops there rather than reach a step that needs a model.
 fn smoke_run(image: &str) -> Vec<String> {
-    let turn = "cd /tmp && git init -q r && cd r \
+    let turn = format!(
+        "cd /tmp && git init -q r && cd r \
  && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x \
- && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 \
- | sed '/\"kind\":\"step-started\"/q'";
+ && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless {} 1 --json 2>&1 \
+ | sed '/\"kind\":\"step-started\"/q'",
+        Driver::Classic.verb()
+    );
     [
         "run",
         sandbox::NEVER_PULL,
@@ -97,7 +100,7 @@ fn smoke_run(image: &str) -> Vec<String> {
         "bash",
         image,
         "-c",
-        turn,
+        &turn,
     ]
     .map(String::from)
     .to_vec()
