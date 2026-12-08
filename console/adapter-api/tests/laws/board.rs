@@ -12,6 +12,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
+use crate::probe::board::{List, Over};
 use crate::probe::{self, Lie};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::laws;
@@ -470,5 +471,407 @@ fn scopes_read_scope_fetches_and_writes_nothing() {
         let a = adapter(&w, Lie::Board(Outcome::Forbidden));
         let e = laws::scopes::read_scope_fetches_and_writes_nothing(&a, C).unwrap_err();
         assert_eq!(e.law, "scopes::read_scope_fetches_and_writes_nothing");
+    }
+}
+
+/// A world whose second ticket holds a list of every kind a work item
+/// gives, notes, comments, history of more than one kind and changes,
+/// beside two small open tickets that hold a little of each, a closed
+/// ticket with notes, and changes whose files, siblings and activity a
+/// change item gives.
+fn windows(w: World) -> World {
+    let (bp, ch) = firsts(&w);
+    let at = w.now();
+    let retitled = Happened::Retitled {
+        from: "a".into(),
+        to: "b".into(),
+    };
+    let w = w
+        .target("t1", "the first target", None)
+        .ticket(1, |t| {
+            t.title("small")
+                .target("t1")
+                .comment("alice", "one")
+                .events(2, at)
+        })
+        .ticket(2, |t| {
+            t.title("busy")
+                .target("t1")
+                .comment("alice", "one")
+                .comment("bob", "two")
+                .events(4, at)
+                .event(retitled, Some("alice"), Some(At::new(at.secs() + 5)))
+        })
+        .ticket(3, |t| {
+            t.title("small too")
+                .target("t1")
+                .comment("bob", "three")
+                .events(2, at)
+        })
+        .ticket(4, |t| {
+            t.title("closed")
+                .comment("alice", "one")
+                .comment("bob", "two")
+                .events(2, at)
+                .closed(CloseReason::Done)
+        })
+        .blueprint(bp, |b| b.title("first"))
+        .blueprint(bp + 1, |b| b.title("plan").comment("carol", "a comment"))
+        .blueprint(bp + 2, |b| b.title("third"))
+        .change(ch, "work", |c| {
+            c.title("open")
+                .closes(bp + 1)
+                .file("a.rs", 1, 0)
+                .file("b.rs", 2, 1)
+                .event("alice", ChangeHappened::Pushed)
+                .event("bob", ChangeHappened::Commented)
+        })
+        .change(ch + 1, "more", |c| c.title("open too").closes(bp + 1))
+        .change(ch + 2, "done", |c| {
+            c.title("merged").closes(bp + 1).state(ChangeState::Merged {
+                at,
+                by: None,
+                commit: None,
+            })
+        })
+        .change(ch + 3, "small", |c| {
+            c.title("small").closes(bp + 2).file("c.rs", 1, 0)
+        });
+    let w = match w.key(1) {
+        TicketKey::Number(_) => w,
+        TicketKey::Key(_) => w.link(1, bp).link(2, bp + 1).link(3, bp + 2),
+    };
+    w.advance(10);
+    w
+}
+
+/// What a board answers to each per item read of the `windows` world.
+type PerItem = [Got<Whole<(TicketKey, Got<WorkItem>)>>; 4];
+
+fn per_item(h: &mut dyn Board, w: &World, ask: &BoardAsk) -> PerItem {
+    let one = |i: Got<WorkItem>, n: u64| Ok(Whole::new(vec![(w.key(n), i)]));
+    [
+        h.open_work(ask, b(50)).map(|o| o.items),
+        h.closed_work(ask, At::new(0), b(50)),
+        h.target_work(ask, &TargetId::new("t1"), b(50)),
+        one(h.work_item(&w.key(2), ask), 2).and_then(|two| {
+            let mut all = two.into_items();
+            all.extend(one(h.work_item(&w.key(4), ask), 4)?.into_items());
+            Ok(Whole::new(all))
+        }),
+    ]
+}
+
+/// A list of a work item, as long as it is.
+fn list_len(i: &WorkItem, list: List) -> usize {
+    match list {
+        List::Notes => i.notes.items.len(),
+        List::Comments => i.blueprints.iter().map(|b| b.comments.items.len()).sum(),
+        List::History => i.ticket.history.items.len(),
+        List::Changes => i.changes.items.len(),
+        List::Files | List::Siblings | List::Activity => 0,
+    }
+}
+
+/// The item of `want` that `key` names, in the first read that holds it.
+fn item_of<'a>(want: &'a PerItem, key: &TicketKey) -> &'a WorkItem {
+    want.iter()
+        .filter_map(|l| l.as_ref().ok())
+        .flat_map(|l| l.items())
+        .find(|(k, _)| k == key)
+        .and_then(|(_, i)| i.as_ref().ok())
+        .unwrap_or_else(|| panic!("{key:?} is read whole"))
+}
+
+/// Through the component, both shapes, each per item read asked `ask`
+/// passes whole as the fake's own board answers it; the served board that
+/// answers ticket `n` as `over` says has that item `Unread(Cut)` in each
+/// read that holds it, if `cut`, and every other item whole, as the fake
+/// answers it. Not `cut`, the lie passes: ticket `n` is answered as told.
+fn held(w: &World, ask: &BoardAsk, n: u64, over: Over, cut: bool, what: &str) {
+    let key = w.key(n);
+    let site = FakeSite::new(w);
+    let mut direct = site.board(&full(), C).unwrap();
+    let want = per_item(direct.as_mut(), w, ask);
+    for (shape, lie) in shapes() {
+        let (_a, mut h) = board(w, &full(), lie);
+        assert!(
+            per_item(h.as_mut(), w, ask) == want,
+            "{what}: {shape}: within its window"
+        );
+    }
+    if let Over::Twice(list) | Over::More(list) = over {
+        assert!(
+            list_len(item_of(&want, &key), list) > 0,
+            "{what}: the world gives {list:?} nothing"
+        );
+    }
+    let (_a, mut h) = board(w, &full(), Lie::Item(Item::Ticket(key.clone()), over));
+    let got = per_item(h.as_mut(), w, ask);
+    let mut seen = 0;
+    for (read, (got, want)) in got.iter().zip(&want).enumerate() {
+        let got = got
+            .as_ref()
+            .unwrap_or_else(|o| panic!("{what}: read {read}: {o:?}"));
+        let want = want.as_ref().unwrap();
+        assert_eq!(got.items().len(), want.items().len(), "{what}: read {read}");
+        for ((k, item), (_, whole)) in got.items().iter().zip(want.items()) {
+            if *k != key {
+                assert!(item == whole, "{what}: read {read}: {k:?} is not whole");
+                continue;
+            }
+            seen += 1;
+            match cut {
+                true => assert_eq!(
+                    item.as_ref().map(drop),
+                    Err(&Outcome::Unread(Unread::Cut)),
+                    "{what}: read {read}"
+                ),
+                false => assert!(item.is_ok(), "{what}: read {read}: {item:?}"),
+            }
+        }
+    }
+    assert!(seen >= 2, "{what}: {key:?} read {seen} times");
+}
+
+fn cut_alone(w: &World, ask: &BoardAsk, n: u64, over: Over, what: &str) {
+    held(w, ask, n, over, true, what);
+}
+
+fn passes(w: &World, ask: &BoardAsk, n: u64, over: Over, what: &str) {
+    held(w, ask, n, over, false, what);
+}
+
+/// The ticket's own list of `list` read with `Depth::All`, how long.
+fn all_of(w: &World, n: u64, list: List) -> u32 {
+    let site = FakeSite::new(w);
+    let mut ask = BoardAsk::new(Depth::All);
+    ask.changes = Some((ChangeStates::All, Window::Whole(b(50))));
+    let item = site
+        .board(&full(), C)
+        .unwrap()
+        .work_item(&w.key(n), &ask)
+        .unwrap();
+    u32::try_from(list_len(&item, list)).unwrap()
+}
+
+/// A work item's notes, and its blueprints' comments, held to the depth:
+/// one past it, or one read whole that says more wait, is that item cut
+/// alone; within it, the item passes whole.
+#[test]
+fn board_notes_past_the_depth_cut_the_item_alone() {
+    for w in both() {
+        let w = windows(w);
+        let split = matches!(w.key(1), TicketKey::Key(_));
+        let mut tried = 0;
+        for n in [2, 4] {
+            for list in [List::Notes, List::Comments] {
+                let k = all_of(&w, n, list);
+                if k == 0 {
+                    continue;
+                }
+                tried += 1;
+                let what = format!("{list:?} of {n}, split {split}");
+                let depth = |notes| {
+                    let mut ask = BoardAsk::new(Depth::Last { notes: n32(notes) });
+                    ask.history = Some(Window::Whole(b(50)));
+                    ask.changes = Some((ChangeStates::All, Window::Whole(b(50))));
+                    ask
+                };
+                cut_alone(&w, &depth(k), n, Over::Twice(list), &what);
+                passes(&w, &depth(2 * k), n, Over::Twice(list), &what);
+                passes(&w, &depth(k), n, Over::More(list), &what);
+                let mut all = BoardAsk::new(Depth::All);
+                all.changes = Some((ChangeStates::All, Window::Whole(b(50))));
+                cut_alone(&w, &all, n, Over::More(list), &what);
+            }
+        }
+        // The comments of the second ticket in both setups, its notes and
+        // the closed ticket's where they are notes apart.
+        assert_eq!(tried, if split { 3 } else { 2 }, "split {split}");
+    }
+}
+
+/// A ticket's history held to the history window, or the depth's: one
+/// past it, or one read whole that says more wait, is that item cut alone.
+#[test]
+fn board_history_past_its_window_cuts_the_item_alone() {
+    for w in both() {
+        let w = windows(w);
+        let k = all_of(&w, 2, List::History);
+        let over = Over::Twice(List::History);
+        let more = Over::More(List::History);
+        let window = |win| {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.history = Some(win);
+            ask
+        };
+        cut_alone(&w, &window(Window::Whole(b(k))), 2, over, "whole");
+        cut_alone(&w, &window(Window::Whole(b(k))), 2, more, "whole, more");
+        passes(
+            &w,
+            &window(Window::Whole(b(2 * k))),
+            2,
+            over,
+            "whole, twice",
+        );
+        cut_alone(&w, &window(Window::Last(n32(k))), 2, over, "last");
+        passes(&w, &window(Window::Last(n32(k))), 2, more, "last, more");
+        let depth = BoardAsk::new(Depth::Last { notes: n32(k) });
+        cut_alone(&w, &depth, 2, over, "the depth's");
+        cut_alone(
+            &w,
+            &BoardAsk::new(Depth::All),
+            2,
+            more,
+            "the depth's, whole",
+        );
+    }
+}
+
+/// Each kind's window holds the history: a kind past its own window, an
+/// event of a kind the ask names no window for, or more said where every
+/// window was read whole, is that item cut alone.
+#[test]
+fn board_a_kinds_window_past_it_cuts_the_item_alone() {
+    for w in both() {
+        let w = windows(w);
+        let by_kind = |kinds: Vec<(HappenedKind, Window)>| {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.history_by_kind = kinds;
+            ask
+        };
+        let over = Over::Twice(List::History);
+        let more = Over::More(List::History);
+        let marked = |win| (HappenedKind::Marked, win);
+        let retitled = |win| (HappenedKind::Retitled, win);
+        let ask = by_kind(vec![
+            marked(Window::Whole(b(2))),
+            retitled(Window::Last(n32(1))),
+        ]);
+        cut_alone(&w, &ask, 2, over, "marks");
+        passes(&w, &ask, 2, more, "a window of the last");
+        let ask = by_kind(vec![
+            marked(Window::Whole(b(4))),
+            retitled(Window::Last(n32(1))),
+        ]);
+        cut_alone(&w, &ask, 2, over, "retitles");
+        let ask = by_kind(vec![
+            marked(Window::Whole(b(4))),
+            retitled(Window::Whole(b(2))),
+            marked(Window::Last(n32(1))),
+        ]);
+        passes(&w, &ask, 2, over, "each kind twice, a kind named again");
+        cut_alone(&w, &ask, 2, more, "every window whole");
+        let ask = by_kind(vec![marked(Window::Whole(b(50)))]);
+        cut_alone(&w, &ask, 2, Over::Stray, "a kind not named");
+    }
+}
+
+/// A work item's changes held to the changes window: past it, or read
+/// whole and saying more wait, is that item cut alone. The open changes
+/// past a `Window::Last` cut the item, as the fake's own board answers.
+#[test]
+fn board_changes_past_their_window_cut_the_item_alone() {
+    for w in both() {
+        let w = windows(w);
+        let k = all_of(&w, 2, List::Changes);
+        assert_eq!(k, 3, "two open changes and a merged one");
+        let changes = |win| {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.changes = Some((ChangeStates::All, win));
+            ask
+        };
+        let over = Over::Twice(List::Changes);
+        let more = Over::More(List::Changes);
+        cut_alone(&w, &changes(Window::Whole(b(k))), 2, over, "whole");
+        cut_alone(&w, &changes(Window::Whole(b(k))), 2, more, "whole, more");
+        passes(
+            &w,
+            &changes(Window::Whole(b(2 * k))),
+            2,
+            over,
+            "whole, twice",
+        );
+        cut_alone(&w, &changes(Window::Last(n32(k))), 2, over, "last");
+        passes(&w, &changes(Window::Last(n32(k))), 2, more, "last, more");
+        // One open change past the window: the item is cut by its site,
+        // the others whole, through the component as the fake answers.
+        let ask = changes(Window::Last(n32(1)));
+        let site = FakeSite::new(&w);
+        let want = per_item(site.board(&full(), C).unwrap().as_mut(), &w, &ask);
+        assert_eq!(
+            want[0].as_ref().unwrap().items()[1].1.as_ref().map(drop),
+            Err(&Outcome::Unread(Unread::Cut))
+        );
+        assert!(want[0].as_ref().unwrap().items()[2].1.is_ok());
+        for (shape, lie) in shapes() {
+            let (_a, mut h) = board(&w, &full(), lie);
+            assert!(per_item(h.as_mut(), &w, &ask) == want, "{shape}");
+        }
+    }
+}
+
+/// The open changes of the `windows` world asked `ask`, through the
+/// component, the host lying as `lie` says.
+fn changes_of(w: &World, ask: &ChangeAsk, lie: Lie) -> Got<Whole<ChangeItem>> {
+    let (_a, mut h) = board(w, &full(), lie);
+    h.open_changes(ask, b(50))
+}
+
+/// A change item's files, siblings and activity held to the change ask,
+/// the change itself counted among its siblings where it is open: one
+/// change past it, or its activity read whole and saying more wait, cuts
+/// the read, which has no answer per item; within it, the read passes.
+#[test]
+fn board_change_lists_past_the_ask_cut_the_read() {
+    for w in both() {
+        let w = windows(w);
+        let (_, ch) = firsts(&w);
+        let site = FakeSite::new(&w);
+        let wide = change_ask();
+        let all = site.board(&full(), C).unwrap().open_changes(&wide, b(50));
+        let all = all.unwrap();
+        let first = all
+            .items()
+            .iter()
+            .find(|c| c.change.no == cn(ch))
+            .expect("the open change");
+        let files = u32::try_from(first.files.as_ref().unwrap().items().len()).unwrap();
+        let siblings = u32::try_from(first.siblings.len()).unwrap();
+        let activity = u32::try_from(first.activity.as_ref().unwrap().items.len()).unwrap();
+        assert_eq!((files, siblings), (2, 1), "the world's");
+        assert!(activity > 0, "the world's activity");
+        let ask = |files, siblings, activity| ChangeAsk {
+            filter: ChangeFilter::default(),
+            files: Some(b(files)),
+            closing: true,
+            siblings: Some(b(siblings)),
+            activity: Some(activity),
+        };
+        let exact = ask(files, siblings + 1, Window::Whole(b(activity)));
+        let want = site.board(&full(), C).unwrap().open_changes(&exact, b(50));
+        assert!(want.is_ok());
+        for (shape, lie) in shapes() {
+            assert!(
+                changes_of(&w, &exact, lie) == want,
+                "{shape}: within the ask"
+            );
+        }
+        let lie = |over| Lie::Item(Item::Change(cn(ch)), over);
+        let cut = Err(Outcome::Unread(Unread::Cut));
+        let roomy = ask(2 * files, 2 * siblings + 1, Window::Whole(b(2 * activity)));
+        for list in [List::Files, List::Siblings, List::Activity] {
+            let over = Over::Twice(list);
+            assert_eq!(changes_of(&w, &exact, lie(over)), cut, "{list:?}");
+            let twice = changes_of(&w, &roomy, lie(over));
+            assert!(twice.is_ok(), "{list:?}, twice as many asked: {twice:?}");
+        }
+        let more = lie(Over::More(List::Activity));
+        assert_eq!(changes_of(&w, &exact, more.clone()), cut, "activity, more");
+        let last = ask(files, siblings + 1, Window::Last(n32(activity)));
+        let told = changes_of(&w, &last, more).unwrap();
+        let told = told.items().iter().find(|c| c.change.no == cn(ch)).unwrap();
+        assert!(told.activity.as_ref().unwrap().more, "activity, last");
     }
 }
