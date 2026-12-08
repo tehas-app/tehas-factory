@@ -1967,6 +1967,10 @@ every command with exit 78 and says `adapter` is still being built.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program. What 2.1 builds, and what the adapter's parts
   promise, will be contract in the release that ships it.
+- `Identity`'s `public` fact, the code host's public view asked of
+  identity, is host only for all of 2.x: the world holds no
+  `public` export, the adapter host answers it, and no 2.x minor joins it
+  to the world.
 
 ### work-orders
 
