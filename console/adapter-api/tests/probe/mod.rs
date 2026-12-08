@@ -9,7 +9,8 @@
 
 pub(crate) mod blueprint_writes;
 pub(crate) mod blueprints;
-mod code_host;
+pub(crate) mod code_host;
+mod code_host_writes;
 mod ticket_writes;
 mod tickets;
 
@@ -18,13 +19,16 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use tehas_adapter_api::bindings::tehas::adapter::blobs::Host as _;
 use tehas_adapter_api::bindings::tehas::adapter::http::{
     Answer, Error as HttpError, Host as Http, Outbound, Rule,
 };
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
+use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, Caller, Got, Identity, Login, Outcome, SignInState, Site, Took, Unread, Whole,
+    AccountId, Actor, Blobs, Caller, Got, Identity, Login, Outcome, Refusal, SignInState, Site,
+    Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -565,6 +569,8 @@ pub enum Lie {
     File(Vec<u8>),
     /// `resolve-tag` answers this text.
     ResolveTag(String),
+    /// `remote` answers this text as its URL.
+    Remote(String),
     /// `cite` answers this text, and `link` this text as its link.
     Cite(String),
     /// Every list read with a bound or a first n, and a ticket's history,
@@ -587,6 +593,11 @@ pub enum Lie {
     Sink(u16, Vec<u8>),
     /// The host's `http` answers a sink's request with this error.
     SinkError(HttpError),
+    /// Each code host read and each code host write given no files first
+    /// reads this file through the host's `blobs`, and traps unless that
+    /// read is `refused(invalid)`: an adapter that reads a file outside a
+    /// write call given it.
+    Peek(Sum),
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -598,9 +609,82 @@ pub struct Host {
     held: Arc<AtomicUsize>,
     /// What the store lets the probe's instance have.
     limits: StoreLimits,
-    /// The requests the host's `blueprints.fetch` answered, each with the
-    /// bytes its `http` gives back for it once.
+    /// The requests the host's sinks (`blueprints.fetch`,
+    /// `code-host.download` and `archive`) answered, each with the bytes
+    /// its `http` gives back for it once.
     sunk: Vec<(Outbound, Vec<u8>)>,
+    /// The files of the write call in flight, which the shim gives and
+    /// the host's `blobs` reads.
+    files: Files,
+}
+
+/// The store's data holds the files the shim gives a write call.
+impl Given for Host {
+    fn files(&mut self) -> &mut Files {
+        &mut self.files
+    }
+}
+
+/// The most bytes the probe host reads of a file at once: small, so a
+/// file of a few bytes is read in more than one piece.
+const PIECE: u32 = 4;
+
+/// The files a write call was given, as the probe host read them.
+pub(crate) struct Pieces(Vec<(Sum, Vec<u8>)>);
+
+impl Blobs for Pieces {
+    fn open(&self, sum: &Sum) -> Option<Box<dyn std::io::Read + '_>> {
+        self.0
+            .iter()
+            .find(|(s, _)| s == sum)
+            .map(|(_, b)| Box::new(&b[..]) as Box<dyn std::io::Read>)
+    }
+}
+
+/// The files `sums` name, read as an adapter reads them: through the
+/// host's `blobs`, `PIECE` bytes at a time from the start until a piece
+/// comes back empty. One the host refuses is left out, so the fake answers
+/// its own refusal of it; a file longer than its sum says traps, as the
+/// host never gives one.
+pub(crate) fn given(host: &mut Host, sums: &[Sum]) -> wasmtime::Result<Pieces> {
+    let mut read = Vec::new();
+    for sum in sums {
+        let file = cross::to::sum(sum);
+        let mut bytes = Vec::new();
+        let whole = loop {
+            let at = u32::try_from(bytes.len())?;
+            match host.files.read(file.clone(), at, PIECE) {
+                Ok(piece) if piece.is_empty() => break true,
+                Ok(piece) => bytes.extend(piece),
+                Err(_) => break false,
+            }
+            if u64::try_from(bytes.len())? > sum.len {
+                return Err(wasmtime::format_err!(
+                    "the host gave more than {sum:?} holds"
+                ));
+            }
+        };
+        if whole {
+            read.push((sum.clone(), bytes));
+        }
+    }
+    Ok(Pieces(read))
+}
+
+/// Where the host lies with `Lie::Peek`, a read of its file through
+/// `blobs` at a call given no files: anything but `refused(invalid)`
+/// traps.
+pub(crate) fn peek(host: &mut Host) -> wasmtime::Result<()> {
+    let Lie::Peek(sum) = &host.lie else {
+        return Ok(());
+    };
+    let refused = cross::to::outcome(&Outcome::Refused(Refusal::Invalid));
+    match host.files.read(cross::to::sum(sum), 0, PIECE) {
+        Err(o) if o == refused => Ok(()),
+        other => Err(wasmtime::format_err!(
+            "a file read outside a write call given it answered {other:?}"
+        )),
+    }
 }
 
 /// The host's `http`, as the shim sends a sink's request through it: the
@@ -653,6 +737,9 @@ pub(crate) struct HeldBlueprints;
 
 /// The host's blueprints write handle, as the probe holds it.
 pub(crate) struct HeldBlueprintWrites;
+
+/// The host's code host write handle, as the probe holds it.
+pub(crate) struct HeldCodeHostWrites;
 
 type Handles = Box<dyn Identity + Send>;
 
@@ -911,6 +998,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     blueprints::link(&mut i)?;
     blueprint_writes::link(&mut i)?;
     code_host::link(&mut i)?;
+    code_host_writes::link(&mut i)?;
     Ok(())
 }
 
@@ -975,6 +1063,7 @@ pub fn made(
             held,
             limits: StoreLimitsBuilder::new().memory_size(memory).build(),
             sunk: Vec::new(),
+            files: Files::default(),
         },
     );
     Adapter::new(store, component, &linker)

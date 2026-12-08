@@ -21,6 +21,9 @@ tehas-ports = { path = "../ports" }
 # into the wire profile's items (src/typed.rs).
 serde = "1"
 serde_json = "1"
+# The host checks each file a write call was given against its sum before
+# the adapter reads it through `blobs` (src/blobs.rs).
+sha2 = "0.10"
 # The URL of each request `http.request` sends, built from its origin and
 # parsed again before it goes (src/http.rs).
 url = "2"

@@ -1,0 +1,182 @@
+//! `blobs.read`, the host function by which an adapter reads the files the
+//! write call in flight was given (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+//! 10.2; `api/adapter/blobs.wit`). The shim gives a write call's files
+//! (`CodeHostWrites::propose` and `upload`) for that call alone, each read
+//! whole from the caller's `Blobs` and checked against its sum first, so
+//! bytes that do not match never reach the adapter. Outside a write call
+//! given files, and for a sum the call was not given, every read is
+//! `refused(invalid)`. The adapter host links it beside `http`'s gate
+//! (#3339).
+
+use std::io::Read;
+
+use sha2::{Digest, Sha256};
+use tehas_ports::{Blobs, Got, Outcome, Refusal, Sum};
+
+use crate::bindings::tehas::adapter::blobs::Host;
+use crate::bindings::tehas::adapter::outcome as w;
+use crate::cross::{from, to};
+
+/// What a read the call was not given answers.
+const INVALID: Outcome = Outcome::Refused(Refusal::Invalid);
+
+/// The files of the write call in flight, by sum; none outside one.
+#[derive(Debug, Default)]
+pub struct Files {
+    given: Option<Vec<(Sum, Vec<u8>)>>,
+}
+
+/// The store's data that holds the files of the write call in flight: the
+/// shim gives them there for the call, and the adapter's `blobs` import
+/// reads them there.
+pub trait Given {
+    /// The files of the write call in flight.
+    fn files(&mut self) -> &mut Files;
+}
+
+/// Whether `bytes` are the file `sum` names: its length and its sha-256.
+fn matches(sum: &Sum, bytes: &[u8]) -> bool {
+    let digest: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    u64::try_from(bytes.len()).is_ok_and(|n| n == sum.len) && digest == sum.sha256.as_str()
+}
+
+impl Files {
+    /// The files of one write call: each of `sums` that `files` holds,
+    /// read whole and checked against its sum. One it does not hold, or
+    /// whose bytes do not match, is left out, so a read of it is refused.
+    pub(crate) fn give(&mut self, sums: &[&Sum], files: &dyn Blobs) {
+        let mut given = Vec::new();
+        for sum in sums {
+            if given.iter().any(|(s, _)| s == *sum) {
+                continue;
+            }
+            let Some(mut reader) = files.open(sum) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if reader.read_to_end(&mut bytes).is_ok() && matches(sum, &bytes) {
+                given.push(((*sum).clone(), bytes));
+            }
+        }
+        self.given = Some(given);
+    }
+
+    /// The write call is over: no file is given.
+    pub(crate) fn end(&mut self) {
+        self.given = None;
+    }
+
+    /// At most `len` bytes of the file `file` from byte `at`: none at or
+    /// past its end. `Refused(Invalid)` outside a write call given files,
+    /// and for a file the call was not given.
+    pub fn piece(&self, file: &Sum, at: u32, len: u32) -> Got<Vec<u8>> {
+        let bytes = self
+            .given
+            .as_ref()
+            .and_then(|given| given.iter().find(|(s, _)| s == file))
+            .map(|(_, bytes)| bytes)
+            .ok_or(INVALID)?;
+        let start = usize::try_from(at).map_or(bytes.len(), |a| a.min(bytes.len()));
+        let end =
+            usize::try_from(len).map_or(bytes.len(), |n| start.saturating_add(n).min(bytes.len()));
+        Ok(bytes[start..end].to_vec())
+    }
+}
+
+/// The adapter's `blobs` import. A sum that does not read is a file no
+/// call was given.
+impl Host for Files {
+    fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
+        let file = from::sum(file).map_err(|_| to::outcome(&INVALID))?;
+        self.piece(&file, at, len).map_err(|o| to::outcome(&o))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    struct Held(Vec<(Sum, Vec<u8>)>);
+
+    impl Blobs for Held {
+        fn open(&self, sum: &Sum) -> Option<Box<dyn Read + '_>> {
+            self.0
+                .iter()
+                .find(|(s, _)| s == sum)
+                .map(|(_, b)| Box::new(&b[..]) as Box<dyn Read>)
+        }
+    }
+
+    /// The sum of `bytes`.
+    fn sum_of(bytes: &[u8]) -> Sum {
+        let hex: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Sum {
+            sha256: tehas_ports::Sha256::new(hex).unwrap(),
+            len: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn a_given_file_is_read_in_pieces_and_none_past_its_end() {
+        let bytes = b"2.0.0\n".to_vec();
+        let sum = sum_of(&bytes);
+        let mut files = Files::default();
+        files.give(&[&sum], &Held(vec![(sum.clone(), bytes.clone())]));
+        assert_eq!(files.piece(&sum, 0, 3), Ok(b"2.0".to_vec()));
+        assert_eq!(files.piece(&sum, 3, 100), Ok(b".0\n".to_vec()));
+        assert_eq!(files.piece(&sum, 6, 1), Ok(Vec::new()));
+        assert_eq!(files.piece(&sum, u32::MAX, u32::MAX), Ok(Vec::new()));
+        assert_eq!(
+            Host::read(&mut files, to::sum(&sum), 0, u32::MAX),
+            Ok(bytes)
+        );
+    }
+
+    #[test]
+    fn outside_a_write_call_and_for_a_file_not_given_a_read_is_refused() {
+        let bytes = b"one".to_vec();
+        let sum = sum_of(&bytes);
+        let held = Held(vec![(sum.clone(), bytes)]);
+        let mut files = Files::default();
+        let refused = Err(INVALID);
+        assert_eq!(files.piece(&sum, 0, 3), refused);
+        files.give(&[], &held);
+        assert_eq!(files.piece(&sum, 0, 3), refused, "a call given no file");
+        files.give(&[&sum], &held);
+        assert!(files.piece(&sum, 0, 3).is_ok());
+        files.end();
+        assert_eq!(files.piece(&sum, 0, 3), refused, "after the call");
+        let mut bad = to::sum(&sum);
+        bad.len = "x".into();
+        assert_eq!(
+            Host::read(&mut files, bad, 0, 3),
+            Err(to::outcome(&INVALID))
+        );
+    }
+
+    #[test]
+    fn bytes_that_do_not_match_their_sum_are_never_given() {
+        let bytes = b"one".to_vec();
+        let sum = sum_of(&bytes);
+        let mut longer = sum.clone();
+        longer.len += 1;
+        let mut other = sum.clone();
+        other.sha256 = tehas_ports::Sha256::new("0".repeat(64)).unwrap();
+        let held = Held(vec![
+            (longer.clone(), bytes.clone()),
+            (other.clone(), bytes.clone()),
+        ]);
+        let mut files = Files::default();
+        files.give(&[&longer, &other, &sum], &held);
+        for s in [&longer, &other, &sum] {
+            assert_eq!(files.piece(s, 0, 3), Err(INVALID), "{s:?}");
+        }
+    }
+}

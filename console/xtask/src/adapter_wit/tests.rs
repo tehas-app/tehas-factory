@@ -385,6 +385,7 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             ("Blueprints", "blueprints"),
             ("BlueprintWrites", "blueprint_writes"),
             ("CodeHost", "code_host"),
+            ("CodeHostWrites", "code_host_writes"),
         ]
     );
     let text = generate(&root()).unwrap();
@@ -421,6 +422,138 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             "{read} is in the write resource:\n{writes}"
         );
     }
+    let writes = block(&text, "resource code-host-writes {");
+    for read in [
+        "cite:",
+        "link:",
+        "facts:",
+        "change:",
+        "download:",
+        "archive:",
+        "remote:",
+    ] {
+        assert!(
+            !writes.lines().any(|l| l.trim().starts_with(read)),
+            "{read} is in the write resource:\n{writes}"
+        );
+    }
+}
+
+/// The real ports: the code host's `download` and `archive` are sinks,
+/// its `remote` answers the URL alone, and its writes that send files
+/// name them by sum, the bytes read through `blobs`, which the world
+/// imports last.
+#[test]
+fn the_ports_code_host_streams_as_sinks_and_its_writes_read_blobs() {
+    assert!(PORTS.later.iter().all(|(handle, _)| *handle != "CodeHost"));
+    assert_eq!(PORTS.imports, ["outcome", "http", "log", "blobs"]);
+    let text = generate(&root()).unwrap();
+    let reads = block(&text, "resource code-host {");
+    for line in [
+        "    download: func(tag: tag-name, file: file-name, limit: string) -> result<outbound, outcome>;\n",
+        "    archive: func(at: commit-id, limit: string) -> result<outbound, outcome>;\n",
+        "    remote: func(access: access) -> result<git-remote, outcome>;\n",
+    ] {
+        assert!(reads.contains(line), "{line} is not in:\n{reads}");
+    }
+    let writes = block(&text, "resource code-host-writes {");
+    for line in [
+        "    propose: func(p: proposal) -> result<proposed, applied-proposal-part>;\n",
+        "    upload: func(release: release-id, name: file-name, file: sum) -> result<_, outcome>;\n",
+    ] {
+        assert!(writes.contains(line), "{line} is not in:\n{writes}");
+    }
+    assert_eq!(
+        writes.matches(BLOBS_DOCS.lines().next().unwrap()).count(),
+        2
+    );
+    assert!(
+        text.contains("  import log;\n  import blobs;\n  export site;\n"),
+        "{text}"
+    );
+    assert!(!text.contains("git-credential"), "a credential crosses");
+}
+
+/// The files a write sends, a `&dyn Blobs` argument, are not written: the
+/// adapter reads them through `blobs`, and the docs say so after its own.
+/// A world that imports no `blobs` has no way to read them.
+#[test]
+fn a_write_that_sends_files_reads_them_through_blobs() {
+    const NOTE: &str = "fn count(&mut self, since: At) -> Got<u64>;";
+    const SEND: &str = "fn count(&mut self, since: At, files: &dyn Blobs) -> Got<u64>;";
+    const BLOBS: &str = "/// Files by sum.\npub trait Blobs {\n    /// The bytes.\n    fn open(&self, sum: &At) -> Option<Vec<u8>>;\n}\n";
+    let sources = |people: String| {
+        vec![
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), people),
+            ("extra.rs".to_string(), BLOBS.to_string()),
+        ]
+    };
+    let world = World {
+        imports: &["outcome", "blobs"],
+        ..SMALL
+    };
+    let text = render(&world, &sources(PEOPLE.replace(NOTE, SEND))).unwrap();
+    assert!(
+        text.contains(
+            "    /// How many people, at most.\n\
+             \x20   ///\n\
+             \x20   /// Its files are not arguments: the adapter reads them through `blobs`, by\n\
+             \x20   /// the sums the call names, while the call is in flight (10.2).\n\
+             \x20   count: func(since: at) -> result<string, outcome>;\n"
+        ),
+        "{text}"
+    );
+    assert!(!small().contains("blobs"), "{}", small());
+    let err = render(&SMALL, &sources(PEOPLE.replace(NOTE, SEND))).unwrap_err();
+    assert!(err.contains("imports no blobs"), "{err}");
+    // A writer is a sink, never the files: `&mut dyn Blobs` has no WIT.
+    let err = render(
+        &world,
+        &sources(PEOPLE.replace(NOTE, &SEND.replace("&dyn", "&mut dyn"))),
+    )
+    .unwrap_err();
+    assert!(err.contains("no WIT"), "{err}");
+}
+
+/// A `Remote` holds a credential, so it crosses as its URL alone: the
+/// host fills the credential (10.2), and no secret crosses.
+#[test]
+fn a_remote_crosses_as_its_url() {
+    const ME: &str = "fn me(&mut self) -> Got<Person>;";
+    const REMOTE: &str = "\
+/// Where git goes, and a credential.
+pub struct Remote {
+    /// The remote.
+    pub url: GitRemote,
+    /// The credential.
+    pub with: Option<Token>,
+}
+
+opaque!(
+    /// A git URL.
+    GitRemote
+);
+";
+    let text = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(ME, "fn me(&mut self) -> Got<Remote>;"),
+            ),
+            ("extra.rs".to_string(), REMOTE.to_string()),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains("    me: func() -> result<git-remote, outcome>;\n"),
+        "{text}"
+    );
+    assert!(text.contains("  type git-remote = string;\n"), "{text}");
+    assert!(!text.contains("record remote"), "{text}");
+    assert!(!text.contains("token"), "{text}");
 }
 
 /// The real ports: `BlueprintWrites::open` is written `open-blueprint`,
