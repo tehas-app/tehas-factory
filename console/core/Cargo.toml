@@ -32,6 +32,25 @@ mask = [
 # crate reaches them by enabling this in its dev-dependencies. A build for
 # shipping leaves them out (#4018).
 testing = []
+# The verification of the signed vetted list (plugin spec 2.0.0 part 4,
+# tehas-app/tehas-factory#3302): the reader and the rules of 4.1 build
+# without it, and only the adapter of src/plugin/vetted/verify.rs names
+# these crates. The defaults stay off: tuf is out, so the trust root is a
+# release file and never fetched, and tokio with it; the network clients
+# of rekor and tsa are out. sigstore-crypto has one crypto provider,
+# aws-lc-rs, and no RustCrypto path to fall back to: with no provider
+# installed it panics on any well formed bundle. The provider is on under
+# this feature only, so the verify path has one and no default build
+# compiles its C code.
+vetted-list = [
+    "dep:sigstore-verify",
+    "dep:sigstore-bundle",
+    "dep:sigstore-trust-root",
+    "dep:sigstore-types",
+    "dep:sigstore-rekor",
+    "dep:sigstore-merkle",
+    "dep:sigstore-crypto",
+]
 
 [dependencies]
 regex = { version = "1", optional = true }
@@ -66,6 +85,23 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # The envelope of the event that asks a plugin's hook (src/plugin/hook.rs,
 # src/plugin/run.rs): the ports are inward of everything in core.
 tehas-ports = { path = "../ports" }
+# The Sigstore verification family of the Sigstore organization
+# (sigstore/sigstore-rust), which reads the signed vetted list and its
+# bundle (src/plugin/vetted.rs, plugin spec 2.0.0 part 4;
+# tehas-app/tehas-factory#3302). Named dependencies of the `vetted-list`
+# feature only, each at the one version the release pins: `verify` is the
+# verifier (chain against the pinned root, log entry, artifact signature),
+# `bundle` parses the bundle, `trust-root` parses the pinned root from the
+# bytes the release carries, and `types`, `rekor`, `merkle` and `crypto`
+# are named so the lockfile records them as asks of this crate, the same
+# crates `verify` pulls. The defaults stay off (see `[features]`).
+sigstore-verify = { version = "=0.18.0", default-features = false, features = ["rustls"], optional = true }
+sigstore-bundle = { version = "=0.18.0", default-features = false, optional = true }
+sigstore-trust-root = { version = "=0.18.0", default-features = false, optional = true }
+sigstore-types = { version = "=0.18.0", default-features = false, optional = true }
+sigstore-rekor = { version = "=0.18.0", default-features = false, optional = true }
+sigstore-merkle = { version = "=0.18.0", default-features = false, optional = true }
+sigstore-crypto = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"], optional = true }
 
 [dev-dependencies]
 # The link rule, which the issue feed's tests read links by. The feed itself
