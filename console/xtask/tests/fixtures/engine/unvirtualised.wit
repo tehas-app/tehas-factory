@@ -285,6 +285,17 @@ package tehas:engine@0.1.0 {
       position: position,
     }
 
-    parse-file: func(name: string, source: string, form: form) -> result<list<string>, syntax-error>;
+    record unnamed-import {
+      message: string,
+      position: position,
+    }
+
+    variant parse-error {
+      syntax(syntax-error),
+      unnamed-import(unnamed-import),
+      loaded,
+    }
+
+    parse-file: func(name: string, source: string, form: form) -> result<list<string>, parse-error>;
   }
 }

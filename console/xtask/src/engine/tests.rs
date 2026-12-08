@@ -13,7 +13,7 @@ fn repo() -> PathBuf {
 }
 
 fn plugin() -> Allowed {
-    allowed(&repo().join("api/wit")).unwrap()
+    allowed(&repo().join("api/wit"), &repo().join("api/engine")).unwrap()
 }
 
 /// BUILT with `line` added to the root world, and `package` (a nested
@@ -252,13 +252,11 @@ fn the_parse_export_passes_at_any_version_and_no_other_is_the_engine_parse() {
         "{got:?}"
     );
     assert!(missing_parse(&got), "{got:?}");
-    // The engine answers its parse once.
+    // The engine answers its parse once. The second copy holds the real
+    // shape, so only the count is wrong.
     let listing = with(
         &format!("export {};", engine_id("parse", "0.9.9")),
-        &format!(
-            "{}\n  interface parse {{\n    parse-file: func(x: string) -> u32;\n  }}\n}}",
-            engine_package_line("0.9.9")
-        ),
+        &format!("{}\n  {}\n}}", engine_package_line("0.9.9"), parse_block()),
     );
     let got = refused(&listing);
     assert_eq!(got.len(), 1, "{got:?}");
@@ -266,6 +264,87 @@ fn the_parse_export_passes_at_any_version_and_no_other_is_the_engine_parse() {
         got[0].contains("the engine answers its parse once"),
         "{got:?}"
     );
+}
+
+/// The listing's `parse` interface, as the fixture shows it: a second copy
+/// with this body differs from the first in nothing but its count.
+fn parse_block() -> String {
+    let at = BUILT.find("interface parse {").unwrap();
+    let end = BUILT[at..].find("\n  }").unwrap() + at + "\n  }".len();
+    BUILT[at..end].to_string()
+}
+
+#[test]
+fn a_parse_export_of_another_shape_is_refused() {
+    // The name alone is no parse: a wrong shape would fail only later, at
+    // the operator's typed link, so the check says it here.
+    let cases = [
+        // A function of another signature entirely.
+        "    parse-file: func(x: string) -> u32;\n",
+        // A missing parameter.
+        "    parse-file: func(name: string, source: string) -> result<list<string>, parse-error>;\n",
+        // An answer with no error case.
+        "    parse-file: func(name: string, source: string, form: form) -> list<string>;\n",
+    ];
+    for line in cases {
+        let wrong = BUILT.replace(
+            "    parse-file: func(name: string, source: string, form: form) -> result<list<string>, parse-error>;\n",
+            line,
+        );
+        assert_ne!(wrong, BUILT, "the case does not change the listing");
+        let got = refused(&wrong);
+        assert_eq!(got.len(), 1, "{line}: {got:?}");
+        assert!(
+            got[0].contains("its shape is not the parse of the engine's WIT"),
+            "{line}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn a_parse_export_whose_types_are_altered_is_refused() {
+    // Types count as much as the function line: the names and the cases
+    // are what the operator's bindings link against.
+    let cases: [(&[(&str, &str)], &str); 4] = [
+        // A dropped case of the error variant.
+        (&[("      loaded,\n", "")], "a dropped case"),
+        // A renamed record field.
+        (
+            &[("      offset: u32,", "      off: u32,")],
+            "a renamed field",
+        ),
+        // A renamed type, same shape: the name and its uses move together,
+        // so only the name tells the two apart.
+        (
+            &[
+                ("    variant parse-error {", "    variant parse-failure {"),
+                (
+                    "result<list<string>, parse-error>",
+                    "result<list<string>, parse-failure>",
+                ),
+            ],
+            "a renamed type",
+        ),
+        // A case carrying no type where one belongs.
+        (
+            &[("      syntax(syntax-error),", "      syntax,")],
+            "a case without its type",
+        ),
+    ];
+    for (edits, why) in cases {
+        let mut wrong = BUILT.to_string();
+        for (from, to) in edits {
+            let before = wrong.clone();
+            wrong = wrong.replacen(from, to, 1);
+            assert_ne!(wrong, before, "{from} is not in the listing");
+        }
+        let got = refused(&wrong);
+        assert_eq!(got.len(), 1, "{why}: {got:?}");
+        assert!(
+            got[0].contains("its shape is not the parse of the engine's WIT"),
+            "{why}: {got:?}"
+        );
+    }
 }
 
 /// Whether `got` says the engine does not export its parse, as the check
@@ -316,10 +395,13 @@ fn the_command_prints_the_name_and_refuses_with_1() {
     let engine = dir.path().join("engine.wasm");
     std::fs::write(&engine, b"abc").unwrap();
     let wit = repo().join("api/wit");
+    let engine_wit = repo().join("api/engine");
     let args = |l: &std::path::Path| {
         vec![
             "--wit".to_string(),
             wit.display().to_string(),
+            "--engine-wit".to_string(),
+            engine_wit.display().to_string(),
             "--listing".to_string(),
             l.display().to_string(),
             "--engine".to_string(),
@@ -333,7 +415,7 @@ fn the_command_prints_the_name_and_refuses_with_1() {
         panic!("an unvirtualised engine passed");
     };
     assert_eq!(code, 1);
-    let Err((code, _)) = check(&args(&listing)[..4]) else {
+    let Err((code, _)) = check(&args(&listing)[..6]) else {
         panic!("a short command passed");
     };
     assert_eq!(code, 64);
