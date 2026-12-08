@@ -598,6 +598,11 @@ pub enum Lie {
     /// read is `refused(invalid)`: an adapter that reads a file outside a
     /// write call given it.
     Peek(Sum),
+    /// `propose` and `upload` count each call here as soon as they are
+    /// asked, before they read a file: an adapter that sends its request
+    /// before it reads every file it was given (one that posts each file
+    /// to the site as it reads it). The count is the requests it sent.
+    Eager(Arc<AtomicUsize>),
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -684,6 +689,14 @@ pub(crate) fn peek(host: &mut Host) -> wasmtime::Result<()> {
         other => Err(wasmtime::format_err!(
             "a file read outside a write call given it answered {other:?}"
         )),
+    }
+}
+
+/// Where the host lies with `Lie::Eager`, a write given files sends its
+/// request before it reads them: counted.
+pub(crate) fn eager(host: &Host) {
+    if let Lie::Eager(sent) = &host.lie {
+        sent.fetch_add(1, Ordering::SeqCst);
     }
 }
 

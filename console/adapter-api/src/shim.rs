@@ -13,9 +13,11 @@
 //! call in flight, and writes the answer into the caller's writer
 //! (`Handle::sink`). A remote crosses as its URL alone: the credential is
 //! the host's to fill (10.2). A write given files (`CodeHostWrites::propose`
-//! and `upload`) gives them to the store's `blobs` for that call alone,
-//! each checked against its sum, and the adapter reads them there
-//! (`Handle::given`).
+//! and `upload`) reads each whole from the caller and checks it against
+//! its sum before the adapter is entered: a file not given whole is
+//! `Refused(Invalid)` there, and the adapter is never asked. The rest go
+//! to the store's `blobs` for that call alone, and the adapter reads them
+//! there (`Handle::given`).
 //! `Adapter` is the pass's `tehas_ports::Site`. A deadline is the host's
 //! too (10.2): the view `Site::until` makes carries it, and at or past it
 //! every call of its handles answers `Unavailable { why: Timeout, sent:
@@ -655,23 +657,24 @@ impl<T: Http + Send + 'static> Handle<T> {
 }
 
 impl<T: Given + Send + 'static> Handle<T> {
-    /// A write call given files: each of `sums` that `files` holds, read
-    /// whole and checked against its sum, is the store's for this call
-    /// alone, and the adapter reads it through `blobs` (10.2). The files
-    /// are taken back when the call answers, or traps. It counts nothing
+    /// A write call given files: each of `sums`, read whole from `files`
+    /// and checked against its sum, is the store's for this call alone, and
+    /// the adapter reads it through `blobs` (10.2). One not given whole is
+    /// `Refused(Invalid)` here, and the adapter is not asked. The files are
+    /// taken back when the call answers, or traps. It counts nothing
     /// itself, as `raw` counts nothing.
     fn given<W>(
         &self,
         sums: &[&Sum],
         files: &dyn Blobs,
         call: Call<'_, T, W>,
-    ) -> Result<Result<W, w::Outcome>, Fault> {
+    ) -> Got<Result<Result<W, w::Outcome>, Fault>> {
         let mut pass = lock(&self.pass);
         let Pass { store, world } = &mut *pass;
-        store.data_mut().files().give(sums, files);
+        store.data_mut().files().give(sums, files)?;
         let answer = call(world.tehas_adapter_site(), &mut *store, self.handle);
         store.data_mut().files().end();
-        answer.map_err(|e| Fault::of(&e))
+        Ok(answer.map_err(|e| Fault::of(&e)))
     }
 }
 
@@ -2523,8 +2526,9 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
     }
 
     /// The proposal's files are given for the call alone (`Handle::given`).
-    /// The answer of a proposal that never started, or whose answer did not
-    /// read: nothing applied, stopped at its first part, the branch.
+    /// The answer of a proposal that never started, one given a file not
+    /// whole, or whose answer did not read: nothing applied, stopped at its
+    /// first part, the branch.
     fn propose(
         &mut self,
         p: &Proposal,
@@ -2538,11 +2542,15 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         past(self.writes.until).map_err(stopped)?;
         let sums: Vec<&Sum> = p.files.iter().map(|(_, sum)| sum).collect();
         let proposal = to::proposal(p);
-        match self.writes.given(
-            &sums,
-            files,
-            Box::new(move |g, s, h| g.code_host_writes().call_propose(s, h, &proposal).map(Ok)),
-        ) {
+        match self
+            .writes
+            .given(
+                &sums,
+                files,
+                Box::new(move |g, s, h| g.code_host_writes().call_propose(s, h, &proposal).map(Ok)),
+            )
+            .map_err(stopped)?
+        {
             Ok(Ok(Ok(proposed))) => from::proposed(proposed).map_err(stopped),
             Ok(Ok(Err(applied))) => {
                 from::applied_proposal_part(applied).map_or_else(|o| Err(stopped(o)), Err)
@@ -2580,7 +2588,8 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         )
     }
 
-    /// The file is given for the call alone (`Handle::given`).
+    /// The file is given for the call alone (`Handle::given`); one not
+    /// given whole is refused before the adapter is asked.
     fn upload(
         &mut self,
         release: &ReleaseId,
@@ -2596,7 +2605,7 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
             &[file],
             files,
             Box::new(move |g, s, h| g.code_host_writes().call_upload(s, h, &id, &name, &sum)),
-        ) {
+        )? {
             Ok(Ok(())) => Ok(()),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.writes.failed(&fault)),
