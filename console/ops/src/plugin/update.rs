@@ -290,6 +290,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use tehas_core::testdir::TestDir;
+    use tehas_core::testing::SYSTEMCTL_BIN;
 
     fn vars(pairs: &[(&str, String)]) -> impl Fn(&str) -> String {
         let map: BTreeMap<String, String> = pairs
@@ -600,7 +601,7 @@ mod tests {
             &c2,
             &[("tehas-plugin.json", gm), ("dist/view/map.js", view)],
         );
-        x.on("systemctl", ok(""));
+        x.on(SYSTEMCTL_BIN, ok(""));
         x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
         x.on("update-ref -d", ok(""));
         x.on("gc --prune=now", ok(""));
