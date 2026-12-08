@@ -11,7 +11,7 @@ use crate::snapshot::{
 use crate::text;
 use serde_json::{json, Map, Value};
 use tehas_core::credit::{Credit, Credited, Credits, GrantLabel, Why as Refused};
-use tehas_core::driver::{Driver, LEAN_FALLBACK};
+use tehas_core::driver::Driver;
 use tehas_core::events::{
     edit_history_unread_of, edit_holds_of, first_unallowed_rename, label_state, EditRecord, Event,
     Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
@@ -22,7 +22,6 @@ use tehas_core::kinds::Kind;
 mod action;
 mod clean;
 mod epic;
-mod fallback;
 mod flow;
 pub mod known;
 mod note;
@@ -175,8 +174,7 @@ impl Choice {
     /// The action of a classic start names no driver. A lean start takes
     /// `needs-human-attention` off with its other labels: classic's
     /// `--restart` clears it in the cycle, and work-lean has no restart. A
-    /// lean start no label chose says so: a run of it that lean declines
-    /// before any model call is owed a classic start (rule 4c).
+    /// lean start no label chose says so in its record.
     fn bind(&self, extra: &mut StartExtra, remove: &mut Vec<String>, labels: &[String]) {
         if let Choice::Run(Driver::Lean, by) = self {
             extra.driver = Some(Driver::Lean);
@@ -967,7 +965,6 @@ impl<'a> Poll<'a> {
             }
         }
         self.outage(&room)?;
-        self.fallback(&room)?;
         self.candidates(room)
     }
 
@@ -1845,11 +1842,6 @@ impl<'a> Poll<'a> {
 
     fn chosen_driver(&mut self, n: u64, labels: &[String], retry: bool) -> Step<Choice> {
         let chosen = match self.label_choice(n, labels)? {
-            // Under the lean default a retry of the classic start after lean
-            // declined stays classic.
-            None if retry && self.c.driver_default == Driver::Lean => {
-                return Ok(self.unlabelled_retry(n))
-            }
             None => return Ok(self.default_driver(n)),
             Some(Choice::Run(d, _)) => Choice::Run(d, By::Label),
             Some(c) => return Ok(c),
@@ -1880,20 +1872,6 @@ impl<'a> Poll<'a> {
                 },
             )),
             Some(Ok(Some(_))) => Ok(Choice::Run(Driver::Classic, By::Label)),
-        }
-    }
-
-    /// The driver of a retry no label chose under the lean default: classic
-    /// when the start it follows was the classic start after lean declined,
-    /// else the default's, whatever that start ran. The read gives the
-    /// record of every parked or asking issue under the lean default; one it
-    /// did not give is the default's.
-    fn unlabelled_retry(&mut self, n: u64) -> Choice {
-        match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
-            Some(Ok(Some(r))) if r.how == LEAN_FALLBACK => {
-                Choice::Run(Driver::Classic, By::Default)
-            }
-            _ => self.default_driver(n),
         }
     }
 
@@ -3676,14 +3654,6 @@ mod millwright_tests {
             Some(want.clone())
         );
         assert_eq!(record_base(&by_refresh(), true), Some(want));
-    }
-
-    #[test]
-    fn a_classic_start_after_lean_declined_is_a_base() {
-        let mut own = person("alice");
-        own["how"] = json!(tehas_core::driver::LEAN_FALLBACK);
-        let base = record_base(&by_millwright(own), true).expect("a base");
-        assert_eq!(base["how"], tehas_core::driver::LEAN_FALLBACK);
     }
 
     #[test]

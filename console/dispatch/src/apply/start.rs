@@ -22,7 +22,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
-use tehas_core::driver::LEAN_FALLBACK;
 use tehas_core::home::{Home, State};
 use tehas_core::issue_pull::names_change;
 use tehas_core::time::from_iso;
@@ -741,7 +740,7 @@ impl Writer {
             }
         };
         let accepted = match given.as_str() {
-            "refresh" | "outage-retry" | LEAN_FALLBACK => Some(recorded),
+            "refresh" | "outage-retry" => Some(recorded),
             _ if !text(a, "at").is_empty() => Some(recorded),
             _ => None,
         };
@@ -969,12 +968,11 @@ impl Writer {
             }
             _ => None,
         };
-        // The retry of a parked cycle, and the classic start a lean run lean
-        // declined, rest on the root their cycle started from: that row is
-        // read again from the store, never taken from the action. The store
-        // copies its proof, event id and label id and refuses a root of no
-        // proof; the row must be the parked cycle's own.
-        let rests = if given == "outage-retry" || given == LEAN_FALLBACK {
+        // The retry of a parked cycle rests on the root its cycle started
+        // from: that row is read again from the store, never taken from the
+        // action. The store copies its proof, event id and label id and
+        // refuses a root of no proof; the row must be the parked cycle's own.
+        let rests = if given == "outage-retry" {
             let attempt = a.get("rests_attempt").and_then(Value::as_u64);
             let v = self
                 .calls
@@ -1068,7 +1066,7 @@ impl Writer {
         // A time the record borrows from the label event, when it has one:
         // an act is keyed on it, so a fall-back to now() names no act.
         let label_at = match given.as_str() {
-            "refresh" | "outage-retry" | LEAN_FALLBACK => None,
+            "refresh" | "outage-retry" => None,
             _ => from_iso(&given_at),
         }
         .filter(|t| (1..100_000_000_000).contains(t));

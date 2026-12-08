@@ -14,7 +14,7 @@ use crate::last_attempt;
 use crate::loose::Node;
 use crate::runner::{self, cut, kept, names_issue};
 use serde_json::{json, Map, Value};
-use tehas_core::driver::{Driver, BY_DEFAULT, LEAN_DECLINED};
+use tehas_core::driver::{Driver, BY_DEFAULT};
 use tehas_core::question::{q_clean, q_render, Kind};
 use tehas_core::text::disarm;
 use tehas_core::verb::{EndByReport, Verb};
@@ -671,9 +671,6 @@ pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
     (id, rukas)
 }
 
-/// What a park that hands a lean run to classic says once it is on record.
-const CLASSIC_NEXT: &str = " Tehas runs this issue on classic next: a classic cycle starts on the next poll, once for this approval.";
-
 /// Where the manual explains `.pi/work.json`, for a comment on a product's
 /// issue, which a relative link would not reach.
 const LEAN_SETTINGS_DOC: &str =
@@ -700,17 +697,6 @@ impl LeanKind {
             "setup" => Some(Self::Setup),
             "direct-empty" => Some(Self::DirectEmpty),
             _ => None,
-        }
-    }
-
-    /// Why lean, chosen by the host's default, declined the issue before any
-    /// model call, for a park that hands it to classic. None for an end that
-    /// classic does not take in its place.
-    fn declined(self) -> Option<String> {
-        match self {
-            Self::Setup => Some(format!("this repository's `.pi/work.json` cannot run lean (it does not load, sets no `verify.test`, or that command writes no test report lean can read). The issue's text is fine. For lean to take this repository's issues, a person fixes `.pi/work.json`: see [the lean driver's settings]({LEAN_SETTINGS_DOC}).")),
-            Self::NoSpec => Some("it read no `pi-spec v1` block in this issue's text, though tehas's poll saw one. Either the text changed since, or the block has a shape lean does not read (a fence that does not close, or words after `pi-spec v1`). Classic does not need the block.".into()),
-            Self::DirectEmpty => None,
         }
     }
 
@@ -1155,14 +1141,6 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let lean_kind = (lean && failure_from == "result")
         .then(|| LeanKind::of(&failure_kind))
         .flatten();
-    // Classic runs in its place only when the host's default chose lean for
-    // a first start a label approved, as the store owes it (`PARK_SELECT`):
-    // a retry or a refresh would lose what it carried, and a host start
-    // parks for a person.
-    let declined = lean_kind
-        .filter(|_| matches!(approved_driver(f), Some((Driver::Lean, true))))
-        .filter(|_| f.start_how == "approved")
-        .and_then(LeanKind::declined);
     // A stop of tehas's own is its own cap.
     let mut own = "";
     let mut stop_why = String::new();
@@ -1798,18 +1776,6 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             )
         }));
         status = "handoff".into();
-    } else if let Some(said) = declined {
-        r.arm = "lean-fallback";
-        parked_now = true;
-        let mut a = park(
-            park_args(LEAN_DECLINED, &cap, &status, &step, &pr),
-            format!("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ({summary}, runner exit {runner_rc}): {said} {kept_said}; {log_where}.{killed}"),
-            CLASSIC_NEXT.into(),
-        );
-        if let Action::Park(p) = &mut a {
-            p.no_retry = true;
-        }
-        r.actions.push(a);
     } else if lean_kind == Some(LeanKind::Setup) {
         r.arm = "not-ready";
         parked_now = true;
@@ -1903,7 +1869,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                     by = base_by.clone();
                     epoch = base_at.clone();
                 }
-                "outage-retry" | tehas_core::driver::LEAN_FALLBACK => epoch.clear(),
+                "outage-retry" => epoch.clear(),
                 _ => {}
             }
             if !re(r"^[A-Za-z0-9-]{1,39}$", &by) {

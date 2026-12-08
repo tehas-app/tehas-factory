@@ -1094,8 +1094,7 @@ impl World {
         if how == "approved" && !extra.contains(&"--event-id") {
             a.extend(["--event-id", "LE_7", "--label-id", "LA_7"]);
         }
-        if (how == "outage-retry" || how == "lean-fallback") && !extra.contains(&"--rests-issue-at")
-        {
+        if how == "outage-retry" && !extra.contains(&"--rests-issue-at") {
             self.approve(by, "approved", root.parse().unwrap_or(0), &[]);
             a.extend(["--rests-issue-at", &root]);
         }

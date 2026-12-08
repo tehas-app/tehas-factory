@@ -314,7 +314,6 @@ pub enum Turn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spend {
     Outage,
-    Fallback,
     Skipped,
     Refine,
 }
@@ -323,7 +322,6 @@ impl Spend {
     pub fn word(self) -> &'static str {
         match self {
             Spend::Outage => "outage",
-            Spend::Fallback => "fallback",
             Spend::Skipped => "skipped",
             Spend::Refine => "refine",
         }

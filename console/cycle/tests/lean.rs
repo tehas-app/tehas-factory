@@ -419,7 +419,7 @@ fn a_lean_runner_that_died_is_looked_up_on_lean_s_branch() {
     assert!(comment.contains("with pull request #41 open"), "{comment}");
 }
 
-// --- A lean run the default chose, declined before any model call (#3551) ---
+// --- A lean run the default chose that stopped before any model call -------
 
 /// The report of the result `result` of a lean start the host's default
 /// chose.
@@ -448,48 +448,57 @@ fn the_park(r: &Report) -> &tehas_cycle::report::Park {
         .expect("a park")
 }
 
-const CLASSIC_NEXT: &str = " Tehas runs this issue on classic next: a classic cycle starts on the next poll, once for this approval.";
-
-#[test]
-fn a_setup_end_of_the_default_s_lean_start_parks_for_classic_in_fixed_words() {
-    let result = with_message("setup", "verify.test is unset HIDDEN-WORDS");
-    let r = by_default("default-setup", &result, 10);
-    assert_eq!(r.arm, "lean-fallback");
-    assert_eq!(park_reason(&r).as_deref(), Some("lean-declined"));
-    let p = the_park(&r);
-    assert!(!p.asks(), "no question");
-    assert_eq!(p.auto, CLASSIC_NEXT);
-    let (added, comment) = said(&r);
-    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
-    assert!(comment.starts_with("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
-    assert!(comment.contains("): this repository's `.pi/work.json` cannot run lean (it does not load, sets no `verify.test`, or that command writes no test report lean can read). The issue's text is fine. For lean to take this repository's issues, a person fixes `.pi/work.json`: see [the lean driver's settings](https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings)."), "{comment}");
-    assert!(comment.contains(CLASSIC_NEXT), "{comment}");
-    assert!(!comment.contains(&retry_line()), "{comment}");
-    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
-    assert_eq!(comment.matches("Tehas ").count(), 2, "{comment}");
-    // Not on record, it says it waits for a person instead.
-    let off = p.comment(false, false);
-    assert!(!off.contains(CLASSIC_NEXT), "{off}");
-    assert!(off.contains("waits for a person"), "{off}");
+/// The park of a report, None when it holds none.
+fn maybe_park(r: &Report) -> Option<&tehas_cycle::report::Park> {
+    r.actions.iter().find_map(|a| match a {
+        Action::Park(p) => Some(p.as_ref()),
+        _ => None,
+    })
 }
 
+/// A setup or no-spec end of a lean start the host's default chose parks
+/// with its own typed reason, in the fixed words tehas holds for the kind,
+/// and waits for a person. Nothing runs in lean's place, so the park reads
+/// as a label's does: a Retry line, no promise of another driver.
 #[test]
-fn a_no_spec_end_of_the_default_s_lean_start_parks_for_classic_in_fixed_words() {
-    let result = with_message("nospec", "no pi-spec v1 block HIDDEN-WORDS");
-    let r = by_default("default-nospec", &result, 11);
-    assert_eq!(r.arm, "lean-fallback");
-    assert_eq!(park_reason(&r).as_deref(), Some("lean-declined"));
-    let p = the_park(&r);
-    assert!(!p.asks(), "no question");
-    assert_eq!(p.auto, CLASSIC_NEXT);
-    let (_, comment) = said(&r);
-    // At 1.0 a `no-spec` end is reported on the issue, so its handback body
-    // comes along under pi-rukas's marker.
-    assert!(comment.contains("Tehas cycle stopped: lean, this host's default driver, stopped before any model call ("), "{comment}");
-    assert!(comment.contains("): it read no `pi-spec v1` block in this issue's text, though tehas's poll saw one. Either the text changed since, or the block has a shape lean does not read (a fence that does not close, or words after `pi-spec v1`). Classic does not need the block."), "{comment}");
-    assert!(comment.contains(CLASSIC_NEXT), "{comment}");
-    assert!(!comment.contains(&retry_line()), "{comment}");
+fn a_refusal_of_the_default_s_lean_start_parks_with_its_own_reason() {
+    let setup = with_message("setup", "verify.test is unset HIDDEN-WORDS");
+    let r = by_default("default-setup", &setup, 10);
+    assert_eq!(r.arm, "not-ready");
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
+    assert!(the_park(&r).asks(), "a question of its own");
+    assert_eq!(the_park(&r).auto, "");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
+    assert!(
+        comment.contains(
+            "Tehas cycle stopped: lean stopped on the repository's setup, not on this issue"
+        ),
+        "{comment}"
+    );
+    assert!(
+        comment.contains("The repository's `.pi/work.json` cannot run lean"),
+        "{comment}"
+    );
+    assert!(comment.contains(&retry_line()), "{comment}");
     assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert!(!comment.contains("classic"), "{comment}");
+
+    let nospec = with_message("nospec", "no pi-spec v1 block HIDDEN-WORDS");
+    let r = by_default("default-nospec", &nospec, 11);
+    assert_eq!(r.arm, "not-ready");
+    assert_eq!(park_reason(&r).as_deref(), Some("not-ready"));
+    assert!(the_park(&r).asks());
+    assert_eq!(the_park(&r).auto, "");
+    let (_, comment) = said(&r);
+    assert!(
+        comment
+            .contains("Tehas cycle stopped: lean read no `pi-spec v1` block in this issue's text"),
+        "{comment}"
+    );
+    assert!(comment.contains(&retry_line()), "{comment}");
+    assert!(!comment.contains("HIDDEN-WORDS"), "{comment}");
+    assert!(!comment.contains("classic"), "{comment}");
 }
 
 #[test]
@@ -506,31 +515,43 @@ fn a_setup_or_no_spec_end_a_label_chose_parks_as_before() {
     }
 }
 
+/// The host's default chose no exception: every end of a lean start it
+/// chose parks as the same end of a start a label chose does.
 #[test]
-fn no_other_end_of_the_default_s_lean_start_parks_for_classic() {
+fn every_other_end_of_the_default_s_lean_start_parks_as_a_label_s() {
     let provider = with_message("setup", "the endpoint went away")
         .replace("\"kind\":\"setup\"", "\"kind\":\"provider\"");
     assert!(provider.contains("\"kind\":\"provider\""), "{provider}");
     for (case, result, rc) in [
-        ("default-directempty", doc("directempty"), 10),
-        ("default-draft", doc("draft"), 10),
-        ("default-provider", provider, 10),
+        ("directempty", doc("directempty"), 10),
+        ("draft", doc("draft"), 10),
+        ("provider", provider.clone(), 10),
     ] {
-        let r = by_default(case, &result, rc);
-        assert_ne!(r.arm, "lean-fallback", "{case}");
-        assert_ne!(park_reason(&r).as_deref(), Some("lean-declined"), "{case}");
-        if let Some(Action::Park(p)) = r.actions.iter().find(|a| matches!(a, Action::Park(_))) {
-            assert!(!p.auto.contains("classic"), "{case}");
-        }
+        let d = by_default(&format!("default-{case}"), &result, rc);
+        let l = read(case, &result, rc, json!([]), "lean");
+        assert_eq!(d.arm, l.arm, "{case}");
+        assert_eq!(
+            park_reason(&d).as_deref(),
+            park_reason(&l).as_deref(),
+            "{case}"
+        );
+        assert_eq!(
+            maybe_park(&d).map(|p| p.auto.clone()),
+            maybe_park(&l).map(|p| p.auto.clone()),
+            "{case}"
+        );
+        assert!(
+            maybe_park(&d).is_none_or(|p| !p.auto.contains("classic")),
+            "{case}"
+        );
     }
 }
 
-/// Classic takes a declined run's place only for a first start a label
-/// approved. A host start parks for a person, and so does a reply, an answer,
-/// a refresh or a retry, which would lose what it carried: a setup or no-spec
-/// end of one parks as a label's does, promising no classic run.
+/// No end of a start the default chose promises another driver, whatever it
+/// was authorised as: a retry, a refresh or a host start keeps what it
+/// carried, and the first start is no exception.
 #[test]
-fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
+fn no_refusal_of_the_default_s_lean_promises_another_driver() {
     for how in [
         "approved",
         "host",
@@ -551,21 +572,16 @@ fn only_a_first_start_of_the_default_s_lean_parks_for_classic() {
                     how,
                 },
             );
-            let first = how == "approved";
+            assert_eq!(r.arm, "not-ready", "{how} {name}");
+            assert_eq!(
+                park_reason(&r).as_deref(),
+                Some("not-ready"),
+                "{how} {name}"
+            );
+            assert!(the_park(&r).asks(), "{how} {name}");
+            assert_eq!(the_park(&r).auto, "", "{how} {name}");
             let (_, comment) = said(&r);
-            if first {
-                assert_eq!(r.arm, "lean-fallback", "{how} {name}");
-                assert_eq!(the_park(&r).auto, CLASSIC_NEXT, "{how} {name}");
-            } else {
-                assert_eq!(r.arm, "not-ready", "{how} {name}");
-                assert_eq!(
-                    park_reason(&r).as_deref(),
-                    Some("not-ready"),
-                    "{how} {name}"
-                );
-                assert!(the_park(&r).asks(), "{how} {name}");
-                assert!(!comment.contains("classic"), "{how} {name}: {comment}");
-            }
+            assert!(!comment.contains("classic"), "{how} {name}: {comment}");
         }
     }
 }
