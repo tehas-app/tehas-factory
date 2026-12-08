@@ -188,4 +188,92 @@ mod tests {
         );
         assert_eq!(bare(None), "");
     }
+
+    // The laws of part 4 over a real signed bundle. The fixture is the
+    // cosign v3 blob bundle of the sigstore project's own test data
+    // (Apache-2.0, like the crates it tests): a real cosign signature
+    // over the artifact bytes beside it, with its Rekor entry and its
+    // RFC 3161 timestamp embedded and verified offline against the
+    // pinned production root. Without an installed crypto provider these
+    // very calls unwound: the defect the laws keep out is a panic on a
+    // well formed bundle, so each one catches the unwind and demands an
+    // answer.
+
+    /// The signed bundle: `cosign-v3-blob.sigstore.json` from the
+    /// sigstore project's test data, byte for byte.
+    const REAL_BUNDLE: &str = include_str!("./fixtures/cosign-v3-blob.sigstore.json");
+
+    /// The artifact the bundle signs.
+    const REAL_ARTIFACT: &[u8] = include_bytes!("./fixtures/cosign-v3-blob.txt");
+
+    fn real_verifier() -> SigstoreVerifier {
+        SigstoreVerifier::new(SIGSTORE_PRODUCTION_TRUSTED_ROOT.as_bytes())
+            .expect("the production root parses")
+    }
+
+    /// The verdict of a run, caught rather than unwound: the call must
+    /// answer, as it does for any other refusal.
+    fn verdict(verifier: &SigstoreVerifier, list: &[u8], bundle: &[u8]) -> VerifyOutcome {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verifier.verify_candidate(list, bundle, &[allowed()], Now(1_900_000_000))
+        }))
+        .expect("the verifier answers instead of unwinding")
+    }
+
+    #[test]
+    fn a_well_formed_bundle_from_an_identity_off_the_allowed_list_is_refused() {
+        // The whole crypto path runs here: the chain, the log entry and
+        // the timestamp pass against the production root, and core's own
+        // rule refuses. The cosign certificate names the OAuth address
+        // as its issuer, and the release's allowed list names the
+        // Actions token address.
+        assert_eq!(
+            verdict(&real_verifier(), REAL_ARTIFACT, REAL_BUNDLE.as_bytes()),
+            VerifyOutcome::Rejected(VerifyFailure::Identity {
+                field: super::super::IdentityField::Issuer,
+                got: "https://github.com/login/oauth".to_string(),
+                want: "https://token.actions.githubusercontent.com".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_well_formed_bundle_over_other_bytes_is_refused() {
+        // The same bundle, asked about bytes it never signed: the digest
+        // of the served artifact differs from the digest the bundle
+        // carries.
+        let served =
+            b"{\"api\":1,\"serial\":2,\"expires\":\"2030-01-01T00:00:00Z\",\"plugins\":[]}\n";
+        assert_eq!(
+            verdict(&real_verifier(), served, REAL_BUNDLE.as_bytes()),
+            VerifyOutcome::Rejected(VerifyFailure::Signature)
+        );
+    }
+
+    #[test]
+    fn a_tampered_well_formed_bundle_is_refused() {
+        let tampered = tampered_bundle(REAL_BUNDLE);
+        assert!(
+            Bundle::from_json(&tampered).is_ok(),
+            "the tampered fixture is still a bundle the parser takes"
+        );
+        assert_eq!(
+            verdict(&real_verifier(), REAL_ARTIFACT, tampered.as_bytes()),
+            VerifyOutcome::Rejected(VerifyFailure::CertificateChain)
+        );
+    }
+
+    /// The real bundle with one byte of its certificate changed deep in
+    /// the signature at the DER's tail: the chain no longer builds, and
+    /// the JSON stays well formed.
+    fn tampered_bundle(bundle: &str) -> String {
+        const KEY: &str = "\"rawBytes\":\"";
+        let start = bundle.find(KEY).expect("the fixture carries a certificate") + KEY.len();
+        let end = bundle[start..].find('"').expect("the certificate closes") + start;
+        let mut bytes = bundle.as_bytes().to_vec();
+        // The whole file is ASCII and the byte sits in the signature, so
+        // the text stays valid and the DER keeps its shape.
+        bytes[end - 12] = if bytes[end - 12] == b'A' { b'B' } else { b'A' };
+        String::from_utf8(bytes).expect("the tampered fixture is text")
+    }
 }
