@@ -81,7 +81,7 @@ impl SiteView {
     ) -> p::Got<(Wire, Vec<u8>)> {
         self.count(caller, port, pool);
         let mut link = self.link();
-        self.over(&mut link, port, method, args)
+        self.over(&mut link, port, method, args, None)
     }
 
     fn link(&self) -> std::sync::MutexGuard<'_, Link> {
@@ -95,13 +95,15 @@ impl SiteView {
     /// the connection or when it has been idle past the host's quiet
     /// limit, and dropping it when this call leaves it out of step. A
     /// host that does not answer the new connection is unreachable, and
-    /// the call was never sent.
+    /// the call was never sent. `max_bytes` is the stream limit of a
+    /// streaming method, held by the caller as well as asked of the host.
     fn over(
         &self,
         link: &mut Link,
         port: Port,
         method: &str,
         args: Vec<(String, Wire)>,
+        max_bytes: Option<u64>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         if link.conn.is_some() && link.last.elapsed() > CALL_WAIT - QUIET {
             // Idle past the limit the host itself closes on: give the
@@ -109,7 +111,7 @@ impl SiteView {
             // meets that close mid-frame.
             link.conn = None;
         }
-        self.ready(link)?;        self.ready(link)?;
+        self.ready(link)?;
         let Some(conn) = link.conn.as_mut() else {
             return Err(p::Outcome::Unavailable {
                 why: p::Passing::Unreachable,
@@ -118,7 +120,14 @@ impl SiteView {
         };
         link.last = Instant::now();
         let mut refused = |_id: u64| None;
-        let got = conn.streamed(port, method, args, self.until, self.until, &mut refused);
+        let got = conn.stream(
+            port,
+            method,
+            args,
+            (self.until, self.until),
+            &mut refused,
+            max_bytes,
+        );
         if conn.is_broken() {
             link.conn = None;
         }
@@ -156,7 +165,7 @@ impl SiteView {
                 Wire::Text(caller.as_str().to_string()),
             ),
         ];
-        match self.over(link, port, "open", args)? {
+        match self.over(link, port, "open", args, None)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
                 number: n as u64,
@@ -461,7 +470,12 @@ impl Remote {
     /// One call with its entries, the handle named, and the end's item and
     /// stream back. A handle of an earlier connection is opened again on
     /// the live one first: its old number names nothing there.
-    fn raw(&self, method: &str, mut entries: Vec<(String, Wire)>) -> p::Got<(Wire, Vec<u8>)> {
+    fn raw(
+        &self,
+        method: &str,
+        mut entries: Vec<(String, Wire)>,
+        max_bytes: Option<u64>,
+    ) -> p::Got<(Wire, Vec<u8>)> {
         self.view.count(self.caller, self.port, pool_of(self.port));
         let mut link = self.view.link();
         self.view.ready(&mut link)?;
@@ -475,7 +489,8 @@ impl Remote {
             handle.number
         };
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
-        self.view.over(&mut link, self.port, method, entries)
+        self.view
+            .over(&mut link, self.port, method, entries, max_bytes)
     }
 
     /// One call whose arguments are `args` and whose answer is `R`: an
@@ -483,7 +498,7 @@ impl Remote {
     /// an answer that does not read as `R` is unread, never a value.
     fn ask<A: Serialize, R: DeserializeOwned>(&self, method: &str, args: &A) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, _) = self.raw(method, vec![("args".to_string(), args)])?;
+        let (item, _) = self.raw(method, vec![("args".to_string(), args)], None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
     }
 
@@ -513,9 +528,16 @@ impl Remote {
     /// A method that writes a stream into `into`: the stream's bytes come
     /// as `chunk` frames (10.2), and the end carries the method's own
     /// answer.
-    fn sink<A: Serialize>(&self, method: &str, args: &A, into: &mut dyn std::io::Write) -> p::Did {
+    fn sink<A: Serialize>(
+        &self,
+        method: &str,
+        args: &A,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> p::Did {
+
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, bytes) = self.raw(method, vec![("args".to_string(), args)])?;
+        let (item, bytes) = self.raw(method, vec![("args".to_string(), args)], Some(limit))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
         into.write_all(&bytes)
             .map_err(|_| p::Outcome::Unavailable {
@@ -556,7 +578,7 @@ impl Remote {
             ("args".to_string(), args),
             ("blobs".to_string(), Wire::List(held)),
         ];
-        let (item, _) = self.raw(method, entries)?;
+        let (item, _) = self.raw(method, entries, None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
     }
 }
@@ -881,7 +903,7 @@ impl p::Blueprints for Remote {
         self.ask("attachments-in", &(text,)).unwrap_or_default()
     }
     fn fetch(&mut self, a: &p::AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
-        self.sink("fetch", &(a, limit), into)
+        self.sink("fetch", &(a, limit), limit, into)
     }
     fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
         self.got("changed", &(since,))
@@ -939,7 +961,7 @@ impl p::CodeHost for Remote {
     }
     fn file(&mut self, path: &p::RepoPath, at: &p::Rev, limit: u64) -> p::Got<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.sink("file", &(path, at, limit), &mut bytes)?;
+        self.sink("file", &(path, at, limit), limit, &mut bytes)?;
         Ok(bytes)
     }
     fn changes(
@@ -1016,10 +1038,10 @@ impl p::CodeHost for Remote {
         limit: u64,
         into: &mut dyn std::io::Write,
     ) -> p::Did {
-        self.sink("download", &(tag, file, limit), into)
+        self.sink("download", &(tag, file, limit), limit, into)
     }
     fn archive(&mut self, at: &p::CommitId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
-        self.sink("archive", &(at, limit), into)
+        self.sink("archive", &(at, limit), limit, into)
     }
     fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
         self.got("changed", &(since,))

@@ -842,6 +842,123 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
 }
 
 #[test]
+fn a_stream_past_the_calls_limit_is_refused_too_large() {
+    // The gather is held to the limit the call itself named: a host
+    // that keeps sending chunks past it is answered the ports' too
+    // large, with the rest of its stream unread, never gathered on
+    // without end. The site path is the truth here: a streamed method
+    // carries its limit from the ports' call to the caller's gather.
+    let (dir, listener) = listening("stream-bound", Socket::Dispatch);
+    let at = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site =
+            AdapterSite::connect(&at, Socket::Dispatch).expect("the host answers the realms");
+        let mut h = site
+            .code_host(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test.caller"),
+            )
+            .expect("the host gives a handle");
+        h.file(
+            &tehas_ports::RepoPath::new("README").expect("a path the ports accept"),
+            &tehas_ports::Rev::Branch(
+                tehas_ports::Branch::new("main").expect("a branch the ports accept"),
+            ),
+            8,
+        )
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    assert_eq!(
+        realms.body.text("method"),
+        Some("realms"),
+        "the realm question comes first"
+    );
+    host.end_ok(
+        realms.call,
+        Item::List(vec![
+            Item::Text("tickets".to_string()),
+            Item::Text("code-host".to_string()),
+        ]),
+    );
+    let open = host.recv();
+    assert_eq!(
+        open.body.text("method"),
+        Some("open"),
+        "the handle opens on the same connection"
+    );
+    host.end_ok(open.call, Item::Int(3));
+    let call = host.recv();
+    assert_eq!(
+        call.body.text("method"),
+        Some("file"),
+        "the call names the streamed method"
+    );
+    host.send(Kind::Chunk, call.call, Body::bytes(b"1234".to_vec()));
+    let ack = host.recv();
+    assert_eq!(
+        ack.kind,
+        Kind::Ack,
+        "the credit is owed for the first chunk"
+    );
+    // Nine bytes across two chunks, past the eight the call named: the
+    // caller must answer too large here and stop reading.
+    host.send(Kind::Chunk, call.call, Body::bytes(b"56789".to_vec()));
+    let got = caller.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "a stream past the call's own limit is too large, not gathered: {got:?}"
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stalled_write_times_out_at_the_quiet_limit() {
+    // The caller's socket carries a write timeout as its read does: a
+    // host that accepts and then stops reading must not leave a large
+    // frame waiting for ever in the caller's write.
+    let (dir, listener) = listening("stall", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let host_stream = listener.accept().expect("the caller connects").0;
+    // A frame past the socket's buffer: the host reads nothing, so the
+    // write stops part of the way into it and waits.
+    let big = vec![(
+        "blob".to_string(),
+        Item::Bytes(vec![7u8; frame::MAX_FRAME - 32768]),
+    )];
+    let started = std::time::Instant::now();
+    let got = conn.call(
+        Port::CodeHostWrites,
+        "upload",
+        big,
+        None,
+        None,
+        &mut refused(),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::Maybe,
+        }),
+        "a write the host will not read ends at the write timeout, the frame part out: {got:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "the stalled write waited {elapsed:?}, past the quiet limit"
+    );
+    assert!(
+        conn.is_broken(),
+        "part of the frame went out: the connection is out of step"
+    );
+    drop(host_stream);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
     let (dir, listener) = listening("big", Socket::Dispatch);
     let conn = connect(&dir);

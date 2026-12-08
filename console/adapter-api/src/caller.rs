@@ -95,7 +95,9 @@ fn wall() -> i64 {
 impl Connection {
     /// Connect to `socket` in `sock_dir`: no listener is a down host, and
     /// the words name the socket the command could not reach. The stream
-    /// carries a read timeout so silence reads as down, not as a wait.
+    /// carries a read timeout so silence reads as down, not as a wait,
+    /// and a write timeout so a host that stops reading does not leave a
+    /// frame waiting for ever.
     pub fn connect(sock_dir: &Path, socket: Socket) -> Result<Connection, Down> {
         Connection::connect_at(sock_dir, socket, wall)
     }
@@ -112,6 +114,9 @@ impl Connection {
         })?;
         stream.set_read_timeout(Some(QUIET)).map_err(|why| Down {
             why: format!("the socket will not take its timeout: {why}"),
+        })?;
+        stream.set_write_timeout(Some(QUIET)).map_err(|why| Down {
+            why: format!("the socket will not take its write timeout: {why}"),
         })?;
         Ok(Connection {
             stream,
@@ -146,7 +151,7 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<End, Outcome> {
-        self.streamed(port, method, args, until, deadline, renew)
+        self.stream(port, method, args, (until, deadline), renew, None)
             .map(|(end, _)| end)
     }
 
@@ -162,6 +167,23 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<(End, Vec<u8>), Outcome> {
+        self.stream(port, method, args, (until, deadline), renew, None)
+    }
+
+    /// The call with the stream's own limit added: gathered bytes past
+    /// `max_bytes`, when the call named one, answer `Unread(TooLarge)`
+    /// and leave the connection broken, never gathered on without end
+    /// (10.5: the caller holds the limit too, not only the host).
+    pub(crate) fn stream(
+        &mut self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Item)>,
+        at: (Option<At>, Option<At>),
+        renew: Renewer<'_>,
+        max_bytes: Option<u64>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
+        let (until, deadline) = at;
         if self.broken {
             // An earlier call left the connection out of step: nothing
             // more goes out on it, and nothing more is read from it.
@@ -202,7 +224,7 @@ impl Connection {
         }
         let answer = self
             .put(&frame, &encoded)
-            .and_then(|()| self.answer(call, renew));
+            .and_then(|()| self.answer(call, renew, max_bytes));
         if answer.is_err() {
             self.broken = true;
         }
@@ -210,8 +232,15 @@ impl Connection {
     }
 
     /// The frames of call `call` after its `call` frame went out, up to its
-    /// `end`: any error leaves the connection out of step.
-    fn answer(&mut self, call: u64, renew: Renewer<'_>) -> Result<(End, Vec<u8>), Outcome> {
+    /// `end`: any error leaves the connection out of step. The stream's
+    /// bytes are gathered only to `max_bytes`: past it the call answers
+    /// the ports' too large, and what went unsaid stays unread.
+    fn answer(
+        &mut self,
+        call: u64,
+        renew: Renewer<'_>,
+        max_bytes: Option<u64>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
         let mut bytes = Vec::new();
         loop {
             let frame = self.recv()?;
@@ -242,8 +271,19 @@ impl Connection {
                 }
                 Kind::Chunk => {
                     // The credit is owed for every chunk (10.2); the bytes
-                    // are the stream's, handed back beside the end.
+                    // are the stream's, handed back beside the end, and
+                    // held to the limit the call itself named: a host
+                    // that sends past it is answered too large here,
+                    // unread on, never gathered without end.
                     if let Some(chunk) = frame.body.item_of().bytes() {
+                        let past = max_bytes.is_some_and(|max| {
+                            u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+                                + u64::try_from(chunk.len()).unwrap_or(u64::MAX)
+                                > max
+                        });
+                        if past {
+                            return Err(Outcome::Unread(Unread::TooLarge));
+                        }
                         bytes.extend_from_slice(chunk);
                     }
                     self.send(Kind::Ack, call, Body::empty())?;
