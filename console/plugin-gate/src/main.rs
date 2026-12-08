@@ -123,11 +123,15 @@ const CALLER: Caller = Caller::new("plugin-gate");
 /// gate's ports module asks it.
 const READER: Actor = Actor::Ours(Scope::Read);
 
-/// Whether the instance put the callers on the operator's adapter: on only
-/// at exactly 1, as the load leaves a switch. The adapter is still being
-/// built, so a release refuses the setting.
+/// Whether the instance put the callers on the operator's adapter, as the
+/// registry answers the adapter feature: a test or lab build turns it on
+/// by naming the feature in `TEHAS_TEST_FEATURES` with the switch on
+/// (`on` or `1`), and a release never reads the variable, so the switch
+/// is off there whatever the environment holds. The adapter is still
+/// being built, so the load refuses the setting in a release too: this is
+/// the second guard, and it does not lean on the load having run.
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
-    lookup("TEHAS_ADAPTER").is_some_and(|v| v == "1")
+    tehas_core::features::on_in("adapter", &|name| lookup(name).unwrap_or_default())
 }
 
 /// The gate's ports from the operator's adapter, over the socket directory
@@ -412,7 +416,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_ports, fallback, gate_wiring, Exchange, Ports, Signins};
+    use super::{adapter_on, adapter_ports, fallback, gate_wiring, Exchange, Ports, Signins};
     use std::cell::Cell;
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -428,10 +432,13 @@ mod tests {
         AccountKind, Actor, Caller, Outcome, Refusal, Scope, SignInCode, SignInState, Standing,
     };
 
-    /// The environment of an adapter run: the switch on, beside the pairs
-    /// the case adds.
+    /// The environment of an adapter run: the switch on, the feature named
+    /// for this build's registry, beside the pairs the case adds.
     fn adapter_pairs<'a>(pairs: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-        let mut all = vec![("TEHAS_ADAPTER", "1")];
+        let mut all = vec![
+            ("TEHAS_ADAPTER", "1"),
+            (tehas_core::features::TEST_VAR, "adapter"),
+        ];
         all.extend_from_slice(pairs);
         all
     }
@@ -467,20 +474,26 @@ mod tests {
         ))
     }
 
-    /// A directory holding a `plugin-gate.sock` that takes the bytes sent
-    /// and closes without answering: a host that is up and broken.
-    fn broken_host() -> PathBuf {
+    /// A directory holding a `plugin-gate.sock` that records the bytes of
+    /// each connection and closes without answering: a host that is up and
+    /// broken. The bytes it took name what the caller asked before it gave
+    /// up, which is what the stop test reads.
+    fn broken_host() -> (PathBuf, Arc<Mutex<Vec<u8>>>) {
         let dir = temp("broken");
         std::fs::create_dir_all(&dir).expect("the directory is made");
         let listener =
             UnixListener::bind(dir.join(Socket::PluginGate.name())).expect("the socket binds");
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&got);
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let mut buf = [0u8; 256];
-                let _ = stream.read(&mut buf);
+                let mut buf = [0u8; 4096];
+                if let Ok(n) = stream.read(&mut buf) {
+                    sink.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
             }
         });
-        dir
+        (dir, got)
     }
 
     #[test]
@@ -505,9 +518,11 @@ mod tests {
     #[test]
     fn the_default_is_the_built_in_site_and_asks_no_socket_directory() {
         let asked = Mutex::new(Vec::new());
+        // The registry is asked and the feature is named: only the switch
+        // is missing, so the built-in branch answers.
         let found = |name: &str| -> Option<String> {
             asked.lock().unwrap().push(name.to_string());
-            None
+            (name == tehas_core::features::TEST_VAR).then(|| "adapter".to_string())
         };
         let made = Cell::new(0);
         let w = world();
@@ -521,9 +536,16 @@ mod tests {
         )
         .expect("the built-in branch answers");
         assert_eq!(made.get(), 1);
-        // The only question asked was the setting: no socket directory was
-        // named, so the built-in branch never looks for the operator.
-        assert_eq!(*asked.lock().unwrap(), vec!["TEHAS_ADAPTER".to_string()]);
+        // The only questions were the registry's: the feature and its
+        // switch. No socket directory was named, so the built-in branch
+        // never looks for the operator.
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![
+                tehas_core::features::TEST_VAR.to_string(),
+                "TEHAS_ADAPTER".to_string()
+            ]
+        );
         assert_eq!(ports.public(), Ok(true));
         assert!(signins.handle().is_ok(), "the built-in handles stand");
     }
@@ -591,12 +613,12 @@ mod tests {
 
     #[test]
     fn a_down_or_broken_adapter_is_a_stop_before_any_read_or_write() {
-        let w = world();
-        // A live host sits in another directory: none of the paths below
-        // reaches it, so nothing is sent and nothing is written anywhere.
-        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        // On every path below the built-in wiring must not run: no gh
+        // shim is asked and no site of the repository is made.
         let no_site = || unreachable!("the adapter branch builds no site, gh included");
-        let no_exchange = || unreachable!("the adapter branch opens no client before the stop");
+        // The App's client must not be opened either: only the realm
+        // preflight may cross before the stop.
+        let no_exchange = || unreachable!("no App's client is read before the stop");
 
         // The setting is on and the operator gave no directory.
         let found = lookup(&adapter_pairs(&[]));
@@ -608,20 +630,52 @@ mod tests {
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, empty.to_str().unwrap())]));
         assert!(gate_wiring(&found, no_site, no_exchange).is_err());
 
-        // A host bound that takes the bytes and answers nothing.
-        let broken = broken_host();
+        // A host bound that takes the bytes and answers nothing. It
+        // records what reached it: only the realm preflight may arrive,
+        // and no handle question after it.
+        let (broken, got) = broken_host();
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, broken.to_str().unwrap())]));
         let Err(why) = gate_wiring(&found, no_site, no_exchange) else {
             panic!("a silent host answered");
         };
         // The realm preflight refused it, before any handle of the gate.
         assert!(why.contains("adapter"), "{why}");
+        let asked = String::from_utf8_lossy(&got.lock().unwrap()).to_string();
+        assert!(asked.contains("realms"), "the preflight asked it: {asked}");
+        // An identity handle is the only question the gate would ask
+        // next over the adapter: none of its calls may have gone out.
+        assert!(
+            !asked.contains("identity"),
+            "no handle was opened over a host that answers nothing: {asked}"
+        );
 
-        assert_eq!(w.sent(), 0);
-        assert!(w.wrote().is_empty());
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&broken);
-        drop(served);
+    }
+
+    #[test]
+    fn the_switch_follows_the_registry_and_the_switch_alone() {
+        // The registry's truth table for the adapter feature, in this
+        // (test) build: on when the feature is named and the switch says
+        // so. A release never reads the naming variable, so there every
+        // line is off; the load refusing the setting in a release is the
+        // second guard, not this one.
+        let named = tehas_core::features::TEST_VAR;
+        let cases: &[(&[(&str, &str)], bool)] = &[
+            (&[], false),
+            (&[("TEHAS_ADAPTER", "1")], false),
+            (&[("TEHAS_ADAPTER", "on")], false),
+            (&[(named, "adapter")], false),
+            (&[("TEHAS_ADAPTER", "1"), (named, "adapter")], true),
+            (&[("TEHAS_ADAPTER", "on"), (named, "adapter")], true),
+            (&[("TEHAS_ADAPTER", "off"), (named, "adapter")], false),
+            (&[("TEHAS_ADAPTER", "0"), (named, "adapter")], false),
+            (&[("TEHAS_ADAPTER", "maybe"), (named, "adapter")], false),
+            (&[("TEHAS_ADAPTER", "1"), (named, "plugins")], false),
+        ];
+        for (pairs, want) in cases {
+            assert_eq!(adapter_on(&lookup(pairs)), *want, "for {pairs:?}");
+        }
     }
 
     #[test]
