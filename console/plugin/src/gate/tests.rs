@@ -1933,10 +1933,10 @@ fn the_gate_holds_a_plugin_its_enablement_does_not_read_as_enabled() {
     let dir = TestDir::new("gate-enablement");
     let at = plugin_repo(&dir, &["Floorplan"]);
     let d = at[0].clone();
-    std::fs::create_dir_all(dir.join("plugins/floorplan")).unwrap();
-    std::fs::write(
-        dir.join("plugins/floorplan/state.json"),
-        format!(r#"{{"api":1,"state":"ready","commit":"{d}"}}"#),
+    tehas_ops::plugin::prepare::write_state(
+        &dir,
+        "floorplan",
+        &tehas_core::plugin::state::State::new(tehas_core::plugin::state::Word::Ready, &d),
     )
     .unwrap();
     let pins = tehas_core::plugin::pins(&format!("floorplan=https://example.test/fp@{d}")).unwrap();
