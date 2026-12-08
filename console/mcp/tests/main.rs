@@ -16,7 +16,6 @@ mod git;
 mod logs;
 mod outcomes;
 mod park;
-mod plugins;
 mod rpc;
 mod serve;
 mod sessions;

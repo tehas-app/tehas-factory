@@ -20,10 +20,6 @@
 //!   refresh   exit 64 before step 2 unless the arguments are --pr N
 //!   preview   exit 78 after step 3 unless TEHAS_PREVIEWS is 1
 //!
-//! tehasbot plugin is `tehas-plugin` beside this program, by exec under the
-//! settings: a plugin's run and the plugins' tick, which say themselves
-//! whether the feature is on.
-//!
 //! tehasbot plugin-gate is `tehas-plugin-gate` beside this program, by exec
 //! under the settings: the gate of the plugins' views, which says itself
 //! whether the feature is on.
@@ -293,7 +289,6 @@ fn command(libexec: &str, uid: &str, bash: &str, words: &[String]) -> Result<u8,
             cycle_program(libexec, "tehas index", &words)
         }
         ["tehasbot", "cycle"] => cycle_run(libexec, rest.first().ok_or(64u8)?),
-        ["tehasbot", "plugin"] => beside(libexec, "tehas-plugin", "tehasbot plugin", rest),
         ["tehasbot", "plugin-gate"] if rest.is_empty() => {
             beside(libexec, "tehas-plugin-gate", "tehasbot plugin-gate", &[])
         }

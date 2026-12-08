@@ -16,6 +16,14 @@
     "waiting": 2
   },
   "generatedAt": "2026-10-20T08:46:04Z",
+  "harness": {
+    "behind": false,
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "image": "tehas/pi-rukas:uid1000",
+    "latest": "v0.14.54",
+    "name": "pi-rukas",
+    "version": "v0.14.54"
+  },
   "held": [
     {
       "clear": "edit the body, or reply to the park comment with the word of one of its retries",
@@ -63,18 +71,6 @@
     "time": "2026-10-20T08:46:04Z"
   },
   "repo": "example/demo",
-  "rukas": {
-    "behind": false,
-    "clone": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "follow": "release:0",
-    "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "imageVersion": "v0.14.54",
-    "instanceLayer": "sha256:2",
-    "layer": "sha256:1",
-    "layerMoved": true,
-    "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "targetVersion": "v0.14.54"
-  },
   "stale": true,
   "status": "pass",
   "time": "2026-01-01T00:00:00Z"

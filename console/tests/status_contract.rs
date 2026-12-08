@@ -1,7 +1,9 @@
 //! The contract of tehas status --json. api/status.schema.json says what the
 //! object holds. The samples beside it, api/status.busy.json,
-//! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json
-//! and api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build), are what
+//! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json,
+//! api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
+//! api/status.harness-unknown.json (a harness none of whose values can be
+//! read: all six null, never left out), are what
 //! console status json (console/src/status.rs) makes of the health files in
 //! test/fixtures/status-json/, with the previews' list beside one of them, at
 //! a fixed time. A program that
@@ -25,7 +27,14 @@ use tehas_core::testdir::TestDir;
 
 /// 2026-10-17T14:00:20Z: forty seconds after the time in the health files.
 const NOW: &str = "1792245620";
-const SAMPLES: &[&str] = &["busy", "quiet", "readonly", "pushfault", "lab"];
+const SAMPLES: &[&str] = &[
+    "busy",
+    "quiet",
+    "readonly",
+    "pushfault",
+    "lab",
+    "harness-unknown",
+];
 
 fn api(name: &str) -> PathBuf {
     root().join("api").join(name)
@@ -228,9 +237,10 @@ fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file
         "completed",
         "links",
         "noResources",
+        "queueTime",
     ];
     let fields = format!("[{}]", names.map(|n| format!("has(\"{n}\")")).join(","));
-    let absent = "[false,false,false,false,false,false]";
+    let absent = "[false,false,false,false,false,false,false]";
     assert_eq!(
         jq(&fields, &corrupt.out),
         absent,
@@ -245,7 +255,54 @@ fn a_queue_file_that_cannot_be_read_or_parsed_leaves_its_fields_out_like_no_file
     // for a file that cannot be read, not for a fixture that holds nothing.
     fs::copy(fixtures().join("busy.status.json"), &queue).unwrap();
     let full = w.summary(&["--json"]);
-    assert_eq!(jq(&fields, &full.out), "[true,true,true,true,true,true]");
+    assert_eq!(
+        jq(&fields, &full.out),
+        "[true,true,true,true,true,true,true]"
+    );
+    // The cycles' titles come from the same file and go with it.
+    let titles = "[(.running[], .last) | has(\"title\")]";
+    assert_eq!(jq(titles, &none.out), "[false,false,false]");
+    assert_eq!(jq(titles, &corrupt.out), "[false,false,false]");
+    assert_eq!(jq(titles, &full.out), "[true,false,true]");
+}
+
+#[test]
+fn a_cycle_takes_its_title_from_the_first_list_of_the_queue_file_that_names_it() {
+    // The dashboard shows the title of the issue beside its console, looked
+    // up in the queue's own file (#3897). A row with no number of its own in
+    // the lists keeps no title; a title that says nothing is no title, and
+    // the next list that names the issue answers.
+    let w = World::new("contract-cycle-titles");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("busy.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    fs::write(
+        w.live_file("status.json"),
+        r#"{"generatedAt":"2026-10-17T13:58:00Z",
+ "running":[{"number":12,"title":""},{"number":15,"title":"Fifteen runs"}],
+ "stopped":[{"number":12,"title":"Twelve stopped once"}],
+ "completed":[{"number":11,"title":"Eleven closed"},{"number":15,"title":"Not this one"}]}
+"#,
+    )
+    .unwrap();
+    let r = w.summary(&["--json"]);
+    assert_eq!(
+        jq("[(.running[], .last) | [.issue, .title]]", &r.out),
+        r#"[[12,"Twelve stopped once"],[15,"Fifteen runs"],[11,"Eleven closed"]]"#
+    );
+    // The title stands right after the issue, as the schema lists it.
+    assert_eq!(
+        jq(".last | keys_unsorted[:2]", &r.out),
+        r#"["issue","title"]"#
+    );
+    assert_eq!(jq(".queueTime", &r.out), r#""2026-10-17T13:58:00Z""#);
+    // A time that does not read as one is no time.
+    fs::write(w.live_file("status.json"), r#"{"generatedAt":"soon"}"#).unwrap();
+    let r = w.summary(&["--json"]);
+    assert_eq!(jq("has(\"queueTime\")", &r.out), "false");
 }
 
 #[test]
@@ -283,8 +340,37 @@ fn the_samples_between_them_hold_every_field_of_the_schema() {
     }
     let paths = schema_paths();
     assert!(paths.len() > 10, "{paths:?}");
-    let missing: Vec<_> = paths.difference(&held).cloned().collect();
+    // The work order of a building feature that nothing fills yet
+    // (work-orders): no sample can hold it until a release fills it.
+    let unfilled = BTreeSet::from([
+        "running.workOrder".to_string(),
+        "last.workOrder".to_string(),
+    ]);
+    let missing: Vec<_> = paths
+        .difference(&held)
+        .filter(|p| !unfilled.contains(*p))
+        .cloned()
+        .collect();
     assert!(missing.is_empty(), "in no sample: {missing:?}");
+}
+
+/// The work order nothing fills yet fits where the schema names it, and
+/// an id of another version or case does not.
+#[test]
+fn a_work_order_fits_a_cycle_row_and_one_of_another_shape_does_not() {
+    let set = |id: &str| format!(".running[0].workOrder = \"{id}\" | .last.workOrder = \"{id}\"");
+    assert_eq!(
+        check(&bad("busy", &set("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b"))),
+        ""
+    );
+    for wrong in [
+        "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b",
+        "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B",
+    ] {
+        let out = check(&bad("busy", &set(wrong)));
+        has(&out, ".running[0].workOrder:");
+        has(&out, ".last.workOrder:");
+    }
 }
 
 #[test]
@@ -398,6 +484,72 @@ fn a_null_where_the_schema_allows_none_is_refused_and_allowed_where_it_does() {
     let out = check(&bad("busy", ".limit = null | .hold = null"));
     has(&out, ".limit: null, not object");
     lacks(&out, ".hold");
+    // The answer leaves out a last that is no row the contract allows,
+    // so null is not a value this field can have (#4080).
+    has(
+        &check(&bad("busy", ".last = null")),
+        ".last: null, not object",
+    );
+}
+
+/// The longest change body the answer can hold: tehas cuts it there when
+/// the start left it (console/core/src/read_only.rs), and the schema now
+/// says so (#4080).
+#[test]
+fn a_change_body_of_four_thousand_characters_is_the_longest_one() {
+    let body = |n| {
+        jq(
+            &format!(".starts[0].change.body = \"{}\"", "x".repeat(n)),
+            &sample_file("readonly"),
+        )
+    };
+    assert_eq!(check(&body(4000)), "");
+    has(
+        &check(&body(4001)),
+        ".starts[0].change.body: longer than 4000",
+    );
+}
+
+#[test]
+fn the_starts_follow_the_read_only_word_of_the_health_record() {
+    // #4080: readOnly says what health says, and the table follows it
+    // rather than the queue file's own word. The queue file alone brings
+    // no starts, and a missing or malformed one holds no table even on a
+    // read-only instance.
+    let w = World::new("contract-readonly-pair");
+    fs::create_dir_all(&w.live).unwrap();
+    fs::copy(
+        fixtures().join("readonly.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    let queue = w.live_file("status.json");
+    // A read-only instance with its queue file: the two fields are there.
+    fs::copy(fixtures().join("readonly.status.json"), &queue).unwrap();
+    let both = w.summary(&["--json"]);
+    assert_eq!(jq(".readOnly", &both.out), "true");
+    assert_eq!(jq("has(\"starts\")", &both.out), "true");
+    // A queue file that is not there, and one that cannot be parsed,
+    // give the same answer: the word without a table.
+    fs::remove_file(&queue).unwrap();
+    let none = w.summary(&["--json"]);
+    fs::write(&queue, "{ this is not json").unwrap();
+    let corrupt = w.summary(&["--json"]);
+    let clockless = "del(.age, .stale)";
+    assert_eq!(jq(clockless, &corrupt.out), jq(clockless, &none.out));
+    assert_eq!(jq("has(\"starts\")", &none.out), "false");
+    // The queue file's own word asks for nothing the health record
+    // refuses: an ordinary instance with the read-only instance's queue
+    // file left beside it says neither.
+    fs::copy(
+        fixtures().join("quiet.health.json"),
+        w.live_file("health.json"),
+    )
+    .unwrap();
+    fs::copy(fixtures().join("readonly.status.json"), &queue).unwrap();
+    let stale = w.summary(&["--json"]);
+    assert_eq!(jq("has(\"readOnly\")", &stale.out), "false");
+    assert_eq!(jq("has(\"starts\")", &stale.out), "false");
 }
 
 #[test]

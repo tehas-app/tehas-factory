@@ -12,8 +12,9 @@
 //!   the account the login names now, and that account's standing on the
 //!   project. The adapter answers both with the factory's own credential,
 //!   as the installation token answered them before.
-//! - Whether the project is public is the code host's read handle of the
-//!   factory's account at read scope.
+//! - Whether the project is public is the identity handle of the factory's
+//!   account at read scope: the code host's fact, which identity answers so
+//!   the gate needs no code host handle (its socket serves identity alone).
 
 use std::sync::Arc;
 
@@ -88,9 +89,9 @@ impl GitHub for Ports {
         }
     }
 
-    /// The code host's own fact, from its read handle at read scope.
+    /// The code host's own fact, from the identity handle at read scope.
     fn public(&self) -> Got<bool> {
-        Ok(self.site.code_host(&READER, CALLER)?.facts()?.public)
+        self.site.identity(&READER, CALLER)?.public()
     }
 }
 

@@ -47,29 +47,22 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
-    // docs/specs/2026-11-21-plugins.md: the runner's program and units, and
-    // the gate's.
+    // docs/specs/2026-11-21-plugins.md: the gate's program and unit.
     Feature {
         name: "plugins",
         stage: Stage::Building,
         setting: "TEHAS_PLUGIN",
         settings: &[
             "TEHAS_PLUGINS",
+            "TEHAS_PLUGINS_MAX",
+            "TEHAS_PLUGINS_OFF",
             "TEHAS_PLUGIN_GRANTS_<NAME>",
             "TEHAS_PLUGIN_ACCESS",
-            "TEHAS_PLUGIN_LIMITS",
-            "TEHAS_PLUGIN_MODEL_DAY",
             "TEHAS_PLUGIN_GATE_ADDR",
         ],
         since: "v1.2.0",
-        programs: &["tehas-plugin", "tehas-plugin-gate"],
-        units: &[
-            "tehas-plugin@.service",
-            "tehas-plugin-hook@.service",
-            "tehas-plugin.service",
-            "tehas-plugin.timer",
-            "tehas-plugin-gate.service",
-        ],
+        programs: &["tehas-plugin-gate"],
+        units: &["tehas-plugin-gate.service"],
     },
     // The adapter of 2.1: the upstream it speaks to, its pinning and its
     // egress refusals, and each plugin's origin. Nothing is built yet: the
@@ -88,6 +81,37 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_ADAPTER_EGRESS_DENY",
         ],
         since: "v2.0.0-beta.1",
+        programs: &[],
+        units: &[],
+    },
+    // Work orders (#4290): the optional `workOrder` an industry gives a
+    // cycle, on the events, status, history, export and the MCP answers.
+    // 2.1 has the shape only: nothing fills the field yet, and the switch
+    // only reserves the word.
+    Feature {
+        name: "work-orders",
+        stage: Stage::Building,
+        setting: "TEHAS_WORK_ORDERS",
+        settings: &[],
+        since: "v2.1.0-alpha.3",
+        programs: &[],
+        units: &[],
+    },
+    // The runner commands of 2.1, which hand a prepared attempt to a runner
+    // outside the factory: `tehas remote`, its objects in
+    // api/remote-*.schema.json and its settings. Shapes only: no attempt is
+    // offered, taken or run yet, so every command of it stops with 78.
+    Feature {
+        name: "remote-runner",
+        stage: Stage::Building,
+        setting: "TEHAS_REMOTE_RUNNER",
+        settings: &[
+            "TEHAS_PLACEMENT",
+            "TEHAS_REMOTE_ROOM",
+            "TEHAS_LOCAL_SLOTS",
+            "TEHAS_REMOTE_CHECKIN_S",
+        ],
+        since: "v2.1.0-alpha.3",
         programs: &[],
         units: &[],
     },
@@ -511,10 +535,7 @@ mod tests {
         assert!(flags().contains(&(name, false)));
         let tested = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, name)]);
         assert!(on_in(name, &tested));
-        assert_eq!(
-            installs_in(&tested).0,
-            ["tehas-plugin", "tehas-plugin-gate"]
-        );
+        assert_eq!(installs_in(&tested).0, ["tehas-plugin-gate"]);
         assert!(installs_in(&tested)
             .1
             .contains(&"tehas-plugin-gate.service"));
@@ -523,12 +544,7 @@ mod tests {
             refuse_building(&vars(&[("TEHAS_PLUGIN", "on")])),
             Err("TEHAS_PLUGIN is on and plugins is still being built in this release: set it to off or take the line out".to_string())
         );
-        for setting in [
-            "TEHAS_PLUGINS",
-            "TEHAS_PLUGIN_ACCESS",
-            "TEHAS_PLUGIN_LIMITS",
-            "TEHAS_PLUGIN_MODEL_DAY",
-        ] {
+        for setting in ["TEHAS_PLUGINS", "TEHAS_PLUGIN_ACCESS"] {
             assert!(building_setting(setting), "{setting}");
             let set = |n: &str| (n == setting).then(|| n.to_string());
             assert_eq!(
@@ -595,6 +611,66 @@ mod tests {
             assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
         }
         // Nothing is installed for a feature only its settings are reserved.
+        assert_eq!(installs_in(&tested), (vec![], vec![]));
+    }
+
+    #[test]
+    fn work_orders_is_building_and_follows_its_switch_only_in_a_test() {
+        let name = "work-orders";
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
+        assert!(!shipped().contains(&name));
+        assert!(flags().contains(&(name, false)));
+        assert!(!on_in(name, &vars(&[("TEHAS_WORK_ORDERS", "on")])));
+        assert!(building_setting("TEHAS_WORK_ORDERS"));
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_WORK_ORDERS", "on")])),
+            Err("TEHAS_WORK_ORDERS is on and work-orders is still being built in this release: set it to off or take the line out".to_string())
+        );
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_WORK_ORDERS", "off")])),
+            Ok(())
+        );
+        let tested = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, name)]);
+        assert!(on_in(name, &tested));
+        assert_eq!(refuse_building(&tested), Ok(()));
+        assert_eq!(installs_in(&tested), (vec![], vec![]));
+    }
+
+    #[test]
+    fn remote_runner_is_building_and_refuses_its_switch_and_every_setting() {
+        let name = "remote-runner";
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
+        assert!(!shipped().contains(&name));
+        assert!(!on_in(name, &vars(&[("TEHAS_REMOTE_RUNNER", "on")])));
+        assert!(flags().contains(&(name, false)));
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_REMOTE_RUNNER", "on")])),
+            Err("TEHAS_REMOTE_RUNNER is on and remote-runner is still being built in this release: set it to off or take the line out".to_string())
+        );
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_REMOTE_RUNNER", "off")])),
+            Ok(())
+        );
+        let tested = vars(&[("TEHAS_REMOTE_RUNNER", "on"), (TEST_VAR, name)]);
+        assert!(on_in(name, &tested));
+        for setting in [
+            "TEHAS_PLACEMENT",
+            "TEHAS_REMOTE_ROOM",
+            "TEHAS_LOCAL_SLOTS",
+            "TEHAS_REMOTE_CHECKIN_S",
+        ] {
+            assert!(building_setting(setting), "{setting}");
+            let set = |n: &str| (n == setting).then(|| n.to_string());
+            assert_eq!(
+                refuse_building_settings(&set, &vars(&[])),
+                Err(format!("{setting} is set and remote-runner is still being built in this release: take the line out"))
+            );
+            assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
+        }
+        assert_eq!(
+            needs(name, "tehas remote", &vars(&[])),
+            Err("tehas remote needs the feature remote-runner, and remote-runner is still being built in this release".to_string())
+        );
         assert_eq!(installs_in(&tested), (vec![], vec![]));
     }
 
@@ -765,35 +841,32 @@ mod tests {
         assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])), none);
         let off = vars(&[("TEHAS_PLUGIN", "off"), (TEST_VAR, "plugins")]);
         assert_eq!(installs_in(&off), none);
-        assert_eq!(
-            units().collect::<Vec<_>>(),
-            [
-                "tehas-plugin@.service",
-                "tehas-plugin-hook@.service",
-                "tehas-plugin.service",
-                "tehas-plugin.timer",
-                "tehas-plugin-gate.service"
-            ]
-        );
+        assert_eq!(units().collect::<Vec<_>>(), ["tehas-plugin-gate.service"]);
     }
 
     #[test]
-    fn plugins_install_their_program_runs_and_timer_only_while_on() {
+    fn plugins_install_their_gate_only_while_on() {
         let on = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
         let (programs, units) = installs_in(&on);
-        assert_eq!(programs, ["tehas-plugin", "tehas-plugin-gate"]);
-        assert_eq!(units.len(), 5);
+        assert_eq!(programs, ["tehas-plugin-gate"]);
+        assert_eq!(units, ["tehas-plugin-gate.service"]);
         // The gate is a service of its own: neither a timer's nor a template.
         assert!(!timed("tehas-plugin-gate.service", &units));
         assert!(!template("tehas-plugin-gate.service"));
         assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).0.len(), 0);
-        // The timer's service is the timer's; the runs are templates.
-        assert!(timed("tehas-plugin.service", &units));
-        for u in ["tehas-plugin@.service", "tehas-plugin-hook@.service"] {
-            assert!(template(u), "{u}");
-            assert!(!timed(u, &units), "{u}");
-        }
-        for u in ["tehas-plugin.timer", "tehas-cycle.service", "a@b.service"] {
+    }
+
+    #[test]
+    fn a_timers_service_is_timed_and_a_template_is_named_by_its_at() {
+        let units = [
+            "tehas-tick.timer",
+            "tehas-tick.service",
+            "tehas-run@.service",
+        ];
+        assert!(timed("tehas-tick.service", &units));
+        assert!(!timed("tehas-run@.service", &units));
+        assert!(template("tehas-run@.service"));
+        for u in ["tehas-tick.timer", "tehas-cycle.service", "a@b.service"] {
             assert!(!template(u), "{u}");
         }
     }

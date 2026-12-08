@@ -7,7 +7,12 @@
 //! that holds on the fake holds through the component only if nothing is
 //! lost on the way.
 
-mod code_host;
+pub(crate) mod blueprint_writes;
+pub(crate) mod blueprints;
+pub(crate) mod board;
+pub(crate) mod code_host;
+mod code_host_writes;
+mod ticket_writes;
 mod tickets;
 
 use std::collections::HashMap;
@@ -15,17 +20,23 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use tehas_adapter_api::bindings::tehas::adapter::blobs::Host as _;
+use tehas_adapter_api::bindings::tehas::adapter::http::{
+    Answer, Error as HttpError, Host as Http, Outbound, Rule,
+};
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
+use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, Caller, Got, Identity, Login, Outcome, SignInState, Site, Took, Unread, Whole,
+    AccountId, Actor, Blobs, Caller, Got, Identity, Links, Login, Outcome, Refusal, SameItem,
+    SignInState, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
     Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
 };
 use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldItem};
 
 fn dir(path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -118,9 +129,10 @@ impl Strings {
     }
 }
 
-/// Which probe: the one that forwards each call, or one that answers or
-/// asks with aliased strings.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// Which probe: the one that forwards each call, one that answers or asks
+/// with aliased strings, the stub that answers nothing, or the forwarder
+/// built against one of the foreign-import worlds.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     /// Each export forwards to its import.
     Forward,
@@ -129,6 +141,14 @@ pub enum Kind {
     Aliased(Strings),
     /// `aliased_numbers` in place of the forwarding `what-are`.
     AliasedImport,
+    /// The stub (tests/laws/stub.rs): `realms` answers the empty list,
+    /// the handle makers forward, and every other method traps.
+    Stub,
+    /// The forwarder of one of the worlds of `tests/imports/wit`, which
+    /// imports the site plus the interface that world names (its name).
+    /// Each extra import is asked in the resource dtors, so it stays in
+    /// the component rather than being dropped as unused.
+    Foreign(&'static str),
 }
 
 /// The strings the aliased import probe gives `what-are`, each the same
@@ -234,7 +254,46 @@ fn aliased_tags(
 
 /// The probe's core module of `kind`, as WAT, from the site interface of
 /// `resolve`.
-fn module(resolve: &Resolve, kind: Kind) -> String {
+fn module(resolve: &Resolve, kind: &Kind) -> String {
+    // A foreign world's extra imports (Kind::Foreign): instance and
+    // function name, each a `func(n: u32) -> u32`. Every one is asked in
+    // the dtors below, so the encoder keeps it in the component.
+    let mut extra: Vec<(String, String)> = Vec::new();
+    if let Kind::Foreign(name) = kind {
+        let (world, _) = resolve
+            .worlds
+            .iter()
+            .find(|(_, w)| w.name == *name)
+            .expect("the foreign world");
+        for item in resolve.worlds[world].imports.values() {
+            let WorldItem::Interface { id, .. } = item else {
+                continue;
+            };
+            let iface = &resolve.interfaces[*id];
+            let pkg = &resolve.packages[iface.package.expect("an interface's package")].name;
+            if pkg.namespace == "tehas" && pkg.name == "adapter" {
+                continue;
+            }
+            let instance = resolve.id_of(*id).expect("a named interface");
+            for f in iface.functions.values() {
+                let sig = resolve.wasm_signature(AbiVariant::GuestImport, f);
+                assert_eq!(
+                    (sig.params.as_slice(), sig.results.as_slice()),
+                    (&[WasmType::I32][..], &[WasmType::I32][..]),
+                    "the extra import {instance}#{} asks by numbers",
+                    f.name
+                );
+                assert!(!sig.retptr, "the extra import answers by number");
+                extra.push((instance.clone(), f.name.clone()));
+            }
+        }
+        assert!(!extra.is_empty(), "{name} imports nothing beyond the world");
+    }
+    let asks: String = extra
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!("(drop (call $x{i} (i32.const 0))) "))
+        .collect();
     let site = resolve
         .interfaces
         .iter()
@@ -261,7 +320,14 @@ fn module(resolve: &Resolve, kind: Kind) -> String {
         .unwrap();
         writeln!(
             funcs,
-            "(func (export \"{site_name}#[dtor]{name}\") (param i32) (call $drop{n} (local.get 0)))"
+            "(func (export \"{site_name}#[dtor]{name}\") (param i32) {asks}(call $drop{n} (local.get 0)))"
+        )
+        .unwrap();
+    }
+    for (i, (instance, function)) in extra.iter().enumerate() {
+        writeln!(
+            imports,
+            "(import \"{instance}\" \"{function}\" (func $x{i} (param i32) (result i32)))"
         )
         .unwrap();
     }
@@ -295,9 +361,38 @@ fn module(resolve: &Resolve, kind: Kind) -> String {
             _ => None,
         };
         assert!(import.retptr, "{} answers through memory", f.name);
+        if matches!(kind, Kind::Stub) {
+            if f.name == "realms" {
+                // The empty list, as the answer's memory: the ok tag and a
+                // null pointer and length, all zero.
+                let size = sizes.size(answer.expect("an answer")).size_wasm32();
+                writeln!(
+                    funcs,
+                    "(func (export \"{site_name}#{}\") (param {}) (result i32) (local $r i32)\n\
+                     \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                     \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                     \x20 (local.get $r))",
+                    f.name,
+                    params.join(" "),
+                )
+                .unwrap();
+            } else if !f.name.starts_with("[static]") {
+                writeln!(
+                    funcs,
+                    "(func (export \"{site_name}#{}\") (param {}) (result i32) unreachable)",
+                    f.name,
+                    params.join(" "),
+                )
+                .unwrap();
+            }
+            // The handle makers forward, as the stub must open its handles.
+            if !f.name.starts_with("[static]") {
+                continue;
+            }
+        }
         let aliased = match kind {
             Kind::Aliased(strings) if f.name == "[method]code-host.tags" => {
-                Some(aliased_tags(resolve, &sizes, f, strings))
+                Some(aliased_tags(resolve, &sizes, f, *strings))
             }
             Kind::AliasedImport if f.name == "[method]tickets.what-are" => {
                 Some(aliased_numbers(&sizes, f, n, &params))
@@ -368,12 +463,12 @@ type Built = &'static (Engine, Component, String);
 
 /// The probe of `kind`, built once: its engine, its component, and the
 /// name of the interface it imports and exports.
-fn probe(kind: Kind) -> Built {
+pub(crate) fn probe(kind: Kind) -> Built {
     static BUILT: Mutex<Option<HashMap<Kind, Built>>> = Mutex::new(None);
     let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
     let made: &mut Built = built
         .get_or_insert_with(HashMap::new)
-        .entry(kind)
+        .entry(kind.clone())
         .or_insert_with(|| Box::leak(Box::new(build(kind))));
     made
 }
@@ -384,11 +479,36 @@ fn build(kind: Kind) -> (Engine, Component, String) {
     resolve
         .push_dir(dir("../../api/adapter"))
         .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
-    let (package, _) = resolve
+    let mut package = resolve
         .push_dir(dir("tests/probe/wit"))
-        .expect("the probe's world");
+        .expect("the probe's world")
+        .0;
+    let name = match &kind {
+        Kind::Foreign(name) => {
+            // One package per file, so `push_dir`'s one-package rule does
+            // not apply: the wasi shapes, the snoop, and the worlds last.
+            for file in [
+                "wasi-random.wit",
+                "wasi-clocks.wit",
+                "wasi-io.wit",
+                "wasi-filesystem.wit",
+                "wasi-sockets.wit",
+                "wasi-cli.wit",
+                "tehas-snoop.wit",
+                "foreign.wit",
+            ] {
+                let path = dir("tests/imports/wit").join(file);
+                let text = std::fs::read_to_string(&path).expect("the wit reads");
+                package = resolve
+                    .push_source(&path.to_string_lossy(), &text)
+                    .unwrap_or_else(|e| panic!("{file} does not parse: {e:?}"));
+            }
+            *name
+        }
+        _ => "probe",
+    };
     let world = resolve
-        .select_world(&[package], Some("probe"))
+        .select_world(&[package], Some(name))
         .expect("the probe world");
     let site = resolve
         .interfaces
@@ -397,7 +517,7 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         .map(|(id, _)| id)
         .expect("the world has a site");
     let site = resolve.id_of(site).expect("the site's name");
-    let wat = module(&resolve, kind);
+    let wat = module(&resolve, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,
@@ -405,7 +525,9 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         world,
         match kind {
             Kind::Aliased(strings) => strings.encoding(),
-            Kind::Forward | Kind::AliasedImport => wit_component::StringEncoding::UTF8,
+            Kind::Forward | Kind::AliasedImport | Kind::Stub | Kind::Foreign(_) => {
+                wit_component::StringEncoding::UTF8
+            }
         },
         false,
     )
@@ -448,6 +570,8 @@ pub enum Lie {
     File(Vec<u8>),
     /// `resolve-tag` answers this text.
     ResolveTag(String),
+    /// `remote` answers this text as its URL.
+    Remote(String),
     /// `cite` answers this text, and `link` this text as its link.
     Cite(String),
     /// Every list read with a bound or a first n, and a ticket's history,
@@ -465,6 +589,27 @@ pub enum Lie {
     Page([usize; 2]),
     /// `ticket` answers the ticket's whole history, whatever was asked.
     WholeHistory,
+    /// The host's `http` answers a sink's request with this status and
+    /// body, whatever was asked.
+    Sink(u16, Vec<u8>),
+    /// The host's `http` answers a sink's request with this error.
+    SinkError(HttpError),
+    /// Each code host read and each code host write given no files first
+    /// reads this file through the host's `blobs`, and traps unless that
+    /// read is `refused(invalid)`: an adapter that reads a file outside a
+    /// write call given it.
+    Peek(Sum),
+    /// The board's `open` answers this outcome in place of the site's
+    /// board: `refused(unsupported)` leaves the board to the host.
+    Board(Outcome),
+    /// The served board answers this item, a ticket of a per item read or
+    /// a change of `open-changes`, past what was asked (`board::Over`).
+    Item(tehas_ports::Item, board::Over),
+    /// `propose` and `upload` count each call here as soon as they are
+    /// asked, before they read a file: an adapter that sends its request
+    /// before it reads every file it was given (one that posts each file
+    /// to the site as it reads it). The count is the requests it sent.
+    Eager(Arc<AtomicUsize>),
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -476,6 +621,117 @@ pub struct Host {
     held: Arc<AtomicUsize>,
     /// What the store lets the probe's instance have.
     limits: StoreLimits,
+    /// The requests the host's sinks (`blueprints.fetch`,
+    /// `code-host.download` and `archive`) answered, each with the bytes
+    /// its `http` gives back for it once.
+    sunk: Vec<(Outbound, Vec<u8>)>,
+    /// The files of the write call in flight, which the shim gives and
+    /// the host's `blobs` reads.
+    files: Files,
+}
+
+/// The store's data holds the files the shim gives a write call.
+impl Given for Host {
+    fn files(&mut self) -> &mut Files {
+        &mut self.files
+    }
+}
+
+/// The most bytes the probe host reads of a file at once: small, so a
+/// file of a few bytes is read in more than one piece.
+const PIECE: u32 = 4;
+
+/// The files a write call was given, as the probe host read them.
+pub(crate) struct Pieces(Vec<(Sum, Vec<u8>)>);
+
+impl Blobs for Pieces {
+    fn open(&self, sum: &Sum) -> Option<Box<dyn std::io::Read + '_>> {
+        self.0
+            .iter()
+            .find(|(s, _)| s == sum)
+            .map(|(_, b)| Box::new(&b[..]) as Box<dyn std::io::Read>)
+    }
+}
+
+/// The files `sums` name, read as an adapter reads them: through the
+/// host's `blobs`, `PIECE` bytes at a time from the start until a piece
+/// comes back empty. One the host refuses is left out, so the fake answers
+/// its own refusal of it; a file longer than its sum says traps, as the
+/// host never gives one.
+pub(crate) fn given(host: &mut Host, sums: &[Sum]) -> wasmtime::Result<Pieces> {
+    let mut read = Vec::new();
+    for sum in sums {
+        let file = cross::to::sum(sum);
+        let mut bytes = Vec::new();
+        let whole = loop {
+            let at = u32::try_from(bytes.len())?;
+            match host.files.read(file.clone(), at, PIECE) {
+                Ok(piece) if piece.is_empty() => break true,
+                Ok(piece) => bytes.extend(piece),
+                Err(_) => break false,
+            }
+            if u64::try_from(bytes.len())? > sum.len {
+                return Err(wasmtime::format_err!(
+                    "the host gave more than {sum:?} holds"
+                ));
+            }
+        };
+        if whole {
+            read.push((sum.clone(), bytes));
+        }
+    }
+    Ok(Pieces(read))
+}
+
+/// Where the host lies with `Lie::Peek`, a read of its file through
+/// `blobs` at a call given no files: anything but `refused(invalid)`
+/// traps.
+pub(crate) fn peek(host: &mut Host) -> wasmtime::Result<()> {
+    let Lie::Peek(sum) = &host.lie else {
+        return Ok(());
+    };
+    let refused = cross::to::outcome(&Outcome::Refused(Refusal::Invalid));
+    match host.files.read(cross::to::sum(sum), 0, PIECE) {
+        Err(o) if o == refused => Ok(()),
+        other => Err(wasmtime::format_err!(
+            "a file read outside a write call given it answered {other:?}"
+        )),
+    }
+}
+
+/// Where the host lies with `Lie::Eager`, a write given files sends its
+/// request before it reads them: counted.
+pub(crate) fn eager(host: &Host) {
+    if let Lie::Eager(sent) = &host.lie {
+        sent.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The host's `http`, as the shim sends a sink's request through it: the
+/// bytes kept for that very request, once; a request the host never
+/// answered is refused, as the gate refuses one off its routes.
+impl Http for Host {
+    fn request(&mut self, req: Outbound) -> Result<Answer, HttpError> {
+        match &self.lie {
+            Lie::Sink(status, body) => {
+                return Ok(Answer {
+                    status: *status,
+                    headers: Vec::new(),
+                    body: body.clone(),
+                })
+            }
+            Lie::SinkError(e) => return Err(*e),
+            _ => {}
+        }
+        match self.sunk.iter().position(|(sent, _)| *sent == req) {
+            Some(at) => Ok(Answer {
+                status: 200,
+                headers: Vec::new(),
+                body: self.sunk.remove(at).1,
+            }),
+            None => Err(HttpError::Refused(Rule::Route)),
+        }
+    }
 }
 
 impl AsMut<dyn ResourceLimiter> for Host {
@@ -492,6 +748,21 @@ pub(crate) struct HeldTickets;
 
 /// The host's code host handle, as the probe holds it.
 pub(crate) struct HeldCodeHost;
+
+/// The host's tickets write handle, as the probe holds it.
+pub(crate) struct HeldTicketWrites;
+
+/// The host's blueprints handle, as the probe holds it.
+pub(crate) struct HeldBlueprints;
+
+/// The host's blueprints write handle, as the probe holds it.
+pub(crate) struct HeldBlueprintWrites;
+
+/// The host's code host write handle, as the probe holds it.
+pub(crate) struct HeldCodeHostWrites;
+
+/// The host's board handle, as the probe holds it.
+pub(crate) struct HeldBoard;
 
 type Handles = Box<dyn Identity + Send>;
 
@@ -635,6 +906,24 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             .collect();
         Ok((realms,))
     })?;
+    i.func_wrap("meter", |s: Ctx<'_>, (): ()| {
+        let rows: Vec<w::MeterRow> = s
+            .data()
+            .site
+            .meter()
+            .iter()
+            .map(cross::to::meter_row)
+            .collect();
+        Ok((rows,))
+    })?;
+    i.func_wrap("mark-name", |s: Ctx<'_>, (mark,): (w::Mark,)| {
+        let mark = arg(cross::from::mark(mark))?;
+        Ok((s.data().site.mark_name(&mark),))
+    })?;
+    i.func_wrap("marker-text", |s: Ctx<'_>, (marker,): (w::Marker,)| {
+        let marker = arg(cross::from::marker(marker))?;
+        Ok((s.data().site.marker_text(&marker),))
+    })?;
     i.func_wrap(
         "[static]identity.open",
         |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {
@@ -728,7 +1017,12 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         },
     )?;
     tickets::link(&mut i)?;
+    ticket_writes::link(&mut i)?;
+    blueprints::link(&mut i)?;
+    blueprint_writes::link(&mut i)?;
     code_host::link(&mut i)?;
+    code_host_writes::link(&mut i)?;
+    board::link(&mut i)?;
     Ok(())
 }
 
@@ -740,6 +1034,13 @@ pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
 /// `adapter`, counting in `held` the handles its host holds.
 pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
     made(site, lie, held, MEMORY, Kind::Forward).expect("the probe answers the world")
+}
+
+/// `adapter`, the host's links `links`: what the host's `Join` reads where
+/// the probe leaves the board to it (`Lie::Board`).
+pub fn linked(site: impl Site + 'static, lie: Lie, links: Arc<dyn Links>) -> Adapter<Host> {
+    made_linked(site, lie, Arc::default(), MEMORY, Kind::Forward, links)
+        .expect("the probe answers the world")
 }
 
 /// An adapter of one pass through the aliased probe (`aliased_tags`), its
@@ -762,17 +1063,37 @@ pub fn aliased_import(site: impl Site + 'static) -> Adapter<Host> {
         .expect("the probe answers the world")
 }
 
+/// An adapter of one pass through the stub (`tests/laws/stub.rs`): it
+/// answers nothing of its own, so every law that passes over the fake must
+/// fail for it.
+pub fn stub(site: impl Site + 'static) -> Adapter<Host> {
+    made(site, Lie::None, Arc::default(), MEMORY, Kind::Stub).expect("the stub opens its handles")
+}
+
 /// The most bytes of memory the probe's store lets its instance have.
 pub const MEMORY: usize = 4 << 20;
 
 /// An adapter of one pass through the probe of `kind` over `site`, its
-/// store's memory held to `memory` bytes.
+/// store's memory held to `memory` bytes. The host's links are
+/// `SameItem`'s.
 pub fn made(
     site: impl Site + 'static,
     lie: Lie,
     held: Arc<AtomicUsize>,
     memory: usize,
     kind: Kind,
+) -> wasmtime::Result<Adapter<Host>> {
+    made_linked(site, lie, held, memory, kind, Arc::new(SameItem))
+}
+
+/// `made`, the host's links `links`.
+pub fn made_linked(
+    site: impl Site + 'static,
+    lie: Lie,
+    held: Arc<AtomicUsize>,
+    memory: usize,
+    kind: Kind,
+    links: Arc<dyn Links>,
 ) -> wasmtime::Result<Adapter<Host>> {
     let (engine, component, name) = probe(kind);
     let mut linker = Linker::new(engine);
@@ -785,7 +1106,9 @@ pub fn made(
             table: ResourceTable::new(),
             held,
             limits: StoreLimitsBuilder::new().memory_size(memory).build(),
+            sunk: Vec::new(),
+            files: Files::default(),
         },
     );
-    Adapter::new(store, component, &linker)
+    Adapter::new(store, component, &linker, links)
 }

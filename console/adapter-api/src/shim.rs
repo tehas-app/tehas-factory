@@ -7,29 +7,59 @@
 //! a whole window that says more wait, and an answer past what the host
 //! copies of one (`ANSWER`). What core answers itself (a token, a person's
 //! sign-in) is answered here and never asked of the adapter, and so is
-//! what is not in the world yet (a stream, a git remote).
+//! what the world leaves to the host: a board the adapter does not serve,
+//! its `open` answering `Refused(Unsupported)`, is the ports' `Join` over
+//! the adapter's other handles for the same actor and caller, and the
+//! links the host gave (`Adapter::new`). A sink (`Blueprints::fetch`,
+//! `CodeHost::download` and `archive`) is answered with the request to
+//! make: the shim sends it through the store's `http`, the gate of the
+//! call in flight, and writes the answer into the caller's writer
+//! (`Handle::sink`). A remote crosses as its URL alone: the credential is
+//! the host's to fill (10.2). A write given files (`CodeHostWrites::propose`
+//! and `upload`) reads each whole from the caller and checks it against
+//! its sum before the adapter is entered: a file not given whole is
+//! `Refused(Invalid)` there, and the adapter is never asked. The rest go
+//! to the store's `blobs` for that call alone, and the adapter reads them
+//! there (`Handle::given`).
+//! `Adapter` is the pass's `tehas_ports::Site`. A deadline is the host's
+//! too (10.2): the view `Site::until` makes carries it, and at or past it
+//! every call of its handles answers `Unavailable { why: Timeout, sent:
+//! No }` without entering the adapter, so no request leaves. A call that
+//! enters before it is not yet bounded by it: once the adapter host opens
+//! the `http` gate for each port call (#3339), it will open it with the
+//! earlier of the call's deadline and the view's, and the gate will refuse
+//! each request past that, as it refuses one past the deadline it opened
+//! with today.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
-    Access, Account, AccountId, Actor, At, Blocker, Bound, Branch, Caller, Change, ChangeDelta,
-    ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo, ChangeReview, ChangeToken, ChangedFile,
-    Checks, Cite, Cites, ClosedTicket, CodeHost, Comment, CommentId, CommitId, Compared, Cursor,
-    Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind,
-    Login, Mark, MarkHeld, MarkerKey, MarkerKind, Outcome, Part, Passing, PortName, ProjectName,
-    Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Scope, Secret,
-    Sent, SignInCode, SignInState, Standing, Tag, TagName, Target, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, Tickets, Token, Took, Unread, WebLink, Whole, Window,
-    WithCloser, Within,
+    Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
+    Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
+    BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeState, ChangeToken, ChangedFile,
+    Checks, Cite, Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment,
+    CommentId, CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
+    HappenedKind, Identity, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
+    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewRelease,
+    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectName, Proposal,
+    ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote, RepoPath, Report, Reports,
+    Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, Standing,
+    Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
+    WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 use wasmtime::component::{Component, Linker, ResourceAny};
 use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
 use crate::bindings::exports::tehas::adapter::site::Guest;
+use crate::bindings::tehas::adapter::http::{self as wh, Host as Http};
 use crate::bindings::tehas::adapter::outcome as w;
+use crate::blobs::Given;
 use crate::cross::{from, to};
 
 /// What a call that trapped answers. The adapter may have sent its
@@ -44,34 +74,56 @@ pub const TRAPPED: Outcome = Outcome::Unavailable {
 /// so it answers a link that opens nothing (`.invalid`, RFC 6761).
 pub const NO_LINK: &str = "https://adapter.invalid/";
 
-/// What a method not in the world yet answers.
+/// What a method not in the world yet answers, and what a board's `open`
+/// answers where the adapter leaves the board to the host's `Join`.
 const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
 
 /// What an answer past its bound, or past `ANSWER`, is.
 const CUT: Outcome = Outcome::Unread(Unread::Cut);
 
-/// The most bytes the host holds of one answer as it reads it. Half of a
-/// run's memory cap (operator, part 1.4).
+/// What a call at or past its view's deadline answers: it never enters
+/// the adapter, so nothing was sent.
+const TIMEOUT: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::No,
+};
+
+/// `TIMEOUT` where `until` is at or past now, by the host's clock: the
+/// component has none (10.2, "time is call input").
+fn past(until: Option<At>) -> Got<()> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    match until {
+        Some(until) if until.secs() <= now => Err(TIMEOUT),
+        _ => Ok(()),
+    }
+}
+
+/// The most bytes the host holds of one answer as it reads it, save for
+/// a moment's slack: growing the last string may hold its old and its new
+/// buffer together (`ANSWER`). Half of a run's memory cap (operator, part
+/// 1.4), so even that moment stays under the cap.
 const HOST: usize = 64 << 20;
 
 /// The budget of one answer, a third of `HOST`. wasmtime counts each
 /// string's bytes, and each list's items at their size in the host, as it
 /// lifts an answer, and stops the lift before the copy that would pass it
-/// (`Store::set_hostcall_fuel`, a budget of each call). Every string and
-/// list counts, though it points at bytes another did, so an answer whose
-/// items share one buffer of the adapter's memory is held to this however
-/// many times it names the buffer, and so are its items: each counts at
-/// least a byte.
+/// (`Store::set_hostcall_fuel`, a budget of each call): each item is held
+/// to the bound strictly. Every string and list counts, though it points
+/// at bytes another did, so an answer whose items share one buffer of the
+/// adapter's memory is held to this however many times it names the
+/// buffer, and so are its items: each counts at least a byte.
 ///
 /// A string counts its bytes in the adapter's own encoding, and the host
 /// decodes it to UTF-8: a latin1 byte is at most two bytes, a UTF-16 unit
 /// at most three, and the string grows by doubling as it is decoded, so
-/// the host holds about three times the count, `HOST`. The hold is a near
-/// bound, not a strict one: growing the last string may move its block, so
-/// the old and new buffers are held together for a moment, up to about
-/// 1.25 times `HOST`, still under a run's memory cap. Read whole, an
-/// answer is then moved into the ports' types: its strings are moved, and
-/// its lists' items, counted once here, are held twice for a moment.
+/// the host holds about three times the count, `HOST`. The one moment the
+/// hold passes `HOST` is that growth: the old block of the last string may
+/// be held beside its new one, measured at up to 1.22 times `HOST`, still
+/// under a run's memory cap. Read whole, an answer is then moved into the
+/// ports' types: its strings are moved, and its lists' items, counted once
+/// here, are held twice for a moment.
 const ANSWER: usize = HOST / 3;
 
 /// The most items an answer read with `window` holds.
@@ -135,16 +187,90 @@ impl Fault {
     }
 }
 
+/// The answers of a call asked of each of `keys`, read, in the order of
+/// `keys`: a key the answer leaves out is `Unread`, one it was not asked
+/// of is dropped, and an answer that does not read is dropped too.
+fn matched<K: Clone + PartialEq, W, R>(
+    keys: &[K],
+    answered: Vec<W>,
+    read: impl FnMut(W) -> Got<(K, Got<R>)>,
+) -> Vec<(K, Got<R>)> {
+    let read: Vec<(K, Got<R>)> = answered
+        .into_iter()
+        .map(read)
+        .filter_map(Result::ok)
+        .collect();
+    let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
+    keys.iter()
+        .map(|k| {
+            read.iter_mut()
+                .find(|a| a.as_ref().is_some_and(|(key, _)| key == k))
+                .and_then(Option::take)
+                .unwrap_or_else(|| (k.clone(), Err(from::MALFORMED)))
+        })
+        .collect()
+}
+
+/// What a sink's answer of `status` is where it brings no file: any
+/// status but 200, the other 2xx among them (a 204 has no file, a 206
+/// only part of one). The adapter maps a status itself everywhere else;
+/// a sink's answer reaches the host alone, so the host reads it, in the
+/// ports' words.
+fn refused_status(status: u16) -> Outcome {
+    match status {
+        401 => Outcome::SignedOut,
+        403 => Outcome::Forbidden,
+        404 | 410 => Outcome::NotFound,
+        500..=599 => Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        },
+        _ => from::MALFORMED,
+    }
+}
+
+/// What a sink's request that came back with no answer is: the gate's
+/// error, in the ports' words. A refused request broke a rule of the
+/// host, as an input that does not keep its rule does; a host's limit on
+/// requests is the read cut short.
+fn sink_error(e: wh::Error) -> Outcome {
+    match e {
+        wh::Error::Refused(_) | wh::Error::RefusedAfterSend(_) => {
+            Outcome::Refused(Refusal::Invalid)
+        }
+        wh::Error::Timeout(sent) => Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: sent_of(sent),
+        },
+        wh::Error::Unavailable(sent) => Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: sent_of(sent),
+        },
+        wh::Error::TooLarge => Outcome::Unread(Unread::TooLarge),
+        wh::Error::Cut | wh::Error::Spent => CUT,
+    }
+}
+
+fn sent_of(sent: w::Sent) -> Sent {
+    match sent {
+        w::Sent::No => Sent::No,
+        w::Sent::Maybe => Sent::Maybe,
+    }
+}
+
 /// One pass's instance: its store and the world's exports.
 struct Pass<T: 'static> {
     store: Store<T>,
     world: bindings::Adapter,
 }
 
-/// One pass's instance of an adapter, which makes the handles of its site.
+/// One pass's instance of an adapter: its `Site`, which makes the
+/// handles of its site, or a view of it with a deadline (`Site::until`).
 pub struct Adapter<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     realms: Vec<Realm>,
+    until: Option<At>,
+    links: Arc<dyn Links>,
 }
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
@@ -167,10 +293,18 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     /// what the host copies of each answer is held to `ANSWER`. The engine
     /// keeps wasm backtraces on, wasmtime's default, by which a fault of the
     /// adapter's own is told from an answer past `ANSWER` (`Fault::of`).
+    /// The host's loader is to vet the component's imports with
+    /// `imports::check` before it makes the pass's instance; that loader
+    /// joins with the adapter host (#3339). `linker` answers the world's
+    /// imports alone: a component that asks for more than the host gives
+    /// is refused before any of its code runs. `links` are the host's
+    /// (`Links`, which the caller's store answers): the `Join` that answers
+    /// a board the adapter leaves to the host reads them.
     pub fn new(
         mut store: Store<T>,
         component: &Component,
         linker: &Linker<T>,
+        links: Arc<dyn Links>,
     ) -> wasmtime::Result<Adapter<T>> {
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
@@ -184,12 +318,21 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
         Ok(Adapter {
             pass: Arc::new(Mutex::new(Pass { store, world })),
             realms,
+            until: None,
+            links,
         })
     }
 
-    /// The realms it serves, as `Site::realms`.
-    pub fn realms(&self) -> &[Realm] {
-        &self.realms
+    /// A call of the site's own exports, or None where it gave no answer:
+    /// a trap, or an answer past `ANSWER`. No handle holds it, so neither
+    /// is counted.
+    fn site_call<A>(
+        &self,
+        call: impl FnOnce(&Guest, &mut Store<T>) -> wasmtime::Result<A>,
+    ) -> Option<A> {
+        let mut pass = lock(&self.pass);
+        let Pass { store, world } = &mut *pass;
+        call(world.tehas_adapter_site(), store).ok()
     }
 
     /// A handle of `port`, made by the resource's `open`.
@@ -218,6 +361,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
                 pass: Arc::clone(&self.pass),
                 port,
                 handle,
+                until: self.until,
                 trapped: Cell::new(0),
                 past: Cell::new(0),
             }),
@@ -225,40 +369,169 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
             Err(_) => Err(TRAPPED),
         }
     }
+}
 
-    /// An identity handle, as `Site::identity`.
-    pub fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
-        let h = self.open(PortName::Identity, by, caller, |g, s, by, caller| {
-            g.identity().call_open(s, by, caller)
-        })?;
-        Ok(Box::new(IdentityHandle(h)))
+/// The store's data answers the adapter's `http` import, the gate of the
+/// call in flight, and the shim sends a sink's request through it too; it
+/// holds the files a write call is given, which the adapter's `blobs`
+/// import reads.
+impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Adapter<T> {
+    /// Asked once, when the pass's instance was made.
+    fn realms(&self) -> &[Realm] {
+        &self.realms
     }
 
-    /// A tickets read handle, as `Site::tickets`.
-    pub fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
         let h = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
             g.tickets().call_open(s, by, caller)
         })?;
         Ok(Box::new(TicketsHandle(h)))
     }
 
-    /// A code host read handle, as `Site::code_host`.
-    pub fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+    /// The write resource, beside the read handle this site opens for the
+    /// same actor and caller: the write resource holds its own methods
+    /// alone, so the reads ride the handle opened with it (10.2, Q-12).
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        let reads = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
+            g.tickets().call_open(s, by, caller)
+        })?;
+        let writes = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
+            g.ticket_writes().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(TicketWritesHandle {
+            writes,
+            reads: TicketsHandle(reads),
+        }))
+    }
+
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        let h = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+            g.blueprints().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(BlueprintsHandle(h)))
+    }
+
+    /// The write resource, beside the read handle this site opens for the
+    /// same actor and caller, as `ticket_writes` pairs them (10.2, Q-12).
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        let reads = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+            g.blueprints().call_open(s, by, caller)
+        })?;
+        let writes = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+            g.blueprint_writes().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(BlueprintWritesHandle {
+            writes,
+            reads: BlueprintsHandle(reads),
+        }))
+    }
+
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         let h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host().call_open(s, by, caller)
         })?;
         Ok(Box::new(CodeHostHandle(h)))
     }
+
+    /// The write resource, beside the read handle this site opens for the
+    /// same actor and caller, as `ticket_writes` pairs them (10.2, Q-12).
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        let reads = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+            g.code_host().call_open(s, by, caller)
+        })?;
+        let writes = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+            g.code_host_writes().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(CodeHostWritesHandle {
+            writes,
+            reads: CodeHostHandle(reads),
+        }))
+    }
+
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        let h = self.open(PortName::Identity, by, caller, |g, s, by, caller| {
+            g.identity().call_open(s, by, caller)
+        })?;
+        Ok(Box::new(IdentityHandle(h)))
+    }
+
+    /// The adapter's board. Where its `open` answers
+    /// `Refused(Unsupported)`, the adapter leaves the board to the host
+    /// (10.2): the ports' `Join` over the tickets, blueprints and code host
+    /// handles this site opens for the same actor and caller, with the
+    /// host's links. Any other answer of `open` is passed on.
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        let opened = self.open(PortName::Board, by, caller, |g, s, by, caller| {
+            g.board().call_open(s, by, caller)
+        });
+        match opened {
+            Ok(h) => Ok(Box::new(BoardHandle(h))),
+            Err(o) if o == LATER => Ok(Box::new(Join {
+                tickets: self.tickets(by, caller)?,
+                blueprints: self.blueprints(by, caller)?,
+                code_host: self.code_host(by, caller)?,
+                links: Arc::clone(&self.links),
+            })),
+            Err(o) => Err(o),
+        }
+    }
+
+    /// The adapter's meter, each row read back; none where the call gave
+    /// no answer. A view shares its site's meter.
+    fn meter(&self) -> Vec<MeterRow> {
+        self.site_call(|g, s| g.call_meter(s))
+            .map(|rows| rows.into_iter().map(from::meter_row).collect())
+            .unwrap_or_default()
+    }
+
+    /// `Mark::Unknown`, and a call that gave no answer, name `""`: the
+    /// former is never asked.
+    fn mark_name(&self, mark: &Mark) -> String {
+        if matches!(mark, Mark::Unknown) {
+            return String::new();
+        }
+        let mark = to::mark(mark);
+        self.site_call(|g, s| g.call_mark_name(s, &mark))
+            .unwrap_or_default()
+    }
+
+    /// A marker that is not `Marker::writable`, and a call that gave no
+    /// answer, name `""`: the former is never asked.
+    fn marker_text(&self, marker: &Marker) -> String {
+        if !marker.writable() {
+            return String::new();
+        }
+        let marker = to::marker(marker);
+        self.site_call(|g, s| g.call_marker_text(s, &marker))
+            .unwrap_or_default()
+    }
+
+    /// The same pass, its meter and its realms, whose handles stop at
+    /// `until`: answered here, never asked of the adapter. A view of a
+    /// view keeps the earlier deadline; a handle made before keeps its own.
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        let until = match self.until {
+            Some(earlier) if earlier <= until => earlier,
+            _ => until,
+        };
+        Arc::new(Adapter {
+            pass: Arc::clone(&self.pass),
+            realms: self.realms.clone(),
+            until: Some(until),
+            links: Arc::clone(&self.links),
+        })
+    }
 }
 
 /// A handle of the adapter's: its port, its resource in the pass's
-/// instance, and the calls of it that trapped, and that answered past
-/// `ANSWER`, since the last take. The counters are `Cell`s so that the
+/// instance, the deadline of the view that made it, and the calls of it
+/// that trapped, and that answered past `ANSWER`, since the last take. The counters are `Cell`s so that the
 /// methods of `Cites` (`&self`) count a fault as a `&mut self` method does.
 struct Handle<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     port: PortName,
     handle: ResourceAny,
+    until: Option<At>,
     trapped: Cell<u32>,
     past: Cell<u32>,
 }
@@ -274,8 +547,9 @@ impl<T> Drop for Handle<T> {
 
 impl<T: Send + 'static> Handle<T> {
     /// A call of the handle's resource. Its answer is read by `read`; a
-    /// trap is counted.
+    /// trap is counted. At or past the handle's deadline it is not made.
     fn ask<W, R>(&mut self, call: Call<'_, T, W>, read: impl FnOnce(W) -> Got<R>) -> Got<R> {
+        past(self.until)?;
         match self.raw(call) {
             Ok(Ok(value)) => read(value),
             Ok(Err(o)) => Err(from::outcome(o)),
@@ -306,13 +580,17 @@ impl<T: Send + 'static> Handle<T> {
 
     /// A call that answers a value of each key it was asked of. Each key
     /// asked has its answer: a key the adapter leaves out is `Unread`, one
-    /// it was not asked of is dropped, and a trap fails each key.
+    /// it was not asked of is dropped, and a trap fails each key. At or
+    /// past the handle's deadline it is not made, and each key times out.
     fn each<K: Clone + PartialEq, W, R>(
         &mut self,
         keys: &[K],
         call: Call<'_, T, Vec<W>>,
         read: impl FnMut(W) -> Got<(K, Got<R>)>,
     ) -> Vec<(K, Got<R>)> {
+        if let Err(o) = past(self.until) {
+            return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+        }
         let answered = match self.raw(call) {
             Ok(Ok(answered)) => answered,
             Ok(Err(o)) => {
@@ -324,20 +602,7 @@ impl<T: Send + 'static> Handle<T> {
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
         };
-        let read: Vec<(K, Got<R>)> = answered
-            .into_iter()
-            .map(read)
-            .filter_map(Result::ok)
-            .collect();
-        let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
-        keys.iter()
-            .map(|k| {
-                read.iter_mut()
-                    .find(|a| a.as_ref().is_some_and(|(key, _)| key == k))
-                    .and_then(Option::take)
-                    .unwrap_or_else(|| (k.clone(), Err(from::MALFORMED)))
-            })
-            .collect()
+        matched(keys, answered, read)
     }
 
     /// The reports of the resource, with this handle's own of its traps
@@ -391,6 +656,56 @@ impl<T: Send + 'static> Handle<T> {
             }
         };
         from::web_link(link).ok()
+    }
+}
+
+impl<T: Http + Send + 'static> Handle<T> {
+    /// A sink's request, sent through the store's `http`, the gate of the
+    /// call in flight, on its routes, caps and deadline, and its answer
+    /// written into `into` (10.2: the component never holds the bytes).
+    /// Only a 200 answer is the whole file; any other status is read by
+    /// `refused_status` and writes nothing. A body past `limit` is
+    /// `Unread(TooLarge)` and writes nothing, as is one the gate cut at its
+    /// cap; a writer that will not take the bytes is `Unread(Malformed)`,
+    /// as the ports' fake answers. At or past the handle's deadline it is
+    /// not sent.
+    fn sink(&self, req: wh::Outbound, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        past(self.until)?;
+        let answer = {
+            let mut pass = lock(&self.pass);
+            pass.store.data_mut().request(req)
+        };
+        let answer = answer.map_err(sink_error)?;
+        if answer.status != 200 {
+            return Err(refused_status(answer.status));
+        }
+        if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
+            return Err(Outcome::Unread(Unread::TooLarge));
+        }
+        into.write_all(&answer.body)
+            .map_err(|_| Outcome::Unread(Unread::Malformed))
+    }
+}
+
+impl<T: Given + Send + 'static> Handle<T> {
+    /// A write call given files: each of `sums`, read whole from `files`
+    /// and checked against its sum, is the store's for this call alone, and
+    /// the adapter reads it through `blobs` (10.2). One not given whole is
+    /// `Refused(Invalid)` here, and the adapter is not asked. The files are
+    /// taken back when the call answers, or traps. It counts nothing
+    /// itself, as `raw` counts nothing.
+    fn given<W>(
+        &self,
+        sums: &[&Sum],
+        files: &dyn Blobs,
+        call: Call<'_, T, W>,
+    ) -> Got<Result<Result<W, w::Outcome>, Fault>> {
+        let mut pass = lock(&self.pass);
+        let Pass { store, world } = &mut *pass;
+        store.data_mut().files().give(sums, files)?;
+        let answer = call(world.tehas_adapter_site(), &mut *store, self.handle);
+        store.data_mut().files().end();
+        Ok(answer.map_err(|e| Fault::of(&e)))
     }
 }
 
@@ -453,13 +768,17 @@ impl<T: Send + 'static> Identity for IdentityHandle<T> {
         )
     }
 
-    /// Core mints the factory's tokens (10.2).
+    /// Core mints the factory's tokens (10.2). Past the deadline, a token
+    /// is not answered either.
     fn token(&mut self, _scope: Scope) -> Got<Token> {
+        past(self.0.until)?;
         Err(Outcome::Refused(Refusal::Unsupported))
     }
 
-    /// Core mints the factory's tokens (10.2).
+    /// Core mints the factory's tokens (10.2). Past the deadline, a token
+    /// is not answered either.
     fn token_over(&mut self, _scope: Scope, _projects: &[ProjectName]) -> Got<Token> {
+        past(self.0.until)?;
         Err(Outcome::Refused(Refusal::Unsupported))
     }
 
@@ -478,6 +797,7 @@ impl<T: Send + 'static> Identity for IdentityHandle<T> {
 
     /// Core keeps a person's sign-in (10.2, 10.10).
     fn signed_in(&mut self, _code: &SignInCode) -> Got<(Account, Secret)> {
+        past(self.0.until)?;
         Err(Outcome::Refused(Refusal::Unsupported))
     }
 }
@@ -824,6 +1144,867 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 }
 
+/// The first part a step asks, in the ports' order (`Step`): where a step
+/// that never started, or whose answer did not read, stopped.
+fn first_part(step: &Step) -> Option<StepPart> {
+    if step.note.is_some() || !step.markers.is_empty() {
+        return Some(StepPart::Note);
+    }
+    step.unmark
+        .first()
+        .cloned()
+        .map(StepPart::Unmark)
+        .or_else(|| step.mark.first().cloned().map(StepPart::Mark))
+        .or(step.close.as_ref().map(|_| StepPart::Close))
+}
+
+/// A tickets write handle over the adapter's `ticket-writes` resource,
+/// beside the read handle of the same actor and caller: the write resource
+/// holds its own trait's methods alone (10.2, Q-12), so every read rides
+/// the handle the site opened with it, and the reports of the two are
+/// taken together.
+struct TicketWritesHandle<T: 'static> {
+    writes: Handle<T>,
+    reads: TicketsHandle<T>,
+}
+
+impl<T: Send + 'static> TicketWritesHandle<T> {
+    /// A call of the write resource that answers nothing but how it went.
+    fn did(&mut self, call: Call<'_, T, ()>) -> Did {
+        self.writes.ask(call, Ok)
+    }
+}
+
+impl<T: Send + 'static> Reports for TicketWritesHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        let mut reports = self.reads.take_reports();
+        reports.extend(self.writes.reports(Box::new(|g, s, h| {
+            g.ticket_writes().call_take_reports(s, h).map(Ok)
+        })));
+        reports
+    }
+}
+
+impl<T: Send + 'static> Cites for TicketWritesHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.reads.cite(what)
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.reads.link(what)
+    }
+}
+
+impl<T: Send + 'static> Tickets for TicketWritesHandle<T> {
+    fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
+        self.reads.ticket(key, depth, history)
+    }
+
+    fn what_is(&mut self, number: NonZeroU64) -> Got<Item> {
+        self.reads.what_is(number)
+    }
+
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        self.reads.what_are(numbers)
+    }
+
+    fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        self.reads.list(filter, bound)
+    }
+
+    fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        self.reads.recent(filter, first)
+    }
+
+    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
+        self.reads.recently_closed(first)
+    }
+
+    fn count(&mut self, filter: &Filter) -> Got<u64> {
+        self.reads.count(filter)
+    }
+
+    fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        self.reads.several(keys)
+    }
+
+    fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        self.reads.several_with_closers(keys)
+    }
+
+    fn history(
+        &mut self,
+        key: &TicketKey,
+        window: Window,
+        only: Option<&[HappenedKind]>,
+    ) -> Got<Took<TicketEvent>> {
+        self.reads.history(key, window, only)
+    }
+
+    fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
+        self.reads.notes(key, window)
+    }
+
+    fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        self.reads.note_edits(id, bound)
+    }
+
+    fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
+        self.reads.blockers(key)
+    }
+
+    fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
+        self.reads.parts(key)
+    }
+
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        self.reads.closed_since(filter, since, bound)
+    }
+
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<TicketDigest>> {
+        self.reads.search(words, within, open, first)
+    }
+
+    fn filed_by(&mut self, by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>> {
+        self.reads.filed_by(by, since, bound)
+    }
+
+    fn find_marked(
+        &mut self,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        self.reads.find_marked(mark, kind, key, open)
+    }
+
+    fn kinds(&mut self) -> Got<Whole<Kind>> {
+        self.reads.kinds()
+    }
+
+    fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
+        self.reads.marks(bound)
+    }
+
+    fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
+        self.reads.targets(bound)
+    }
+
+    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
+        self.reads.members(target, bound)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        self.reads.changed(since)
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        self.reads.delta(from_, bound)
+    }
+
+    fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+        self.reads.new_ticket_link(title, text)
+    }
+}
+
+impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
+    /// The answer of a step that never started, or whose answer did not
+    /// read: nothing applied, stopped at the first part it asked.
+    fn apply(
+        &mut self,
+        key: &TicketKey,
+        step: &Step,
+    ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+        let asked = first_part(step);
+        let stopped = |why: Outcome| {
+            let mut out = Applied::default();
+            out.stopped = asked.map(|part| (part, why.clone()));
+            (out, None)
+        };
+        if let Err(o) = past(self.writes.until) {
+            return stopped(o);
+        }
+        let key = to::ticket_key(key);
+        let step = to::step(step);
+        match self.writes.raw(Box::new(move |g, s, h| {
+            g.ticket_writes().call_apply(s, h, &key, &step).map(Ok)
+        })) {
+            Ok(Ok((applied, posted))) => {
+                let posted = match posted.map(from::posted_comment_id).transpose() {
+                    Ok(posted) => posted,
+                    Err(o) => return stopped(o),
+                };
+                match from::applied_step_part(applied) {
+                    Ok(applied) => (applied, posted),
+                    Err(o) => stopped(o),
+                }
+            }
+            // The method answers no outcome; an answer that carries one
+            // does not read.
+            Ok(Err(_)) => stopped(from::MALFORMED),
+            Err(fault) => stopped(self.writes.failed(&fault)),
+        }
+    }
+
+    fn prepare(&mut self) -> Result<(), Unprepared> {
+        past(self.writes.until).map_err(Unprepared::from)?;
+        match self.writes.raw(Box::new(|g, s, h| {
+            g.ticket_writes().call_prepare(s, h).map(Ok)
+        })) {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(u))) => {
+                from::unprepared(u).map_or_else(|why| Err(Unprepared::from(why)), Err)
+            }
+            // The method answers no outcome; an answer that carries one
+            // does not read.
+            Ok(Err(_)) => Err(Unprepared::from(from::MALFORMED)),
+            Err(fault) => Err(Unprepared::from(self.writes.failed(&fault))),
+        }
+    }
+
+    fn prepare_one(&mut self, mark: &Mark) -> Did {
+        let mark = to::mark(mark);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_prepare_one(s, h, &mark)
+        }))
+    }
+
+    fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
+        let spec = to::mark_spec(spec);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_ensure_mark(s, h, &spec)
+        }))
+    }
+
+    fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let key = to::ticket_key(key);
+        let mark = to::mark(mark);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_mark(s, h, &key, &mark)
+        }))
+    }
+
+    fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let key = to::ticket_key(key);
+        let mark = to::mark(mark);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_unmark(s, h, &key, &mark)
+        }))
+    }
+
+    fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+        let key = to::ticket_key(key);
+        let reason = to::close_reason(reason);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_close(s, h, &key, &reason)
+        }))
+    }
+
+    fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
+        let key = to::ticket_key(key);
+        let reason = to::close_reason(reason);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_close_at(s, h, &key, &reason)),
+            |t| Ok(t.map(At::new)),
+        )
+    }
+
+    fn note(&mut self, key: &TicketKey, body: &str, markers: &[Marker]) -> Got<Posted<CommentId>> {
+        let key = to::ticket_key(key);
+        let body = body.to_string();
+        let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_note(s, h, &key, &body, &markers)),
+            from::posted_comment_id,
+        )
+    }
+
+    fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
+        let new = to::new_ticket(new);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_file(s, h, &new)),
+            from::posted_ticket_key,
+        )
+    }
+
+    fn edit(
+        &mut self,
+        key: &TicketKey,
+        title: Option<&str>,
+        text: Option<&str>,
+        markers: &MarkerEdit,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        let key = to::ticket_key(key);
+        let title = title.map(str::to_string);
+        let text = text.map(str::to_string);
+        let markers = to::marker_edit(markers);
+        let since = since.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.ticket_writes().call_edit(
+                    s,
+                    h,
+                    &key,
+                    title.as_deref(),
+                    text.as_deref(),
+                    &markers,
+                    &since,
+                )
+            }),
+            from::web_link,
+        )
+    }
+
+    fn reopen(&mut self, key: &TicketKey) -> Did {
+        let key = to::ticket_key(key);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_reopen(s, h, &key)
+        }))
+    }
+
+    fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
+        let key = to::ticket_key(key);
+        let kind = kind.map(to::kind);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_set_kind(s, h, &key, kind.as_ref())
+        }))
+    }
+
+    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
+        let key = to::ticket_key(key);
+        let p = to::priority(&p);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_set_priority(s, h, &key, p)
+        }))
+    }
+
+    fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
+        let key = to::ticket_key(key);
+        let on = to::item(on);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_wait_on(s, h, &key, &on)
+        }))
+    }
+
+    fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
+        let key = to::ticket_key(key);
+        let on = to::item(on);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_stop_waiting(s, h, &key, &on)
+        }))
+    }
+
+    fn assign(&mut self, key: &TicketKey, who: &AccountId) -> Did {
+        let key = to::ticket_key(key);
+        let who = who.as_str().to_string();
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_assign(s, h, &key, &who)
+        }))
+    }
+
+    fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        let parent = to::ticket_key(parent);
+        let child = to::ticket_key(child);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_add_part(s, h, &parent, &child)
+        }))
+    }
+
+    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        let parent = to::ticket_key(parent);
+        let child = to::ticket_key(child);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_remove_part(s, h, &parent, &child)
+        }))
+    }
+
+    fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
+        let title = title.to_string();
+        let due = due.map(|a| a.secs());
+        self.writes.ask(
+            Box::new(move |g, s, h| g.ticket_writes().call_new_target(s, h, &title, due)),
+            |t| Ok(TargetId::new(t)),
+        )
+    }
+
+    fn edit_target(&mut self, id: &TargetId, edit: &TargetEdit) -> Did {
+        let id = id.as_str().to_string();
+        let edit = to::target_edit(edit);
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes().call_edit_target(s, h, &id, &edit)
+        }))
+    }
+
+    fn set_target(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
+        let key = to::ticket_key(key);
+        let target = target.map(|t| t.as_str().to_string());
+        self.did(Box::new(move |g, s, h| {
+            g.ticket_writes()
+                .call_set_target(s, h, &key, target.as_ref())
+        }))
+    }
+}
+
+/// A blueprints read handle over the adapter's `blueprints` resource.
+struct BlueprintsHandle<T: 'static>(Handle<T>);
+
+fn nos(nos: &[BlueprintNo]) -> Vec<String> {
+    nos.iter().map(|n| to::blueprint_no(*n)).collect()
+}
+
+fn ids(ids: &[CommentId]) -> Vec<String> {
+    ids.iter().map(|i| i.as_str().to_string()).collect()
+}
+
+/// One item's edits, held to `bound` and read.
+fn edits(answer: Result<Vec<w::Edit>, w::Outcome>, bound: Bound) -> Got<Whole<Edit>> {
+    let l = answer.map_err(from::outcome)?;
+    at_most(l.len(), bound.get())?;
+    from::whole(l, from::edit)
+}
+
+impl<T: Send + 'static> Reports for BlueprintsHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.0.reports(Box::new(|g, s, h| {
+            g.blueprints().call_take_reports(s, h).map(Ok)
+        }))
+    }
+}
+
+impl<T: Send + 'static> Cites for BlueprintsHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.0
+            .cite(what, |g, s, h, what| g.blueprints().call_cite(s, h, what))
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.0
+            .link(what, |g, s, h, what| g.blueprints().call_link(s, h, what))
+    }
+}
+
+impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
+    fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+        let asked = depth.notes();
+        let no = to::blueprint_no(no);
+        let depth = to::depth(&depth);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_blueprint(s, h, &no, depth)),
+            |b| {
+                taken(b.comments.items.len(), b.comments.more, asked)?;
+                from::blueprint(b)
+            },
+        )
+    }
+
+    fn several(
+        &mut self,
+        nos_: &[BlueprintNo],
+        depth: Depth,
+    ) -> Vec<(BlueprintNo, Got<Blueprint>)> {
+        let asked = nos(nos_);
+        let window = depth.notes();
+        let depth = to::depth(&depth);
+        self.0.each(
+            nos_,
+            Box::new(move |g, s, h| g.blueprints().call_several(s, h, &asked, depth).map(Ok)),
+            |(n, b)| {
+                let b = b.map_err(from::outcome).and_then(|b| {
+                    taken(b.comments.items.len(), b.comments.more, window)?;
+                    from::blueprint(b)
+                });
+                Ok((from::blueprint_no(&n)?, b))
+            },
+        )
+    }
+
+    fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
+        let no = to::blueprint_no(no);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_comments(s, h, &no, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::comment)
+            },
+        )
+    }
+
+    fn comments_by_id(&mut self, ids_: &[CommentId]) -> Vec<(CommentId, Got<Comment>)> {
+        let asked = ids(ids_);
+        self.0.each(
+            ids_,
+            Box::new(move |g, s, h| g.blueprints().call_comments_by_id(s, h, &asked).map(Ok)),
+            |(id, c)| {
+                Ok((
+                    CommentId::new(id),
+                    c.map_err(from::outcome).and_then(from::comment),
+                ))
+            },
+        )
+    }
+
+    fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
+        let no = to::blueprint_no(no);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_body_edits(s, h, &no, bound.get())),
+            |l| edits(Ok(l), bound),
+        )
+    }
+
+    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        let id = id.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_comment_edits(s, h, &id, bound.get())),
+            |l| edits(Ok(l), bound),
+        )
+    }
+
+    fn body_edits_of(
+        &mut self,
+        nos_: &[BlueprintNo],
+        bound: Bound,
+    ) -> Vec<(BlueprintNo, Got<Whole<Edit>>)> {
+        let asked = nos(nos_);
+        self.0.each(
+            nos_,
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_body_edits_of(s, h, &asked, bound.get())
+                    .map(Ok)
+            }),
+            |(n, l)| Ok((from::blueprint_no(&n)?, edits(l, bound))),
+        )
+    }
+
+    /// The read's own failure is the read's; each number's is its own, as
+    /// `body_edits_of` gives it.
+    fn body_edits_together(
+        &mut self,
+        nos_: &[BlueprintNo],
+        bound: Bound,
+    ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        let asked = nos(nos_);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_body_edits_together(s, h, &asked, bound.get())
+            }),
+            |answered| {
+                Ok(matched(nos_, answered, |(n, l)| {
+                    Ok((from::blueprint_no(&n)?, edits(l, bound)))
+                }))
+            },
+        )
+    }
+
+    fn comment_edits_of(
+        &mut self,
+        ids_: &[CommentId],
+        bound: Bound,
+    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
+        let asked = ids(ids_);
+        self.0.each(
+            ids_,
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_comment_edits_of(s, h, &asked, bound.get())
+                    .map(Ok)
+            }),
+            |(id, l)| Ok((CommentId::new(id), edits(l, bound))),
+        )
+    }
+
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<BlueprintHit>> {
+        let words = words.to_string();
+        let within = to::within(&within);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_search(s, h, &words, within, open, first.get())
+            }),
+            |t| {
+                at_most(t.items.len(), first.get())?;
+                from::took_blueprint_hit(t)
+            },
+        )
+    }
+
+    fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
+        let no = to::blueprint_no(no);
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_attachments(s, h, &no)),
+            |l| from::whole(l, from::attachment),
+        )
+    }
+
+    /// The method has no failure: a call that gave no answer, or an answer
+    /// any of whose items does not read, gives none. How it gave none, a
+    /// trap or an answer past `ANSWER`, is counted as a read counts it.
+    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        let text = text.to_string();
+        match self.0.raw(Box::new(move |g, s, h| {
+            g.blueprints().call_attachments_in(s, h, &text).map(Ok)
+        })) {
+            Ok(Ok(found)) => from::list(found, from::attachment).unwrap_or_default(),
+            Ok(Err(_)) => Vec::new(),
+            Err(fault) => {
+                self.0.failed(&fault);
+                Vec::new()
+            }
+        }
+    }
+
+    /// A sink (10.2): the adapter answers the request that fetches the
+    /// attachment, and the shim sends it and writes the answer into
+    /// `into`, at most `limit` bytes (`Handle::sink`).
+    fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let a = a.as_str().to_string();
+        let most = limit.to_string();
+        let req = self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_fetch(s, h, &a, &most)),
+            Ok,
+        )?;
+        self.0.sink(req, limit, into)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        let since = since.map(|t| t.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| g.blueprints().call_changed(s, h, since.as_ref())),
+            |(changed, token)| Ok((changed, ChangeToken::new(token))),
+        )
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+        let cursor = from_.map(|c| c.as_str().to_string());
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.blueprints()
+                    .call_delta(s, h, cursor.as_ref(), bound.get())
+            }),
+            |d| {
+                at_most(
+                    d.blueprints.len().saturating_add(d.comments.len()),
+                    bound.get(),
+                )?;
+                from::blueprint_delta(d)
+            },
+        )
+    }
+}
+
+/// A blueprints write handle over the adapter's `blueprint-writes`
+/// resource, beside the read handle of the same actor and caller, as the
+/// tickets write handle stands beside its reads (10.2, Q-12).
+struct BlueprintWritesHandle<T: 'static> {
+    writes: Handle<T>,
+    reads: BlueprintsHandle<T>,
+}
+
+impl<T: Send + 'static> Reports for BlueprintWritesHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        let mut reports = self.reads.take_reports();
+        reports.extend(self.writes.reports(Box::new(|g, s, h| {
+            g.blueprint_writes().call_take_reports(s, h).map(Ok)
+        })));
+        reports
+    }
+}
+
+impl<T: Send + 'static> Cites for BlueprintWritesHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.reads.cite(what)
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.reads.link(what)
+    }
+}
+
+impl<T: Http + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
+    fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+        self.reads.blueprint(no, depth)
+    }
+
+    fn several(&mut self, nos: &[BlueprintNo], depth: Depth) -> Vec<(BlueprintNo, Got<Blueprint>)> {
+        self.reads.several(nos, depth)
+    }
+
+    fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
+        self.reads.comments(no, bound)
+    }
+
+    fn comments_by_id(&mut self, ids: &[CommentId]) -> Vec<(CommentId, Got<Comment>)> {
+        self.reads.comments_by_id(ids)
+    }
+
+    fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
+        self.reads.body_edits(no, bound)
+    }
+
+    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        self.reads.comment_edits(id, bound)
+    }
+
+    fn body_edits_of(
+        &mut self,
+        nos: &[BlueprintNo],
+        bound: Bound,
+    ) -> Vec<(BlueprintNo, Got<Whole<Edit>>)> {
+        self.reads.body_edits_of(nos, bound)
+    }
+
+    fn body_edits_together(
+        &mut self,
+        nos: &[BlueprintNo],
+        bound: Bound,
+    ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        self.reads.body_edits_together(nos, bound)
+    }
+
+    fn comment_edits_of(
+        &mut self,
+        ids: &[CommentId],
+        bound: Bound,
+    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
+        self.reads.comment_edits_of(ids, bound)
+    }
+
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<BlueprintHit>> {
+        self.reads.search(words, within, open, first)
+    }
+
+    fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
+        self.reads.attachments(no)
+    }
+
+    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        self.reads.attachments_in(text)
+    }
+
+    fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.reads.fetch(a, limit, into)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        self.reads.changed(since)
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+        self.reads.delta(from_, bound)
+    }
+}
+
+impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
+    fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
+        let new = to::new_blueprint(new);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.blueprint_writes().call_open_blueprint(s, h, &new)),
+            from::posted_blueprint_no,
+        )
+    }
+
+    fn edit(
+        &mut self,
+        no: BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &MarkerEdit,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        let no = to::blueprint_no(no);
+        let title = title.map(str::to_string);
+        let body = body.map(str::to_string);
+        let markers = to::marker_edit(markers);
+        let since = since.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.blueprint_writes().call_edit(
+                    s,
+                    h,
+                    &no,
+                    title.as_deref(),
+                    body.as_deref(),
+                    &markers,
+                    &since,
+                )
+            }),
+            from::web_link,
+        )
+    }
+
+    fn comment(
+        &mut self,
+        no: BlueprintNo,
+        body: &str,
+        markers: &[Marker],
+    ) -> Got<Posted<CommentId>> {
+        let no = to::blueprint_no(no);
+        let body = body.to_string();
+        let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.blueprint_writes()
+                    .call_comment(s, h, &no, &body, &markers)
+            }),
+            from::posted_comment_id,
+        )
+    }
+
+    fn edit_comment(
+        &mut self,
+        id: &CommentId,
+        body: &str,
+        markers: &MarkerEdit,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        let id = id.as_str().to_string();
+        let body = body.to_string();
+        let markers = to::marker_edit(markers);
+        let since = since.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.blueprint_writes()
+                    .call_edit_comment(s, h, &id, &body, &markers, &since)
+            }),
+            from::web_link,
+        )
+    }
+
+    fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
+        let no = to::blueprint_no(no);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.blueprint_writes().call_close(s, h, &no, done)),
+            Ok,
+        )
+    }
+}
+
 /// A code host read handle over the adapter's `code-host` resource.
 struct CodeHostHandle<T: 'static>(Handle<T>);
 
@@ -851,7 +2032,7 @@ fn commit(text: String) -> Got<CommitId> {
     CommitId::new(text).map_err(|_| from::MALFORMED)
 }
 
-impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
+impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         self.0.ask(
             Box::new(|g, s, h| g.code_host().call_facts(s, h)),
@@ -1077,20 +2258,35 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         )
     }
 
-    /// The bytes cross as a stream, to come (10.2).
+    /// A sink (10.2): the adapter answers the request that fetches the
+    /// release file, and the shim sends it and writes the answer into
+    /// `into`, at most `limit` bytes (`Handle::sink`).
     fn download(
         &mut self,
-        _tag: &TagName,
-        _file: &FileName,
-        _limit: u64,
-        _into: &mut dyn std::io::Write,
+        tag: &TagName,
+        file: &FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
     ) -> Did {
-        Err(LATER)
+        let tag = tag.as_str().to_string();
+        let file = file.as_str().to_string();
+        let most = limit.to_string();
+        let req = self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_download(s, h, &tag, &file, &most)),
+            Ok,
+        )?;
+        self.0.sink(req, limit, into)
     }
 
-    /// The bytes cross as a stream, to come (10.2).
-    fn archive(&mut self, _at: &CommitId, _limit: u64, _into: &mut dyn std::io::Write) -> Did {
-        Err(LATER)
+    /// A sink, as `download`: the request that fetches the tarball.
+    fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let at = at.as_str().to_string();
+        let most = limit.to_string();
+        let req = self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_archive(s, h, &at, &most)),
+            Ok,
+        )?;
+        self.0.sink(req, limit, into)
     }
 
     fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
@@ -1115,9 +2311,545 @@ impl<T: Send + 'static> CodeHost for CodeHostHandle<T> {
         )
     }
 
-    /// The remote crosses as its URL and the host adds the credential
-    /// (10.2), to come.
-    fn remote(&mut self, _access: Access) -> Got<Remote> {
-        Err(LATER)
+    /// The URL alone crosses: the credential is the host's to fill
+    /// (10.2), and no secret crosses into the adapter, so the remote
+    /// answered here holds none.
+    fn remote(&mut self, access: Access) -> Got<Remote> {
+        let access = to::access(access);
+        self.0.ask(
+            Box::new(move |g, s, h| g.code_host().call_remote(s, h, access)),
+            |url| from::git_remote(url).map(Remote::new),
+        )
+    }
+}
+
+/// A code host write handle over the adapter's `code-host-writes`
+/// resource, beside the read handle of the same actor and caller, as the
+/// tickets write handle stands beside its reads (10.2, Q-12).
+struct CodeHostWritesHandle<T: 'static> {
+    writes: Handle<T>,
+    reads: CodeHostHandle<T>,
+}
+
+impl<T: Send + 'static> Reports for CodeHostWritesHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        let mut reports = self.reads.take_reports();
+        reports.extend(self.writes.reports(Box::new(|g, s, h| {
+            g.code_host_writes().call_take_reports(s, h).map(Ok)
+        })));
+        reports
+    }
+}
+
+impl<T: Send + 'static> Cites for CodeHostWritesHandle<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.reads.cite(what)
+    }
+
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.reads.link(what)
+    }
+}
+
+impl<T: Http + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
+    fn facts(&mut self) -> Got<Facts> {
+        self.reads.facts()
+    }
+
+    fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
+        self.reads.branch(name)
+    }
+
+    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
+        self.reads.compare(base, head)
+    }
+
+    fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
+        self.reads.file(path, at, limit)
+    }
+
+    fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
+        self.reads.changes(filter, bound)
+    }
+
+    fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
+        self.reads.change(no, bound)
+    }
+
+    fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>> {
+        self.reads.changed_files(no, bound)
+    }
+
+    fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
+        self.reads.activity(no, window)
+    }
+
+    fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
+        self.reads.reviews(no, bound)
+    }
+
+    fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
+        self.reads.review_comments(no, bound)
+    }
+
+    fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
+        self.reads.conversation(no, bound)
+    }
+
+    fn may_write(&mut self, who: &Login) -> Got<bool> {
+        self.reads.may_write(who)
+    }
+
+    fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks> {
+        self.reads.checks(at, name)
+    }
+
+    fn branch_checks(
+        &mut self,
+        branch: &Branch,
+        name: Option<&str>,
+    ) -> Got<Option<(CommitId, Checks)>> {
+        self.reads.branch_checks(branch, name)
+    }
+
+    fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
+        self.reads.tags(bound)
+    }
+
+    fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
+        self.reads.recent_tags(first)
+    }
+
+    fn resolve_tag(&mut self, name: &TagName) -> Got<CommitId> {
+        self.reads.resolve_tag(name)
+    }
+
+    fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
+        self.reads.releases(bound)
+    }
+
+    fn recent_releases(&mut self, first: NonZeroU32) -> Got<Took<Release>> {
+        self.reads.recent_releases(first)
+    }
+
+    fn latest_release(&mut self) -> Got<Option<Release>> {
+        self.reads.latest_release()
+    }
+
+    fn release(&mut self, tag: &TagName) -> Got<Release> {
+        self.reads.release(tag)
+    }
+
+    fn download(
+        &mut self,
+        tag: &TagName,
+        file: &FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Did {
+        self.reads.download(tag, file, limit, into)
+    }
+
+    fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.reads.archive(at, limit, into)
+    }
+
+    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        self.reads.changed(since)
+    }
+
+    fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
+        self.reads.delta(from_, bound)
+    }
+
+    fn remote(&mut self, access: Access) -> Got<Remote> {
+        self.reads.remote(access)
+    }
+}
+
+impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
+    fn open_change(&mut self, new: &NewChange) -> Got<Posted<ChangeNo>> {
+        let new = to::new_change(new);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_open_change(s, h, &new)),
+            from::posted_change_no,
+        )
+    }
+
+    fn edit_change(
+        &mut self,
+        no: ChangeNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &MarkerEdit,
+    ) -> Got<WebLink> {
+        let no = no.get().to_string();
+        let title = title.map(str::to_string);
+        let body = body.map(str::to_string);
+        let markers = to::marker_edit(markers);
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.code_host_writes().call_edit_change(
+                    s,
+                    h,
+                    &no,
+                    title.as_deref(),
+                    body.as_deref(),
+                    &markers,
+                )
+            }),
+            from::web_link,
+        )
+    }
+
+    fn mark_change(&mut self, no: ChangeNo, mark: &Mark) -> Did {
+        let no = no.get().to_string();
+        let mark = to::mark(mark);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_mark_change(s, h, &no, &mark)),
+            Ok,
+        )
+    }
+
+    fn unmark_change(&mut self, no: ChangeNo, mark: &Mark) -> Did {
+        let no = no.get().to_string();
+        let mark = to::mark(mark);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_unmark_change(s, h, &no, &mark)),
+            Ok,
+        )
+    }
+
+    fn comment_change(
+        &mut self,
+        no: ChangeNo,
+        body: &str,
+        markers: &[Marker],
+    ) -> Got<Posted<CommentId>> {
+        let no = no.get().to_string();
+        let body = body.to_string();
+        let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
+        self.writes.ask(
+            Box::new(move |g, s, h| {
+                g.code_host_writes()
+                    .call_comment_change(s, h, &no, &body, &markers)
+            }),
+            from::posted_comment_id,
+        )
+    }
+
+    fn close_change(&mut self, no: ChangeNo) -> Did {
+        let no = no.get().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_close_change(s, h, &no)),
+            Ok,
+        )
+    }
+
+    fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
+        let no = no.get().to_string();
+        let head = head.as_str().to_string();
+        let how = to::merge_how(how);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_merge(s, h, &no, &head, how)),
+            Ok,
+        )
+    }
+
+    /// The proposal's files are given for the call alone (`Handle::given`).
+    /// The answer of a proposal that never started, one given a file not
+    /// whole, or whose answer did not read: nothing applied, stopped at its
+    /// first part, the branch.
+    fn propose(
+        &mut self,
+        p: &Proposal,
+        files: &dyn Blobs,
+    ) -> Result<Proposed, Applied<ProposalPart>> {
+        let stopped = |why: Outcome| {
+            let mut out = Applied::default();
+            out.stopped = Some((ProposalPart::Branch, why));
+            out
+        };
+        past(self.writes.until).map_err(stopped)?;
+        let sums: Vec<&Sum> = p.files.iter().map(|(_, sum)| sum).collect();
+        let proposal = to::proposal(p);
+        match self
+            .writes
+            .given(
+                &sums,
+                files,
+                Box::new(move |g, s, h| g.code_host_writes().call_propose(s, h, &proposal).map(Ok)),
+            )
+            .map_err(stopped)?
+        {
+            Ok(Ok(Ok(proposed))) => from::proposed(proposed).map_err(stopped),
+            Ok(Ok(Err(applied))) => {
+                from::applied_proposal_part(applied).map_or_else(|o| Err(stopped(o)), Err)
+            }
+            // The method answers no outcome; an answer that carries one
+            // does not read.
+            Ok(Err(_)) => Err(stopped(from::MALFORMED)),
+            Err(fault) => Err(stopped(self.writes.failed(&fault))),
+        }
+    }
+
+    fn tag(&mut self, name: &TagName, at: &CommitId) -> Did {
+        let name = name.as_str().to_string();
+        let at = at.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_tag(s, h, &name, &at)),
+            Ok,
+        )
+    }
+
+    fn set_status(&mut self, at: &CommitId, status: &Status) -> Did {
+        let at = at.as_str().to_string();
+        let status = to::status(status);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_set_status(s, h, &at, &status)),
+            Ok,
+        )
+    }
+
+    fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>> {
+        let new = to::new_release(new);
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_new_release(s, h, &new)),
+            from::posted_release_id,
+        )
+    }
+
+    /// The file is given for the call alone (`Handle::given`); one not
+    /// given whole is refused before the adapter is asked.
+    fn upload(
+        &mut self,
+        release: &ReleaseId,
+        name: &FileName,
+        file: &Sum,
+        files: &dyn Blobs,
+    ) -> Did {
+        past(self.writes.until)?;
+        let id = release.as_str().to_string();
+        let name = name.as_str().to_string();
+        let sum = to::sum(file);
+        match self.writes.given(
+            &[file],
+            files,
+            Box::new(move |g, s, h| g.code_host_writes().call_upload(s, h, &id, &name, &sum)),
+        )? {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(o)) => Err(from::outcome(o)),
+            Err(fault) => Err(self.writes.failed(&fault)),
+        }
+    }
+
+    fn publish_release(&mut self, release: &ReleaseId) -> Did {
+        let id = release.as_str().to_string();
+        self.writes.ask(
+            Box::new(move |g, s, h| g.code_host_writes().call_publish_release(s, h, &id)),
+            Ok,
+        )
+    }
+}
+
+/// A served board's item held to the windows its ask named, as the
+/// tickets, blueprints and code host handles hold the same lists: its
+/// notes, and each blueprint's comments, to the depth's; its history to
+/// each kind's window where the ask names any (an event of a kind it does
+/// not name is past its window of none), else to `BoardAsk.history` or the
+/// depth's; its changes to the changes window. Else it is `Unread(Cut)`.
+fn item_within(item: &WorkItem, ask: &BoardAsk) -> Got<()> {
+    let notes = ask.depth.notes();
+    taken(item.notes.items.len(), item.notes.more, notes)?;
+    for b in &item.blueprints {
+        taken(b.comments.items.len(), b.comments.more, notes)?;
+    }
+    let history = &item.ticket.history;
+    if ask.history_by_kind.is_empty() {
+        taken(
+            history.items.len(),
+            history.more,
+            ask.history.or(ask.depth.history()),
+        )?;
+    } else {
+        // A kind named again is read by its first window alone.
+        let window_of = |kind: HappenedKind| {
+            ask.history_by_kind
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map(|(_, w)| *w)
+        };
+        if history
+            .items
+            .iter()
+            .any(|e| window_of(e.what.kind()).is_none())
+        {
+            return Err(CUT);
+        }
+        let mut whole = true;
+        for (kind, asked) in &ask.history_by_kind {
+            let window = window_of(*kind).unwrap_or(*asked);
+            let of_kind = history.items.iter().filter(|e| e.what.kind() == *kind);
+            at_most(of_kind.count(), most(window))?;
+            whole &= matches!(window, Window::Whole(_));
+        }
+        // Each window read whole holds every event of its kind.
+        if whole && history.more {
+            return Err(CUT);
+        }
+    }
+    taken(
+        item.changes.items.len(),
+        item.changes.more,
+        ask.changes.map(|(_, window)| window),
+    )
+}
+
+/// A served board's change item held to the change ask, as the code host
+/// handle holds the same lists: its files to the bound of files, its
+/// siblings to the bound of siblings, the change itself counted where it
+/// is open, its activity to the window of activity. A list not asked holds
+/// none. Else it is `Unread(Cut)`.
+fn change_within(item: &ChangeItem, ask: &ChangeAsk) -> Got<()> {
+    let files = item.files.as_ref().map_or(0, |f| f.items().len());
+    at_most(files, ask.files.map_or(0, Bound::get))?;
+    let itself = u32::from(matches!(item.change.state, ChangeState::Open));
+    let siblings = ask.siblings.map_or(0, |b| b.get() - itself);
+    at_most(item.siblings.len(), siblings)?;
+    match &item.activity {
+        Some(t) => taken(t.items.len(), t.more, ask.activity),
+        None => Ok(()),
+    }
+}
+
+/// Each item of a served per item read held to its windows: one that
+/// breaks a window is `Unread(Cut)` alone, as one past its bound is.
+fn items_within(
+    items: Whole<(TicketKey, Got<WorkItem>)>,
+    ask: &BoardAsk,
+) -> Whole<(TicketKey, Got<WorkItem>)> {
+    Whole::new(
+        items
+            .into_items()
+            .into_iter()
+            .map(|(key, item)| {
+                let item = item.and_then(|i| item_within(&i, ask).map(|()| i));
+                (key, item)
+            })
+            .collect(),
+    )
+}
+
+/// A board handle over the adapter's `board` resource, which the adapter
+/// serves itself. Each list answer is held to the bound asked, and each
+/// item to the windows the ask named; an item that does not read, or
+/// breaks a window, fails alone, as one past its bound does.
+struct BoardHandle<T: 'static>(Handle<T>);
+
+impl<T: Send + 'static> Reports for BoardHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.0.reports(Box::new(|g, s, h| {
+            g.board().call_take_reports(s, h).map(Ok)
+        }))
+    }
+}
+
+impl<T: Send + 'static> Board for BoardHandle<T> {
+    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
+        let held = ask;
+        let ask = to::board_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_open_work(s, h, &ask, bound.get())),
+            |o| {
+                at_most(o.items.len(), bound.get())?;
+                let mut o = from::open_work(o)?;
+                o.items = items_within(o.items, held);
+                Ok(o)
+            },
+        )
+    }
+
+    fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+        let held = ask;
+        let key = to::ticket_key(key);
+        let ask = to::board_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_work_item(s, h, &key, &ask)),
+            |i| {
+                let i = from::work_item(i)?;
+                item_within(&i, held)?;
+                Ok(i)
+            },
+        )
+    }
+
+    fn closed_work(
+        &mut self,
+        ask: &BoardAsk,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let held = ask;
+        let ask = to::board_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.board()
+                    .call_closed_work(s, h, &ask, since.secs(), bound.get())
+            }),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                Ok(items_within(from::work_items(l)?, held))
+            },
+        )
+    }
+
+    fn target_work(
+        &mut self,
+        ask: &BoardAsk,
+        target: &TargetId,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let held = ask;
+        let ask = to::board_ask(ask);
+        let target = target.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_target_work(s, h, &ask, &target, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                Ok(items_within(from::work_items(l)?, held))
+            },
+        )
+    }
+
+    /// One change past a window fails the read, as one past its bound of
+    /// files does (`ChangeAsk.files`): the list has no answer per item.
+    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
+        let held = ask;
+        let ask = to::change_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_open_changes(s, h, &ask, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                let l = from::whole(l, from::change_item)?;
+                for item in l.items() {
+                    change_within(item, held)?;
+                }
+                Ok(l)
+            },
+        )
+    }
+
+    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
+        let asked: Vec<String> = numbers.iter().map(|n| n.get().to_string()).collect();
+        self.0.each(
+            numbers,
+            Box::new(move |g, s, h| g.board().call_as_blockers(s, h, &asked).map(Ok)),
+            |(n, blocker)| {
+                Ok((
+                    from::nonzero(&n)?,
+                    blocker.map_err(from::outcome).and_then(from::blocker),
+                ))
+            },
+        )
     }
 }

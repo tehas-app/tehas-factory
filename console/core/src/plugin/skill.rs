@@ -181,7 +181,7 @@ fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
 
 /// A value as YAML reads it, when that is the text as written: quoted with
 /// no escape or inner quote, or plain with nothing YAML would read as a
-/// sign, a mapping, a comment, a null, a bool or a number.
+/// sign, a mapping, a comment, a null, a bool, a number or a date.
 fn scalar(v: &str) -> Result<&str, &'static str> {
     for q in ['"', '\''] {
         if let Some(inner) = v.strip_prefix(q) {
@@ -198,18 +198,24 @@ fn scalar(v: &str) -> Result<&str, &'static str> {
         );
     }
     if not_text(v) {
-        return Err("quote a value YAML reads as a null, a bool or a number");
+        return Err("quote a value YAML reads as a null, a bool, a number or a date");
     }
     Ok(v)
 }
 
-/// Whether YAML 1.1 or 1.2 reads a plain value as a null, a bool or a
-/// number, which GitHub's frontmatter table would then show as one.
+/// Whether YAML 1.1 or 1.2 reads a plain value as a null, a bool, a
+/// number or a date, which GitHub's frontmatter table would then show as
+/// one: a sign before `.inf` and YAML 1.1's base 60 (`1:30`) and
+/// timestamps (`2026-11-30`) among them.
 fn not_text(v: &str) -> bool {
     const WORDS: [&str; 12] = [
         "~", "null", "true", "false", "yes", "no", "on", "off", "y", "n", ".inf", ".nan",
     ];
-    if WORDS.contains(&v.to_ascii_lowercase().as_str()) {
+    let unsigned = v.strip_prefix('+').unwrap_or(v).to_ascii_lowercase();
+    if WORDS.contains(&v.to_ascii_lowercase().as_str()) || unsigned == ".inf" {
+        return true;
+    }
+    if base_60(&unsigned.replace('_', "")) || timestamp(v) {
         return true;
     }
     let n = v.strip_prefix('+').unwrap_or(v).replace('_', "");
@@ -221,6 +227,60 @@ fn not_text(v: &str) -> bool {
         || radix("0o", 8)
         || radix("0b", 2)
         || (n.starts_with(|c: char| c.is_ascii_digit() || c == '.') && n.parse::<f64>().is_ok())
+}
+
+/// YAML 1.1's base 60: digits, then `:` parts of one or two digits under
+/// 60, the last with a fraction after a `.` if the number is a float.
+fn base_60(n: &str) -> bool {
+    let mut parts = n.split(':');
+    let first = parts.next().unwrap_or_default();
+    let rest: Vec<&str> = parts.collect();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if rest.is_empty() || !digits(first) {
+        return false;
+    }
+    let last = rest.len() - 1;
+    rest.iter().enumerate().all(|(i, p)| {
+        let (whole, fraction) = match p.split_once('.') {
+            Some((w, f)) if i == last => (w, Some(f)),
+            Some(_) => return false,
+            None => (*p, None),
+        };
+        digits(whole)
+            && whole.len() <= 2
+            && whole.parse::<u8>().is_ok_and(|n| n < 60)
+            && fraction.is_none_or(|f| f.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// YAML 1.1's timestamp: a date `YYYY-M-D`, alone or with a time after a
+/// `T` or white space.
+fn timestamp(v: &str) -> bool {
+    let date: Vec<&str> = v.splitn(3, '-').collect();
+    let [y, m, rest] = date[..] else {
+        return false;
+    };
+    let day_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let (d, after) = rest.split_at(day_len);
+    let digits =
+        |s: &str, lens: &[usize]| lens.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(y, &[4]) || !digits(m, &[1, 2]) || !digits(d, &[1, 2]) {
+        return false;
+    }
+    let Some(time) = after.strip_prefix(['T', 't']).or_else(|| {
+        after
+            .starts_with([' ', '\t'])
+            .then(|| after.trim_start_matches([' ', '\t']))
+    }) else {
+        return after.is_empty();
+    };
+    let hms: Vec<&str> = time.splitn(3, ':').collect();
+    match hms[..] {
+        [h, m, s] => {
+            digits(h, &[1, 2]) && digits(m, &[2]) && s.get(..2).is_some_and(|s| digits(s, &[2]))
+        }
+        _ => false,
+    }
 }
 
 const SETEXT_WHY: &str =
@@ -1475,15 +1535,46 @@ mod tests {
         }
     }
 
-    /// A plain value YAML reads as a null, a bool or a number is refused,
+    /// A plain value YAML reads as a null, a bool, a number or a date is refused,
     /// so the text the host reads is the text a person sees. Quoted, it is
     /// text.
     #[test]
     fn a_plain_null_bool_or_number_is_refused_and_quoted_is_text() {
-        let why = "frontmatter.description: quote a value YAML reads as a null, a bool or a number";
+        let why = "frontmatter.description: quote a value YAML reads as a null, a bool, a number or a date";
         for v in [
-            "~", "null", "Null", "NULL", "true", "True", "FALSE", "yes", "No", "on", "OFF", "y",
-            "N", "123", "1.5", "+1", ".5", "1e3", "0x1F", "0o17", "1_000", ".inf", ".NaN",
+            "~",
+            "null",
+            "Null",
+            "NULL",
+            "true",
+            "True",
+            "FALSE",
+            "yes",
+            "No",
+            "on",
+            "OFF",
+            "y",
+            "N",
+            "123",
+            "1.5",
+            "+1",
+            ".5",
+            "1e3",
+            "0x1F",
+            "0o17",
+            "1_000",
+            ".inf",
+            ".NaN",
+            "+.inf",
+            "+.Inf",
+            "1:30",
+            "190:20:30",
+            "1:30.5",
+            "2026-11-30",
+            "2026-1-3",
+            "2026-11-30T10:00:00Z",
+            "2026-11-30 10:00:00",
+            "2026-11-30t1:00:00.5",
         ] {
             let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
             assert_eq!(read(s.as_bytes()), Err(why.to_string()), "{v:?}");
@@ -1494,7 +1585,19 @@ mod tests {
                 "{v:?}"
             );
         }
-        for v in ["2 at a time", "nullable", "Yesterday", "1.5x", "Infinity"] {
+        for v in [
+            "2 at a time",
+            "nullable",
+            "Yesterday",
+            "1.5x",
+            "Infinity",
+            "1:60",
+            "1:3:x",
+            "2026-11-30 notes",
+            "2026-11",
+            "12026-11-30",
+            "+.info",
+        ] {
             let s = format!("---\ndescription: {v}\nchats: [obeya]\n---\nAsk.\n");
             assert_eq!(
                 read(s.as_bytes()).map(|f| f.about),

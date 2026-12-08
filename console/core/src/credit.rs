@@ -252,8 +252,10 @@ struct Issue {
     /// What the comment read says, when the poll gave one.
     approve: Option<Approval>,
     /// The marks the board read saw the issue carry, each with the id the
-    /// board named, as [`IssueRead::board`]. None when the read gave no
-    /// ids, which enforces nothing.
+    /// board named, as [`IssueRead::board`]. None when the read withheld
+    /// the list, which enforces nothing; Some with no entries carries the
+    /// list and names none of the marks, refused as malformed unless the
+    /// issue's own labels are read whole and empty (#4112).
     board: Option<BTreeMap<String, String>>,
 }
 
@@ -414,10 +416,13 @@ pub struct IssueRead<'a> {
     pub approve: Option<&'a Approves>,
     /// The marks it carries with the ids the board read saw, as the board's
     /// own answer gives them: the pin must be the id the board named, when
-    /// the board names the label at all (#4020). None where the read gave
-    /// no ids, which enforces nothing. A second look at the same labels
-    /// from the board's read, not a new read: the poll makes no further
-    /// call for it.
+    /// the board names the label at all (#4020). None where the read
+    /// withheld the list, which enforces nothing. Some with no entries is
+    /// an answer that carries the list and names no id: it cannot be told
+    /// from one that dropped the entries, so it credits nothing unless the
+    /// issue's own labels are read whole and empty (#4112). A second look
+    /// at the same labels from the board's read, not a new read: the poll
+    /// makes no further call for it.
     pub board: Option<&'a [MarkHeld]>,
 }
 
@@ -531,6 +536,12 @@ pub enum Why {
     /// label was recreated out from under the pins while the board still
     /// saw the old one (#4020).
     PinChangedAtBoard,
+    /// The board's answer carries the marks list with no entries: no id is
+    /// named, and the judge cannot tell that from an answer that dropped
+    /// the entries, so no credit stands on the pins and the marks reads
+    /// alone. Refused unless the issue's own labels are read whole and
+    /// empty (#4112).
+    BoardMarksEmpty,
     HistoryUnread,
     HistoryCut,
     /// The history has no event of the label.
@@ -740,11 +751,22 @@ fn judged(pins: &PinState, marks: &MarksRead, issue: &Issue) -> Judged {
         Carried::Whole(c) => Some(c.clone()),
         Carried::Unknown => None,
     };
+    // The board's answer on this issue's marks. A list with no entries
+    // cannot be told from one that withheld the ids, so it enforces
+    // nothing and stands for malformed, except on an issue the reads show
+    // without any label: there the two answers agree and nothing stands to
+    // be enforced (#4112).
+    let board = match (&issue.board, &issue.carried) {
+        (Some(names), _) if !names.is_empty() => Board::Seen(names),
+        (Some(_), Carried::Whole(carry)) if carry.is_empty() => Board::Withheld,
+        (Some(_), _) => Board::Malformed,
+        (None, _) => Board::Withheld,
+    };
     Judged {
         labels: GrantLabel::ALL
             .into_iter()
             .map(|l| {
-                let pin = pinned(pins, marks, issue.board.as_ref(), l);
+                let pin = pinned(pins, marks, board, l);
                 let events = match &pin {
                     Ok(p) => events(issue, l, p),
                     Err(w) => Err(*w),
@@ -791,13 +813,26 @@ fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// The board's answer on one issue's marks, as [`judged`] weighed it.
+#[derive(Clone, Copy)]
+enum Board<'a> {
+    /// The read withheld the list: enforces nothing. An empty list on an
+    /// issue the reads show without any label is here too: the two reads
+    /// agree, and no id stands to be enforced.
+    Withheld,
+    /// The list with the ids the board named.
+    Seen(&'a BTreeMap<String, String>),
+    /// The list, present and empty, on an issue that carries marks or
+    /// whose labels were not read whole: refused as malformed (#4112).
+    Malformed,
+}
+
 /// The label's pin, when the pins, both reads of the marks and the board's
-/// own ids agree on it. `board` names the marks the board read saw with the
-/// ids the board named, None where the board read gave no ids.
+/// own ids agree on it. `board` is the board's answer on the issue's marks.
 fn pinned(
     pins: &PinState,
     marks: &MarksRead,
-    board: Option<&BTreeMap<String, String>>,
+    board: Board<'_>,
     label: GrantLabel,
 ) -> Result<String, Why> {
     let name = label.name();
@@ -820,11 +855,20 @@ fn pinned(
     }
     // The board's own look at the same labels: when it names the label,
     // the id it saw must be the pin too, or the label was recreated
-    // between the board's read and the pins (#4020).
-    if let Some(id) = board.and_then(|b| b.get(name)) {
-        if id != pin {
-            return Err(Why::PinChangedAtBoard);
+    // between the board's read and the pins (#4020). An answer that
+    // carries the list and names none of the marks is malformed: on the
+    // approval path it cannot be trusted over one that dropped the
+    // entries (#4112).
+    match board {
+        Board::Malformed => return Err(Why::BoardMarksEmpty),
+        Board::Seen(names) => {
+            if let Some(id) = names.get(name) {
+                if id != pin {
+                    return Err(Why::PinChangedAtBoard);
+                }
+            }
         }
+        Board::Withheld => {}
     }
     Ok(pin.clone())
 }
@@ -1357,9 +1401,43 @@ mod tests {
     }
 
     #[test]
-    fn the_judge_credits_when_the_board_names_no_ids() {
-        let c = recreated_with_board(Some(BTreeMap::new()));
+    fn the_judge_credits_when_the_board_withheld_the_list() {
+        // The read gave no list at all: no id is enforced, and the credit
+        // stands on the pins and the marks reads.
+        let c = recreated_with_board(None);
         assert!(c.credited().is_some(), "no ids enforce nothing");
+    }
+
+    #[test]
+    fn the_judge_refuses_a_board_answer_that_carries_no_entries() {
+        // The answer carries the marks list with no entries: it cannot be
+        // told from one that dropped the entries, and the issue carries
+        // ready, so no credit stands on the pins and the marks reads
+        // alone (#4112).
+        assert_eq!(
+            why(recreated_with_board(Some(BTreeMap::new()))),
+            Some(Why::BoardMarksEmpty)
+        );
+    }
+
+    #[test]
+    fn a_board_answer_with_no_entries_enforces_nothing_on_an_issue_read_without_labels() {
+        // The board saw no marks on an issue the label read also shows
+        // without labels: the two reads agree, nothing stands to be
+        // enforced, and the answer is accepted rather than refused.
+        let mut i = issue(&[], vec![on(Ready, "E1", "ann", 100)]);
+        i.board = Some(BTreeMap::new());
+        assert_eq!(standing(i, Ready), Some(Why::NotCarried));
+    }
+
+    #[test]
+    fn the_judge_refuses_no_entries_when_the_labels_are_unknown() {
+        // The issue's labels were not read whole: the empty list may have
+        // dropped an entry, so the answer is refused rather than trusted.
+        let mut i = issue(&[Ready], vec![on(Ready, "E1", "ann", 100)]);
+        i.carried = Carried::Unknown;
+        i.board = Some(BTreeMap::new());
+        assert_eq!(standing(i, Ready), Some(Why::BoardMarksEmpty));
     }
 
     #[test]

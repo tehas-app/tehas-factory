@@ -33,56 +33,98 @@ fn base64url(c: u8) -> bool {
     alnum(c) || c == b'_' || c == b'-'
 }
 
-/// The end of a private key's header or footer whose words start at `from`,
-/// just past its closing dashes: the words, then `PRIVATE KEY-----`, or the
-/// armor of a PGP key, which repeats the words and adds `BLOCK`; the old
-/// armor says `SECRET` for `PRIVATE`. #4111.
-fn key_line_end(b: &[u8], from: usize) -> Option<usize> {
+/// The type words and the end of a private key's header or footer whose words
+/// start at `from`, just past its opening dashes: the words, then
+/// `PRIVATE KEY-----`, or the armor of a PGP key, which repeats the words and
+/// adds `BLOCK`; the old armor says `SECRET` for `PRIVATE`. #4111.
+fn key_line(b: &[u8], from: usize) -> Option<(&[u8], usize)> {
     let end = from + run_of(b, from, |c| c.is_ascii_uppercase() || c == b' ');
     let words = &b[from..end];
     let closed = words.ends_with(b"PRIVATE KEY")
         || words.ends_with(b"PRIVATE KEY BLOCK")
         || words.ends_with(b"SECRET KEY BLOCK");
-    (closed && b[end..].starts_with(b"-----")).then_some(end + 5)
+    (closed && b[end..].starts_with(b"-----")).then_some((words, end + 5))
 }
 
-/// The end of a live private key header at `i`: its words, unless the mask
-/// has already hidden the block behind it.
-fn key_header(b: &[u8], i: usize) -> Option<usize> {
-    let keep = key_line_end(b, i + 11)?;
-    (!b[keep..].starts_with(b"***")).then_some(keep)
+/// The type words and the end of a live private key header at `i`, unless the
+/// mask has already hidden the block behind it.
+fn key_header(b: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    let (words, keep) = key_line(b, i + 11)?;
+    (!b[keep..].starts_with(b"***")).then_some((words, keep))
 }
 
-/// The end of the first footer marker at or after `from`: a marker whose
-/// words make no footer is no footer, and the block runs on. The one scan
-/// behind the whole-string rule and the line rule.
-fn first_footer(b: &[u8], from: usize) -> Option<usize> {
+/// The end of the footer of the block whose header carried these type words:
+/// the first footer marker at or after `from`, when its words are the
+/// header's own. A marker whose words make no footer is no footer, and a
+/// footer of another type is no footer either: either way the block runs on,
+/// to the end if nothing of its own type closes it. The one scan behind the
+/// whole-string rule and the line rule. #4056: an EC header closed by an RSA
+/// footer was the hole, the key after that footer the leak.
+fn block_footer(b: &[u8], from: usize, words: &[u8]) -> Option<usize> {
     (from..b.len())
         .find(|&j| b[j..].starts_with(b"-----END "))
-        .and_then(|j| key_line_end(b, j + 9))
+        .and_then(|j| key_line(b, j + 9))
+        .filter(|(foot, _)| *foot == words)
+        .map(|(_, end)| end)
 }
 
 /// Whether `s` holds a private key header whose footer is not in it: a line
-/// that opens a block continuing past itself. A header the whole-string rule
-/// has already hidden behind stars opens a block too when the stars end the
-/// line: the mask at write time saw only its entry, and the key may go on in
-/// a later one. Stars with text after them are a key the rule closed within
-/// its entry, and open nothing. A key the rule closed whole inside one entry
-/// is stored as a header and stars just like a header-only entry, so it opens
-/// a block as well: the line rule cannot tell it from a key that goes on, and
-/// the extra muting is the conservative direction. The shape stays here,
-/// beside the whole-string rule of `at`. #4019. The events answer of the MCP
-/// server carries a block from line to line with it. #4110.
+/// that opens a block continuing past itself. The question of
+/// [`open_block_label`], asked without its words.
 #[cfg(feature = "mask")]
 pub fn open_block(s: &str) -> bool {
+    open_block_label(s).is_some()
+}
+
+/// The type words of the header that opens a block on `s`: a header whose
+/// footer of its own words is not on the line. A footer of another type does
+/// not close it, as the whole-string rule agrees: the block of #4056. A
+/// header the whole-string rule has already hidden behind stars opens a block
+/// when the stars end the line: the mask at write time saw only its entry,
+/// and the key may go on in a later one. Stars with text after them are a key
+/// the rule closed within its entry, and open nothing. A key the rule closed
+/// whole inside one entry is stored as a header and stars just like a
+/// header-only entry, so it opens a block as well: the line rule cannot tell
+/// it from a key that goes on, and the extra muting is the conservative
+/// direction. The shape stays here, beside the whole-string rule of `at`.
+/// #4019. The events answer of the MCP server carries a block from line to
+/// line with it. #4110.
+#[cfg(feature = "mask")]
+pub fn open_block_label(s: &str) -> Option<String> {
     let b = s.as_bytes();
-    (0..b.len()).any(|i| {
-        b[i..].starts_with(b"-----BEGIN ")
-            && key_line_end(b, i + 11).is_some_and(|keep| match b[keep..].strip_prefix(b"***") {
-                Some(rest) => rest.iter().all(u8::is_ascii_whitespace),
-                None => first_footer(b, keep).is_none(),
-            })
-    })
+    (0..b.len())
+        .find_map(|i| {
+            if !b[i..].starts_with(b"-----BEGIN ") {
+                return None;
+            }
+            let (words, keep) = key_line(b, i + 11)?;
+            match b[keep..].strip_prefix(b"***") {
+                Some(rest) if rest.iter().all(u8::is_ascii_whitespace) => Some(words),
+                Some(_) => None,
+                None if block_footer(b, keep, words).is_some() => None,
+                None => Some(words),
+            }
+        })
+        .map(|words| String::from_utf8_lossy(words).into_owned())
+}
+
+/// The type words of the first footer marker on `s`, when the marker is a
+/// footer and no live header stands before it on the line: the reader asks
+/// whether these are the words of the block it found open. A marker whose
+/// words make no footer is no footer at all, a footer of another type is no
+/// footer of this block, and a footer sharing its line with a live header
+/// belongs to that header's own line: either way the open block runs on, as
+/// the whole-string rule's scan answers the same. The footer of a block the
+/// reader did not find open answers through [`block_end`], which has no
+/// header's words to compare with. #4056.
+#[cfg(feature = "mask")]
+pub fn line_footer(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let j = (0..b.len()).find(|&j| b[j..].starts_with(b"-----END "))?;
+    let (words, _) = key_line(b, j + 9)?;
+    let live_before =
+        (0..j).any(|k| b[k..].starts_with(b"-----BEGIN ") && key_header(b, k).is_some());
+    (!live_before).then_some(String::from_utf8_lossy(words).into_owned())
 }
 
 /// Whether `s` holds the footer of a private key block. A footer with a
@@ -95,7 +137,7 @@ pub fn block_end(s: &str) -> bool {
     let b = s.as_bytes();
     (0..b.len()).any(|i| {
         b[i..].starts_with(b"-----END ")
-            && key_line_end(b, i + 9).is_some()
+            && key_line(b, i + 9).is_some()
             && !(0..i).any(|j| b[j..].starts_with(b"-----BEGIN ") && key_header(b, j).is_some())
     })
 }
@@ -205,11 +247,12 @@ fn at(b: &[u8], i: usize) -> Option<(usize, usize)> {
         return Some((i + 3, end));
     }
     if t.starts_with(b"-----BEGIN ") {
-        // The block to its footer, or to the end of the text when the footer
-        // is not in it. A header followed by `***` is one the mask has
-        // already hidden.
-        let keep = key_header(b, i)?;
-        let end = first_footer(b, keep).unwrap_or(b.len());
+        // The block to its footer, or to the end of the text when no footer
+        // of the header's own words is in it: a footer of another type does
+        // not close it, and the key behind that footer hides too. #4056. A
+        // header followed by `***` is one the mask has already hidden.
+        let (words, keep) = key_header(b, i)?;
+        let end = block_footer(b, keep, words).unwrap_or(b.len());
         return Some((keep, end));
     }
     None
@@ -392,6 +435,95 @@ mod tests {
         let text =
             "-----BEGIN RSA PRIVATE KEY-----\n-----END x\n-----END RSA PRIVATE KEY-----\nMHcCAQEE";
         assert_eq!(hide(text), "-----BEGIN RSA PRIVATE KEY-----***");
+    }
+
+    #[test]
+    fn a_footer_of_another_type_closes_nothing_and_the_key_hides_on() {
+        // #4056. A footer whose type words differ from the header's is no
+        // footer of that block: the whole-string rule takes the block to its
+        // own footer, or to the end when nothing of its type closes it. A
+        // rule that let the RSA words close an EC block printed what stood
+        // after that footer: the hole of #4056.
+        let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
+        for (head, foot) in [
+            (
+                "-----BEGIN EC PRIVATE KEY-----",
+                "-----END RSA PRIVATE KEY-----",
+            ),
+            (
+                "-----BEGIN RSA PRIVATE KEY-----",
+                "-----END EC PRIVATE KEY-----",
+            ),
+            (
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+                "-----END OPENSSH PRIVATE KEY-----",
+            ),
+            (
+                "-----BEGIN OPENSSH PRIVATE KEY-----",
+                "-----END PGP SECRET KEY BLOCK-----",
+            ),
+        ] {
+            let block = format!("key {head}\n{body}\n{foot} after");
+            assert!(secret(block.as_bytes()), "{block}");
+            let hidden = hide(&block);
+            assert_eq!(hidden, format!("key {head}***"));
+            // Body, mismatched footer and the text after it all stand behind
+            // the stars, and the hidden text keeps no token shape again.
+            assert!(!hidden.contains(body), "{hidden}");
+            assert!(!hidden.contains("-----END"), "{hidden}");
+            assert!(!secret(hidden.as_bytes()), "{hidden}");
+            // A footer of the header's own words closes as it always did.
+            let matched = format!(
+                "key {head}\n{body}\n{}\n{foot} after",
+                head.replace("BEGIN", "END")
+            );
+            assert_eq!(hide(&matched), format!("key {head}***\n{foot} after"));
+        }
+    }
+
+    #[cfg(feature = "mask")]
+    #[test]
+    fn the_line_rule_pairs_the_header_and_the_footer_of_an_open_block() {
+        // The line rule's questions for a block the reader found open: the
+        // header of either type opens, a footer of the open header's own
+        // words closes, and a footer of another type does not. #4056.
+        assert!(open_block("-----BEGIN EC PRIVATE KEY-----"));
+        assert!(open_block("-----BEGIN RSA PRIVATE KEY-----\nMHcCAQEE"));
+        // The same header with a footer of other words on its line opens
+        // too: that footer closes nothing, and the key may go on below.
+        assert!(open_block(
+            "-----BEGIN EC PRIVATE KEY----------END RSA PRIVATE KEY-----"
+        ));
+        assert_eq!(
+            open_block_label("-----BEGIN EC PRIVATE KEY-----").as_deref(),
+            Some("EC PRIVATE KEY")
+        );
+        assert_eq!(
+            line_footer("-----END RSA PRIVATE KEY-----").as_deref(),
+            Some("RSA PRIVATE KEY")
+        );
+        assert_eq!(
+            line_footer("-----END PGP SECRET KEY BLOCK-----").as_deref(),
+            Some("PGP SECRET KEY BLOCK")
+        );
+        // The footer of a block the reader did not find open: an orphan, of
+        // any words, still answers through block_end.
+        assert!(block_end("-----END RSA PRIVATE KEY-----"));
+        assert!(block_end("-----END EC PRIVATE KEY-----"));
+        assert!(block_end("-----END PGP PRIVATE KEY BLOCK-----"));
+        // A footer that shares its line with a live header belongs to that
+        // header's block, of any pair of types: the whole-string rule's own
+        // line, not a closing footer and not an orphan.
+        assert!(!block_end(
+            "-----BEGIN EC PRIVATE KEY----------END RSA PRIVATE KEY-----"
+        ));
+        assert_eq!(
+            line_footer("-----BEGIN EC PRIVATE KEY----------END RSA PRIVATE KEY-----"),
+            None
+        );
+        assert!(!block_end(
+            "-----BEGIN RSA PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----"
+        ));
     }
 
     #[cfg(feature = "mask")]

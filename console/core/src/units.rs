@@ -1,5 +1,4 @@
-//! The systemd units tehas names by number. The hook's unit is
-//! `plugin::hook::unit`.
+//! The systemd units tehas names by number.
 
 use std::fmt::Display;
 

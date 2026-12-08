@@ -1,18 +1,59 @@
 ---
 title: The contract
-description: "What of tehas is public and stays compatible through every 2.x release, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
+description: "What of tehas is public and how it stays compatible in 2.x, as amended for 2.1, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
 ---
 
 # The contract
 
 This page says what a person or a program may rely on in tehas 2.x. What it
 names public stays compatible through every 2.x release: within 2.x a public
-name is only added, never renamed, removed or given a new meaning. Everything
-it does not name public is internal and may change in any release.
+name is only added, never renamed, removed or given a new meaning, save what
+[Amended for 2.1](#amended-for-21) changes for 2.1. Everything it does not
+name public is internal and may change in any release.
 
 2.0 is a major release. What it changed is listed once, in
 [Changed in 2.0](#changed-in-20), each change with its readers and what an
 adopter does.
+
+## Amended for 2.1
+
+Amended by the owner, 2026-12-07. For 2.1 a working upgrade replaces three
+promises of this page: that a public name is only added, never renamed,
+removed or given a new meaning ([the rules for 2.x](#the-rules-for-2x));
+that a setting of a feature 2.0 took out of core stays ignored through 2.x
+([What 2.0 does with a setting](#what-20-does-with-a-setting)); and the
+freeze of `tehas-ports` for callers and implementers (ports spec, Decided
+81). In their place, a host running 2.0 (factory 2.0.x, industry 2.0.x,
+Obeya 1.x) upgrades to the release candidates of factory 2.1, industry 2.1
+and Obeya 2.0 and works afterwards: the upgrade carries its settings, data,
+stores and pins across, and nothing keeps serving, beside the new, a shape,
+API or settings reader of 2.0 that the upgrade replaces. The promises of
+[the rules for 2.x](#the-rules-for-2x) that keep an old name accepted, the
+MCP protocol revisions, the names of the `PI_ENSEMBLE_*` cycle inputs (a
+name pi-rukas renames is taken under the old and the new name through 2.x)
+and the driver labels and words, are not such shapes and stand. The 2.1
+alphas and betas owe no compatibility, with 2.0 or with each other.
+
+The amendment covers every place on this page that states the add-only
+promise: the opening of this page, [What is frozen and
+how](#what-is-frozen-and-how) with its surface list, [the rules for
+2.x](#the-rules-for-2x) and [Settings and the knob
+rule](#settings-and-the-knob-rule), and the ignored settings promise of
+[What 2.0 does with a setting](#what-20-does-with-a-setting). Each of them
+reads, until the 2.1.0 final, as this section says.
+
+After the 2.1.0 final, for each of the three promises:
+
+- **Add-only.** A public name of this page is only added again, within
+  2.1.x. The plugin interfaces (the plugin WIT world), the versioned served
+  APIs and the annex declarations only gain through 2.x, and so do the
+  [shapes fixed for 2.1](#features-still-being-built).
+- **Settings 2.0 took out of core.** The promise does not return. The
+  upgrade to 2.1 carries settings across, and no reader of the old lines is
+  kept; a setting is only added again within 2.1.x, as the add-only rule
+  says.
+- **The freeze of `tehas-ports`.** It binds again within 2.1.x, as Decided
+  81 of the ports spec states it, from the shape the 2.1.0 final ships.
 
 ## Public and internal
 
@@ -91,7 +132,8 @@ the poll takes it off, as it does an outsider's.
 
 The dashboard and the host bridge, `/host/bridge.json`, are legacy in 2.x:
 they take no new features, and their removal is planned for 3.0. The
-surfaces stay as they are through 2.x and no name is removed.
+surfaces stay as they are through 2.x and no name is removed, save what
+[Amended for 2.1](#amended-for-21) changes for 2.1.
 
 | Surface | Frozen | What holds it |
 | --- | --- | --- |
@@ -110,6 +152,7 @@ surfaces stay as they are through 2.x and no name is removed.
 | Events | The envelope's `api` 1, the names in `api/events.txt`, and the fields of the envelope and of each payload in `api/event*.schema.json`: names and fields only added in 2.x | `console/tests/events_contract.rs`, which writes the samples from the code and holds them to the schemas, and `test/kit_events_test.mjs`, which holds the kit's names to `api/events.txt` |
 | Host namespace | `/host/` on the factory's origin belongs to the host that fronts the factory's domain: tehas never serves a path under it, and its docs server answers 404 there, which the dashboard reads as no host. The host bridge, `/host/bridge.json`, is `bridge: 1`, by `api/host-bridge.schema.json` and [its rules](/api#the-host-bridge) | `console/tests/host_bridge.rs` (the 404 under `/host/`, the schema and its samples), `console/tests/json_contract.rs`, `test/host_bridge_test.mjs` (what the dashboard keeps of an answer) and `test/dock_test.mjs` (a menu item opens in the dock, and a page item in a new tab with no dock) |
 | Plugin pages namespace | `/pages` and every path under `/pages/` on the factory's origin are reserved for plugins from 2.1. tehas 2.0 serves nothing there and answers 404, and tehas adds no manual page, route or file there in 2.x, and a host that fronts the factory's domain claims none of it | `console/tests/host_bridge.rs` (the 404 under `/host/`, extended to `/pages` and `/pages/`) |
+| Plugin served state | `~/tehas/plugins/<name>/enablement.json`, `api` 1, is the host's record of whether it serves the plugin, kept beside the fetch's `state.json` and written by tehas alone: from 2.1 a plugin of `TEHAS_PLUGINS` is served only while that record reads as enabled, and a record of off, a file dropped to nothing readable, and no file at all each hold it; `TEHAS_PLUGINS_OFF` names the plugins the host keeps and does not build or serve, and `TEHAS_PLUGINS_MAX` (default 42) bounds how many `TEHAS_PLUGINS` may name. Through 2.x the file keeps its name, its `api` field and these readings, and tehas serves no path under it | `console/core/src/plugin/enablement.rs` (a record reads back as it was written, a file of another shape is no enablement, only a record of on serves), the tests of `console/plugin/src/gate/tests.rs` (the gate holds a plugin its enablement does not read as enabled, and turns it off and on again without removing a file), and the tests of `console/core/src/settings/rules.rs` and `console/core/src/settings/load.rs` (the bound loads at its edge and refuses one over, naming the setting; an off name must be a plugin of the pins) |
 | Plugin names | Under the factory's domain, a host name that starts (case-insensitive) with `plugins`, or with `plugin-`, a letter and up to 11 more letters or digits, and then a `.` or `-`, belongs to tehas's plugins in every 2.x release: the edge router sends it to the plugins' gate, which answers 503 when it is not running. Any other host name starting `plugin` (case-insensitive) answers 404, as no plugin can have it. tehas gives no other name there in 2.x, and a host that fronts the factory's domain claims none of these names. A plugin's name is a letter and up to 11 more letters or digits, `a` to `z` and `0` to `9`, through 2.x | `test/edge_test.sh` (the plugins' names go to the gate before anything else, and a name with no plugin and the gate down say so), and the tests of `console/core/src/plugin/manifest.rs` (the name a manifest may give) |
 | Item and preview names | Under the factory's domain, through 2.x: a host name that starts with `item-`, a number of one to nine digits with no leading zero, and then a `.`, is that item's page and its files, as the item store wrote them under `~/tehas/items/<number>`; one that starts `uat-` and such a number and a `.` is the preview of that pull request, the container `tehas-preview-<number>`; and one that starts `uat-main.` is the preview of the default branch, the container `tehas-preview-main`. Any other host name starting `item-` or `uat-` answers 404. tehas gives these names no other meaning in 2.x, and a host that fronts the factory's domain claims none of these names | `test/edge_test.sh` (the router's file names no domain and takes numbers only; the router keeps its protections) |
 
@@ -117,11 +160,13 @@ The surface list in `api/` names the frozen surface in one place: each
 public command, subcommand and flag, setting, role, label, `--json` field,
 and MCP `tool`, its `arg` names and the `answer` fields of its output schema,
 read from the files in the table above. Within 2.x lines are only
-added. A name the host stops honouring keeps its line until 3.0 takes it
-out: `api/frozen-2.x.txt` holds those names, each with its why and when.
+added, save what [Amended for 2.1](#amended-for-21) changes for 2.1. A
+name the host stops honouring keeps its line until 3.0 takes it out:
+`api/frozen-2.x.txt` holds those names, each with its why and when.
 `console/tests/surface.rs` fails when one of its names goes, and when
 the surface gains a name the list does not have yet. What a building feature
-adds is not in it.
+adds is not in it, save the fields of an adapter's route table, which ship in
+2.1 ([plugins](#plugins)).
 
 In `tehas status --json` the fields of `running[].progress` and of
 `last.progress` describe one driver's steps and may change. The `last` field
@@ -138,6 +183,9 @@ They are internal: a later release may add, rename or drop a table, and with it
 a key. `rows` itself is public.
 
 ## The rules for 2.x
+
+These rules hold as [Amended for 2.1](#amended-for-21) says: for 2.1, until
+the 2.1.0 final, a working upgrade takes the place of the add-only promise.
 
 - **Readers.** A program that reads a `--json` object, `tehas api --json`,
   `api/settings-rules.json` or an MCP answer ignores a field it does not know.
@@ -176,6 +224,18 @@ a key. `rows` itself is public.
 - **Plugin tool names.** An MCP tool whose name starts `plugin_` is a
   plugin's. The server's own tools are named `factory_*`, and in 2.x core
   adds no tool whose name starts `plugin_`.
+- **A plugin view's messages.** From 2.1 a plugin's view and its
+  `<tehas-plugin-view>` element talk only on the port of each load, in the
+  messages of `api/plugin-view-*.schema.json`, each with `v` 1: `ready` and
+  `press` from the view, `output`, `answer` and `error` from the element.
+  The element refuses a view's message that fits none of its schemas, a
+  field it does not know among them, and refuses a type it does not take
+  from a view as `unknown`. The element's messages may gain a type, a field
+  or an error code in 2.x; a view ignores a field it does not know and reads
+  a type or a code it does not know as a refusal. A confirm is always the
+  element's own; no message of a view confirms. Plugins are being built, so
+  these may change until the release that ships them; the samples beside the
+  schemas are held by the tests of `console/core/src/plugin/schema.rs`.
 - **The merge is a person's.** The merge is a gate whose only policy in 2.x
   is a person. The grant word `merge` is reserved and refused with 78 as not
   in this release; a later release may open it behind an explicit owner
@@ -196,6 +256,8 @@ a key. `rows` itself is public.
   commands and its MCP tools may change or go until the release that ships
   it. Only a shipped feature's key is guaranteed in `flags`, and
   `api/api.schema.json` requires only those.
+  The shapes listed in [shapes fixed for 2.1](#features-still-being-built)
+  are the exception: from 2.1.0 they only gain while still building.
 - **MCP protocol revisions.** The revisions [the MCP server](/mcp-server)
   accepts at 2.0, 2026-07-28 and 2025-11-25, stay accepted through 2.x. Newer
   ones may be added.
@@ -232,7 +294,7 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    refused by 1.4.0: `RETIRED` holds the same twelve names, and
    `api/renames-1.0.tsv` is unchanged. Every setting that left
    `api/settings-rules.json` since 1.4.0 is dropped with a warning, not
-   refused: twenty-seven of its instance settings and two of its host settings,
+   refused: thirty of its instance settings and two of its host settings,
    `TEHAS_ENERGY` and `TEHAS_ENERGY_URL`, which `~/.config/tehas/env`
    held. `api/settings-1.4.0.txt` lists every setting 1.4.0 accepted, 101
    instance and 10 host settings, and the test
@@ -283,8 +345,11 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    `v_versions`. In `runs.how`, `retry-tick` becomes `reply` and `fixer`
    becomes `millwright`, and with step 7 `label` becomes `approved`; in
    `runs.outcome`, `pr` becomes `offered` with step 7.
-5. **pi-rukas.** A checkout follows pi-rukas's 0.15 line
-   (`PI_RUKAS_FOLLOW=release:0.15`). 2.0 needs pi-rukas v0.15.9 or later.
+5. **pi-rukas.** A checkout follows pi-rukas's 0.16 line
+   (`PI_RUKAS_FOLLOW=release:0.16`). 2.0 needs pi-rukas v0.15.9 or later.
+   From 2.1 the sandbox base needs the bundles pi-rukas's `install.sh`
+   builds, so pi-rukas v0.16.11 or later, the line whose `install.sh`
+   writes them.
 6. **Build and host steps.** These change nothing a program sees. A host
    that builds tehas without `bootstrap.sh` needs Rust 1.100. When
    `tehas update` ends with a `later:` line that names `bootstrap.sh user`,
@@ -298,7 +363,8 @@ updates to the newest 1.4.x first.
 
 A ruled setting keeps its name and its meaning through 2.x, and a missing or
 malformed value always stops the command with exit 78 before it calls GitHub,
-Docker or git. A setting is only added in 2.x.
+Docker or git. A setting is only added in 2.x, save what [Amended for
+2.1](#amended-for-21) changes for 2.1.
 
 A tuning knob is a setting that sizes or times something: seconds, bytes,
 counts, retries, such as `TEHAS_WORK_TIMEOUT` or `TEHAS_MAX_AWAITING`. Its
@@ -361,7 +427,8 @@ line is one of three:
 
 Settings of features removed in 2.0 stay dropped with a warning
 (`IGNORED`) through 2.x, never refused (`RETIRED`), so 2.1 can move them
-into plugin grants and a 2.0 `instance.env` loads under 2.1 unchanged.
+into plugin grants and a 2.0 `instance.env` loads under 2.1 unchanged,
+save what [Amended for 2.1](#amended-for-21) changes for 2.1.
 
 ## The commands of other parts
 
@@ -451,6 +518,24 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **`versions.harness` names the program the cycles run in, in place of
+  `versions.rukas`.** #4241, 2026-12-07.
+  `tehas status --json` carries `versions.harness`: `name` (`pi-rukas`
+  today), `version`, `commit`, `image` (the name of the image the sandbox
+  runs), `latest` and `behind`, each null when it cannot be read and never
+  left out. `versions.rukas` is removed, and so are `checks.rukas` of the
+  health file and the `rukas` answer of the MCP `factory_status`: the health
+  file says `checks.harness`, with what is pi-rukas's own under
+  `checks.harness.detail`, which is not contract, and `factory_status`
+  answers `harness` with the six values. The removed names are listed in
+  `api/frozen-2.x.txt`. No old name is kept beside the new one.
+  Readers: the industry UI layer, the consumer that runs many factories,
+  Obeya, MCP clients.
+  Adopter action: read `versions.harness`, `checks.harness` and the
+  `harness` answer: the old `image` (the commit the image runs) is
+  `commit`, `version` and `imageVersion` are `version`, `latest` and
+  `targetVersion` are `latest`, `behind` stays, and `image` is now the
+  image's name.
 - **`running[].since` is null when the start cannot be read (the schema
   now says so).** #4035, 2026-12-02.
   `tehas status --json` printed `running[].since` as null when the health
@@ -1651,7 +1736,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
 A feature is `building` or `shipped` in a release (`console/core/src/features.rs`).
 Only a shipped feature can be on. A building feature leaves nothing on the
-frozen surface ([the rules for 2.x](#the-rules-for-2x)): its switch set to
+frozen surface ([the rules for 2.x](#the-rules-for-2x)), save the fields of
+an adapter's route table ([plugins](#plugins)): its switch set to
 `on`, or a line that gives one of its own settings a value, stops every
 command with exit 78 and names the feature; it adds no command, no label, no
 `--json` field and no MCP tool; and its settings, its key in `flags`, its
@@ -1666,6 +1752,28 @@ the feature ships. Promoting a feature to shipped only adds. A lab host
 proves a building feature on a build that reads `TEHAS_TEST_FEATURES`, which
 no release does: see [proving a building feature on a lab
 host](/tools-update#proving-a-building-feature-on-a-lab-host).
+
+**Shapes fixed for 2.1 (amendment, owner, 2026-12-07).** Three building
+features carry shapes that later 2.x releases build on: the runner commands
+(#4210, feature `remote-runner`), the event envelope and its read (#3167,
+feature `outbox`, setting `TEHAS_OUTBOX`) and the work order field (#4290,
+feature `work-orders`). Their schemas, field names, command names and exit
+codes are fixed at the 2.1.0 release even while the feature stays building:
+from 2.1.0 on they only gain, as a shipped surface does, and the release
+that ships a feature adds its behaviour without changing its shape. Until
+2.1.0 they may still change. The rest of this section holds for them: while
+building, the switch stays refused and nothing of them is on the frozen
+surface. Two parts of #3167 join the frozen Events row ([What is frozen
+and how](#what-is-frozen-and-how)) and the Events rule of [the rules for
+2.x](#the-rules-for-2x) when #3167 lands: the shape
+`<subject>.<what-happened>` of an event name not in `api/events.txt`, and a
+reader that skips such an event or passes it on whole. Of #3167 only the
+envelope's `seq` and the page of the events read are building. The harness
+version shape (#4241) is not a building feature: it ships in 2.1 on the
+frozen surface. The health file says `checks.harness`, `tehas status`
+always serves `versions.harness` and the MCP `factory_status` answers
+`harness` on a host with a harness; the names of the last two are on the
+2.0 surface list (`api/surface-2.0.txt`).
 
 What each registered feature leaves visible while its flag is off:
 
@@ -1697,9 +1805,16 @@ does once it ships.
 ### plugins
 
 Building since v1.2.0, and off in 2.0. 2.1 builds the plugin
-specification that is current at 2.1. Plugins stay outside 2.0's frozen
-surface, and the mechanisms of the 1.x plugin specifications are not
-promised: a plugin's build and container, its settings, the gate, the
+specification that is current at 2.1, the one the release writes in
+`docs/specs/2026-11-25-plugins-2.0.0-operator.md`: a plugin ships its code
+as JavaScript, with its optional WebAssembly modules beside it, all under
+`dist/`, which is vetted before anything of the plugin is enabled, and its
+drivers run as components for the world `tehas:plugin` inside the operator
+of `console/operator`, on wasmtime. Plugins stay outside 2.0's frozen
+surface, save the fields of an adapter's route table and its persisted
+operations (below), and the
+mechanisms of the 1.x plugin specifications are not promised: a plugin's
+build and container, its settings, the gate, the
 manifest and its grants may change or go in 2.1. What 2.x promises plugins
 is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 2.1, below. Off by default; `TEHAS_PLUGIN=on` stops every command with exit 78 and says
@@ -1708,7 +1823,7 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 - `tehas api --json` has `"plugins": false` in `flags`, and no word `plugins`
   in `features`.
 - The settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
-  `TEHAS_PLUGIN_ACCESS`, `TEHAS_PLUGIN_LIMITS`, `TEHAS_PLUGIN_MODEL_DAY` and
+  `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_ACCESS` and
   `TEHAS_PLUGIN_GATE_ADDR`
   are in `api/settings-rules.json`, but they are not contract: a line that
   gives one a value stops every command with exit 78 and names `plugins`.
@@ -1717,15 +1832,45 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json` and
+  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
+  `api/plugin-ctx.schema.json`, `api/plugin-test.schema.json` and
   `api/plugin-verdict.schema.json` and
   their samples are not contract until the release that ships the feature.
+- `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
+  the shape is frozen at 2.1.0 and is only added to after it, and its 26
+  fields are on the surface list now. Its enums are closed and fail
+  closed, with no room for a value they do not name: a table with a new
+  value needs a newer factory, which an older one refuses. A route's
+  `operation` is a letter, then letters, digits, `_` and `.`, so a graphql
+  route names its document by the document's own name. A graphql route's
+  `type` is `query` or `mutation`, a query when left out, and no other
+  kind of route has one. `methods` maps each port method the adapter
+  supports, such as `code-host-writes.mark_change`, to its credential
+  kind, its `writes` and the route operations it may send, each the
+  `operation` of a route of the table, and for a write method its
+  `intent`: each field of the typed intent core sends with a call of it,
+  by its name, with its `ty`. The list is closed, so an intent field it
+  does not name is refused, and a method of no writes has no `intent`. A
+  table of no `methods` holds as it did. A variable's `ty` is one of `number`,
+  `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `text(max)`,
+  `bool`, `id` (an opaque ASCII node id) and `list(ty)` of any of them,
+  each with a `?` after it for a value that may be null. A variable's
+  `source` is `instance`, `argument` or `intent`, a field of the call's
+  typed intent.
+- `api/adapter-operations.schema.json`, an adapter's persisted GraphQL
+  operations at `dist/operations.json`, ships in 2.1 on the same terms:
+  frozen at 2.1.0 and only added to after it, its 6 fields on the surface
+  list now, its enums closed and failing closed. Each operation holds its
+  name, its type, `query` or `mutation`, the sha256 of its text and the
+  text, one document of exactly that one operation. The adapter names an
+  operation by a request body of exactly `operation`, its name, and
+  `variables`, never a document, and the host sends the text it holds.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu`, so a release writes none. Its
   shape is not contract until the release that ships the feature.
-- `tehas-plugin` and its units are not installed, `tehasbot plugin` runs
-  nothing, and no plugin container starts.
+- `tehas-plugin` and its units are not installed, and no plugin container
+  starts.
 - The gate's program `tehas-plugin-gate` and its unit
   `tehas-plugin-gate.service` are installed only while the feature is on, so
   a release installs neither. The edge router sends the names `plugin-*` and
@@ -1773,6 +1918,17 @@ What 2.0 holds for 2.1's plugins:
   `bodySha256` is the sha256 of the body with its carriage returns dropped,
   as `body_sum` in `console/core/src/approval.rs` takes it, so a reader that
   hashes the body itself drops them too.
+- **Where a feed is read.** From 2.1 a run granted `feed:<name>` reads
+  it with `fs.read` at `/feed/<name>.json`, read-only, as the feed stood
+  at the run's start; without the grant the path is refused. `/feed/` is
+  the feeds' alone: no other input is served there, and a product file
+  named `feed/x.json` is read at `/product/feed/x.json`, never as a feed.
+  A granted feed that is missing fails the run with exit 78, never read
+  as empty, and the run records which snapshot it read. Held by
+  `console/plugin-api/tests/grant_laws.rs` (`a_feed_is_read_only_at_its_own_path`,
+  `each_root_is_tied_to_its_grant`, `read_only_roots_refuse_writes` and
+  `a_path_outside_the_roots_is_refused`); the operator that places the
+  files and records the snapshot is still being built.
 - **A tool's typed blocks.** A tool's answer may carry typed blocks from
   2.1; their schema will live in `api/`, so the block vocabulary has one
   owner, as the events have.
@@ -1795,9 +1951,11 @@ The rest is library code that nothing in core calls yet:
 
 ### adapter
 
-Building, for 2.1. Nothing of the adapter is in 2.0: the registry only
-reserves its settings, so an instance written for 2.1 is refused here with
-78 rather than loaded and ignored. Off by default; `TEHAS_ADAPTER=on` stops
+Building, for 2.1. Nothing of the adapter is in 2.0 save the fields of its
+route table, which are on the surface list now and ship in 2.1
+([plugins](#plugins)). Beyond them the registry only reserves its settings,
+so an instance written for 2.1 is refused here with 78 rather than loaded
+and ignored. Off by default; `TEHAS_ADAPTER=on` stops
 every command with exit 78 and says `adapter` is still being built.
 
 - `tehas api --json` has `"adapter": false` in `flags`, and no word
@@ -1812,6 +1970,67 @@ every command with exit 78 and says `adapter` is still being built.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program. What 2.1 builds, and what the adapter's parts
   promise, will be contract in the release that ships it.
+- `Identity`'s `public` fact, the code host's public view asked of
+  identity, is host only for all of 2.x: the world holds no
+  `public` export, the adapter host answers it, and no 2.x minor joins it
+  to the world.
+
+### work-orders
+
+Building, from 2.1. The work order an industry gives a cycle, carried by
+the factory and never made or resolved by it. 2.1 has the shape only:
+nothing fills it yet, and the feature stays building until a later minor
+fills it. Off by default; `TEHAS_WORK_ORDERS=on` stops every command with
+exit 78 and says `work-orders` is still being built.
+
+- `tehas api --json` has `"work-orders": false` in `flags`, and no word
+  `work-orders` in `features`.
+- An optional `workOrder`, the canonical lowercase text of a version 7
+  UUID as `api/work-order.schema.json` says, is named in the payloads of
+  `cycle.started`, `cycle.ended`, `cycle.parked`, `question.asked`,
+  `change.offered`, `change.merged` and the gate `cycle.started` before, in
+  `running` and `last` of `tehas status --json`, in the lines of `tehas
+  history --json` and `tehas export --json`, and in the answers of
+  `factory_status`, `factory_issue`, `factory_sessions`, `factory_session`
+  and `factory_events`. Nothing writes it, so every reader meets it left
+  out. The envelope's `api` stays 1.
+- None of it is on the surface list until the release that ships the
+  feature, which adds the lines to the `api/surface-2.<n>.txt` of that
+  minor. No command, no label, no MCP tool, no unit, no program.
+
+### remote-runner
+
+Building, for 2.1. The runner commands hand a prepared attempt to a runner
+outside the factory: a caller with the factory's user takes an attempt, says
+where it is, and hands back its result, and the factory keeps its queue, its
+attempts, the fence and the attempt's tokens. 2.1 holds their shapes only:
+nothing offers, takes or runs an attempt. Off by default;
+`TEHAS_REMOTE_RUNNER=on` stops every command with exit 78 and says
+`remote-runner` is still being built.
+
+- `tehas api --json` has `"remote-runner": false` in `flags`, and no word
+  `remote-runner` in `features`.
+- The settings `TEHAS_PLACEMENT` (`local`, which an instance that sets none
+  is, `remote` or `local-then-remote`), `TEHAS_REMOTE_ROOM`,
+  `TEHAS_LOCAL_SLOTS` and `TEHAS_REMOTE_CHECKIN_S` are in
+  `api/settings-rules.json`, marked `"building": true`, but they are not
+  contract: a line that gives one a value stops every command with exit 78
+  and names `remote-runner`.
+- `tehas remote offers`, `take`, `download`, `token`, `check-in`, `result`
+  and `stopped` are rows of `api/commands.txt` marked
+  `building=remote-runner`. Each reads its arguments, 64 for a bad one, and
+  exits 78. `tehas help remote` prints its text, and the list of `tehas
+  help` does not name it. An attempt is named by its cycle id and an offer
+  by its blueprint.
+- `api/remote-offers.schema.json`, `api/remote-attempt.schema.json`,
+  `api/remote-token.schema.json`, `api/remote-check-in.schema.json`,
+  `api/remote-hold.schema.json`, `api/remote-result.schema.json` and
+  `api/remote-state.schema.json`, with their samples, are the objects the
+  commands will print and read, and the types of `console/ports/src/remote.rs`
+  read and write them. Their shapes are frozen at 2.1.0 and only added to
+  after it, though the feature is still building.
+- No label, no `--json` field of another command, no MCP tool, no unit, no
+  program, no event.
 
 ## Exit statuses
 
@@ -1979,6 +2198,24 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 3 | No question waits on the issue |
 | 64 | A bad argument |
 | 78 | The settings are missing or malformed |
+
+### tehas remote
+
+Building ([remote-runner](#remote-runner)): while it builds every
+subcommand exits 64 or 78. The statuses it keeps for the release that ships
+it, in the constants of `exit::remote`:
+
+| Status | When |
+| --- | --- |
+| 0 | Done |
+| 3 | The attempt is not current: final, superseded or unknown. The caller stops and keeps nothing of it |
+| 4 | `take`: nothing to take |
+| 5 | `token`: too early for a renewal |
+| 64 | A bad argument |
+| 65 | `check-in` and `result`: the input on standard input does not fit its schema |
+| 69 | A service the factory needs is unavailable: the code host, for a token |
+| 75 | The attempt store is busy; the same command may pass later |
+| 78 | The feature is off or still being built, or the settings are missing or malformed |
 
 ### tehas refresh
 

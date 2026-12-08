@@ -283,7 +283,7 @@ fn json(file: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
 }
 
-/// What the factory's health last said of the sandbox image (checks.rukas).
+/// What the factory's health last said of the sandbox image (checks.harness).
 #[derive(Debug, PartialEq)]
 enum Sandbox {
     /// The image it read is behind: the image and the commit followed.
@@ -298,20 +298,24 @@ enum Sandbox {
 /// the health did not read is not called behind on its word.
 fn behind(home: &Path, label: impl FnOnce() -> Option<String>) -> Option<Sandbox> {
     let health = json(&Home::new(home).live(Live::Health))?;
-    let rukas = health.get("checks")?.get("rukas")?;
-    if rukas.get("behind") != Some(&Value::Bool(true)) {
+    let harness = health.get("checks")?.get("harness")?;
+    if harness.get("behind") != Some(&Value::Bool(true)) {
         return None;
     }
-    let read = rukas.get("image").and_then(Value::as_str);
+    let read = harness.get("commit").and_then(Value::as_str);
     if let (Some(now), Some(read)) = (label().filter(|l| !l.is_empty()), read) {
         if now != read {
             return Some(Sandbox::Rebuilt);
         }
     }
-    let field = |k: &str| rukas.get(k).unwrap_or(&Value::Null);
+    let field = |k: &str| harness.get(k).unwrap_or(&Value::Null);
+    let target = harness
+        .get("detail")
+        .and_then(|d| d.get("target"))
+        .unwrap_or(&Value::Null);
     Some(Sandbox::Behind(
-        text(or(field("imageVersion"), field("image"))),
-        text(or(field("targetVersion"), field("target"))),
+        text(or(field("version"), field("commit"))),
+        text(or(field("latest"), target)),
     ))
 }
 
@@ -792,23 +796,23 @@ Tests:        not run (./install.sh --check --tests runs them)"
     #[test]
     fn an_image_the_health_calls_behind_is_found_with_its_versions_or_commits() {
         let (d, a) = host();
-        let health = |rukas: &str| {
+        let health = |harness: &str| {
             d.file(
                 "home/live/health.json",
-                &format!(r#"{{"checks":{{"rukas":{rukas}}}}}"#),
+                &format!(r#"{{"checks":{{"harness":{harness}}}}}"#),
             )
         };
         health(
-            r#"{"image":"aaa","imageVersion":"v0.14.53","target":"bbb","targetVersion":"v0.14.54","behind":true}"#,
+            r#"{"commit":"aaa","version":"v0.14.53","latest":"v0.14.54","behind":true,"detail":{"target":"bbb"}}"#,
         );
         let (out, found) = said(&a, &mut Fake::default());
         assert!(out.contains("Sandbox:      BEHIND (the image runs pi-rukas v0.14.53, the host follows v0.14.54; tehas update builds it)\nInstalled:"));
         assert!(found);
-        health(r#"{"image":"aaa","imageVersion":null,"target":"bbb","behind":true}"#);
+        health(r#"{"commit":"aaa","version":null,"behind":true,"detail":{"target":"bbb"}}"#);
         assert!(said(&a, &mut Fake::default())
             .0
             .contains("pi-rukas aaa, the host follows bbb;"));
-        health(r#"{"image":"bbb","target":"bbb","behind":false}"#);
+        health(r#"{"commit":"bbb","behind":false,"detail":{"target":"bbb"}}"#);
         assert!(!said(&a, &mut Fake::default()).1);
         d.file("home/live/health.json", "not json");
         assert!(!said(&a, &mut Fake::default()).0.contains("Sandbox:"));
@@ -820,7 +824,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
         a.images = Some(("0".into(), "tehas/pi-rukas:uid1000".into()));
         d.file(
             "home/live/health.json",
-            r#"{"checks":{"rukas":{"image":"aaa","imageVersion":"v0.14.63","target":"bbb","targetVersion":"v0.14.69","behind":true}}}"#,
+            r#"{"checks":{"harness":{"commit":"aaa","version":"v0.14.63","latest":"v0.14.69","behind":true,"detail":{"target":"bbb"}}}}"#,
         );
         let mut o = Fake {
             labels: Some("bbb|1".into()),

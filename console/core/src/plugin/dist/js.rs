@@ -11,10 +11,10 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    BindingIdentifier, ExportAllDeclaration, ExportFromDeclaration, Expression, IdentifierName,
-    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
-    LabelIdentifier, MemberExpression, MethodDefinition, MethodDefinitionKind, RegExpLiteral,
-    StringLiteral, TemplateElement, TemplateLiteral, WithStatement,
+    BindingIdentifier, ExportAllDeclaration, ExportFromDeclaration, ExportSpecifier, Expression,
+    IdentifierName, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
+    ImportExpression, LabelIdentifier, MemberExpression, MethodDefinition, MethodDefinitionKind,
+    RegExpLiteral, StringLiteral, TemplateElement, TemplateLiteral, WithStatement,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
@@ -22,11 +22,17 @@ use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{BTreeSet, HashSet};
 
-/// One module a file imports, as written, and its line.
+/// One module a file imports, as written, and its line, and what the
+/// import binds: `named` the names it takes, `default` where it binds the
+/// module's default export and `namespace` where it binds the whole
+/// module. A bare `import "x"` binds none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
     pub spec: String,
     pub line: usize,
+    pub named: Vec<String>,
+    pub default: bool,
+    pub namespace: bool,
 }
 
 /// What a file uses of the `tehas` API: an interface and one of its
@@ -64,6 +70,31 @@ const REFUSED: [(&str, &str); 3] = [
 /// parse, with the line and why.
 pub fn read(text: &str) -> Result<Facts, String> {
     read_as(text, SourceType::mjs(), false, &REFUSED)
+}
+
+/// Read `text`, a file of the plugin's view, as [`read`] reads it, and
+/// again as a classic script, which a view's module can load with a
+/// `<script src>` at run time. A `/` after `await` starts a pattern in a
+/// module and divides in a script, so code one read takes for a pattern
+/// the other reads as code: each refusal, import and use of either read
+/// is held. A file that does not parse as a script runs as none.
+pub fn read_view(text: &str) -> Result<Facts, String> {
+    let mut facts = read(text)?;
+    let Ok(classic) = read_as(text, SourceType::script(), false, &REFUSED) else {
+        return Ok(facts);
+    };
+    for r in classic.refusals {
+        if !facts.refusals.contains(&r) {
+            facts.refusals.push(r);
+        }
+    }
+    for i in classic.imports {
+        if !facts.imports.contains(&i) {
+            facts.imports.push(i);
+        }
+    }
+    facts.uses.extend(classic.uses);
+    Ok(facts)
 }
 
 /// Read `text`, a file of a library the manifest lists: its imports as
@@ -199,10 +230,23 @@ impl Walker<'_> {
         }
     }
 
-    fn import(&mut self, spec: &StringLiteral, at: u32) {
+    fn import(
+        &mut self,
+        spec: &StringLiteral,
+        at: u32,
+        named: Vec<String>,
+        default: bool,
+        namespace: bool,
+    ) {
         let spec = spec.value.display().to_string();
         let line = self.line(at);
-        self.facts.imports.push(Import { spec, line });
+        self.facts.imports.push(Import {
+            spec,
+            line,
+            named,
+            default,
+            namespace,
+        });
     }
 
     fn whole_api(&mut self) {
@@ -277,12 +321,23 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        self.import(&it.source, it.span.start);
+        let mut named = Vec::new();
+        let (mut default, mut namespace) = (false, false);
+        for s in it.specifiers.iter().flatten() {
+            match s {
+                ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                    named.push(s.imported.name().to_string());
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => default = true,
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => namespace = true,
+            }
+        }
+        self.import(&it.source, it.span.start, named, default, namespace);
         walk::walk_import_declaration(self, it);
     }
 
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
-        self.import(&it.source, it.span.start);
+        self.import(&it.source, it.span.start, Vec::new(), false, true);
         if it.source.value.as_str() == Some(TEHAS) {
             self.whole_api();
         }
@@ -290,7 +345,12 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
-        self.import(&it.source, it.span.start);
+        let named: Vec<String> = it
+            .specifiers
+            .iter()
+            .map(|s: &ExportSpecifier<'a>| s.local.name().to_string())
+            .collect();
+        self.import(&it.source, it.span.start, named, false, false);
         if it.source.value.as_str() == Some(TEHAS) {
             self.whole_api();
         }
@@ -300,7 +360,7 @@ impl<'a> Visit<'a> for Walker<'_> {
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match &it.source {
             Expression::StringLiteral(s) => {
-                self.import(s, it.span.start);
+                self.import(s, it.span.start, Vec::new(), false, false);
                 if s.value.as_str() == Some(TEHAS) {
                     self.whole_api();
                 }
@@ -860,6 +920,29 @@ mod tests {
         ] {
             assert!(refused(code), "{code}: {:?}", read(code));
         }
+    }
+
+    /// A view's file is read as a module and as a classic script, which a
+    /// view's module can load by a `<script src>`: what the module read
+    /// takes for a pattern after `await` is a division and code in a
+    /// script.
+    #[test]
+    fn a_view_file_is_read_as_a_module_and_as_a_script() {
+        let code = "await /1; eval(\"globalThis.ran = 1\"); 1/g;\n";
+        assert_eq!(read(code).map(|f| f.refusals), Ok(vec![]));
+        assert_eq!(
+            read_view(code).map(|f| f.refusals),
+            Ok(vec!["line 1: eval".to_string()])
+        );
+        let code = "await /1; import(n); 1/g;\n";
+        assert_eq!(
+            read_view(code).map(|f| f.refusals),
+            Ok(vec![
+                "line 1: an import() of a computed name, which vetting cannot follow".to_string()
+            ])
+        );
+        let module = "import { fs } from \"tehas\";\nexport const a = await /x/g;\n";
+        assert_eq!(read_view(module), read(module));
     }
 
     /// The early errors of strict code, which the engine raises before it

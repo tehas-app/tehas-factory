@@ -33,8 +33,8 @@ done
 t_case "mcp-server.md: has a client config block"
 t_contains "$(cat "$T_ROOT/host/docs/mcp-server.md")" '"headers"'
 
-# The factory floor left core in 2.0: /floor only sends a reader to the front
-# page, so no page links it. The pattern is checked against its samples first:
+# The factory floor left core in 2.0 and /floor is no longer served, so no
+# page links it. The pattern is checked against its samples first:
 # a pattern that matches nothing would pass every page.
 floor_re='\]\((\{\{ \$base \}\})?/floor\)'
 t_case "no page of the manual or for agents links the factory floor"

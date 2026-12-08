@@ -15,13 +15,13 @@ use std::sync::OnceLock;
 // above tehas-core; step 5: tehas-host, below tehas-sandbox; step 7:
 // tehas-testkit, a dev edge of every crate.
 const LAYERS: &[&[&str]] = &[
+    &["tehas-ports", "tehas-wiki-render", "tehas-describe"],
     &[
-        "tehas-ports",
-        "tehas-wiki-render",
-        "tehas-describe",
+        "tehas-core",
+        "tehas-wiki-collect",
+        "tehas-adapter-api",
         "tehas-plugin-api",
     ],
-    &["tehas-core", "tehas-wiki-collect", "tehas-adapter-api"],
     &["attach"],
     &[
         "tehas-github",
@@ -40,8 +40,8 @@ const LAYERS: &[&[&str]] = &[
 ];
 
 /// The pure crates, and the only outside crates they may use.
-// TODO(T6 step 3): tehas-core joins when tehas-sandbox takes plugin/out.rs,
-// core's one libc use; step 4: tehas-decide joins.
+// TODO(T6 step 3): tehas-core joins (its one libc use, the reader of a
+// plugin's /out, is gone); step 4: tehas-decide joins.
 const PURE: &[&str] = &["tehas-ports"];
 const PURE_MAY_USE: &[&str] = &["serde", "serde_json", "regex", "sha2"];
 

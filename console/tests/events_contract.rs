@@ -1,5 +1,6 @@
 //! The contract of the events (docs/specs/2026-11-22-events.md, "Schemas").
 //! The samples in api/, `event-<name>.full.json` and `.bare.json`, the
+//! `.wo.json` of each payload that carries a work order, the
 //! gate's `event-<name>-before.*.json`, `gate-answer.*.json` and
 //! `events.txt`, are written by the code of `tehas_ports::events`. Each is
 //! checked against its schema, read back unchanged, and held to the fields
@@ -51,11 +52,18 @@ fn written() -> Vec<(String, String)> {
             format!("event-{}.bare.json", slug(s.name)),
             pretty!(&s.bare),
         ));
+        if let Some(w) = &s.work_order {
+            out.push((format!("event-{}.wo.json", slug(s.name)), pretty!(w)));
+        }
     }
     for g in gate_samples() {
         out.push((
             format!("event-{}-before.full.json", slug(g.name)),
             pretty!(&g.full),
+        ));
+        out.push((
+            format!("event-{}-before.wo.json", slug(g.name)),
+            pretty!(&g.work_order),
         ));
         out.push((
             format!("event-{}-before.bare.json", slug(g.name)),
@@ -207,7 +215,12 @@ fn the_files_of_api_are_written_from_the_samples() {
 fn every_sample_fits_its_schema_and_reads_back_unchanged() {
     maybe_write();
     for s in samples() {
-        for side in ["full", "bare"] {
+        let sides: &[&str] = if s.work_order.is_some() {
+            &["full", "bare", "wo"]
+        } else {
+            &["full", "bare"]
+        };
+        for side in sides {
             let name = format!("event-{}.{side}.json", slug(s.name));
             let v = parse!(&load(&name));
             assert_eq!(
@@ -229,7 +242,7 @@ fn every_sample_fits_its_schema_and_reads_back_unchanged() {
         }
     }
     for g in gate_samples() {
-        for side in ["full", "bare"] {
+        for side in ["full", "bare", "wo"] {
             let name = format!("event-{}-before.{side}.json", slug(g.name));
             let v = parse!(&load(&name));
             assert_eq!(
@@ -277,14 +290,22 @@ macro_rules! strings {
     };
 }
 
-// The properties are the fields of the full and bare samples, and the bare
+// The properties are the fields of the full and bare samples, and of the
+// one with a work order where there is one, and the bare
 // sample has exactly the required ones: `required`, and the `required` of
 // the one branch of `oneOf` it takes, as a limit change takes `set` or
 // `observed`.
-fn holds_its_fields(schema: &str, full: &str, bare: &str) {
+fn holds_its_fields(schema: &str, full: &str, bare: &str, ordered: Option<&str>) {
     let (full, bare) = (parse!(full), parse!(bare));
     let s = parse!(&load(schema));
-    let all: BTreeSet<String> = keys!(full).union(&keys!(bare)).cloned().collect();
+    let mut all: BTreeSet<String> = keys!(full).union(&keys!(bare)).cloned().collect();
+    if let Some(o) = ordered {
+        let o = parse!(o);
+        // The work order is the one field the full sample lacks.
+        let more: BTreeSet<String> = keys!(o).difference(&keys!(full)).cloned().collect();
+        assert_eq!(more, BTreeSet::from(["workOrder".to_string()]), "{schema}");
+        all.extend(keys!(o));
+    }
     assert_eq!(keys!(s["properties"]), all, "{schema}: properties");
     let mut required = strings!(&s["required"]);
     for branch in s["oneOf"].as_array().into_iter().flatten() {
@@ -309,28 +330,36 @@ fn each_schema_holds_exactly_its_payloads_fields() {
             parse!(&load(&format!("event-{n}.full.json"))),
             parse!(&load(&format!("event-{n}.bare.json"))),
         );
+        let ordered = s
+            .work_order
+            .is_some()
+            .then(|| parse!(&load(&format!("event-{n}.wo.json")))["data"].to_string());
         holds_its_fields(
             &format!("event-{n}.schema.json"),
             &full["data"].to_string(),
             &bare["data"].to_string(),
+            ordered.as_deref(),
         );
     }
     for g in gate_samples() {
         let n = slug(g.name);
-        let (full, bare) = (
+        let (full, bare, ordered) = (
             parse!(&load(&format!("event-{n}-before.full.json"))),
             parse!(&load(&format!("event-{n}-before.bare.json"))),
+            parse!(&load(&format!("event-{n}-before.wo.json"))),
         );
         holds_its_fields(
             &format!("event-{n}-before.schema.json"),
             &full["data"].to_string(),
             &bare["data"].to_string(),
+            Some(&ordered["data"].to_string()),
         );
     }
     holds_its_fields(
         "gate-answer.schema.json",
         &load("gate-answer.full.json"),
         &load("gate-answer.bare.json"),
+        None,
     );
 }
 
@@ -351,6 +380,81 @@ fn schema_files() -> Vec<String> {
             .map(|g| format!("event-{}-before.schema.json", slug(g.name))),
     );
     out
+}
+
+/// api/work-order.schema.json and the ports type agree on what a work
+/// order id is; every event schema names it by `$ref`, and the schemas
+/// test/schema.jq checks, which do not know `$ref`, copy its type and
+/// pattern.
+#[test]
+fn the_work_order_schema_is_the_ports_type_and_every_copy_is_it() {
+    let def = parse!(&load("work-order.schema.json"));
+    assert_eq!(
+        def["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    let d = def["description"].as_str().unwrap_or_default();
+    assert!(d.contains("console/tests/events_contract.rs"), "{d}");
+    assert!(d.contains("nothing fills it yet"), "{d}");
+    for (id, ok) in [
+        ("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b", true),
+        ("00000000-0000-7000-8000-000000000000", true),
+        ("ffffffff-ffff-7fff-bfff-ffffffffffff", true),
+        ("018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b", false),
+        ("018f3e2c-7a41-6d2a-9b6f-3c1d2e4f5a6b", false),
+        ("00000000-0000-0000-0000-000000000000", false),
+        ("018f3e2c-7a41-7d2a-0b6f-3c1d2e4f5a6b", false),
+        ("018f3e2c-7a41-7d2a-fb6f-3c1d2e4f5a6b", false),
+        ("018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B", false),
+        ("018f3e2c7a417d2a9b6f3c1d2e4f5a6b", false),
+        ("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6", false),
+        ("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6bb", false),
+        ("{018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b}", false),
+        ("", false),
+        ("g18f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b", false),
+    ] {
+        assert_eq!(
+            fits!("work-order.schema.json", json!(id)).is_empty(),
+            ok,
+            "the schema on {id:?}"
+        );
+        assert_eq!(
+            tehas_ports::WorkOrderId::new(id).is_ok(),
+            ok,
+            "the ports type on {id:?}"
+        );
+    }
+    let mut carried = Vec::new();
+    for name in schema_files() {
+        if let Some(p) = parse!(&load(&name))["properties"].get("workOrder") {
+            assert_eq!(p["$ref"], "work-order.schema.json", "{name}");
+            carried.push(name);
+        }
+    }
+    assert_eq!(carried.len(), 7, "{carried:?}");
+    for (file, at) in [
+        (
+            "status.schema.json",
+            "/properties/running/items/properties/workOrder",
+        ),
+        (
+            "status.schema.json",
+            "/properties/last/properties/workOrder",
+        ),
+        (
+            "history.schema.json",
+            "/properties/runs/items/properties/workOrder",
+        ),
+        (
+            "export.schema.json",
+            "/properties/runs/items/properties/workOrder",
+        ),
+    ] {
+        let s = parse!(&load(file));
+        let copy = s.pointer(at).unwrap_or_else(|| panic!("{file}{at}"));
+        assert_eq!(copy["type"], def["type"], "{file}{at}");
+        assert_eq!(copy["pattern"], def["pattern"], "{file}{at}");
+    }
 }
 
 #[test]

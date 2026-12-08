@@ -16,7 +16,7 @@ const ADDRESS = /^https:\/\/uat-([1-9][0-9]{0,8}|main)[.-][a-z0-9.-]+\/$/;
 // reason the run wrote into its state file, which tells a refused volume from
 // a failed build. The reason is text tehasbot preview wrote.
 export function previewWhy(it) {
-  const label = STATES[it.state] || "not serving";
+  const label = Object.hasOwn(STATES, it.state) ? STATES[it.state] : "not serving";
   const reason = typeof it.reason === "string" ? it.reason.trim() : "";
   return reason ? label + ": " + reason : label;
 }

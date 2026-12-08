@@ -569,7 +569,7 @@ the commit it was at when `install.sh` last ran, as `v0.1.1+11b669d`, and the
 footer of every manual page shows it. `--check` does not look at it. The
 foot of the dashboard reads its versions from the factory's health
 instead (`/live/health.json`, by `fun/versions.js`): tehas from
-`checks.platform`, the pi-rukas the sandbox image runs from `checks.rukas`, and
+`checks.platform`, the harness the sandbox image runs from `checks.harness`, and
 the program that manages the factory from `checks.manager` when there is
 one, as `tehas v0.24.6 · pi-rukas v0.14.54 · manager v0.9.0`. The same
 module shows a banner at the top of the page while a host message is set
@@ -1730,7 +1730,7 @@ label `tehas.layer`: the SHA-256 of that file and of the files of the instance
 directory its `COPY` and `ADD` lines name. A file changed, added or taken away
 makes the sum differ, and so the next `--if-moved` builds. The
 factory's health reports the same comparison of the commit and the layer
-(`checks.rukas.behind` and `checks.rukas.layerMoved`), and the foot
+(`checks.harness.behind` and `checks.harness.detail.layerMoved`), and the foot
 of the dashboard shows the version the image runs from there. The
 contract test proves the product's gates run inside the image, as the unprivileged user,
 with nothing mounted but a clone:
@@ -1841,7 +1841,9 @@ pi-rukas's `.devcontainer/Dockerfile` step by step on `ubuntu:24.04` instead of
 the VS Code devcontainer base, and leaves out what a cycle never runs or what
 the sandbox layer installs again at pinned versions: glab, wigolo, Rust stable
 (rustup only, the layer installs `RUST_VERSION`), codebase-memory-mcp from
-upstream's main, huggingface_hub and its model download. vipune and oo are
+upstream's main, huggingface_hub and its model download, and `docker.io`: a
+cycle is never given a Docker socket, so the client had nothing to talk to.
+pi-rukas's `install.sh` failing fails the build. vipune and oo are
 built in a stage of their own at `VIPUNE_VERSION` and `OO_VERSION`, on
 `ubuntu:24.04` too: vipune's embeddings link the onnxruntime that ort-sys
 downloads, which needs glibc 2.38 or newer and did not link on Debian bookworm.
@@ -1866,6 +1868,22 @@ user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
 
+Every pi a cycle starts as a child loads pi-rukas twice over: from the
+`--extension` paths it is given, and from pi's own discovery, which scans its
+agent dir where pi-rukas's install.sh registered the TypeScript folder. From
+TypeScript each child compiles it first, 15 s with the fresh `TMPDIR` a child
+gets. pi-rukas's install.sh also builds it into bundles, and
+`PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot` points the given paths at them. The
+base sets that and points the registration at the bundles too, so a
+discovered pi-rukas loads JavaScript as well; it fails its build when
+install.sh left no bundle, as pi-rukas would then compile from source with
+only a warning. An instance can set the same name in its settings to `warm`
+or `source` instead. The switch needs a pi-rukas with it
+(trail-openers/pi-rukas#2826); an older one ignores it. Measured in the base
+on pi 1.5.2 with 4 CPUs and a fresh `TMPDIR` per run: 14.7 to 15.6 s per
+child from the TypeScript, 0.80 to 0.83 s from the bundle, and 0.80 to 0.82 s
+for pi's own discovered load.
+
 On pi-rukas 686ed28 the base was 2.39G against upstream's 6.7G, and the sandbox
 image 5.57G against 11.5G; on v0.14.54, built for uid 1000, the base was 1.66G
 and the sandbox image 3.83G, and its smoke run started a step. The base is per
@@ -1879,9 +1897,9 @@ commit a host follows:
 
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
   line, by version. `release:0` takes the newest `v0.Y.Z`, `release:2` the
-  newest `v2.Y.Z`, `release:0.15` the newest `v0.15.Z`. `versions.env` names the
-  line this tehas works with, `release:0.15`, so a new 0.15.Z reaches a host
-  installed from a checkout at its next `tehas update`. A 0.16 waits for a
+  newest `v2.Y.Z`, `release:0.16` the newest `v0.16.Z`. `versions.env` names the
+  line this tehas works with, `release:0.16`, so a new 0.16.Z reaches a host
+  installed from a checkout at its next `tehas update`. A 0.17 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
   `PI_RUKAS_FOLLOW=commit:<sha>`, the commit the line resolved to when the
   release was packed, so a host installed from releases gets a new pi-rukas
@@ -1927,10 +1945,10 @@ What follows from it:
   sandbox image, so on an installed host it then runs `sandbox/build.sh
   --if-moved`, which builds only when the image is not on that commit. A
   failed build stops it with the command to run again.
-- The health of the factory (`checks.rukas`) names the commit the image runs,
+- The health of the factory (`checks.harness`) names the commit the image runs,
   the one the host follows and the clone's, and says `warn` while the image is
   behind, or while its instance layer is not the one `sandbox.Dockerfile` sums
-  to now. With `PI_RUKAS_FOLLOW=release:0.15` the line of `versions.env` stays the
+  to now. With `PI_RUKAS_FOLLOW=release:0.16` the line of `versions.env` stays the
   same from one pi-rukas release to the next, so no `install.sh` owes a build;
   `tehas update` runs `build.sh --if-moved` on every update, and health is what
   says a host that has not run one is behind.
@@ -2118,9 +2136,8 @@ core in 2.0 and returns in 2.1 as the plugin `business`. `/business` is no
 longer served.
 
 The factory floor of 1.x, the 16-bit game view with its breakroom game
-Buzzword Buster, left core in 2.0. `/floor` sends a reader to `/` with a
-permanent redirect. The game lives on in its own repository,
-tehas-app/buzzword-buster.
+Buzzword Buster, left core in 2.0. `/floor` is no longer served. The game
+lives on in its own repository, tehas-app/buzzword-buster.
 
 The dashboard lists the open epics from `live/epics.json`, one row each with a
 block per sub-issue, filled when it is closed; a row opens to list the

@@ -1,6 +1,5 @@
 //! The plugins' part of `tehas update`: with the feature on, each plugin of
-//! TEHAS_PLUGINS fetched, checked and built when its image of the pin is not
-//! there, its repository pruned to the pin's commit, and what is left of a
+//! TEHAS_PLUGINS fetched and checked, its repository pruned to the pin's commit, and what is left of a
 //! plugin taken out of the settings removed
 //! (docs/specs/2026-11-21-plugins.md, guarantees 4 and 9). A plugin that is
 //! refused is skipped, never the update; the caller exits 1 at the end.
@@ -16,6 +15,7 @@ use super::runs;
 use std::fs;
 use std::path::Path;
 use tehas_core::home::{Home, Live};
+use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::Word;
 use tehas_core::plugin::{self, is_name, needs, Cap, Pin};
 use tehas_core::settings::rules::switch;
@@ -94,18 +94,53 @@ pub fn step(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String) -> Said
 fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &mut Said) {
     let domain = get("TEHAS_DOMAIN");
     let one_level = switch(&get("TEHAS_EDGE_ONE_LEVEL")) == Some(true);
-    let pins = plugin::pins(&get("TEHAS_PLUGINS")).unwrap_or_default();
+    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), super::allowed(get)).unwrap_or_default();
+    // The host's record of the two lists: a plugin named on
+    // TEHAS_PLUGINS_OFF keeps its files and its state, is not built here,
+    // and its enablement says off, which is what the gate holds it by.
+    let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
+    let is_off = |name: &str| off.iter().any(|n| n == name);
+    for pin in &pins {
+        let want = if is_off(&pin.name) {
+            Enablement::off("named in TEHAS_PLUGINS_OFF")
+        } else {
+            Enablement::on()
+        };
+        if prepare::read_enablement(home, &pin.name).as_ref() != Some(&want) {
+            if let Err(e) = prepare::write_enablement(home, &pin.name, &want) {
+                said.lines
+                    .push(format!("plugin {}: enablement.json: {e}", pin.name));
+            }
+        }
+    }
     // Dependencies first, by the needs of each manifest a fetch already
-    // brought; then the needs weighed again on what the builds came to.
+    // brought; then the needs weighed again on what the builds came to. A
+    // plugin that is off weighs as refused, so a plugin that needs it says
+    // so instead of running on a disabled dependency.
     let first: Vec<needs::Plugin> = pins
         .iter()
-        .map(|p| weighed(x, home, get, p, needs::State::Ready))
+        .map(|p| {
+            weighed(
+                x,
+                home,
+                get,
+                p,
+                if is_off(&p.name) {
+                    needs::State::Refused
+                } else {
+                    needs::State::Ready
+                },
+            )
+        })
         .collect();
     let mut states = Vec::new();
     for (name, _) in needs::resolve(&first) {
         let Some(pin) = pins.iter().find(|p| p.name == name) else {
             continue;
         };
+        if is_off(&pin.name) {
+            continue;
+        }
         let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name))).ok();
         let was = prepare::read_state(home, &pin.name).map(|s| s.commit);
         let (s, view) = prepare_view(x, home, pin, grants.as_ref());
@@ -159,10 +194,9 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
                 menu.push(entry);
             }
         }
-        let line = match (s.state, &s.image, &s.refusal) {
-            (Word::Ready, Some(id), _) => format!("plugin {}: ready, image {id}", pin.name),
-            (Word::Ready, None, _) => format!("plugin {}: ready, no image", pin.name),
-            (_, _, why) => {
+        let line = match (s.state, &s.refusal) {
+            (Word::Ready, _) => format!("plugin {}: ready", pin.name),
+            (_, why) => {
                 said.refused = true;
                 format!(
                     "plugin {}: refused and left off: {}",
@@ -183,7 +217,7 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         .collect();
     gone.sort();
     for name in gone {
-        said.lines.push(match prepare::remove(x, home, &name) {
+        said.lines.push(match prepare::remove(home, &name) {
             Ok(()) => format!("plugin {name}: removed, as TEHAS_PLUGINS no longer names it"),
             Err(why) => {
                 said.refused = true;
@@ -252,10 +286,11 @@ fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
 #[cfg(test)]
 mod tests {
     use super::super::exec::fake::{fails, ok, Fake};
-    use super::super::prepare::tests::{good, manifest, C, URL};
+    use super::super::prepare::tests::{commit_files, good, manifest, C, URL};
     use super::*;
     use std::collections::BTreeMap;
     use tehas_core::testdir::TestDir;
+    use tehas_core::testing::SYSTEMCTL_BIN;
 
     fn vars(pairs: &[(&str, String)]) -> impl Fn(&str) -> String {
         let map: BTreeMap<String, String> = pairs
@@ -310,7 +345,6 @@ mod tests {
         );
         let s = prepare::read_state(&home, "floorplan").unwrap();
         assert_eq!(s.state, Word::Refused);
-        assert_eq!(s.image, None);
     }
 
     #[test]
@@ -331,7 +365,7 @@ mod tests {
         assert_eq!(
             step(&mut x, &home, &get),
             Said {
-                lines: vec!["plugin floorplan: ready, no image".to_string()],
+                lines: vec!["plugin floorplan: ready".to_string()],
                 refused: false
             }
         );
@@ -351,9 +385,6 @@ mod tests {
         let (home, mut x) = good("plugin-update-gone", &[]);
         x.on("systemctl", ok(""));
         fs::create_dir_all(prepare::root(&home).join("not-a-name")).unwrap();
-        x.on("docker image ls", ok(""));
-        x.on("docker volume inspect", ok("[]"));
-        x.on("docker volume rm", ok(""));
         let get = on(&[]);
         let said = step(&mut x, &home, &get);
         assert_eq!(
@@ -368,9 +399,6 @@ mod tests {
     #[test]
     fn a_running_gate_is_restarted_and_a_failure_said() {
         let (home, mut x) = good("plugin-update-gate", &[]);
-        x.on("docker image ls", ok(""));
-        x.on("docker volume inspect", ok("[]"));
-        x.on("docker volume rm", ok(""));
         x.on("systemctl", ok(""));
         let get = on(&[]);
         step(&mut x, &home, &get);
@@ -425,7 +453,7 @@ mod tests {
         };
         // The manifest asks for debts too; a grant without it refuses the plugin.
         let said = step(&mut x, &home, &set("menu view:map view:health view:debts"));
-        assert_eq!(said.lines, ["plugin floorplan: ready, no image"]);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
         let base = "https://plugin-floorplan-demo.example.org";
         assert_eq!(
             menu_file(&home).unwrap(),
@@ -477,7 +505,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready, no image"]);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(
             menu_file(&home).unwrap(),
             serde_json::json!({"api": 1, "plugins": [{"name": "floorplan", "label": "Floorplan", "views": [
@@ -493,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_that_moved_takes_the_old_view_and_the_tried_head_away() {
+    fn a_pin_that_moved_takes_the_old_view_away() {
         let old = "1".repeat(40);
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["view:map"],
@@ -512,13 +540,12 @@ mod tests {
             ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
         ]);
-        // Built, refreshed and tried at the old pin.
+        // Fetched and refreshed at the old pin.
         let made = |at: &str| {
             let view = runs::view(&home, "floorplan");
             fs::create_dir_all(view.join("_tehas")).unwrap();
             fs::write(view.join("index.html"), "<p>map</p>").unwrap();
             fs::write(runs::view_commit(&view), format!("{at}\n")).unwrap();
-            fs::write(runs::tried(&home, "floorplan"), "head\n").unwrap();
         };
         prepare::write_state(
             &home,
@@ -532,21 +559,118 @@ mod tests {
             said.lines,
             [
                 "plugin floorplan: its view was made at another commit and is removed until a refresh at the pin".to_string(),
-                "plugin floorplan: ready, no image".to_string(),
+                "plugin floorplan: ready".to_string(),
             ]
         );
         assert!(!runs::view(&home, "floorplan").exists());
-        assert!(!runs::tried(&home, "floorplan").exists());
-        // A view made at the pin stays, and so does the head it was tried at.
+        // A view made at the pin stays.
         made(C);
         let said = step(&mut x, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready, no image"]);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(runs::view_made_at(&home, "floorplan").as_deref(), Some(C));
-        assert!(runs::tried(&home, "floorplan").exists());
         // A view that says no commit, from before the record, goes too.
         fs::remove_file(runs::view_commit(&runs::view(&home, "floorplan"))).unwrap();
         step(&mut x, &home, &get);
         assert!(!runs::view(&home, "floorplan").exists());
-        assert!(!runs::tried(&home, "floorplan").exists());
+    }
+
+    /// The off list through the update step: an off name keeps its files and
+    /// its state, is not built, is recorded off with the reason a person
+    /// reads, and is not in the menu; the other names are recorded on, built
+    /// and listed. Out of the off list, its record flips to on and it builds.
+    #[test]
+    fn the_off_list_records_off_builds_nothing_and_the_other_name_stays_on() {
+        let c2 = "1".repeat(40);
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "asks": ["view:map"],
+            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+        let gm = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "github", "label": "Github",
+            "asks": ["view:map"],
+            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+        let view = "export const v = 1;\n";
+        let (home, mut x) = good(
+            "plugin-update-off-list",
+            &[("tehas-plugin.json", m), ("dist/view/map.js", view)],
+        );
+        // The second plugin: its repository is there, at its own pin.
+        let repo = prepare::dir(&home, "github").join("repo.git");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        commit_files(
+            &mut x,
+            &c2,
+            &[("tehas-plugin.json", gm), ("dist/view/map.js", view)],
+        );
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
+        x.on("update-ref -d", ok(""));
+        x.on("gc --prune=now", ok(""));
+        let both = format!("github={URL}@{c2} floorplan={URL}@{C}");
+        let pins = |off: bool| {
+            let mut more = vec![
+                ("TEHAS_PLUGINS", both.clone()),
+                ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
+                ("TEHAS_PLUGIN_GRANTS_GITHUB", format!("{c2} view:map")),
+                ("TEHAS_DOMAIN", "demo.example.org".to_string()),
+                ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
+            ];
+            if off {
+                more.push(("TEHAS_PLUGINS_OFF", "github".to_string()));
+            }
+            on(&more)
+        };
+        let menu_names = |home: &Path| -> Vec<String> {
+            menu_file(home).unwrap()["plugins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let said = step(&mut x, &home, &pins(true));
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert!(!said.refused);
+        assert_eq!(
+            prepare::read_enablement(&home, "github"),
+            Some(Enablement::off("named in TEHAS_PLUGINS_OFF"))
+        );
+        assert_eq!(
+            prepare::read_enablement(&home, "floorplan"),
+            Some(Enablement::on())
+        );
+        // Not built: no state, and nothing of the build ran in its
+        // repository. Weighing reads its manifest, which is reads only; a
+        // build would fetch, prune the pin refs and collect.
+        assert_eq!(prepare::read_state(&home, "github"), None);
+        assert!(
+            !x.ran.iter().any(|l| {
+                l.contains("/github/")
+                    && ["fetch --quiet", "for-each-ref", "update-ref", "gc --prune"]
+                        .iter()
+                        .any(|w| l.contains(w))
+            }),
+            "{:?}",
+            x.ran
+        );
+        // Its files stay: the repository is where it was.
+        assert!(repo.join("HEAD").is_file());
+        assert_eq!(menu_names(&home), ["floorplan"]);
+        // Out of the off list: the record flips to on, it builds, and its
+        // entry joins the menu.
+        let said = step(&mut x, &home, &pins(false));
+        assert_eq!(
+            said.lines,
+            ["plugin github: ready", "plugin floorplan: ready"]
+        );
+        assert!(!said.refused);
+        assert_eq!(
+            prepare::read_enablement(&home, "github"),
+            Some(Enablement::on())
+        );
+        assert_eq!(
+            prepare::read_state(&home, "github").unwrap().state,
+            Word::Ready
+        );
+        assert_eq!(menu_names(&home), ["github", "floorplan"]);
     }
 }

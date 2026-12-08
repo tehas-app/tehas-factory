@@ -14,12 +14,11 @@
       ],
       "state": "unbuilt",
       "refusal": null,
-      "image": null,
       "manifest_sha256": null,
-      "bases": [],
+      "package_sha256": null,
+      "vetted_serial": null,
       "last_run": null,
-      "tokens_today": 0,
-      "status_unwritten": null
+      "tokens_today": 0
     }
   ]
 }

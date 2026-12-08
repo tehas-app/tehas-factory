@@ -2,12 +2,27 @@
 //! types are written from the ports', so each crossing is case by case;
 //! what the ports check when a value is made, `from` checks again, and an
 //! answer that does not keep the rule is `Unread(Malformed)`, never a value
-//! (10.2, "the shim checks every answer").
+//! (10.2, "the shim checks every answer"). The ticket writes, the
+//! blueprints, the blueprint writes, the code host writes and the board
+//! have a file each; their `to` and `from` join these so every crossing stays
+//! reachable as `cross::to` and `cross::from`.
+
+mod blueprint_writes;
+mod blueprints;
+mod board;
+mod code_host_writes;
+mod ticket_writes;
 
 /// The ports' types as the world writes them.
 pub mod to {
     use crate::bindings::tehas::adapter::outcome as w;
     use tehas_ports as p;
+
+    pub use super::blueprint_writes::to::*;
+    pub use super::blueprints::to::*;
+    pub use super::board::to::*;
+    pub use super::code_host_writes::to::*;
+    pub use super::ticket_writes::to::*;
 
     pub fn realm(r: p::Realm) -> w::Realm {
         match r {
@@ -38,6 +53,13 @@ pub mod to {
             p::Actor::Deploy(k) => w::Actor::Deploy(k.as_str().to_string()),
             p::Actor::Given(k) => w::Actor::Given(k.as_str().to_string()),
             p::Actor::Anonymous => w::Actor::Anonymous,
+        }
+    }
+
+    pub fn access(a: p::Access) -> w::Access {
+        match a {
+            p::Access::Fetch => w::Access::Fetch,
+            p::Access::Push => w::Access::Push,
         }
     }
 
@@ -149,6 +171,16 @@ pub mod to {
             port: port_name(r.port),
             outcome: outcome(&r.outcome),
             calls: r.calls,
+        }
+    }
+
+    pub fn meter_row(r: &p::MeterRow) -> w::MeterRow {
+        w::MeterRow {
+            caller: r.caller.as_str().to_string(),
+            port: port_name(r.port),
+            pool: pool(r.pool),
+            calls: r.calls,
+            points: r.points,
         }
     }
 
@@ -458,6 +490,7 @@ pub mod to {
 
     pub fn facts(v: &p::Facts) -> w::Facts {
         w::Facts {
+            id: v.id.as_ref().map(|i| i.as_str().to_string()),
             name: v.name.as_str().to_string(),
             public: v.public,
             tracker_on: v.tracker_on,
@@ -998,6 +1031,9 @@ pub mod to {
             target: v.target.as_ref().map(target_name),
             author: v.author.as_ref().map(account),
             parent: v.parent.as_ref().map(ref_ticket_key),
+            stable_id: v.stable_id.as_ref().map(|s| s.as_str().to_string()),
+            url: v.url.as_ref().map(|u| u.as_str().to_string()),
+            parent_stable_id: v.parent_stable_id.as_ref().map(|s| s.as_str().to_string()),
             created: v.created.secs(),
             updated: v.updated.secs(),
             revision: v.revision.as_str().to_string(),
@@ -1118,6 +1154,12 @@ pub mod from {
     use crate::bindings::tehas::adapter::outcome as w;
     use tehas_ports as p;
 
+    pub use super::blueprint_writes::from::*;
+    pub use super::blueprints::from::*;
+    pub use super::board::from::*;
+    pub use super::code_host_writes::from::*;
+    pub use super::ticket_writes::from::*;
+
     /// What an answer that does not keep a port's rule is.
     pub const MALFORMED: p::Outcome = p::Outcome::Unread(p::Unread::Malformed);
 
@@ -1151,6 +1193,19 @@ pub mod from {
             w::Actor::Given(k) => p::Actor::Given(p::PersonKey::new(k)),
             w::Actor::Anonymous => p::Actor::Anonymous,
         }
+    }
+
+    pub fn access(a: w::Access) -> p::Access {
+        match a {
+            w::Access::Fetch => p::Access::Fetch,
+            w::Access::Push => p::Access::Push,
+        }
+    }
+
+    /// A remote's URL, which crosses alone: the host fills the credential
+    /// (10.2).
+    pub fn git_remote(text: String) -> p::Got<p::GitRemote> {
+        p::GitRemote::new(text).map_err(|_| MALFORMED)
     }
 
     pub fn account_kind(k: w::AccountKind) -> p::AccountKind {
@@ -1249,6 +1304,32 @@ pub mod from {
     pub fn report(r: w::Report) -> p::Report {
         let mut out = p::Report::new(port_name(r.port), outcome(r.outcome));
         out.calls = r.calls;
+        out
+    }
+
+    /// A caller's name read back as the ports' `Caller`, a `&'static str`:
+    /// each name is kept once, and at most 64 of them, so a peer that
+    /// names a new caller on every call holds a bounded few bytes. Past
+    /// that, and for an empty name or one over 64 bytes, the caller is
+    /// `"caller"`.
+    pub fn caller(name: &str) -> p::Caller {
+        static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+        let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = names.iter().find(|n| **n == name) {
+            return p::Caller::new(known);
+        }
+        if names.len() >= 64 || name.is_empty() || name.len() > 64 {
+            return p::Caller::new("caller");
+        }
+        let kept: &'static str = Box::leak(name.to_string().into_boxed_str());
+        names.push(kept);
+        p::Caller::new(kept)
+    }
+
+    pub fn meter_row(r: w::MeterRow) -> p::MeterRow {
+        let mut out = p::MeterRow::new(caller(&r.caller), port_name(r.port), pool(r.pool));
+        out.calls = r.calls;
+        out.points = r.points;
         out
     }
 
@@ -1626,6 +1707,7 @@ pub mod from {
             p::ProjectName::new(v.name),
             p::Branch::new(v.default_branch).map_err(|_| MALFORMED)?,
         );
+        out.id = v.id.map(p::ProjectId::new);
         out.public = v.public;
         out.tracker_on = v.tracker_on;
         out.archived = v.archived;
@@ -2190,6 +2272,24 @@ pub mod from {
         out.target = v.target.map(target_name).transpose()?;
         out.author = v.author.map(account);
         out.parent = v.parent.map(ref_ticket_key).transpose()?;
+        // A stable id that breaks the rule, or a url that is no web link,
+        // is an answer that cannot be read.
+        out.stable_id = v
+            .stable_id
+            .as_deref()
+            .map(|s| p::StableId::new(s).map_err(|_| MALFORMED))
+            .transpose()?;
+        out.url = v
+            .url
+            .as_deref()
+            .map(p::WebLink::new)
+            .transpose()
+            .map_err(|_| MALFORMED)?;
+        out.parent_stable_id = v
+            .parent_stable_id
+            .as_deref()
+            .map(|s| p::StableId::new(s).map_err(|_| MALFORMED))
+            .transpose()?;
         Ok(out)
     }
 
@@ -2568,5 +2668,28 @@ mod tests {
             from::checks(checks(w::Overall::Fail)).map(|c| c.overall),
             Ok(p::Overall::Fail)
         );
+    }
+
+    /// A remote's URL reads as itself when it is a git remote, and as
+    /// malformed when it is not.
+    #[test]
+    fn a_remote_url_reads_only_as_a_git_remote() {
+        for good in [
+            "https://example.test/o/p.git",
+            "ssh://git@example.test/o/p.git",
+            "git@example.test:o/p.git",
+        ] {
+            assert_eq!(
+                from::git_remote(good.into()).map(|r| r.as_str().to_string()),
+                Ok(good.to_string())
+            );
+        }
+        for bad in ["", "https://", "http://example.test/o/p", "a b:c", "/o/p"] {
+            assert_eq!(
+                from::git_remote(bad.into()),
+                Err(from::MALFORMED),
+                "{bad:?}"
+            );
+        }
     }
 }

@@ -8,6 +8,7 @@
 //! - `grant`: a run's grants and the rules of its paths and arguments.
 //! - `budget`: what a run has left of its token and issue budgets, shared
 //!   with its `run.module` children.
+//! - `ctx`: the run's context, the JSON `driver.run` is called with.
 //! - `host`: the imports, each call held to `grant` before its port.
 //! - `fake`: the ports again, in memory, for a plugin's tests.
 //!
@@ -17,6 +18,7 @@
 
 pub mod bindings;
 pub mod budget;
+pub mod ctx;
 pub mod fake;
 pub mod grant;
 pub mod host;

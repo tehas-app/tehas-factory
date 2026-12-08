@@ -13,7 +13,7 @@
 //! spells the word nowhere else.
 //!
 //! No library crate depends on this one: a program's wiring does, the one
-//! place `architecture.toml`'s `adapter-wiring` check allows.
+//! place `.tehas/architecture.toml`'s `adapter-wiring` check allows.
 
 #![forbid(unsafe_code)]
 

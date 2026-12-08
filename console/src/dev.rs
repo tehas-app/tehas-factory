@@ -30,7 +30,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tehas_core::home::{Home, Live};
 use tehas_core::lock;
@@ -173,6 +173,19 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
     Ok(Some(words))
 }
 
+// The container's name: the one the run line carries, and the one a caught
+// signal stops the container by.
+fn container_name(name: &str) -> String {
+    format!("tehas-dev-{name}")
+}
+
+// The command of a docker call of this command: the one place its program
+// name is written, for the session's line and for the stop of a container a
+// caught signal leaves behind.
+fn docker() -> Command {
+    Command::new("docker")
+}
+
 // The docker line of a session, in order.
 struct Session<'a> {
     name: &'a str,
@@ -200,7 +213,7 @@ impl Session<'_> {
         ]
         .map(String::from)
         .to_vec();
-        w.push(format!("tehas-dev-{}", self.name));
+        w.push(container_name(self.name));
         w.extend_from_slice(self.limits);
         w.extend_from_slice(self.security);
         w.extend(["--user", self.user, "-w", self.tree].map(String::from));
@@ -878,7 +891,8 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         image: &image,
         pi: &given.pi,
     };
-    let status = sandbox::give_token(&mut Command::new("docker"), token)
+    let mut run = docker();
+    let status = sandbox::give_token(&mut run, token)
         .args(line.words())
         .status();
     let rc = status.map_or(127, |s| {
@@ -886,6 +900,18 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     });
     terminal_back();
     if given.disposable {
+        // A hangup ends the docker client while its container keeps running:
+        // after a caught signal, stop the container by name before anything
+        // of the name is removed. One that ended on its own is gone with
+        // --rm, and a stop names nothing then.
+        if interrupted.load(Ordering::SeqCst) {
+            let _ = docker()
+                .args(["rm", "-f", &container_name(name)])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         let mut stayed = remove_disposable(&devs, name);
         let token_gone = caller.map(login_token::Session::end);
         if let (Token::Caller(login), Some(false)) = (token, token_gone) {

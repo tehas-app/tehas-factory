@@ -2170,10 +2170,92 @@ fn a_disposable_session_whose_command_is_hung_up_on_or_terminated_is_still_remov
         );
         let r = d.dev(&[name, "--disposable"]);
         assert_eq!(r.rc, 0, "{sig}: {}", r.out);
-        assert_eq!(d.containers(), 1);
+        // The run, and the stop of the container named for it.
+        assert_eq!(d.containers(), 2, "{sig}");
+        assert_eq!(
+            read(d.t().join("calls/docker.args.2")).trim(),
+            format!("rm\n-f\ntehas-dev-{name}"),
+            "{sig}"
+        );
         has(&r.out, "removed");
         assert_eq!(d.devs_with(name), Vec::<String>::new(), "{sig}");
     }
+}
+
+#[test]
+fn a_disposable_session_stops_its_container_by_name_before_it_removes_the_clone() {
+    let d = Dev::new("disposable-stop");
+    let tree = d.devs.join("p-qui").join(".git");
+    let marker = d.devs.join("p-qui.disposable");
+    // The run call takes the signal and ends the client, as a hangup does.
+    // The stop call names what still stands while it is made: the removal
+    // takes them only after it returns.
+    d.w.stub(
+        DOCKER_BIN,
+        &format!(
+            "{}
+if [ \"$1\" = run ]; then kill -HUP \"$PPID\"; sleep 1; exit 0; fi
+if [ \"$1\" = rm ]; then
+  [ -d '{}' ] && echo tree >>\"$T/calls/docker.stop\"
+  [ -e '{}' ] && echo marked >>\"$T/calls/docker.stop\"
+  exit 0
+fi
+exit 0",
+            docker(),
+            tree.display(),
+            marker.display(),
+        ),
+    );
+    let r = d.dev(&["p-qui", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 2);
+    assert_eq!(read(d.t().join("calls/docker.stop")), "tree\nmarked\n");
+    has(&r.out, "removed");
+    assert_eq!(d.devs_with("p-qui"), Vec::<String>::new());
+}
+
+#[test]
+fn a_disposable_start_whose_marker_cannot_be_written_refuses_with_78() {
+    if id("-u") == "0" {
+        // root writes where the mode says no, so nothing here can fail.
+        return;
+    }
+    let d = Dev::new("disposable-marker");
+    let found = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(found.stdout).unwrap().trim().to_string();
+    let devs = d.devs.display().to_string();
+    // The fetch of the tip goes first; as it is asked for, the directory of
+    // clones loses its write bit, so the marker cannot be written under it.
+    d.w.stub(
+        GIT_BIN,
+        &format!(
+            r#"case " $* " in *" -C {c} fetch -q --no-tags origin "*) chmod 555 '{devs}' ;; esac; exec {real} "$@""#,
+            c = d.checkout.display(),
+        ),
+    );
+    let r = d.dev(&["p-ron", "--disposable"]);
+    fs::set_permissions(&d.devs, PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "cannot write");
+    has(
+        &r.out,
+        &d.devs.join("p-ron.disposable").display().to_string(),
+    );
+    assert!(!d.devs.join("p-ron.disposable").exists());
+    assert!(!d.devs.join("p-ron").exists());
+    assert_eq!(d.containers(), 0);
+    assert_eq!(names(&d.devs, |n| n.starts_with('.')), Vec::<String>::new());
+    // What the lock made before the refusal, the empty state, goes with the
+    // next start of the name.
+    assert!(d.devs.join("p-ron.state").is_dir());
+    d.again();
+    d.w.stub(GIT_BIN, &format!("exec {real} \"$@\""));
+    let r = d.dev(&["p-ron", "--disposable"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.devs_with("p-ron"), Vec::<String>::new());
 }
 
 #[test]

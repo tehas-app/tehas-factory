@@ -13,7 +13,7 @@
 # something to move it to.
 behind_head() {
   t_stub git "case \"\$*\" in
-  *ls-remote*) printf '%s\trefs/tags/v0.15.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v0.16.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
@@ -46,7 +46,7 @@ all_present
 behind_head
 t_stub git "case \"\$*\" in
   *fetch*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
-  *ls-remote*) printf '%s\trefs/tags/v0.15.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v0.16.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
@@ -67,7 +67,7 @@ rukas_lost() {
   t_stub git "case \"\$*\" in
   *cat-file*) [ -e \"\$T/fetched-by-id\" ] ;;
   *'fetch -q origin $rukas_head'*) [ -z \"\${BY_ID_FAILS:-}\" ] || { echo 'fatal: not our ref' >&2; exit 128; }; : >\"\$T/fetched-by-id\" ;;
-  *ls-remote*) printf '%s\trefs/tags/v0.15.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v0.16.81\n' $rukas_head ;;
   *checkout*) : >\"\$T/checked-out\" ;;
   *rev-parse*) if [ -e \"\$T/checked-out\" ]; then echo $rukas_head; else echo $rukas_stub_behind; fi ;;
   *) echo 'git version 2.53.0' ;;

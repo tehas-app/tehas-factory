@@ -166,18 +166,6 @@ pub fn changes(old: &Value, new: &Value) -> Vec<String> {
     out
 }
 
-/// What changed in the base images from the pin's to these.
-pub fn base_changes(old: &[String], new: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for b in new.iter().filter(|b| !old.contains(b)) {
-        out.push(format!("a new base image: {b}"));
-    }
-    for b in old.iter().filter(|b| !new.contains(b)) {
-        out.push(format!("no longer built on {b}"));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,12 +284,5 @@ mod tests {
             ]
         );
         assert!(changes(&old, &old).is_empty());
-        assert_eq!(
-            base_changes(&words(&["a@sha256:1"]), &words(&["b@sha256:2"])),
-            [
-                "a new base image: b@sha256:2",
-                "no longer built on a@sha256:1"
-            ]
-        );
     }
 }

@@ -54,8 +54,6 @@ oxc_parser = { version = "0.161", default-features = false, optional = true }
 # The early errors of strict code, which the parser leaves to a later pass.
 oxc_semantic = { version = "0.161", default-features = false, optional = true }
 oxc_span = { version = "0.161", optional = true }
-# O_NOFOLLOW, for the reader of a plugin's /out.
-libc = "0.2"
 # The store's answers the events are built from, read as typed rows
 # (src/raise.rs).
 serde = { version = "1", features = ["derive"] }

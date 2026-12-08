@@ -1,0 +1,38 @@
+tehas remote: hand a prepared attempt to a runner outside the factory.
+
+Still being built in this release: TEHAS_REMOTE_RUNNER=on, or a line of
+TEHAS_PLACEMENT, TEHAS_REMOTE_ROOM, TEHAS_LOCAL_SLOTS or
+TEHAS_REMOTE_CHECKIN_S, stops every command with 78, and every subcommand
+of this one exits 78. Only the shapes of its objects are here: no attempt is
+offered, taken or run.
+
+Usage: tehas remote offers [--json]
+       tehas remote take --blueprint <n> [--json]
+       tehas remote download --cycle <id>
+       tehas remote token --cycle <id> [--json]
+       tehas remote check-in --cycle <id> [--json]
+       tehas remote result --cycle <id> [--json]
+       tehas remote stopped --cycle <id> --outcome <word> [--reason <text>] [--json]
+       tehas remote -h|--help    print this text and exit 0
+
+An attempt is named by its cycle id, <blueprint>-<attempt> as 12-4, and an
+offer by its blueprint. The caller is a program with the factory's user;
+the factory opens no listener for it.
+
+offers lists the room for attempts run outside the factory and the attempts
+offered now (api/remote-offers.schema.json). take takes the offer of a
+blueprint and prints the attempt (api/remote-attempt.schema.json).
+download prints the attempt's workspace, a git bundle, on standard output.
+token prints a new token for the attempt (api/remote-token.schema.json); a
+token is printed there and nowhere else. check-in reads where the attempt
+is on standard input (api/remote-check-in.schema.json) and prints whether
+to go on (api/remote-hold.schema.json). result reads the attempt's result on
+standard input (api/remote-result.schema.json), and stopped takes an
+outcome, refused, failed, lost or cancelled; both print the attempt's final
+state (api/remote-state.schema.json).
+
+Exit: 0 done; 3 the attempt is not current: final, superseded or unknown;
+4 nothing to take; 5 too early for a token renewal; 64 a bad argument; 65
+input that does not fit its schema; 69 a service the factory needs is
+unavailable; 75 the attempt store is busy; 78 the feature is off or still
+being built, or the instance settings are missing or malformed.

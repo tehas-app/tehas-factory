@@ -21,7 +21,23 @@
 //!   re-exports whole;
 //! - every type is in the imported `outcome`, the world's one type owner.
 //!   `site` exports `Site`'s methods and one resource for each handle,
-//!   which `open` makes as the site's method does.
+//!   which `open` makes as the site's method does;
+//! - a resource holds its own trait's methods and not a supertrait that
+//!   is another handle (the host pairs a write handle with the read
+//!   handle it opens for the same actor and caller), and `take-reports`
+//!   comes from `Reports` once for every resource;
+//! - a method named `open`, the constructor's name, is written
+//!   `open-<item>`, its trait's name less `Writes` (`BlueprintWrites::open`
+//!   is `open-blueprint`);
+//! - a sink, a `&mut dyn Write` argument, is not written: the method
+//!   answers the request to make, `result<outbound, outcome>` with
+//!   `outbound` from `http`, and the host sends it and streams the answer
+//!   to the caller (10.2). Its answer in the ports is `Did`;
+//! - the files a write sends, a `&dyn Blobs` argument, are not written:
+//!   the adapter reads them through the imported `blobs`, by the sums the
+//!   call names (10.2);
+//! - a `Remote` crosses as its URL, `git-remote`: it holds a credential,
+//!   which the host fills (10.2), and no secret crosses.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +71,10 @@ pub struct World {
     /// Methods not in the world yet, which the shim refuses
     /// `Refused(Unsupported)` until they join.
     pub later: &'static [(&'static str, &'static str)],
+    /// The interfaces the world imports, in its order: `outcome`, written
+    /// here, and those written by hand beside it (`http.wit`, `log.wit`,
+    /// `blobs.wit`).
+    pub imports: &'static [&'static str],
 }
 
 /// The world as it stands. The handles join one at a time; each holds its
@@ -63,23 +83,37 @@ pub const PORTS: World = World {
     handles: &[
         ("Identity", "identity"),
         ("Tickets", "tickets"),
+        ("TicketWrites", "ticket_writes"),
+        ("Blueprints", "blueprints"),
+        ("BlueprintWrites", "blueprint_writes"),
         ("CodeHost", "code_host"),
+        ("CodeHostWrites", "code_host_writes"),
+        ("Board", "board"),
     ],
-    site: &["realms"],
+    site: &["realms", "meter", "mark_name", "marker_text"],
     // No secret crosses into the engine (10.2): core mints the tokens and
-    // keeps a person's sign-in, and answers these itself.
+    // keeps a person's sign-in, and answers these itself. A deadline is
+    // the host's too: the view `until` makes carries it, and the http gate
+    // refuses a request past it with `timeout(no)`.
     cores: &[
         ("Identity", "token"),
         ("Identity", "token_over"),
         ("Identity", "signed_in"),
+        ("Site", "until"),
     ],
-    // A file's bytes into a writer cross as a stream, and a remote crosses
-    // as its URL with the host's credential (10.2): both to come.
     later: &[
-        ("CodeHost", "download"),
-        ("CodeHost", "archive"),
-        ("CodeHost", "remote"),
+        // The code host's public fact, asked of identity by the plugin
+        // gate: host only for all of 2.x (tehas-app/tehas-factory#3325),
+        // the adapter host answers public, and no 2.x minor joins it to
+        // the world, so the shim's `Refused(Unsupported)` is the standing
+        // answer, not a waiting room.
+        ("Identity", "public"),
     ],
+    // The type owner, the one way to the network (10.3), the pass's log,
+    // and the files the write call in flight was given. More imports join
+    // as minors when their host side lands: an older component imports
+    // less than the host links.
+    imports: &["outcome", "http", "log", "blobs"],
 };
 
 const HEADER: &str = "\
@@ -216,6 +250,64 @@ impl Ports {
                         self.def(ident.to_string(), def);
                     }
                 }
+                // A closed set: the macro writes the enum, its `Unknown`
+                // arm and its closed list from one declaration, so each
+                // set joins the ports' defs from the same line (#3325).
+                Item::Macro(m) if m.mac.path.is_ident("closed_set") => {
+                    let parse = |input: syn::parse::ParseStream| {
+                        let attrs = input.call(Attribute::parse_outer)?;
+                        let ident: syn::Ident = input.parse()?;
+                        let body;
+                        syn::braced!(body in input);
+                        let mut variants = Vec::new();
+                        while !body.is_empty() {
+                            let vattrs = body.call(Attribute::parse_outer)?;
+                            let vid: syn::Ident = body.parse()?;
+                            body.parse::<syn::Token![,]>()?;
+                            variants.push(syn::Variant {
+                                attrs: vattrs,
+                                ident: vid,
+                                fields: Fields::Unit,
+                                discriminant: None,
+                            });
+                        }
+                        input.parse::<syn::Token![,]>()?;
+                        let unknown: syn::LitStr = input.parse()?;
+                        input.parse::<Option<syn::Token![,]>>()?;
+                        let docs = syn::parse::Parser::parse2(
+                            Attribute::parse_outer,
+                            quote::quote!(#[doc = #unknown]),
+                        )?;
+                        let doc = docs
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| input.error("the closed set names no Unknown arm"))?;
+                        Ok((attrs, ident, variants, unknown, doc))
+                    };
+                    if let Ok((attrs, ident, mut variants, unknown, doc)) =
+                        syn::parse::Parser::parse2(parse, m.mac.tokens.clone())
+                    {
+                        let name = ident.to_string();
+                        variants.push(syn::Variant {
+                            attrs: vec![doc],
+                            ident: syn::Ident::new("Unknown", unknown.span()),
+                            fields: Fields::Unit,
+                            discriminant: None,
+                        });
+                        self.def(
+                            name,
+                            Def::Enum(syn::ItemEnum {
+                                attrs,
+                                vis: syn::Visibility::Public(Default::default()),
+                                enum_token: Default::default(),
+                                ident,
+                                generics: Default::default(),
+                                brace_token: Default::default(),
+                                variants: variants.into_iter().collect(),
+                            }),
+                        )
+                    }
+                }
                 Item::Mod(m) if !cfg_test(&m.attrs) => {
                     if let Some((_, inner)) = &m.content {
                         self.items(inner);
@@ -310,6 +402,62 @@ struct Writer<'a> {
     /// cases that hold it: WIT has no recursive type.
     writing: RefCell<String>,
     inner: RefCell<BTreeMap<String, String>>,
+    /// Whether a method of `site` is a sink, so `site` uses `outbound`.
+    sinks: RefCell<bool>,
+    /// Whether a method drops its files, so the world must import `blobs`.
+    blobs: RefCell<bool>,
+}
+
+/// The constructor's name, which no method of a resource may take.
+const OPEN: &str = "open";
+
+/// What a sink answers in place of the ports' `Did`.
+const SINK: &str = "result<outbound, outcome>";
+
+/// What the writer says of a sink, after the method's own docs.
+const SINK_DOCS: &str = "A sink: the adapter answers the request that fetches the bytes, and the\n\
+                         host sends it through the gate on the call's route and streams the\n\
+                         answer to the caller (10.2). The component never holds the bytes.";
+
+/// What the writer says of a write that sends files, after its own docs.
+const BLOBS_DOCS: &str =
+    "Its files are not arguments: the adapter reads them through `blobs`, by\n\
+                          the sums the call names, while the call is in flight (10.2).";
+
+/// Whether `ty` is a sink: a `&mut dyn Write` the method writes into.
+fn sink(ty: &Type) -> bool {
+    let Type::Reference(r) = ty else { return false };
+    let Type::TraitObject(t) = &*r.elem else {
+        return false;
+    };
+    r.mutability.is_some()
+        && t.bounds.iter().any(|b| match b {
+            TypeParamBound::Trait(t) => last(&t.path).is_some_and(|s| s.ident == "Write"),
+            _ => false,
+        })
+}
+
+/// Whether `ty` is the files a write sends: a `&dyn Blobs`, read through
+/// the imported `blobs` and never written.
+fn blobs(ty: &Type) -> bool {
+    let Type::Reference(r) = ty else { return false };
+    let Type::TraitObject(t) = &*r.elem else {
+        return false;
+    };
+    r.mutability.is_none()
+        && t.bounds.iter().any(|b| match b {
+            TypeParamBound::Trait(t) => last(&t.path).is_some_and(|s| s.ident == "Blobs"),
+            _ => false,
+        })
+}
+
+/// A port type that crosses as another: a `Remote` holds a credential, so
+/// it crosses as its URL and the host fills the credential (10.2).
+const CROSSES_AS: &[(&str, &str)] = &[("Remote", "GitRemote")];
+
+/// Each line of `text` as a `///` line at `indent`.
+fn doc_lines(text: &str, indent: &str) -> String {
+    text.lines().map(|l| format!("{indent}/// {l}\n")).collect()
 }
 
 fn last(path: &syn::Path) -> Option<&syn::PathSegment> {
@@ -420,6 +568,13 @@ impl Writer<'_> {
         if let Some(s) = simple {
             return Ok(s.to_string());
         }
+        if let Some((_, to)) = CROSSES_AS.iter().find(|(from, _)| *from == name) {
+            if !a.is_empty() {
+                return Err(format!("no WIT for {}", show(whole)));
+            }
+            let to: Type = syn::parse_str(to).map_err(|e| format!("{to}: {e}"))?;
+            return self.ty(&to);
+        }
         match (name.as_str(), a.as_slice()) {
             ("Option", [t]) => return Ok(format!("option<{}>", self.ty(t)?)),
             ("Vec", [t]) => return Ok(format!("list<{}>", self.ty(t)?)),
@@ -515,11 +670,23 @@ impl Writer<'_> {
             return Err(format!("{name}: a generic method has no WIT"));
         }
         let mut params = Vec::new();
+        let mut sinks = false;
         for input in &sig.inputs {
             if let FnArg::Typed(t) = input {
                 let syn::Pat::Ident(id) = &*t.pat else {
                     return Err(format!("{name}: an argument without a name"));
                 };
+                if blobs(&t.ty) {
+                    *self.blobs.borrow_mut() = true;
+                    continue;
+                }
+                if sink(&t.ty) {
+                    if sinks {
+                        return Err(format!("{name}: two sinks"));
+                    }
+                    sinks = true;
+                    continue;
+                }
                 let ty = self
                     .ty(&t.ty)
                     .map_err(|e| format!("{name}({}): {e}", id.ident))?;
@@ -527,9 +694,19 @@ impl Writer<'_> {
             }
         }
         let ret = match &sig.output {
+            ReturnType::Default if sinks => return Err(format!("{name}: a sink answers Did")),
             ReturnType::Default => String::new(),
             ReturnType::Type(_, t) => {
-                format!(" -> {}", self.ty(t).map_err(|e| format!("{name}: {e}"))?)
+                let ty = self.ty(t).map_err(|e| format!("{name}: {e}"))?;
+                if sinks {
+                    if ty != "result<_, outcome>" {
+                        return Err(format!("{name}: a sink answers Did, not {ty}"));
+                    }
+                    *self.sinks.borrow_mut() = true;
+                    format!(" -> {SINK}")
+                } else {
+                    format!(" -> {ty}")
+                }
             }
         };
         Ok(format!(
@@ -554,6 +731,13 @@ impl Writer<'_> {
                 let sup = last(&b.path)
                     .map(|s| s.ident.to_string())
                     .unwrap_or_default();
+                // A write resource holds its own trait's methods alone:
+                // the read handle it stands beside owns its trait. The
+                // site's template gives every resource `take-reports`,
+                // so `Reports` is never written through a chain.
+                if sup == "Reports" || self.world.handles.iter().any(|(h, _)| *h == sup) {
+                    continue;
+                }
                 if self.ports.traits.contains_key(&sup) {
                     self.methods(&sup, indent, out)?;
                 }
@@ -567,8 +751,28 @@ impl Writer<'_> {
             {
                 continue;
             }
+            // The constructor holds `open`: the method is named for what
+            // it opens.
+            let written = if method == OPEN {
+                format!("{OPEN}_{}", name.strip_suffix("Writes").unwrap_or(name))
+            } else {
+                method.clone()
+            };
+            let line = self.func(&written, &f.sig, "")?;
             out.push_str(&docs(&f.attrs, indent));
-            out.push_str(&format!("{indent}{}\n", self.func(&method, &f.sig, "")?));
+            if line.ends_with(&format!("-> {SINK};")) {
+                out.push_str(&format!("{indent}///\n"));
+                out.push_str(&doc_lines(SINK_DOCS, indent));
+            }
+            let sends = f.sig.inputs.iter().any(|i| match i {
+                FnArg::Typed(t) => blobs(&t.ty),
+                FnArg::Receiver(_) => false,
+            });
+            if sends {
+                out.push_str(&format!("{indent}///\n"));
+                out.push_str(&doc_lines(BLOBS_DOCS, indent));
+            }
+            out.push_str(&format!("{indent}{line}\n"));
         }
         Ok(())
     }
@@ -591,6 +795,15 @@ impl Writer<'_> {
             body.push_str(&docs(&f.attrs, "  "));
             body.push_str(&format!("  {}\n", self.func(name, &f.sig, "")?));
         }
+        let reports = self.trait_of("Reports")?;
+        let take = reports
+            .items
+            .iter()
+            .find_map(|i| match i {
+                TraitItem::Fn(f) if f.sig.ident == "take_reports" => Some(f),
+                _ => None,
+            })
+            .ok_or_else(|| "no method take_reports of Reports".to_string())?;
         for (handle, maker) in self.world.handles {
             let t = self.trait_of(handle)?;
             let f = method(maker)?;
@@ -599,14 +812,24 @@ impl Writer<'_> {
             body.push_str(&format!("  resource {} {{\n", kebab(handle)));
             body.push_str(&docs(&f.attrs, "    "));
             body.push_str(&format!("    {}\n", self.func("open", &f.sig, "static ")?));
+            body.push_str(&docs(&take.attrs, "    "));
+            body.push_str(&format!(
+                "    {}\n",
+                self.func("take_reports", &take.sig, "")?
+            ));
             self.methods(handle, "    ", &mut body)?;
             body.push_str("  }\n");
         }
         let used: Vec<String> = self.used.borrow().iter().cloned().collect();
+        let http = if *self.sinks.borrow() {
+            "  use http.{outbound};\n"
+        } else {
+            ""
+        };
         Ok(format!(
             "/// What an adapter implements: the site's own answers, and one\n\
              /// resource for each handle it makes.\n\
-             interface site {{\n  use outcome.{{{}}};\n{body}}}\n",
+             interface site {{\n  use outcome.{{{}}};\n{http}{body}}}\n",
             used.join(", ")
         ))
     }
@@ -758,9 +981,22 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
         uses: RefCell::new(BTreeMap::new()),
         writing: RefCell::new(String::new()),
         inner: RefCell::new(BTreeMap::new()),
+        sinks: RefCell::new(false),
+        blobs: RefCell::new(false),
     };
     let site = w.site()?;
+    if *w.sinks.borrow() && !world.imports.contains(&"http") {
+        return Err("a sink answers an http outbound, and the world imports no http".into());
+    }
+    if *w.blobs.borrow() && !world.imports.contains(&"blobs") {
+        return Err("a write reads its files through blobs, and the world imports no blobs".into());
+    }
     let types = w.types()?;
+    let imports: String = world
+        .imports
+        .iter()
+        .map(|i| format!("  import {i};\n"))
+        .collect();
     Ok(format!(
         "{HEADER}\npackage {};\n\n\
          /// The ports' types, each written once, for both ways across. The\n\
@@ -769,7 +1005,7 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
          {site}\n\
          /// An adapter plugin's world: it exports the site and imports only\n\
          /// what the host gives it.\n\
-         world adapter {{\n  import outcome;\n  export site;\n}}\n",
+         world adapter {{\n{imports}  export site;\n}}\n",
         package()
     ))
 }
@@ -828,6 +1064,24 @@ fn exported(sources: Vec<(String, String)>) -> Result<Vec<(String, String)>, Str
 /// The WIT of the world from `console/ports/src` under `root`.
 pub fn generate(root: &Path) -> Result<String, String> {
     render(&PORTS, &exported(sources(&root.join(PORTS_SRC))?)?)
+}
+
+/// `cargo xtask adapter-wit --check --root <dir>`: holds `OUT` under
+/// `<dir>` against what the tree renders, byte for byte, and writes
+/// nothing. A component is built against the held world, so a drift here
+/// is a drift between the host's door and the component's build.
+pub fn check(root: &Path) -> Result<(), String> {
+    let text = generate(root)?;
+    let out = root.join(OUT);
+    match std::fs::read(&out) {
+        Ok(held) if held == text.as_bytes() => Ok(()),
+        Ok(_) => Err(format!(
+            "{} is not the world the tree renders; write it with xtask adapter-wit --root {}",
+            out.display(),
+            root.display()
+        )),
+        Err(e) => Err(format!("{}: {e}", out.display())),
+    }
 }
 
 /// `cargo xtask adapter-wit --root <dir>`: writes `OUT` under `<dir>`.

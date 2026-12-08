@@ -1,8 +1,9 @@
 //! What the gate knows of each plugin, behind [`Catalog`] so the tests stub
 //! it: whether its view is served, whether it asked for the kit, and the
 //! actions granted. [`Installed`] reads it from the host: the settings' pins
-//! and grants, `~/tehas/plugins/<name>/state.json` and the manifest at the
-//! pinned commit in `repo.git`.
+//! and grants, `~/tehas/plugins/<name>/state.json`, its `enablement.json`
+//! (core/src/plugin/enablement.rs: only a record of on serves), and the
+//! manifest at the pinned commit in `repo.git`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -189,6 +190,14 @@ impl Catalog for Installed {
         // Read on each request: a refresh swaps a view in without touching
         // state.json.
         f.view &= made_at(&self.home, name, &pin.commit);
+        // Read on each request too: the host turns a plugin off without
+        // touching its other files, and only a record that reads as enabled
+        // serves. A file dropped to nothing readable holds the plugin.
+        if !plugin::enablement::serves(
+            std::fs::read_to_string(dir(&self.home, name).join("enablement.json")).ok(),
+        ) {
+            return Some(Facts::default());
+        }
         Some(f)
     }
 }

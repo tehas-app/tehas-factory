@@ -35,8 +35,9 @@ const ENGINE_MEMORIES: usize = 2;
 const ENGINE_TABLES: usize = 4;
 /// The modules a run may load through `wasm.load` (part 1.1): each is an
 /// instance of its own with a memory and a table. Part 1.1 caps their
-/// bytes, not their number.
-const MODULES: usize = 16;
+/// bytes, not their number; the host's own count answers the call that
+/// would pass it, so the limiter and the call hold one number.
+const MODULES: usize = tehas_plugin_api::budget::MODULES as usize;
 /// Core instances per run.
 pub(crate) const INSTANCES: usize = ENGINE_INSTANCES + MODULES;
 /// Linear memories per run.

@@ -247,7 +247,7 @@ mod tests {
         ] {
             assert!(to_space(c), "{c:?} becomes a space");
         }
-        for c in [' ', '\u{0}', '\u{a0}', '\u{200e}', '\u{2066}'] {
+        for c in [' ', '\u{0}', '\u{7e}', '\u{a0}', '\u{200e}', '\u{2066}'] {
             assert!(!to_space(c), "{c:?} does not");
         }
     }
@@ -259,7 +259,10 @@ mod tests {
         ] {
             assert!(bidi(c), "{c:?} is a direction character");
         }
-        for c in ['\u{200b}', '\u{2028}', '\u{2029}', '\u{2065}', 'a'] {
+        for c in [
+            '\u{200b}', '\u{200d}', '\u{2010}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{2065}',
+            '\u{206a}', 'a',
+        ] {
             assert!(!bidi(c), "{c:?} is not one");
         }
     }

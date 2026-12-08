@@ -14,10 +14,15 @@ use tehas_ports::{
 
 /// The code host of `repo`: the ports' fake site, whose links are
 /// `https://fake.test/<project>/b/<n>` for an issue and `/c/<n>` for a pull
-/// request. Which repository a code host links is its own rule, tested on
-/// the adapter.
+/// request, served on the MCP server's own caller socket, as the server
+/// takes its ports from the operator. Which repository a code host links is
+/// its own rule, tested on the adapter.
 pub fn fake_links(repo: &str) -> Option<Arc<dyn Site>> {
-    Some(Arc::new(FakeSite::new(&World::new().named(repo))))
+    let fake = FakeSite::new(&World::new().named(repo));
+    let served = tehas_adapter_api::serve::Served::temp(Arc::new(fake)).ok()?;
+    Some(Arc::new(
+        served.into_site(tehas_adapter_api::sockets::Socket::Mcp),
+    ))
 }
 
 /// A handle a site was asked for: the repository, as whom, of which port,

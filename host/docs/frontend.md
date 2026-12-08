@@ -778,13 +778,60 @@ boundary.
   element loads nothing. The frame is `sandbox="allow-scripts"`, without
   `allow-same-origin`, so the view has an opaque origin: no cookie, no
   storage, no popup, no form, no navigation of the page. It sends no
-  referrer.
+  referrer. When `name` or `src` changes to another, the element drops the
+  page's output and sets `driver` to null, so the next plugin gets nothing
+  of the one before; the page gives it its own.
 - **One port per load.** On each load of the frame the element makes a
   `MessageChannel` and posts `{type: "port", v: 1}` to the frame with one of
   its ports. A new load, the view's own navigation among them, closes the
-  old port. The view answers `{type: "ready", v: 1}` on its port. Every
-  other message is dropped: presses, answers and their limits come with the
-  view's channel.
+  old port with every nonce issued on it. The element listens on that port
+  alone, never on the window's messages, so a sibling frame has no way in.
+- **The channel.** Every message is an object with `type` and `v` 1, by its
+  schema in `api/plugin-view-*.schema.json`. The view sends `ready` and
+  `press`; the element sends `output`, `answer` and `error`.
+  - `ready`: the view listens. The element answers each with `output`: the
+    last run (`run`, its id and time, or null) and its `files`, which the page
+    gives with `element.output({run, files})`, and `next`, a nonce.
+  - `press`: an `action` of the page's `element.driver`, the `nonce` the
+    element issued last on this load, and `args`. The element runs it with
+    `driver.press({action, args, nonce})` and sends `answer` to this load
+    alone, with the press's `nonce`, its `result` or an `error`, and the next
+    nonce. A load that changed before the run ends gets nothing of it.
+  - `error`: a message of the view dropped, by `code`, with the element's own
+    `text`, never words of the view.
+  - Each nonce is single use and revokes the one issued before it. A replay,
+    a revoked nonce, one of another load or a press before `ready` is
+    refused with `nonce`.
+  - Limits, `MESSAGE_MAX`, `RATE`, `LOAD_MAX` and `HOST_MAX` of the module: a
+    view's message is at most 64 KiB as JSON, 20 a second and 2,000 a load,
+    and one press is in flight on the element, whatever load pressed it, so
+    a view that loads its frame again cannot press until the run ends
+    (`too-large`, `too-many`, `busy`). An `output`
+    or an `answer` is at most 1 MiB: the page's output past it is refused,
+    and an answer past it is `failed`.
+  - Anything else is refused: a message that is not plain JSON data, nests
+    deeper than 32, has a field its schema does not name, a transferred port
+    or a key `__proto__` is `malformed`, and a type the element does not take
+    is `unknown`. A view reads a type, a field or a code it does not know as
+    a refusal.
+- **Confirms are the element's.** An action the driver marks `person`, which
+  acts with the person's credential, runs only after a confirm the element
+  draws in its own page, outside the frame, naming the action's label. A
+  press whose run left a draft gets its answer, and then a confirm showing
+  the plugin's name and the draft's exact title and body; `driver.file` files
+  it only on that confirm. An output carries no draft, so a run no person
+  pressed files none. The frame is hidden while a confirm shows. A confirm
+  takes a person's click only (`isTrusted`), and only when the half second
+  (`CONFIRM_MS`) before it held no `pointerdown`, `pointerup`, `click`,
+  `blur`, `focus` or `scroll` in the page and no move of the confirm's box.
+  Every other view's frame on the page is hidden and takes no pointer while a
+  confirm shows, so a stream of clicks, in the page or in another view's
+  frame, never lands on it. It listens to the window only while it shows. A press of an action that acts as the person within
+  half a second of a cancel or a discard is `refused` with no new confirm,
+  and a draft a run leaves in that time draws no confirm and is dropped. A
+  new load takes a confirm away as a no. No message of a view
+  confirms anything, and its text never enters the page; the label and the
+  draft are set as `textContent`.
 - **States.** `data-tehas-state` is `loading` until the view is ready, then
   `ready`. With no ready in 10 seconds it is `failed`, and the frame and its
   port go. `off` on the element takes the frame away and the state is `off`;
@@ -793,8 +840,10 @@ boundary.
   (`.tehas-plugin-view-note`, `role="status"`) says it as text.
 - **Size.** The frame fills the element; the page sizes the element.
 
-No page of tehas uses it yet. `test/kit_plugin_view_test.mjs` tests it in
-node with a stub document and node's own ports.
+No page of tehas uses it yet. `test/kit_plugin_view_test.mjs` and
+`test/kit_view_channel_test.mjs` test it in node with a stub document and
+node's own ports, and `test/kit_plugin_view_fuzz_test.mjs` reads the fixed
+corpus of `fuzz/corpora/view_decoder_js/`.
 
 ## Upgrading Solid
 

@@ -1225,8 +1225,8 @@ fn an_approval_comment_edited_by_its_author_in_the_second_it_was_written_starts_
 }
 
 /// #4022: a dry poll with comment approval on and a refused approval
-/// comment says the refusal in its log and posts nothing: a dry run
-/// writes nothing to GitHub.
+/// comment says the refusal in its log, says the reply it would have
+/// posted, and posts nothing: a dry run writes nothing to GitHub.
 #[test]
 fn a_dry_poll_with_a_refused_approval_comment_posts_no_reply() {
     let w = World::new("ap-comment-dry");
@@ -1237,15 +1237,36 @@ fn a_dry_poll_with_a_refused_approval_comment_posts_no_reply() {
         &r.out,
         "skip #7: the account that wrote its approval comment may not approve",
     );
+    // The log says the reply in place of posting it, the line to copy
+    // and all.
+    let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", "The gate runs on every pull.");
+    has(
+        &r.out,
+        "would say on #7: Tehas will not start this issue on that approval comment",
+    );
+    assert!(
+        r.out.contains(&format!(
+            "writes a new comment that holds only this line and nothing else: Start #7 on {sum}"
+        )),
+        "{}",
+        r.out
+    );
     assert!(
         w.said(7).is_empty(),
         "a dry run posted a reply: {:?}",
         w.said(7)
     );
+    assert!(
+        !tehas_core::home::Home::new(&w.home)
+            .approval_said(7)
+            .exists(),
+        "a dry run wrote the record of the reply"
+    );
 }
 
-/// The live poll says the refused reply once: the one comment with the
-/// line to copy, and no second copy of it.
+/// #4022: the live poll says the refused reply once: the one comment
+/// with the line to copy, across two polls, while the refusal stands.
+/// The record that says it was told names the refusal.
 #[test]
 fn a_live_poll_says_the_refused_reply_once() {
     let w = World::new("ap-comment-once");
@@ -1258,6 +1279,79 @@ fn a_live_poll_says_the_refused_reply_once() {
         .filter(|s| s.contains("the account that wrote it may not approve"))
         .count();
     assert_eq!(copies, 1, "{said:?}");
+    assert_eq!(
+        std::fs::read_to_string(tehas_core::home::Home::new(&w.home).approval_said(7))
+            .ok()
+            .as_deref(),
+        Some("approval-comment-author"),
+        "the record does not say the reply was told"
+    );
+    // The refusal stands: the next poll says it in its log again and
+    // posts the reply no more.
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "skip #7: the account that wrote its approval comment may not approve",
+    );
+    let said = w.said(7);
+    let copies = said
+        .iter()
+        .filter(|s| s.contains("the account that wrote it may not approve"))
+        .count();
+    assert_eq!(copies, 1, "the second poll reposted the reply: {said:?}");
+}
+
+/// The reply is said once for the issue and the refusal: when the
+/// refusal changes, its reply is said too, and that one is not
+/// repeated.
+#[test]
+fn a_changed_refusal_says_its_reply_and_repeats_it_no_more() {
+    let w = World::new("ap-comment-changed");
+    comment_world(&w, "mallory", true);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let copies = |w: &World, words: &str| w.said(7).iter().filter(|s| s.contains(words)).count();
+    assert_eq!(copies(&w, "the account that wrote it may not approve"), 1);
+    // The comment is now one of an allowed account that was edited
+    // after it was written: another refusal, another reply.
+    let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", "The gate runs on every pull.");
+    w.fx_json(
+        "icomments-7.json",
+        &json!([{"id": 52, "user": {"login": "alice", "id": uid("alice")},
+                 "created_at": "2026-10-30T09:00:00Z",
+                 "updated_at": "2026-10-30T09:00:00Z",
+                 "body": format!("Start #7 on {sum}.")}]),
+    );
+    w.fx(
+        "comment-edits.json",
+        &json!({"data": {"nodes": [{"__typename": "IssueComment", "id": "IC_52",
+            "lastEditedAt": "2026-10-30T09:00:01Z",
+            "editor": {"__typename": "User", "login": "alice", "databaseId": uid("alice")}}]}})
+        .to_string(),
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(
+        copies(&w, "An edited approval comment approves nothing"),
+        1,
+        "{:?}",
+        w.said(7)
+    );
+    // That reply is said once too: a third poll adds no copy of either.
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let said = w.said(7);
+    assert_eq!(
+        copies(&w, "An edited approval comment approves nothing"),
+        1,
+        "the edited reply was reposted: {said:?}"
+    );
+    assert_eq!(
+        copies(&w, "the account that wrote it may not approve"),
+        1,
+        "the author reply was reposted: {said:?}"
+    );
 }
 
 /// With comment approval on and no comment naming the sum, a label of

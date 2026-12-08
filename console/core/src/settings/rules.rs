@@ -47,6 +47,8 @@ pub const CLEAN_DIRS: &str =
 /// are what instances wrote before, and stay.
 pub const SWITCH_WORDS: [&str; 4] = ["on", "off", "1", "0"];
 const SWITCH: Rule = Rule::OneOf(&SWITCH_WORDS, "expected on or off");
+/// How pi-rukas loads itself into a child pi (pi-rukas #2826); the image says aot.
+const CHILD_LOAD_WHY: &str = "expected aot, warm or source";
 
 /// What a switch's value says: on, off, or None for a value no switch takes.
 pub fn switch(value: &str) -> Option<bool> {
@@ -148,10 +150,13 @@ pub enum Rule {
     Seconds(u64),
     /// `<name>=<url>@<commit>` entries, [`crate::plugin::pins`].
     Plugins,
+    /// Plugin names, the names [`crate::plugin::pins`] gives, one space
+    /// apart: TEHAS_PLUGINS_OFF.
+    PluginOff,
     /// A commit and its grants, [`crate::plugin::grants`].
     PluginGrants,
-    /// `memory=<GiB> cpus=<n> disk=<GiB>`, all three in this order.
-    PluginLimits,
+    /// Slots at once: the count grammar of [`is_count`], 0 included.
+    Slots,
     /// The plugins' gate: `address:<port>`, with a private or loopback
     /// address literal and a port that is not the dashboard's or the
     /// router's.
@@ -201,8 +206,9 @@ impl Rule {
             Rule::McpKeys => "mcp-keys",
             Rule::Seconds(_) => "seconds",
             Rule::Plugins => "plugins",
+            Rule::PluginOff => "plugin-off",
             Rule::PluginGrants => "plugin-grants",
-            Rule::PluginLimits => "plugin-limits",
+            Rule::Slots => "slots",
             Rule::GateAddress => "gate-address",
         }
     }
@@ -250,8 +256,9 @@ impl Rule {
             Rule::McpKeys => "short",
             Rule::Seconds(_) => "-1",
             Rule::Plugins => "floorplan",
+            Rule::PluginOff => "Floorplan",
             Rule::PluginGrants => "view",
-            Rule::PluginLimits => "memory=0",
+            Rule::Slots => "-1",
             Rule::GateAddress => "0.0.0.0:8095",
         }
     }
@@ -331,6 +338,10 @@ pub const TABLE: &[Setting] = &[
     // and the load checks what the lines mean together.
     always("TEHAS_PLUGIN", SWITCH, "0"),
     given_or("TEHAS_PLUGINS", Rule::Plugins, ""),
+    always("TEHAS_PLUGINS_MAX", Rule::Count, "42"),
+    // The plugins the host keeps but does not serve: names of TEHAS_PLUGINS,
+    // the load refusing one it does not name.
+    given_or("TEHAS_PLUGINS_OFF", Rule::PluginOff, ""),
     given("TEHAS_PLUGIN_GRANTS_<NAME>", Rule::PluginGrants),
     given(
         "TEHAS_PLUGIN_ACCESS",
@@ -339,12 +350,6 @@ pub const TABLE: &[Setting] = &[
             "expected read, triage, write, maintain or admin",
         ),
     ),
-    always(
-        "TEHAS_PLUGIN_LIMITS",
-        Rule::PluginLimits,
-        "memory=2 cpus=2 disk=4",
-    ),
-    always("TEHAS_PLUGIN_MODEL_DAY", Rule::Count, "5000000"),
     // Without a line, TEHAS_HOST_ADDR's address on GATE_PORT (load.rs).
     row(
         "TEHAS_PLUGIN_GATE_ADDR",
@@ -381,6 +386,22 @@ pub const TABLE: &[Setting] = &[
     given("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", Rule::Path),
     given("TEHAS_ADAPTER_EGRESS_DENY", Rule::EgressHosts),
     given("TEHAS_PLUGIN_ORIGINS_<NAME>", Rule::OneWord),
+    // Work orders, being built (core/src/features.rs): the switch only.
+    always("TEHAS_WORK_ORDERS", SWITCH, "0"),
+    // The runner commands, being built for 2.1 (core/src/features.rs): the
+    // load refuses a line that sets one of these while it is building. An
+    // instance that sets no placement is local.
+    always("TEHAS_REMOTE_RUNNER", SWITCH, "0"),
+    given(
+        "TEHAS_PLACEMENT",
+        Rule::OneOf(
+            &["local", "remote", "local-then-remote"],
+            "expected local, remote or local-then-remote",
+        ),
+    ),
+    given("TEHAS_REMOTE_ROOM", Rule::Count),
+    given("TEHAS_LOCAL_SLOTS", Rule::Slots),
+    given("TEHAS_REMOTE_CHECKIN_S", Rule::Count),
     always("TEHAS_PREVIEW_MAX", Rule::PreviewMax, "5"),
     always("TEHAS_PREVIEW_MIN_FREE", Rule::FreeDisk, "5g"),
     always("TEHAS_CYCLE_MIN_FREE", Rule::FreeDisk, "10g"),
@@ -424,6 +445,10 @@ pub const TABLE: &[Setting] = &[
     given(crate::kinds::SETTING, Rule::IssueTypes),
     given_or("TEHAS_CLEAN_DIRS", Rule::CleanDirs, CLEAN_DIRS),
     given_or("PI_ENSEMBLE_HOST_ALIASES", Rule::HostAliases, ""),
+    given(
+        "PI_ENSEMBLE_CHILD_EXTENSION_LOAD",
+        Rule::OneOf(&["aot", "warm", "source"], CHILD_LOAD_WHY),
+    ),
     required("TEHAS_REPO", Rule::Repo),
     required("TEHAS_ALLOWED_LABELERS", Rule::Logins),
     required("PI_ENSEMBLE_SUBAGENT_MODEL", Rule::OneWord),
@@ -586,6 +611,7 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
             "expected a whole number of days of at least 1",
         ),
         Rule::CloneDepth => refuse(is_count(v), CLONE_DEPTH_WHY),
+        Rule::Slots => refuse(is_count(v), "expected a whole number of 0 or more"),
         Rule::PollBudget => poll_budget(v),
         Rule::PollSecs => {
             let n = if leading(v, 4) { v.parse().ok() } else { None };
@@ -628,12 +654,11 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
             is_count(v) && v.parse::<u64>().is_ok_and(|n| n <= max),
             &format!("expected a whole number of seconds from 0 to {max}"),
         ),
-        Rule::Plugins => crate::plugin::pins(v).map(|_| ()),
+        // The bound of the count is TEHAS_PLUGINS_MAX, not the rule: the
+        // load holds it, in plugins_together, where both lines are read.
+        Rule::Plugins => crate::plugin::pins_of(v, usize::MAX).map(|_| ()),
+        Rule::PluginOff => crate::plugin::off_list(v).map(|_| ()),
         Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
-        Rule::PluginLimits => refuse(
-            crate::plugin::limits(v).is_some(),
-            "expected memory=<GiB> cpus=<n> disk=<GiB>, each a whole number from 1 to 999",
-        ),
         Rule::GateAddress => refuse(gate_address(v), GATE_WHY),
     }
 }
@@ -1069,10 +1094,12 @@ mod tests {
             "TEHAS_LEAN",
             "TEHAS_PLUGIN",
             "TEHAS_ADAPTER",
+            "TEHAS_WORK_ORDERS",
+            "TEHAS_REMOTE_RUNNER",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 14);
+        assert_eq!(switches.len(), 16);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);
@@ -1189,6 +1216,35 @@ mod tests {
         ] {
             refuses("TEHAS_EGRESS_HOSTS", bad, why);
         }
+    }
+
+    #[test]
+    fn the_runner_commands_settings_hold_their_shapes() {
+        for v in ["local", "remote", "local-then-remote"] {
+            takes("TEHAS_PLACEMENT", v);
+        }
+        refuses(
+            "TEHAS_PLACEMENT",
+            "outside",
+            "expected local, remote or local-then-remote",
+        );
+        takes("TEHAS_REMOTE_ROOM", "1");
+        refuses("TEHAS_REMOTE_ROOM", "0", "expected a positive whole number");
+        takes("TEHAS_LOCAL_SLOTS", "0");
+        takes("TEHAS_LOCAL_SLOTS", "4");
+        for v in ["-1", "04", "1x"] {
+            refuses(
+                "TEHAS_LOCAL_SLOTS",
+                v,
+                "expected a whole number of 0 or more",
+            );
+        }
+        takes("TEHAS_REMOTE_CHECKIN_S", "90");
+        refuses(
+            "TEHAS_REMOTE_CHECKIN_S",
+            "0",
+            "expected a positive whole number",
+        );
     }
 
     #[test]
@@ -1510,6 +1566,14 @@ mod tests {
     }
 
     #[test]
+    fn a_child_loads_pi_rukas_one_of_the_ways_pi_rukas_knows() {
+        for way in ["aot", "warm", "source"] {
+            takes("PI_ENSEMBLE_CHILD_EXTENSION_LOAD", way);
+        }
+        refuses("PI_ENSEMBLE_CHILD_EXTENSION_LOAD", "fast", CHILD_LOAD_WHY);
+    }
+
+    #[test]
     fn host_aliases_are_the_pairs_the_sandbox_reads() {
         takes("PI_ENSEMBLE_HOST_ALIASES", "models:192.0.2.9");
         takes(
@@ -1668,6 +1732,22 @@ mod tests {
     }
 
     #[test]
+    fn the_off_list_holds_names_of_the_pins_grammar() {
+        takes("TEHAS_PLUGINS_OFF", "");
+        takes("TEHAS_PLUGINS_OFF", "floorplan stats");
+        refuses(
+            "TEHAS_PLUGINS_OFF",
+            "Floorplan",
+            "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
+        );
+        refuses(
+            "TEHAS_PLUGINS_OFF",
+            "floorplan floorplan",
+            "floorplan is named twice",
+        );
+    }
+
+    #[test]
     fn every_grants_line_takes_the_rule_of_its_family() {
         for name in [
             "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
@@ -1704,27 +1784,6 @@ mod tests {
                 v,
                 "expected read, triage, write, maintain or admin",
             );
-        }
-    }
-
-    #[test]
-    fn the_plugins_limits_name_all_three_in_order() {
-        takes("TEHAS_PLUGIN_LIMITS", "memory=2 cpus=2 disk=4");
-        takes("TEHAS_PLUGIN_LIMITS", "memory=999 cpus=1 disk=100");
-        let why = "expected memory=<GiB> cpus=<n> disk=<GiB>, each a whole number from 1 to 999";
-        for bad in [
-            "",
-            "memory=2",
-            "cpus=2 memory=2 disk=4",
-            "memory=2 cpus=2 disk=4 net=1",
-            "memory=0 cpus=2 disk=4",
-            "memory=02 cpus=2 disk=4",
-            "memory=1000 cpus=2 disk=4",
-            "memory=2g cpus=2 disk=4",
-            "memory=2  cpus=2 disk=4",
-            "memory=2 cpus=2 disk=4 ",
-        ] {
-            refuses("TEHAS_PLUGIN_LIMITS", bad, why);
         }
     }
 
@@ -1789,12 +1848,5 @@ mod tests {
         for host in ["127.0.0.1", private.as_str(), ula.as_str()] {
             assert!(gate_address(&gate_default(host)), "{host}");
         }
-    }
-
-    #[test]
-    fn the_plugins_day_of_tokens_is_a_count() {
-        takes("TEHAS_PLUGIN_MODEL_DAY", "5000000");
-        refuses("TEHAS_PLUGIN_MODEL_DAY", "0", POSITIVE);
-        refuses("TEHAS_PLUGIN_MODEL_DAY", "5m", POSITIVE);
     }
 }

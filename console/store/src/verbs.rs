@@ -4,8 +4,8 @@
 //! mapping of an error to its exit.
 
 use crate::{
-    answer, approval, cycle, db, history, journal, link, live, order, park, plan, plugin, poll,
-    record, upkeep,
+    answer, approval, cycle, db, history, journal, link, live, order, park, pin, plan, plugin,
+    poll, record, upkeep,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -34,6 +34,7 @@ pub enum Call {
     Plugin(plugin::Call),
     Record(record::Call),
     Link(link::Call),
+    Pin(pin::Call),
 }
 
 /// None for a verb name this part does not know; else the call or the line of
@@ -80,6 +81,9 @@ pub fn parse(args: &[String]) -> Option<Result<Call, String>> {
     if let Some(r) = link::parse(name, rest) {
         return Some(r.map(Call::Link));
     }
+    if let Some(r) = pin::parse(name, rest) {
+        return Some(r.map(Call::Pin));
+    }
     history::parse(name, rest).map(|r| r.map(Call::History))
 }
 
@@ -99,6 +103,7 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
         Call::Plugin(c) => plugin::run(home, c, now),
         Call::Record(c) => record::run(home, c, now),
         Call::Link(c) => link::run(home, c, now),
+        Call::Pin(c) => pin::run(home, c),
     }
 }
 

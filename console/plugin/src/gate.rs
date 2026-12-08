@@ -69,8 +69,8 @@ pub enum Press {
     Failed(String),
 }
 
-/// Asks for a plugin's refresh, as `tehas plugin run` does. The runner
-/// implements it.
+/// Asks for a plugin's refresh. No runner is left since the 1.x run path
+/// went (#3312): the gate's program wires one that refuses every press.
 pub trait Refresh: Send + Sync {
     fn ask(&self, plugin: &str, action: &str, login: &str) -> Press;
 }

@@ -1,15 +1,29 @@
 //! The ports' laws run against a component, one module for each handle the
 //! adapter's world holds: the probe (`tests/probe`) answers the world from
 //! the ports' fakes, and the shim reads it back as the ports' traits.
+//! `board` runs the board's laws on two shapes of the probe: one that
+//! serves the board, and one that leaves it to the host's `Join`.
 //! `copy` holds what the host copies of an answer to its budget, counted
-//! by `Counted`, this binary's allocator.
+//! by `Counted`, this binary's allocator. `stub` runs the laws against a
+//! component that answers nothing: they must break for it, so a passing
+//! law above says something about the adapter. `imports` holds the host's
+//! check of a component's imports, on the probe and on the components of
+//! `tests/imports`. `site` holds the site's own answers (the meter, the
+//! marks' names, the markers' text) and the deadline of a view.
 
 #[path = "../probe/mod.rs"]
 mod probe;
 
+mod blueprints;
+mod board;
 mod code_host;
+mod code_host_writes;
 mod copy;
 mod identity;
+mod imports;
+mod site;
+mod stub;
+mod ticket_writes;
 mod tickets;
 
 use std::alloc::{GlobalAlloc, Layout, System};

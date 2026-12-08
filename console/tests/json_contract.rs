@@ -571,17 +571,18 @@ const SURFACES: &[Surface] = &[
     // one rule `tehas top` takes its screen's section from (src/snapshot.rs).
     // The two samples are the two readings of running.json: `sample` is a
     // cycle of issue 7 running now, `ended` the last one, of issue 9, which
-    // has ended. A file that is not there is no answer at all: the command
-    // exits 1, so no sample prints it. The surface prints no state of its
-    // own.
+    // has ended. `after` reads issue 7 on from after its first line, as a
+    // program that kept an earlier answer's `next` does. A file that is not
+    // there is no answer at all: the command exits 1, so no sample prints
+    // it. The surface prints no state of its own.
     Surface {
         name: "console",
-        samples: &["sample", "ended"],
+        samples: &["sample", "ended", "after"],
         states: &[],
         state_path: "state",
         owner: None,
         first: None,
-        required: r#"["api","ended","issue","lines","name"]"#,
+        required: r#"["api","ended","issue","lines","name","next"]"#,
         checks: &[
             c(
                 r#"del(.lines) | .zz = 1 | .name = 5"#,
@@ -621,6 +622,24 @@ const SURFACES: &[Surface] = &[
                 r#".lines[0] = """#,
                 "shorter than 1",
             ),
+            b(
+                "next",
+                r#".next = "a:0:0""#,
+                r#".next = "a:0:01""#,
+                "does not match",
+            ),
+            b(
+                "next",
+                r#".next = "a:999999999:0""#,
+                r#".next = "a:1000000000:0""#,
+                "does not match",
+            ),
+            b(
+                "next",
+                r#".next = "a:1:0""#,
+                r#".next = "a:0""#,
+                "does not match",
+            ),
         ],
     },
 ];
@@ -645,21 +664,41 @@ const PINNED: &[(&str, &str, &str)] = &[
     ("answer", "console/tests/answer.rs", ""),
     ("question", "console/tests/answer.rs", ""),
     ("questions", "console/tests/answer.rs", ""),
+    ("plugin-ctx", "console/tests/json_contract.rs", ""),
+    ("plugin-test", "console/ops/src/plugin/test.rs", ""),
 ];
 
 /// Held by Rust tests of their own: console/tests/api.rs holds
 /// api.schema.json; console/core/src/plugin/, console/ops/src/plugin.rs and
-/// console/tests/events_contract.rs the plugins and the events.
+/// console/tests/events_contract.rs the plugins, the adapter's route table
+/// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
+/// plugin's view, and the last the work order id every surface names;
+/// console/tests/remote_contract.rs the runner commands' objects.
 const ELSEWHERE: &[&str] = &[
     "api",
+    "work-order",
+    "adapter-operations",
+    "adapter-routes",
     "plugin",
     "plugin-manifest",
     "plugin-context",
     "plugin-review",
     "plugin-skills",
     "plugin-verdict",
+    "plugin-view-answer",
+    "plugin-view-error",
+    "plugin-view-output",
+    "plugin-view-press",
+    "plugin-view-ready",
     "event",
     "gate-answer",
+    "remote-attempt",
+    "remote-check-in",
+    "remote-hold",
+    "remote-offers",
+    "remote-result",
+    "remote-state",
+    "remote-token",
 ];
 
 /// The keywords test/schema.jq knows.
@@ -934,7 +973,12 @@ fn the_samples_of_a_surface_between_them_hold_every_field_of_its_schema() {
             .flat_map(|n| held_paths(&sample_text(s.name, n)))
             .collect();
         assert!(!held.is_empty(), "no sample of {} holds a field", s.name);
-        let wanted: BTreeSet<String> = paths.into_iter().filter(|p| p != "limit.until").collect();
+        // The work order of a building feature that nothing fills yet
+        // (work-orders): no sample can hold it until a release fills it.
+        let wanted: BTreeSet<String> = paths
+            .into_iter()
+            .filter(|p| p != "limit.until" && p != "runs.workOrder")
+            .collect();
         assert_eq!(lacking(&wanted, &held), "", "{}", s.name);
     }
 }
@@ -1131,6 +1175,110 @@ fn the_samples_of_each_pinned_schema_between_them_hold_every_field_and_the_manua
             .collect();
         assert_eq!(lacking(&paths, &held), "", "{surface}");
         assert_eq!(unnamed(&paths, &manual), "", "{surface}");
+    }
+}
+
+/// The ctx of a plugin's run: a hook's sample, api/plugin-ctx.hook.json,
+/// names a work order and an issue with its ids, and fits; a work order of
+/// another UUID version, an upper case one, an empty stable id, one past
+/// 256 characters, an id that is null and a member the schema does not
+/// name are each refused.
+#[test]
+fn a_ctx_with_a_work_order_and_an_item_fits_and_a_v4_work_order_does_not() {
+    let hook: serde_json::Value =
+        serde_json::from_str(&read(&api("plugin-ctx.hook.json"))).unwrap();
+    assert_eq!(hook["trigger"], "hook");
+    assert!(hook["workOrder"].is_string() && hook["item"]["stableId"].is_string());
+    assert_eq!(schema_errors("plugin-ctx", &hook.to_string()), "");
+    let bent = |path: &[&str], v: serde_json::Value| {
+        let mut doc = hook.clone();
+        let (last, front) = path.split_last().unwrap();
+        let mut at = &mut doc;
+        for p in front {
+            at = &mut at[*p];
+        }
+        at[*last] = v;
+        schema_errors("plugin-ctx", &doc.to_string())
+    };
+    let v4 = "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b";
+    has(&bent(&["workOrder"], json!(v4)), "workOrder");
+    let upper = "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B";
+    has(&bent(&["workOrder"], json!(upper)), "workOrder");
+    has(&bent(&["item", "stableId"], json!("")), "shorter than 1");
+    let long = "a".repeat(257);
+    has(&bent(&["item", "stableId"], json!(long)), "longer than 256");
+    has(&bent(&["item", "url"], json!(null)), "null, not string");
+    has(&bent(&["item", "page"], json!("x")), "page");
+    has(&bent(&["ticket"], json!(1)), "ticket");
+    let at_the_edge = "a".repeat(256);
+    assert_eq!(bent(&["item", "parentStableId"], json!(at_the_edge)), "");
+    let unknown = bent(&["trigger"], json!("tide"));
+    assert_eq!(
+        unknown, "",
+        "a trigger word a later release adds still fits"
+    );
+}
+
+#[test]
+fn the_ctx_schema_refuses_the_links_and_due_times_its_reader_refuses() {
+    let errors = |sample: &str, at: &[&str], v: &str| {
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&read(&api(&format!("plugin-ctx.{sample}.json")))).unwrap();
+        doc[at[0]][at[1]] = json!(v);
+        schema_errors("plugin-ctx", &doc.to_string())
+    };
+    for good in [
+        "https://example.test/a?b=c#d",
+        "https://example.test",
+        "https://example.test/a@b",
+    ] {
+        assert_eq!(errors("hook", &["item", "url"], good), "", "{good}");
+    }
+    for bad in [
+        "https://user@example.test/",
+        "https://user:pass@example.test/",
+        "https://example.test/a b",
+        "https://example.test/a\u{7}",
+        "https://example.test/a\u{85}",
+        "https://",
+        "https:///path",
+        "http://example.test/",
+    ] {
+        has(&errors("hook", &["item", "url"], bad), "item.url");
+    }
+    assert_eq!(
+        errors("clock", &["clock", "due"], "2026-12-07T05:00:00Z"),
+        ""
+    );
+    for bad in [
+        "2026-12-07T05:00:00+00:00",
+        "2026-12-07T05:00:00.5Z",
+        "2026-12-07T05:00Z",
+        "2026-12-07 05:00:00Z",
+    ] {
+        has(&errors("clock", &["clock", "due"], bad), "clock.due");
+    }
+}
+
+/// The work order nothing fills yet fits a work line of history and of an
+/// export, and an id of another version or case does not.
+#[test]
+fn a_work_order_fits_a_run_and_one_of_another_shape_does_not() {
+    for surface in ["history", "export"] {
+        let set = |id: &str| {
+            bend(
+                &format!(".runs[0].workOrder = \"{id}\""),
+                &sample_text(surface, "sample"),
+            )
+        };
+        let good = set("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b");
+        assert_eq!(schema_errors(surface, &good), "", "{surface}");
+        for wrong in [
+            "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b",
+            "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B",
+        ] {
+            has(&schema_errors(surface, &set(wrong)), ".runs[0].workOrder:");
+        }
     }
 }
 
@@ -1546,7 +1694,7 @@ fn console_world(w: &World) {
     fs::create_dir_all(&w.live).unwrap();
     fs::write(
         w.live_file("running.json"),
-        r#"{"cycles":[{"issue":7,"running":true,"console":"console-7.txt","status":"working","step":"build"}],"last":{"issue":9,"running":false,"console":"console-9.txt"}}"#,
+        r#"{"cycles":[{"issue":7,"running":true,"console":"console-7.txt","attempt":2,"status":"working","step":"build"}],"last":{"issue":9,"running":false,"console":"console-9.txt","attempt":1}}"#,
     )
     .unwrap();
     fs::write(
@@ -1562,16 +1710,20 @@ fn console_world(w: &World) {
 }
 
 /// <name>: the reading a console sample holds: `sample` is issue 7 of the
-/// running row, `ended` issue 9 of the last one. Run as a host runs it,
+/// running row, `ended` issue 9 of the last one, `after` issue 7 read on
+/// from after its first line. Run as a host runs it,
 /// through bin/tehas: the verb loads no settings, as the screen's does.
 fn console_run(w: &World, name: &str) -> String {
     console_world(w);
-    let issue = match name {
-        "sample" => "7",
-        "ended" => "9",
+    let args: &[&str] = match name {
+        "sample" => &["7", "--json"],
+        "ended" => &["9", "--json"],
+        // The first line of console-7.txt is 25 bytes, its newline among
+        // them, and its cycle is attempt 2.
+        "after" => &["7", "--after", "console-7.txt:2:25", "--json"],
         _ => panic!("no world for the console sample {name}"),
     };
-    let r = w.tehas("console", &[issue, "--json"]);
+    let r = w.tehas("console", args);
     assert_eq!(r.rc, 0, "console exited {}: {}", r.rc, r.out);
     assert!(!r.out.trim().is_empty(), "console printed nothing");
     jq_checked(&["."], &r.out)

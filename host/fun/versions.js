@@ -1,6 +1,6 @@
 // The versions at the foot of the dashboard and the host messages at its
 // top come from the factory's health (/live/health.json, tehasbot health):
-// tehas from checks.platform, the pi-rukas the image runs from checks.rukas,
+// tehas from checks.platform, the harness from checks.harness,
 // the managing program from checks.manager, and the messages of tehas
 // host-message from checks.hostMessages. Footer, banner, /health and MCP
 // tell one story.
@@ -16,21 +16,21 @@
   const WEB = /^https?:\/\/[^\s]+$/;
   const LEVELS = { alert: "Alert", warn: "Warning", info: "Notice" };
   const version = (v) => (typeof v === "string" && VERSION.test(v) ? v : null);
-  const name = (v) => (typeof v === "string" && NAME.test(v) ? v : "manager");
+  const name = (v, or = "manager") => (typeof v === "string" && NAME.test(v) ? v : or);
   const commit = (c) => (typeof c === "string" && COMMIT.test(c) ? c.slice(0, 7) : null);
   const object = (o) => (o !== null && typeof o === "object" ? o : {});
   const text = (s) => (typeof s === "string" ? s.slice(0, 200) : "");
 
   // "tehas v0.24.6 · pi-rukas v0.14.54 · industry v0.9.0", or null when the
-  // file names none of them. The label is the manager's name, or "manager".
+  // file names none of them. Labels are names, or "harness" and "manager".
   function line(health) {
     const checks = object(object(health).checks);
     const platform = object(checks.platform);
-    const rukas = object(checks.rukas);
+    const h = object(checks.harness);
     const mgr = object(checks.manager);
     const parts = [
       ["tehas", version(platform.release) ?? commit(platform.commit)],
-      ["pi-rukas", version(rukas.imageVersion) ?? commit(rukas.image)],
+      [name(h.name, "harness"), version(h.version) ?? commit(h.commit)],
       [name(mgr.name), version(mgr.version)],
     ];
     const said = parts.filter(([, v]) => v).map(([name, v]) => `${name} ${v}`);

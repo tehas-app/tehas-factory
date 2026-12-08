@@ -2,8 +2,12 @@
 //! the ports' fake: the mark on the issue, who took it off, and an answer
 //! which cannot be read decide (AGENTS.md rule 5). The one-shot gate, the
 //! flag the carry writes and the words it says are proven end to end in
-//! console/tests/update_carry.rs.
+//! console/tests/update_carry.rs. The fake answers over the console's own
+//! caller socket, as the console takes its ports from the operator.
 
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::sockets::Socket;
 use tehas_ops::update::carry::{decide, Why};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Act, Actor, At, Caller, Happened, Mark, Site};
@@ -23,10 +27,13 @@ fn control(events: &[(Happened, Option<&str>)]) -> World {
 }
 
 fn decided(world: &World) -> Option<Why> {
-    decided_on(&FakeSite::new(world))
+    decided_on(FakeSite::new(world))
 }
 
-fn decided_on(site: &impl Site) -> Option<Why> {
+/// The carry's decision with `site` served on the console's socket.
+fn decided_on(site: impl Site + 'static) -> Option<Why> {
+    let served = Served::temp(Arc::new(site)).expect("the sockets bind");
+    let site = served.site(Socket::Console);
     let mut t = site
         .tickets(&Actor::Operator, Caller::new("update"))
         .unwrap();
@@ -46,7 +53,7 @@ fn the_mark_on_the_issue_holds_the_host_without_reading_events() {
     // nothing.
     let on = World::new().ticket(7, |t| t.mark(pause()));
     let site = Faulty::new(FakeSite::new(&on)).on(Op::Tickets(TicketsOp::History), Fault::Timeout);
-    assert_eq!(decided_on(&site), Some(Why::On));
+    assert_eq!(decided_on(site), Some(Why::On));
 }
 
 #[test]
@@ -86,9 +93,9 @@ fn an_answer_which_cannot_be_read_fails_closed() {
     // run, as the e2e file proves.
     let w = control(&[]);
     let labels = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Several), Fault::Timeout);
-    assert_eq!(decided_on(&labels), Some(Why::Unreadable));
+    assert_eq!(decided_on(labels), Some(Why::Unreadable));
     let events = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::History), Fault::Timeout);
-    assert_eq!(decided_on(&events), Some(Why::Unreadable));
+    assert_eq!(decided_on(events), Some(Why::Unreadable));
 }
 
 #[test]

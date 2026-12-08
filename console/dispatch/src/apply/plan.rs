@@ -1391,7 +1391,7 @@ impl Writer {
                 return false;
             }
         };
-        let mark_of = self.mark_of;
+        let mark_of = self.mark_of.clone();
         let has = |l: &str| mark_of(l).is_some_and(|m| have.contains(&m));
         let (mut later, mut new) = (false, false);
         let mut mine = Vec::new();

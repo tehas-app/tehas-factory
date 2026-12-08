@@ -158,6 +158,10 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     ("TEHAS_PROC_DIR", "a test's /proc"),
     ("TEHAS_SETTINGS_CMD", "a test's console for the settings"),
+    (
+        "TEHAS_ADAPTER_SOCK_DIR",
+        "the adapter host's socket directory, given by the operator to each program that takes its ports",
+    ),
     ("TEHAS_GATE_POLL", "release tooling, not installed"),
     ("TEHAS_PACK_ROOT", "release tooling, not installed"),
     (

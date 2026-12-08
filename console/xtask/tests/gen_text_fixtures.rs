@@ -26,11 +26,11 @@ fn fixtures() -> PathBuf {
 
 #[test]
 fn the_committed_text_fixtures_are_the_rendered_spec() {
-    let out = std::env::temp_dir().join(format!("xtask-gen-text-fixtures-{}", std::process::id()));
-    std::fs::create_dir_all(&out).expect("the run directory");
+    // A guard: the directory goes when the test ends, a failed one too.
+    let out = tehas_core::testdir::TestDir::new("xtask-gen-text-fixtures");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["gen-text-fixtures", "--out"])
-        .arg(&out)
+        .arg(out.path())
         .status()
         .expect("the generator runs");
     assert!(status.success(), "the generator failed to render");
@@ -60,5 +60,4 @@ fn the_committed_text_fixtures_are_the_rendered_spec() {
         }
         assert_eq!(want, got, "{name}");
     }
-    std::fs::remove_dir_all(&out).ok();
 }

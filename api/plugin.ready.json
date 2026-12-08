@@ -14,11 +14,9 @@
       ],
       "state": "ready",
       "refusal": null,
-      "image": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "manifest_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      "bases": [
-        "node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      ],
+      "package_sha256": null,
+      "vetted_serial": null,
       "last_run": {
         "kind": "refresh",
         "trigger": "timer",
@@ -27,8 +25,7 @@
         "result": "done",
         "tokens": 120000
       },
-      "tokens_today": 120000,
-      "status_unwritten": null
+      "tokens_today": 120000
     }
   ]
 }

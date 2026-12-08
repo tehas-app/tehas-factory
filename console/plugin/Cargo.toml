@@ -1,6 +1,5 @@
-# The plugins' programs (docs/specs/2026-11-21-plugins-security.md and
-# -web.md): the run of a plugin's container with its model socket and the
-# timer's tick, and the rules of the gate of the views, whose program is
+# The rules of the plugins' gate of the views
+# (docs/specs/2026-11-21-plugins-security.md and -web.md), whose program is
 # ../plugin-gate. A member of the workspace in ../Cargo.toml.
 [package]
 name = "tehas-plugin"
@@ -13,28 +12,19 @@ publish = false
 name = "tehas_plugin"
 path = "src/lib.rs"
 
-[[bin]]
-name = "tehas-plugin"
-path = "src/main.rs"
-
 [dependencies]
-# The swap of a view into place, one rename that exchanges two directories.
-rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 serde_json = "1"
 # The hashes of a page's inline blocks, and of the hand-off's nonce.
 sha2 = "0.10"
-# The mask, for the description of a hook's status (src/status.rs), and
-# the page's reader (html5ever's tokenizer and tree builder), which the
-# gate's policy reads a page with (src/gate/csp.rs).
+# The page's reader of the mask (html5ever's tokenizer and tree builder),
+# which the gate's policy reads a page with (src/gate/csp.rs).
 tehas-core = { path = "../core", features = ["mask"] }
-# The envelope of the event that asked for a hook (src/run.rs), and the code
-# host a hook's status is read and written through (src/status.rs).
+# The accounts and sign-in handles the gate asks through (src/gate.rs).
 tehas-ports = { path = "../ports" }
-# The code host the program's wiring gives (src/main.rs alone).
-tehas-github = { path = "../github" }
-# The fetch's seam, the plugin's state and the store (ops/src/plugin).
+# The paths of a plugin's view and hook verdicts (ops/src/plugin/runs.rs).
 tehas-ops = { path = "../ops" }
 
 [dev-dependencies]
-# The seam's fake answers for git and docker.
-tehas-ops = { path = "../ops", features = ["testing"] }
+# The operator's site served from the ports' fake, which a test hands
+# the program's logic through its own caller socket (adapter-api/src/serve.rs).
+tehas-adapter-api = { path = "../adapter-api" }

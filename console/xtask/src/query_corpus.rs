@@ -122,8 +122,7 @@ mod tests {
 
     #[test]
     fn a_write_then_a_check_holds_and_a_changed_byte_does_not() {
-        let dir = std::env::temp_dir().join(format!("xtask-corpus-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tehas_core::testdir::TestDir::new("xtask-corpus");
         let file = dir.join("corpus.json");
         let write = Args {
             out: file.clone(),
@@ -143,6 +142,5 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"corpus\":1}\n");
         std::fs::remove_file(&file).unwrap();
         assert_eq!(run(&check, Ok("{\"corpus\":1}\n".into())), 1);
-        std::fs::remove_dir(&dir).unwrap();
     }
 }

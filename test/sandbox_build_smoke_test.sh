@@ -324,7 +324,7 @@ printf 'ARG TEHAS_BASE\nFROM $TEHAS_BASE\n' >"$layer_file"
 "$home/libexec/console" sandbox layer "$layer_file" >"$fx/layer-label"
 t_run "$build --if-moved"
 t_eq "$t_rc" 0
-t_contains "$t_out" "is on $head, release v0.15.80"
+t_contains "$t_out" "is on $head, release v0.16.80"
 t_lacks "$(t_calls docker)" "build"
 
 t_case "with --if-moved a changed sandbox.Dockerfile is rebuilt and the layer labelled with its sum (#2496)"

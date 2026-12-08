@@ -10,8 +10,8 @@ use crate::{
     unknown, Account, AccountId, Applied, At, Body, Bound, ChangeDigest, ChangeNo, ChangeToken,
     Cites, Closed, Comment, CommentId, CommitId, Cursor, Depth, Did, Edit, Got, Item, ItemName,
     Kind, Mark, MarkId, MarkName, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, Outcome,
-    Posted, Priority, ProjectName, Ref, Reports, Revision, TargetId, TicketKey, Took, WebLink,
-    Whole, Window, Within,
+    Posted, Priority, ProjectName, Ref, Reports, Revision, StableId, TargetId, TicketKey, Took,
+    WebLink, Whole, Window, Within,
 };
 
 /// Whether a ticket is open, and why it closed.
@@ -59,9 +59,13 @@ pub struct TicketDigest {
     pub labels: Vec<String>,
     /// The marks it carries now, each with the id the board read saw, as
     /// `Tickets::marks` answers them: the credit judge checks the pin
-    /// against these too (#4020). Empty where the read gave no ids, which
-    /// enforces nothing. A decision input unlike `labels`, and a second
-    /// look at the same labels: the board's own view, not a new read.
+    /// against these too (#4020). The answer names each mark the ticket
+    /// carries with the id the board saw: on a ticket that carries marks,
+    /// a list present and empty is refused as malformed (#4112), unlike a
+    /// withheld field, which enforces nothing. Missing, it reads as empty,
+    /// so it is refused there too. A decision input unlike `labels`, and a
+    /// second look at the same labels: the board's own view, not a new
+    /// read.
     #[serde(default)]
     pub marks_held: Vec<MarkHeld>,
     /// The target, with its title as the site names it now.
@@ -73,6 +77,23 @@ pub struct TicketDigest {
     /// as None.
     #[serde(default)]
     pub parent: Option<Ref<TicketKey>>,
+    /// The item's own id on the site, which the adapter promises survives
+    /// a move of the item. A law on it: no two items give one. None where
+    /// the site names none or the read did not ask; absent is allowed and
+    /// proves nothing. Missing, it reads as None.
+    #[serde(default)]
+    pub stable_id: Option<StableId>,
+    /// Where the site itself holds the item's page. None where the read
+    /// gave none; a caller that must show a page takes `link`. Missing, it
+    /// reads as None.
+    #[serde(default)]
+    pub url: Option<WebLink>,
+    /// The stable id of the ticket this one is a part of, where the site
+    /// has one and the read took it. None where it is a part of none, or
+    /// where the parent's stable id is unknown: `parent` says which of the
+    /// two. Missing, it reads as None.
+    #[serde(default)]
+    pub parent_stable_id: Option<StableId>,
     /// When it was filed.
     pub created: At,
     /// When the site last saw the ticket change, as it records it: a
@@ -103,7 +124,10 @@ new!(
     marks_held,
     target,
     author,
-    parent
+    parent,
+    stable_id,
+    url,
+    parent_stable_id
 );
 
 /// A ticket's target as the site names it now: its id, its title, whether

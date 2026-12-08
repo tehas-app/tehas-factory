@@ -31,13 +31,7 @@
 # analytics program, the MCP server, the state store, the attachment checker,
 # the dispatcher and the cycle's supervisor, Rust programs in the Cargo
 # workspace console/ (the other six in console/analytics, console/mcp,
-# console/store, console/attach, console/dispatch and console/cycle). While plugins
-# are on (TEHAS_PLUGIN) it compiles the runner (console/plugin,
-# libexec/tehas-plugin) and installs its units: the templates of a run,
-# tehas-plugin@.service and tehas-plugin-hook@.service, and tehas-plugin.timer
-# with its service; off, none of them. The timer of a feature that is off,
-# which an earlier release left enabled, is stopped and disabled, its files
-# kept. A real
+# console/store, console/attach, console/dispatch and console/cycle). A real
 # run builds each with cargo in this checkout (console/target, which git
 # ignores) and installs them as libexec/console, libexec/analytics,
 # libexec/tehas-mcp, libexec/store, libexec/attach, libexec/tehas-dispatch and
@@ -725,18 +719,16 @@ for f in "$root"/lib/polyfill-*.sh; do
   files+=("lib/${f##*/}|$TEHAS_HOME/lib/${f##*/}|644")
 done
 shopt -u nullglob
-# What a feature that is on installs besides the rest: the plugins' runner and units
-# (console/ops/src/update/host.rs). Off,
-# none of it is installed or compared.
+# What a feature that is on installs besides the rest: the plugins' gate and its
+# unit (console/ops/src/update/host.rs). Off, none of it is installed or
+# compared.
 featured=$(export "${!TEHAS_@}"; "$loaded_console" update featured) ||
   { echo "tehas: the console at $loaded_console could not name what the features that are on install; nothing was installed" >&2; exit 1; }
 featured_programs=()
-idle_timers=()
 while read -r kind name; do
   case $kind in
     program) featured_programs+=("$name") ;;
     unit) files+=("systemd/$name|$units/$name|644") ;;
-    idle) idle_timers+=("$name") ;;
   esac
 done <<<"$featured"
 
@@ -1142,17 +1134,6 @@ for unit in tehas-refresh.timer tehas-refresh.service tehas-improve.timer tehas-
   [ "$check" = 0 ] || note "stale: $scan_units/$unit"
 done
 
-# The timers of features that are off, which an earlier release may have
-# installed and a person enabled. Found here; in step 5 each enabled one is
-# stopped and disabled. Its files stay for the release that ships the feature.
-idle_on=()
-for timer in ${idle_timers[@]+"${idle_timers[@]}"}; do
-  [ -e "$units/$timer" ] || continue
-  systemctl --user is-enabled --quiet "$timer" 2>/dev/null || continue
-  idle_on+=("$timer")
-  [ "$check" = 0 ] || note "enabled: $units/$timer (its feature is off; a real run disables it)"
-done
-
 # The slice file on the host, which the console compares with the one in this
 # checkout, and what the sandbox image says of the images a cycle is given
 # (console/ops/src/update/report.rs). Inside the tests the slice is not checked
@@ -1176,7 +1157,7 @@ if [ "$check" = 1 ]; then
   bashrc_ok || asked+=(--shell-missing "$bashrc")
   rc=0
   printf '%s\n' "${report[@]}" | "$loaded_console" update report "$root" "$instance" "${slice[@]}" "${images[@]}" \
-    "${asked[@]}" --drift "$((${#changed[@]} + sandbox_drift + ${#old_units[@]} + ${#idle_on[@]}))" --store "$store_refusal" \
+    "${asked[@]}" --drift "$((${#changed[@]} + sandbox_drift + ${#old_units[@]}))" --store "$store_refusal" \
     --login "$login_bin" "$login_fix" --steps "$steps_console" || rc=$?
   case $rc in
     0 | 1) exit "$rc" ;;
@@ -1357,13 +1338,6 @@ if [ "${#old_units[@]}" -gt 0 ]; then
   [ "$gone" = 0 ] || systemctl --user daemon-reload >/dev/null 2>&1 ||
     echo "later: systemctl --user daemon-reload   (units of a retired feature are removed)"
 fi
-for timer in ${idle_on[@]+"${idle_on[@]}"}; do
-  if systemctl --user disable --now "$timer" >/dev/null 2>&1; then
-    echo "systemd: stopped and disabled $timer: its feature is off (the unit files stay)"
-  else
-    echo "later: systemctl --user disable --now $timer   (its feature is off)"
-  fi
-done
 
 # Where the manual puts TEHAS_TEST_FEATURES on a lab host. Only a lab build
 # reads it, so after any other run the file does nothing but mislead.

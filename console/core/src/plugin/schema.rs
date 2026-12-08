@@ -37,7 +37,9 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         "then",
         "else",
         "minItems",
+        "prefixItems",
         "maxProperties",
+        "propertyNames",
         "default",
     ];
     for key in s.keys() {
@@ -139,6 +141,11 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         {
             return false;
         }
+        if let Some(prefix) = s.get("prefixItems").and_then(Value::as_array) {
+            if !list.iter().zip(prefix).all(|(x, p)| fits(x, p)) {
+                return false;
+            }
+        }
         if let Some(item) = s.get("items") {
             if !list.iter().all(|x| fits(x, item)) {
                 return false;
@@ -156,6 +163,12 @@ pub fn fits(v: &Value, s: &Value) -> bool {
             .is_some_and(|n| (m.len() as u64) > n)
         {
             return false;
+        }
+        // A map's keys, each a string held to the schema there.
+        if let Some(names) = s.get("propertyNames") {
+            if !m.keys().all(|k| fits(&json!(k), names)) {
+                return false;
+            }
         }
         let props = s.get("properties").and_then(Value::as_object);
         if let Some(req) = s.get("required").and_then(Value::as_array) {
@@ -250,6 +263,20 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     let mut v2 = api("plugin.sample.json");
     v2["plugins"][0]["grants"][0] = json!("gate:verify");
     assert!(!fits(&v2, &s));
+    // An adapter's package digest and the serial it was accepted under.
+    let mut filled = api("plugin.ready.json");
+    filled["plugins"][0]["package_sha256"] = json!("a".repeat(64));
+    filled["plugins"][0]["vetted_serial"] = json!(7);
+    assert!(fits(&filled, &s), "a digested adapter under a serial");
+    let mut short = api("plugin.sample.json");
+    short["plugins"][0]["package_sha256"] = json!("abc");
+    assert!(!fits(&short, &s), "a digest that is not a whole sha");
+    let mut under = api("plugin.sample.json");
+    under["plugins"][0]["vetted_serial"] = json!(-1);
+    assert!(!fits(&under, &s), "a serial under zero");
+    let mut word = api("plugin.sample.json");
+    word["plugins"][0]["vetted_serial"] = json!("seven");
+    assert!(!fits(&word, &s), "a serial that is text");
 }
 
 #[test]
@@ -316,6 +343,59 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
     }
 }
 
+/// The context a plugin's run is told. Nothing writes it now; the schema
+/// and its samples stay for the plugins still being built, and this holds
+/// them to each other.
+#[test]
+fn the_samples_of_a_plugin_context_fit_its_schema() {
+    let s = api("plugin-context.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugin-context.schema.json"
+    );
+    closed(&s);
+    for name in ["refresh", "hook", "call"] {
+        assert!(
+            fits(&api(&format!("plugin-context.{name}.json")), &s),
+            "{name}"
+        );
+    }
+    // The least each kind may be: nothing granted beyond the run itself.
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    for (kind, trigger) in [("refresh", "host"), ("hook", "host"), ("call", "mcp")] {
+        let mut least = json!({"kind": kind, "trigger": trigger, "commit": commit});
+        if kind == "call" {
+            least["tool"] = json!("find-doc");
+        }
+        assert!(fits(&least, &s), "{least}");
+    }
+    let mut person = api("plugin-context.refresh.json");
+    person["login"] = json!("someone");
+    assert!(!fits(&person, &s));
+    let mut refresh = api("plugin-context.hook.json");
+    refresh["kind"] = json!("refresh");
+    assert!(!fits(&refresh, &s), "only a hook names a pull request");
+    let mut model = api("plugin-context.hook.json");
+    model["model"] = json!({"id": "plugin", "tokens": 5});
+    assert!(!fits(&model, &s), "a hook has no model");
+    let mut tool = api("plugin-context.refresh.json");
+    tool["tool"] = json!("find-doc");
+    assert!(!fits(&tool, &s), "only a call names a tool");
+    let mut model = api("plugin-context.call.json");
+    model["model"] = json!({"id": "plugin", "tokens": 5});
+    assert!(!fits(&model, &s), "a call has no model");
+    let mut none = api("plugin-context.refresh.json");
+    none["model"]["tokens"] = json!(0);
+    assert!(!fits(&none, &s), "a budget of no tokens");
+    let mut short = api("plugin-context.call.json");
+    short["commit"] = json!("0123");
+    assert!(!fits(&short, &s), "a commit is a whole sha");
+    let mut gone = api("plugin-context.call.json");
+    gone["trigger"] = json!("tick");
+    assert!(!fits(&gone, &s), "a trigger the schema does not name");
+}
+
 #[test]
 fn a_keyword_the_check_does_not_know_fails() {
     let got = std::panic::catch_unwind(|| fits(&json!(1), &json!({"oneOf": []})));
@@ -373,4 +453,101 @@ fn the_keywords_of_the_manifest_schema_are_checked_both_ways() {
         !fits(&json!({"a": 1, "b": 2, "c": 3}), &two),
         "over the bound"
     );
+}
+
+/// The messages of a plugin's view (host/fun/kit/plugin-view.js): each
+/// sample fits its schema, a view's messages are closed, and each bound a
+/// schema states refuses one step past it.
+#[test]
+fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
+    let id = |n: &str| format!("https://github.com/tehas-app/tehas-factory/api/{n}.schema.json");
+    let samples: [(&str, &[&str]); 5] = [
+        ("plugin-view-ready", &["sample"]),
+        ("plugin-view-press", &["sample"]),
+        ("plugin-view-output", &["sample", "empty"]),
+        ("plugin-view-answer", &["result", "refused"]),
+        ("plugin-view-error", &["sample"]),
+    ];
+    for (name, of) in samples {
+        let s = api(&format!("{name}.schema.json"));
+        assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+        assert_eq!(s["$id"], id(name));
+        for sample in of {
+            let v = api(&format!("{name}.{sample}.json"));
+            assert!(fits(&v, &s), "{name}.{sample}");
+            assert_eq!(v["v"], 1, "{name}.{sample}");
+        }
+        let mut later = api(&format!("{name}.{}.json", of[0]));
+        later["v"] = json!(2);
+        assert!(!fits(&later, &s), "{name}: a later version");
+        let mut other = api(&format!("{name}.{}.json", of[0]));
+        other["type"] = json!("module");
+        assert!(!fits(&other, &s), "{name}: another type");
+    }
+    // A view's messages are closed: a field of its own, a confirm among
+    // them, is refused.
+    let ready = api("plugin-view-ready.schema.json");
+    closed(&ready);
+    let press = api("plugin-view-press.schema.json");
+    assert_eq!(press["additionalProperties"], json!(false));
+    let sample = api("plugin-view-press.sample.json");
+    let mut confirmed = sample.clone();
+    confirmed["confirmed"] = json!(true);
+    assert!(!fits(&confirmed, &press));
+    let mut extra = api("plugin-view-ready.sample.json");
+    extra["at"] = json!(1);
+    assert!(!fits(&extra, &ready));
+    let broken: [(&str, Value); 7] = [
+        ("action", json!("Refresh")),
+        ("action", json!("a".repeat(17))),
+        ("nonce", json!("5F0C2A9E4B7D13C86A2E9F01D4B3C7A8")),
+        ("nonce", json!("5f0c2a9e4b7d13c86a2e9f01d4b3c7a")),
+        ("args", json!([])),
+        ("args", json!(null)),
+        ("v", json!("1")),
+    ];
+    for (field, v) in broken {
+        let mut b = sample.clone();
+        b[field] = v.clone();
+        assert!(!fits(&b, &press), "{field} {v}");
+    }
+    let mut long = sample.clone();
+    long["action"] = json!("a".repeat(16));
+    assert!(fits(&long, &press));
+    // An answer has a result or an error, never both and never neither.
+    let answer = api("plugin-view-answer.schema.json");
+    let mut both = api("plugin-view-answer.result.json");
+    both["error"] = json!({"code": "failed", "text": "The run failed."});
+    assert!(!fits(&both, &answer));
+    let mut neither = api("plugin-view-answer.result.json");
+    neither.as_object_mut().unwrap().remove("result");
+    assert!(!fits(&neither, &answer));
+    // A null result is a result.
+    let mut null = api("plugin-view-answer.result.json");
+    null["result"] = Value::Null;
+    assert!(fits(&null, &answer));
+    // A later release may add an error code: the schema takes a word it
+    // does not list, so a reader reads it as a refusal, not a misfit.
+    let error = api("plugin-view-error.schema.json");
+    let mut code = api("plugin-view-error.sample.json");
+    code["code"] = json!("later-code");
+    assert!(fits(&code, &error));
+    code["code"] = json!("Later");
+    assert!(!fits(&code, &error));
+    let mut text = api("plugin-view-error.sample.json");
+    text["text"] = json!("x".repeat(140));
+    assert!(fits(&text, &error));
+    text["text"] = json!("x".repeat(141));
+    assert!(!fits(&text, &error));
+    // A host's message may gain a field in a later release.
+    let output = api("plugin-view-output.schema.json");
+    let mut more = api("plugin-view-output.sample.json");
+    more["later"] = json!(1);
+    assert!(fits(&more, &output));
+    let mut file = api("plugin-view-output.sample.json");
+    file["files"]["a.txt"] = json!(1);
+    assert!(!fits(&file, &output));
+    let mut at = api("plugin-view-output.sample.json");
+    at["run"]["at"] = json!("yesterday");
+    assert!(!fits(&at, &output));
 }

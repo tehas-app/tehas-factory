@@ -141,6 +141,7 @@ const SMALL: World = World {
     site: &["realms"],
     cores: &[("People", "token")],
     later: &[],
+    imports: &["outcome"],
 };
 
 fn small() -> String {
@@ -189,6 +190,25 @@ fn the_world_is_tehas_adapter_and_imports_its_type_owner_alone() {
     assert_eq!(
         block(&text, "world adapter {"),
         "world adapter {\n  import outcome;\n  export site;\n}"
+    );
+}
+
+#[test]
+fn the_world_imports_what_it_lists_in_order() {
+    let text = render(
+        &World {
+            imports: &["outcome", "http", "log"],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
+    )
+    .expect("the small world renders");
+    assert_eq!(
+        block(&text, "world adapter {"),
+        "world adapter {\n  import outcome;\n  import http;\n  import log;\n  export site;\n}"
     );
 }
 
@@ -294,6 +314,420 @@ fn a_handle_is_a_resource_the_site_opens_with_its_supertraits_methods() {
     assert!(text.contains("  /// The realms this site serves.\n  realms: func() -> list<realm>;\n"));
 }
 
+/// A site with a second handle, whose trait stands on the first's: the
+/// write handle beside its read handle, as the world's tickets are.
+const SITE_WRITE: &str = r#"
+/// One realm's supplier.
+pub trait Site: Send + Sync {
+    /// The realms this site serves.
+    fn realms(&self) -> &[Realm];
+    /// A people handle.
+    fn people(&self, by: &Actor, caller: Caller) -> Got<Box<dyn People + Send>>;
+    /// A writer handle.
+    fn writer(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Writer + Send>>;
+    /// Calls by caller.
+    fn meter(&self) -> Vec<MeterRow>;
+}
+"#;
+
+/// The people port's writes, on the reads' trait.
+const WRITER: &str = r#"
+/// The people port's writes.
+pub trait Writer: People {
+    /// Write a note.
+    fn note(&mut self, who: &Login, text: String) -> Got<bool>;
+}
+"#;
+
+/// A write resource holds its own trait's methods alone: the read handle
+/// it stands beside owns its trait, so the chain stops at a handle, and
+/// `take-reports` comes from the site's template once, never through a
+/// chain (Q-12).
+#[test]
+fn a_write_resource_holds_its_own_methods_beside_its_read_handle() {
+    let text = render(
+        &World {
+            handles: &[("People", "people"), ("Writer", "writer")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE_WRITE.to_string()),
+            ("people.rs".to_string(), format!("{PEOPLE}\n{WRITER}")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        block(&text, "resource writer {"),
+        "resource writer {\n\
+         \x20   /// A writer handle.\n\
+         \x20   open: static func(by: actor, caller: caller) -> result<writer, outcome>;\n\
+         \x20   /// The reports since the last take.\n\
+         \x20   take-reports: func() -> list<report>;\n\
+         \x20   /// Write a note.\n\
+         \x20   note: func(who: login, text: string) -> result<bool, outcome>;\n\
+         \x20 }"
+    );
+    // The reads' methods stay with the read resource, and `take-reports`
+    // is the template's once for each, never twice through the chain.
+    assert_eq!(text.matches("take-reports: func()").count(), 2, "{text}");
+    assert_eq!(text.matches("me: func()").count(), 1, "{text}");
+}
+
+/// The ports make a write handle beside the read it pairs with.
+#[test]
+fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
+    assert_eq!(
+        PORTS.handles,
+        [
+            ("Identity", "identity"),
+            ("Tickets", "tickets"),
+            ("TicketWrites", "ticket_writes"),
+            ("Blueprints", "blueprints"),
+            ("BlueprintWrites", "blueprint_writes"),
+            ("CodeHost", "code_host"),
+            ("CodeHostWrites", "code_host_writes"),
+            ("Board", "board"),
+        ]
+    );
+    let text = generate(&root()).unwrap();
+    for (_, name) in PORTS.handles {
+        let opened = block(&text, &format!("resource {} {{", name.replace('_', "-")));
+        let fns: Vec<&str> = opened
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains("func("))
+            .collect();
+        assert!(
+            fns[0].starts_with("open: static func(by: actor, caller: caller)"),
+            "{name}: {}",
+            fns[0]
+        );
+        assert!(
+            fns[1].starts_with("take-reports: func() -> list<report>"),
+            "{name}: {}",
+            fns[1]
+        );
+    }
+    // The write resources hold none of the reads.
+    let writes = block(&text, "resource ticket-writes {");
+    for read in ["cite:", "link:", "ticket:", "marks:", "notes:", "list:"] {
+        assert!(
+            !writes.lines().any(|l| l.trim().starts_with(read)),
+            "{read} is in the write resource:\n{writes}"
+        );
+    }
+    let writes = block(&text, "resource blueprint-writes {");
+    for read in ["cite:", "link:", "blueprint:", "comments:", "fetch:"] {
+        assert!(
+            !writes.lines().any(|l| l.trim().starts_with(read)),
+            "{read} is in the write resource:\n{writes}"
+        );
+    }
+    let writes = block(&text, "resource code-host-writes {");
+    for read in [
+        "cite:",
+        "link:",
+        "facts:",
+        "change:",
+        "download:",
+        "archive:",
+        "remote:",
+    ] {
+        assert!(
+            !writes.lines().any(|l| l.trim().starts_with(read)),
+            "{read} is in the write resource:\n{writes}"
+        );
+    }
+}
+
+/// The real ports: the board holds `Board`'s joined reads in the trait's
+/// order, and `as_blockers`, which the ports provide, crosses as the rest
+/// do: an adapter that serves the board answers it, and one that leaves
+/// the board to the host's `Join` refuses `open` alone.
+#[test]
+fn the_ports_board_holds_its_joined_reads_and_the_provided_as_blockers() {
+    let text = generate(&root()).unwrap();
+    let board = block(&text, "resource board {");
+    let fns: Vec<&str> = board
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains("func("))
+        .collect();
+    assert_eq!(
+        fns,
+        [
+            "open: static func(by: actor, caller: caller) -> result<board, outcome>;",
+            "take-reports: func() -> list<report>;",
+            "open-work: func(ask: board-ask, bound: bound) -> result<open-work, outcome>;",
+            "work-item: func(key: ticket-key, ask: board-ask) -> result<work-item, outcome>;",
+            "closed-work: func(ask: board-ask, since: at, bound: bound) -> result<whole-tuple-ticket-key-result-work-item-outcome, outcome>;",
+            "target-work: func(ask: board-ask, target: target-id, bound: bound) -> result<whole-tuple-ticket-key-result-work-item-outcome, outcome>;",
+            "open-changes: func(ask: change-ask, bound: bound) -> result<whole-change-item, outcome>;",
+            "as-blockers: func(numbers: list<string>) -> list<tuple<string, result<blocker, outcome>>>;",
+        ]
+    );
+}
+
+/// The real ports: the code host's `download` and `archive` are sinks,
+/// its `remote` answers the URL alone, and its writes that send files
+/// name them by sum, the bytes read through `blobs`, which the world
+/// imports last.
+#[test]
+fn the_ports_code_host_streams_as_sinks_and_its_writes_read_blobs() {
+    assert!(PORTS.later.iter().all(|(handle, _)| *handle != "CodeHost"));
+    assert_eq!(PORTS.imports, ["outcome", "http", "log", "blobs"]);
+    let text = generate(&root()).unwrap();
+    let reads = block(&text, "resource code-host {");
+    for line in [
+        "    download: func(tag: tag-name, file: file-name, limit: string) -> result<outbound, outcome>;\n",
+        "    archive: func(at: commit-id, limit: string) -> result<outbound, outcome>;\n",
+        "    remote: func(access: access) -> result<git-remote, outcome>;\n",
+    ] {
+        assert!(reads.contains(line), "{line} is not in:\n{reads}");
+    }
+    let writes = block(&text, "resource code-host-writes {");
+    for line in [
+        "    propose: func(p: proposal) -> result<proposed, applied-proposal-part>;\n",
+        "    upload: func(release: release-id, name: file-name, file: sum) -> result<_, outcome>;\n",
+    ] {
+        assert!(writes.contains(line), "{line} is not in:\n{writes}");
+    }
+    assert_eq!(
+        writes.matches(BLOBS_DOCS.lines().next().unwrap()).count(),
+        2
+    );
+    assert!(
+        text.contains("  import log;\n  import blobs;\n  export site;\n"),
+        "{text}"
+    );
+    assert!(!text.contains("git-credential"), "a credential crosses");
+}
+
+/// The files a write sends, a `&dyn Blobs` argument, are not written: the
+/// adapter reads them through `blobs`, and the docs say so after its own.
+/// A world that imports no `blobs` has no way to read them.
+#[test]
+fn a_write_that_sends_files_reads_them_through_blobs() {
+    const NOTE: &str = "fn count(&mut self, since: At) -> Got<u64>;";
+    const SEND: &str = "fn count(&mut self, since: At, files: &dyn Blobs) -> Got<u64>;";
+    const BLOBS: &str = "/// Files by sum.\npub trait Blobs {\n    /// The bytes.\n    fn open(&self, sum: &At) -> Option<Vec<u8>>;\n}\n";
+    let sources = |people: String| {
+        vec![
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), people),
+            ("extra.rs".to_string(), BLOBS.to_string()),
+        ]
+    };
+    let world = World {
+        imports: &["outcome", "blobs"],
+        ..SMALL
+    };
+    let text = render(&world, &sources(PEOPLE.replace(NOTE, SEND))).unwrap();
+    assert!(
+        text.contains(
+            "    /// How many people, at most.\n\
+             \x20   ///\n\
+             \x20   /// Its files are not arguments: the adapter reads them through `blobs`, by\n\
+             \x20   /// the sums the call names, while the call is in flight (10.2).\n\
+             \x20   count: func(since: at) -> result<string, outcome>;\n"
+        ),
+        "{text}"
+    );
+    assert!(!small().contains("blobs"), "{}", small());
+    let err = render(&SMALL, &sources(PEOPLE.replace(NOTE, SEND))).unwrap_err();
+    assert!(err.contains("imports no blobs"), "{err}");
+    // A writer is a sink, never the files: `&mut dyn Blobs` has no WIT.
+    let err = render(
+        &world,
+        &sources(PEOPLE.replace(NOTE, &SEND.replace("&dyn", "&mut dyn"))),
+    )
+    .unwrap_err();
+    assert!(err.contains("no WIT"), "{err}");
+}
+
+/// A `Remote` holds a credential, so it crosses as its URL alone: the
+/// host fills the credential (10.2), and no secret crosses.
+#[test]
+fn a_remote_crosses_as_its_url() {
+    const ME: &str = "fn me(&mut self) -> Got<Person>;";
+    const REMOTE: &str = "\
+/// Where git goes, and a credential.
+pub struct Remote {
+    /// The remote.
+    pub url: GitRemote,
+    /// The credential.
+    pub with: Option<Token>,
+}
+
+opaque!(
+    /// A git URL.
+    GitRemote
+);
+";
+    let text = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(ME, "fn me(&mut self) -> Got<Remote>;"),
+            ),
+            ("extra.rs".to_string(), REMOTE.to_string()),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains("    me: func() -> result<git-remote, outcome>;\n"),
+        "{text}"
+    );
+    assert!(text.contains("  type git-remote = string;\n"), "{text}");
+    assert!(!text.contains("record remote"), "{text}");
+    assert!(!text.contains("token"), "{text}");
+}
+
+/// The real ports: `BlueprintWrites::open` is written `open-blueprint`,
+/// and `Blueprints::fetch` is a sink that answers the request, so the
+/// site uses `outbound` from `http`.
+#[test]
+fn the_ports_blueprints_open_by_name_and_fetch_as_a_sink() {
+    let text = generate(&root()).unwrap();
+    let writes = block(&text, "resource blueprint-writes {");
+    assert!(
+        writes.contains(
+            "    open-blueprint: func(new: new-blueprint) -> result<posted-blueprint-no, outcome>;\n"
+        ),
+        "{writes}"
+    );
+    let reads = block(&text, "resource blueprints {");
+    assert!(
+        reads.contains(
+            "    fetch: func(a: attachment-id, limit: string) -> result<outbound, outcome>;\n"
+        ),
+        "{reads}"
+    );
+    let site = block(&text, "interface site {");
+    assert!(site.contains("  use http.{outbound};\n"), "{site}");
+}
+
+/// A sink, a `&mut dyn Write` argument, is not written: the method answers
+/// the request to make, from `http`, and the docs say so after its own.
+#[test]
+fn a_sink_answers_the_request_the_host_sends() {
+    const SINK: &str = "fn count(&mut self, since: At) -> Got<u64>;";
+    const FETCH: &str =
+        "fn fetch(&mut self, who: &Login, limit: u64, into: &mut dyn std::io::Write) -> Did;";
+    const DID: &str = "/// Done, or why not.\npub type Did = Result<(), Outcome>;\n";
+    let world = World {
+        imports: &["outcome", "http"],
+        ..SMALL
+    };
+    let text = render(
+        &world,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.replace(SINK, FETCH)),
+            ("extra.rs".to_string(), DID.to_string()),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains(
+            "    /// How many people, at most.\n\
+             \x20   ///\n\
+             \x20   /// A sink: the adapter answers the request that fetches the bytes, and the\n\
+             \x20   /// host sends it through the gate on the call's route and streams the\n\
+             \x20   /// answer to the caller (10.2). The component never holds the bytes.\n\
+             \x20   fetch: func(who: login, limit: string) -> result<outbound, outcome>;\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("  use http.{outbound};\n"), "{text}");
+    // Without a sink the site uses nothing of http.
+    assert!(!small().contains("use http"));
+    // A world that imports no http has no request to answer with.
+    let err = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.replace(SINK, FETCH)),
+            ("extra.rs".to_string(), DID.to_string()),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("imports no http"), "{err}");
+    // A sink answers Did alone.
+    let err = render(
+        &world,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace(SINK, &FETCH.replace("-> Did", "-> Got<bool>")),
+            ),
+        ],
+    )
+    .unwrap_err();
+    assert!(err.contains("a sink answers Did"), "{err}");
+}
+
+/// A write trait's `open` is the constructor's name: it is written
+/// `open-<item>`, the trait's name less `Writes`.
+#[test]
+fn a_method_named_open_is_written_for_what_it_opens() {
+    let text = render(
+        &World {
+            handles: &[("People", "people"), ("Writer", "writer")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE_WRITE.to_string()),
+            (
+                "people.rs".to_string(),
+                format!(
+                    "{PEOPLE}\n{}",
+                    WRITER.replace(
+                        "/// Write a note.\n    fn note(&mut self, who: &Login, text: String) -> Got<bool>;",
+                        "/// Open a page.\n    fn open(&mut self, who: &Login) -> Got<bool>;"
+                    )
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    let writer = block(&text, "resource writer {");
+    assert!(
+        writer.contains("    open-writer: func(who: login) -> result<bool, outcome>;\n"),
+        "{writer}"
+    );
+    assert_eq!(writer.matches("    open:").count(), 1, "{writer}");
+    let text = render(
+        &World {
+            handles: &[("People", "people"), ("PageWrites", "writer")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE_WRITE.replace("dyn Writer", "dyn PageWrites")),
+            (
+                "people.rs".to_string(),
+                format!(
+                    "{PEOPLE}\n{}",
+                    WRITER
+                        .replace("pub trait Writer", "pub trait PageWrites")
+                        .replace(
+                            "/// Write a note.\n    fn note(&mut self, who: &Login, text: String) -> Got<bool>;",
+                            "/// Open a page.\n    fn open(&mut self, who: &Login) -> Got<bool>;"
+                        )
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    assert!(
+        text.contains("    open-page: func(who: login) -> result<bool, outcome>;\n"),
+        "{text}"
+    );
+}
+
 #[test]
 fn what_core_answers_and_what_the_world_does_not_hold_stay_out() {
     let text = small();
@@ -303,6 +737,28 @@ fn what_core_answers_and_what_the_world_does_not_hold_stay_out() {
             "{absent} is in:\n{text}"
         );
     }
+}
+
+/// The world's site holds `Site`'s own answers, and its deadline is the
+/// host's: `until` is listed with what core answers, never written.
+#[test]
+fn the_ports_site_holds_its_meter_and_names_and_leaves_until_to_the_host() {
+    assert_eq!(
+        PORTS.site,
+        ["realms", "meter", "mark_name", "marker_text"],
+        "the site's own answers"
+    );
+    assert!(PORTS.cores.contains(&("Site", "until")));
+    let text = generate(&root()).unwrap();
+    let site = block(&text, "interface site {");
+    for line in [
+        "  meter: func() -> list<meter-row>;\n",
+        "  mark-name: func(mark: mark) -> string;\n",
+        "  marker-text: func(marker: marker) -> string;\n",
+    ] {
+        assert!(site.contains(line), "{line} is not in:\n{site}");
+    }
+    assert!(!site.contains("until"), "until is in:\n{site}");
 }
 
 #[test]
@@ -348,7 +804,21 @@ fn a_type_it_cannot_write_is_an_error_naming_it() {
 
 #[test]
 fn the_ports_world_parses_as_wit() {
-    let text = generate(&root()).unwrap();
+    // With the files written by hand beside it, which the world imports.
+    let mut text = generate(&root()).unwrap();
+    let dir = root().join(OUT);
+    let dir = dir.parent().unwrap();
+    let mut hand: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "wit") && !p.ends_with(OUT))
+        .collect();
+    hand.sort();
+    assert!(!hand.is_empty(), "no WIT written by hand beside {OUT}");
+    for path in hand {
+        text.push('\n');
+        text.push_str(&std::fs::read_to_string(&path).unwrap());
+    }
     wit_parser::Resolve::new()
         .push_str(OUT, &text)
         .unwrap_or_else(|e| panic!("{OUT} does not parse: {e:?}\n{text}"));
@@ -582,4 +1052,72 @@ fn a_method_not_in_the_world_yet_stays_out() {
     .unwrap();
     assert!(!text.contains("is-group"), "{text}");
     assert!(text.contains("count: func("), "{text}");
+}
+
+#[test]
+fn the_held_world_holds_against_the_tree() {
+    check(&root()).expect("the held world is what the tree renders");
+}
+
+/// Copies the tree `from` to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &dest);
+        } else {
+            std::fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_stray_byte_in_the_held_world_is_refused_and_the_check_writes_nothing() {
+    let d = tehas_core::testdir::TestDir::new("adapter-wit-check");
+    copy_tree(&root().join(PORTS_SRC), &d.join(PORTS_SRC));
+    let held = d.join(OUT);
+    std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+    let good = generate(&d).unwrap();
+    std::fs::write(&held, format!("{good}\n")).unwrap();
+    let e = check(&d).expect_err("a stray byte is refused");
+    assert!(e.contains("is not the world the tree renders"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(&held).unwrap(),
+        format!("{good}\n"),
+        "the check never writes"
+    );
+    std::fs::remove_file(&held).unwrap();
+    assert!(check(&d).is_err(), "a missing file is refused");
+    assert!(!held.exists(), "the check never writes");
+    std::fs::write(&held, &good).unwrap();
+    check(&d).expect("the held bytes hold");
+}
+
+/// A closed set's one declaration is its enum too: the generator reads
+/// `closed_set!` as the enum with the `Unknown` arm the macro writes, so
+/// a set declares its closed list and its WIT from the same line (#3325).
+#[test]
+fn a_closed_set_is_read_as_its_enum_with_its_unknown_arm() {
+    let text = r#"
+closed_set! {
+    /// The moods of a run.
+    Mood {
+        /// Up.
+        Up,
+        /// Down.
+        Down,
+    },
+    "A mood this copy does not know.",
+}
+"#;
+    let ports = Ports::read(&[("mood.rs".to_string(), text.to_string())]).unwrap();
+    match ports.defs.get("Mood") {
+        Some(Def::Enum(e)) => {
+            let names: Vec<String> = e.variants.iter().map(|v| v.ident.to_string()).collect();
+            assert_eq!(names, ["Up", "Down", "Unknown"]);
+        }
+        _ => panic!("the closed set declares no enum"),
+    }
 }

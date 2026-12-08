@@ -19,17 +19,8 @@ use crate::deadline::{FS_CALL, GIT_CALL, MODEL_CALL};
 use crate::limits::MAX_TIME;
 use crate::run::{Operator, Run};
 
-/// The world, which names its package and version once.
-const WIT: &str = include_str!("../../../api/wit/plugin.wit");
-
-/// The world's package and its version, from its `package <name>@<version>;`.
-fn package() -> Option<(&'static str, &'static str)> {
-    WIT.lines().find_map(|l| {
-        l.strip_prefix("package ")?
-            .strip_suffix(';')?
-            .split_once('@')
-    })
-}
+/// The full name of the world's interface `name`: `tehas:plugin/driver@2.0.0`.
+pub(crate) use tehas_plugin_api::bindings::interface;
 
 /// Every function of the world and its deadline (H2), which the run's end
 /// cuts. Part 1.4 gives `fs.*`, `wasm.load`, `git` and `model.chat`. It has
@@ -73,13 +64,12 @@ fn deadline(name: &str) -> Option<Duration> {
 /// its name there, a resource's method as `[method]<resource>.<method>`.
 fn place(name: &str) -> Option<(String, String)> {
     deadline(name)?;
-    let (package, version) = package()?;
-    let (interface, function) = name.split_once('.')?;
+    let (face, function) = name.split_once('.')?;
     let function = match function.contains('.') {
         true => format!("[method]{function}"),
         false => function.to_string(),
     };
-    Some((format!("{package}/{interface}@{version}"), function))
+    Some((interface(face)?, function))
 }
 
 /// The host functions of a run whose data is `T`.
@@ -154,6 +144,13 @@ impl<T: 'static> Imports<T> {
         }
     }
 
+    /// The imports of a linker made whole elsewhere: the test world's,
+    /// which links the world and the fake to a `Host` of the fakes
+    /// (`crate::cases`).
+    pub(crate) fn from_linker(linker: Linker<Run<T>>) -> Imports<T> {
+        Imports { linker }
+    }
+
     pub(crate) fn linker(&self) -> &Linker<Run<T>> {
         &self.linker
     }
@@ -167,7 +164,8 @@ mod tests {
 
     #[test]
     fn a_name_is_its_interface_and_its_function() {
-        let (package, version) = package().expect("the world names its package");
+        let driver = interface("driver").expect("the world names its package");
+        let (package, version) = driver.split_once("/driver@").unwrap();
         assert_eq!(version, "2.0.0");
         assert!(package.ends_with(":plugin"), "{package}");
         let at = |interface: &str, function: &str| {

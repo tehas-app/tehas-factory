@@ -7,8 +7,10 @@
 //!   on the way (the last checked against the port, `Host`).
 //! - Each root is tied to its grant: `/product` to `product`, `/state` to
 //!   `keep`, `/feed/<n>.json` to `feed:<n>`, `/live/<n>.json` to
-//!   `live:<n>`, `/given/<issue>/...` to `files:<n>`. `/out` is always the
-//!   run's own. Only `/out` and `/state` take writes.
+//!   `live:<n>`, `/given/<issue>/...` to `files:<n>`. `/out` and `/work`
+//!   are always the run's own: `/out` is read back when the run ends,
+//!   `/work` is scratch and is not. Only `/out`, `/work` and `/state` take
+//!   writes.
 //! - A call its grants do not cover fails `not-granted`; a call no grant
 //!   could allow fails `refused`.
 //! - A listing of `/given` names the issues and nothing under them
@@ -188,7 +190,7 @@ impl Grants {
             }
         };
         match &path.root {
-            Root::Out(_) => Ok(()),
+            Root::Out(_) | Root::Work(_) => Ok(()),
             Root::State(_) => granted(self.keep, "keep"),
             Root::Product(_) if write => read_only("/product"),
             Root::Product(_) => granted(self.product, "product"),
@@ -226,6 +228,8 @@ pub struct RunPath {
 pub enum Root {
     Product(Rel),
     Out(Rel),
+    /// The run's scratch: writable, never read back.
+    Work(Rel),
     State(Rel),
     /// `/feed`, or `/feed/<name>.json`.
     Feed(Option<Name>),
@@ -246,6 +250,7 @@ impl RunPath {
         let root = match *first {
             "product" => Root::Product(Rel(owned(tail))),
             "out" => Root::Out(Rel(owned(tail))),
+            "work" => Root::Work(Rel(owned(tail))),
             "state" => Root::State(Rel(owned(tail))),
             "feed" => Root::Feed(match tail {
                 [] => None,

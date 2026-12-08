@@ -1,29 +1,26 @@
 //! Plugins, a feature still being built (docs/specs/2026-11-21-plugins.md):
 //! programs from pinned git repositories. Here are the grammar of their
 //! settings and the capabilities, which the settings' rules, the manifest's
-//! reader and `tehas plugin` share, and the parts of a run that are rules:
-//! the Dockerfile's, the reader of `/out`, what a gate makes of a run, a
-//! run as data, the fetch's and the build's commands, the state they leave,
-//! the words of a review and a hook's request. Only that reader and the request write files; nothing
-//! here reaches the network.
+//! reader and `tehas plugin` share, and the parts that are rules: what a
+//! gate makes of a view, the words of a run, the fetch's commands, the state
+//! it leaves and the words of a review. Nothing here reaches the network.
 
-pub mod build;
 #[cfg(feature = "mask")]
 pub mod dist;
-pub mod dockerfile;
 pub mod draft;
+pub mod enablement;
+pub mod fetch;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub mod gate;
 pub mod grant;
-pub mod hook;
 pub mod manifest;
 pub mod narrow;
 pub mod needs;
-pub mod out;
 #[cfg(feature = "mask")]
 pub mod page;
 pub mod params;
+pub mod requires;
 pub mod review;
 pub mod run;
 #[cfg(test)]
@@ -37,8 +34,8 @@ use tehas_ports::events::{Name, When};
 /// The front of the grants settings, one per plugin:
 /// `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case.
 pub const GRANTS: &str = "TEHAS_PLUGIN_GRANTS_";
-/// Plugins a factory may have.
-pub const MAX: usize = 4;
+/// The default of TEHAS_PLUGINS_MAX: how many plugins a factory may have.
+pub const MAX_DEFAULT: usize = 42;
 /// The longest plugin name.
 pub const NAME_MAX: usize = 12;
 /// The longest action id.
@@ -116,8 +113,17 @@ fn is_url(s: &str) -> bool {
 }
 
 /// TEHAS_PLUGINS: `<name>=<url>@<commit>` entries one space apart, at most
-/// [`MAX`]. The empty value is no plugin. Err is why, as the load says it.
+/// [`MAX_DEFAULT`] of them, which is what [`pins_of`] holds the bound to when
+/// no setting gives one. The empty value is no plugin. Err is why, as the
+/// load says it.
 pub fn pins(value: &str) -> Result<Vec<Pin>, String> {
+    pins_of(value, MAX_DEFAULT)
+}
+
+/// [`pins`] with the bound the instance names on TEHAS_PLUGINS_MAX. The two
+/// bounds hold: at the bound the value loads, one over it refuses with the
+/// bound in the reason.
+pub fn pins_of(value: &str, max: usize) -> Result<Vec<Pin>, String> {
     if value.is_empty() {
         return Ok(Vec::new());
     }
@@ -161,39 +167,34 @@ pub fn pins(value: &str) -> Result<Vec<Pin>, String> {
             commit: commit.to_string(),
         });
     }
-    if pins.len() > MAX {
-        return Err(format!("at most {MAX} plugins"));
+    if pins.len() > max {
+        return Err(format!("at most {max} plugins"));
     }
     Ok(pins)
 }
 
-/// TEHAS_PLUGIN_LIMITS: the most one run may have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    /// GiB of memory, and of memory and swap together.
-    pub memory: u32,
-    pub cpus: u32,
-    /// GiB of its volumes together.
-    pub disk: u32,
-}
-
-/// `memory=<GiB> cpus=<n> disk=<GiB>`, in that order, each a whole number
-/// from 1 to 999. None: not that.
-pub fn limits(value: &str) -> Option<Limits> {
-    let mut n = [0u32; 3];
-    let mut parts = value.split(' ');
-    for (slot, name) in n.iter_mut().zip(["memory", "cpus", "disk"]) {
-        let v = parts.next()?.strip_prefix(name)?.strip_prefix('=')?;
-        let whole = (1..=3).contains(&v.len())
-            && !v.starts_with('0')
-            && v.bytes().all(|b| b.is_ascii_digit());
-        *slot = whole.then(|| v.parse().ok())??;
+/// TEHAS_PLUGINS_OFF: the plugins the host keeps, names one space apart,
+/// held to the same name grammar as [`pins`]. A disabled plugin is listed
+/// and not served; the state of it is [`state`](state) and
+/// [`enablement`](enablement). The empty value disables nothing, and no name
+/// may stand twice.
+pub fn off_list(value: &str) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    if value.is_empty() {
+        return Ok(names);
     }
-    parts.next().is_none().then_some(Limits {
-        memory: n[0],
-        cpus: n[1],
-        disk: n[2],
-    })
+    for name in value.split(' ') {
+        if !is_name(name) {
+            return Err(format!(
+                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
+            ));
+        }
+        if names.iter().any(|n| n == name) {
+            return Err(format!("{name} is named twice"));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
 }
 
 /// A capability, as a grant or an ask names it.
@@ -608,26 +609,6 @@ mod tests {
     }
 
     #[test]
-    fn the_limits_are_read_in_their_order() {
-        assert_eq!(
-            limits("memory=2 cpus=3 disk=999"),
-            Some(Limits {
-                memory: 2,
-                cpus: 3,
-                disk: 999
-            })
-        );
-        for bad in [
-            "",
-            "memory=2 cpus=2",
-            "cpus=2 memory=2 disk=4",
-            "memory=+2 cpus=2 disk=4",
-        ] {
-            assert_eq!(limits(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
     fn a_name_is_a_letter_then_letters_and_digits_up_to_twelve() {
         for good in ["a", "floorplan", "a1", "abcdefghijkl"] {
             assert!(is_name(good), "{good}");
@@ -715,8 +696,27 @@ mod tests {
             .iter()
             .map(|n| format!("{n}=https://h.example/{n}@{C}"))
             .collect();
-        assert_eq!(pins(&five[..4].join(" ")).unwrap().len(), 4);
-        assert_eq!(pins(&five.join(" ")).unwrap_err(), "at most 4 plugins");
+        assert_eq!(pins(&five.join(" ")).unwrap().len(), 5);
+        assert_eq!(pins_of(&five[..2].join(" "), 2).unwrap().len(), 2);
+        assert_eq!(
+            pins_of(&five.join(" "), 2).unwrap_err(),
+            "at most 2 plugins"
+        );
+    }
+
+    #[test]
+    fn the_bound_of_the_default_holds_at_it_and_one_over_refuses() {
+        let many: Vec<String> = (0..MAX_DEFAULT + 1)
+            .map(|n| format!("p{n}=https://h.example/{n}@{C}"))
+            .collect();
+        assert_eq!(
+            pins(&many[..MAX_DEFAULT].join(" ")).unwrap().len(),
+            MAX_DEFAULT
+        );
+        assert_eq!(
+            pins(&many.join(" ")).unwrap_err(),
+            format!("at most {MAX_DEFAULT} plugins")
+        );
     }
 
     #[test]

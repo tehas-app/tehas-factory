@@ -2,11 +2,7 @@
 //!
 //!   tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port>
 //!             --server-version <v> [--io-timeout <seconds>] [--private <name>]...
-//!             [--plugin-calls <socket>] [--checkout <dir> [--checkout-fetch <socket>]]
-//!
-//! --plugin-calls serves, to full keys, the plugin tools of the broker on
-//! that socket (mcp::plugins). `tehasbot mcp serve` passes it while a plugin
-//! is granted `mcp:`.
+//!             [--checkout <dir> [--checkout-fetch <socket>]]
 //!
 //! --checkout serves, to full keys, the history of the shared checkout of
 //! the product at <dir> (mcp::git). A directory that is not a git repository
@@ -55,7 +51,7 @@ fn of(setting: Setting) -> (&'static Setting, &'static str) {
 fn usage(why: &str) -> ! {
     eprintln!("tehas-mcp: {why}");
     eprintln!(
-        "usage: tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port> --server-version <v> [--io-timeout <seconds>] [--private <name>]... [--plugin-calls <socket>] [--checkout <dir> [--checkout-fetch <socket>]]"
+        "usage: tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port> --server-version <v> [--io-timeout <seconds>] [--private <name>]... [--checkout <dir> [--checkout-fetch <socket>]]"
     );
     std::process::exit(78);
 }
@@ -116,13 +112,6 @@ fn main() {
     let mut private = Vec::new();
     let mut fetch: Option<PathBuf> = None;
     while let Some(a) = args.next() {
-        if a == "--plugin-calls" {
-            let socket = args
-                .next()
-                .unwrap_or_else(|| usage("--plugin-calls needs a socket"));
-            mcp::plugins::serve_from(PathBuf::from(socket));
-            continue;
-        }
         if a == "--checkout" {
             let dir = args
                 .next()

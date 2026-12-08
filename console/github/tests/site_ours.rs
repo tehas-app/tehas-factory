@@ -144,7 +144,8 @@ fn always_site(bot_id: Option<u64>, answer: String) -> GitHubSite {
 
 /// The answers `CodeHost::change` of pull request 9 reads, in its order,
 /// every account in them `rest` or `gql`: the pull request, merged; one
-/// comment, edited; one review; one review note; and the last question.
+/// comment, edited; its files page, none; one review; one review note;
+/// and the last question.
 fn change_answers(rest: &str, gql: &str) -> Vec<String> {
     let sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     let api = "https://api.github.com/repos/acme/widget/pulls/9";
@@ -161,6 +162,8 @@ fn change_answers(rest: &str, gql: &str) -> Vec<String> {
             r#"[{{"id":1,"html_url":"https://github.com/acme/widget/pull/9#issuecomment-1","body":"c",
 "created_at":"2026-01-02T01:00:00Z","updated_at":"2026-01-02T02:00:00Z","node_id":"IC_1","user":{rest}}}]"#
         ),
+        // The read takes the files' first page too, empty here.
+        "[]".into(),
         format!(
             r#"[{{"id":5,"state":"APPROVED","body":"","submitted_at":"2026-01-02T03:00:00Z",
 "pull_request_url":"{api}","user":{rest}}}]"#

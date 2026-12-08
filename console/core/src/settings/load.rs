@@ -91,6 +91,9 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_MCP_CHECKOUT",
     "TEHAS_PROC_DIR",
     "TEHAS_SETTINGS_CMD",
+    // The adapter host's socket directory, which the operator gives each
+    // program that takes its ports (adapter-api/src/operator.rs).
+    "TEHAS_ADAPTER_SOCK_DIR",
     // The tests' answers of the store (store/src/call.rs), which a release
     // build of the store never reads.
     "TEHAS_TEST_STORE_ANSWERS",
@@ -233,6 +236,16 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
     (
         "TEHAS_MILLWRIGHT_MAX_FEEDS",
         "the millwright's grant left in 2.0: a program starts work for a person only through tehas start",
+        REMOVED,
+    ),
+    (
+        "TEHAS_PLUGIN_LIMITS",
+        "the 1.x plugin container left in 2.1, and nothing reads its limits",
+        REMOVED,
+    ),
+    (
+        "TEHAS_PLUGIN_MODEL_DAY",
+        "the 1.x plugin run's day of model tokens left in 2.1, and nothing counts it",
         REMOVED,
     ),
     (
@@ -928,7 +941,28 @@ fn plugin_grants(vars: &mut Vars, file: &str) -> Result<(), String> {
 /// The plugin settings that mean something only together. Each line has
 /// passed its rule.
 fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
-    let pins = crate::plugin::pins(&vars.text("TEHAS_PLUGINS")).unwrap_or_default();
+    let pins = crate::plugin::pins_of(&vars.text("TEHAS_PLUGINS"), usize::MAX).unwrap_or_default();
+    // The bound of the count is the instance's: at TEHAS_PLUGINS_MAX the
+    // lines load, one over them they do not, and the reason names the setting.
+    let max = vars
+        .text("TEHAS_PLUGINS_MAX")
+        .parse()
+        .unwrap_or(crate::plugin::MAX_DEFAULT);
+    if pins.len() > max {
+        return Err(format!(
+            "TEHAS_PLUGINS names {} plugins, more than the {max} of TEHAS_PLUGINS_MAX (see {file})",
+            pins.len()
+        ));
+    }
+    // A disabled name must be a plugin of the pins: turning off a thing the
+    // factory does not have is a line an operator meant for another name.
+    for name in crate::plugin::off_list(&vars.text("TEHAS_PLUGINS_OFF")).unwrap_or_default() {
+        if !pins.iter().any(|p| p.name == name) {
+            return Err(format!(
+                "TEHAS_PLUGINS_OFF names {name}, which TEHAS_PLUGINS does not name: take the name out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {file})"
+            ));
+        }
+    }
     let mut web: Option<(String, String)> = None;
     for name in vars.prefixed(crate::plugin::GRANTS) {
         let Some(pin) = pins
@@ -1554,8 +1588,6 @@ mod tests {
         // Off, with its figures at the defaults, and an empty grants line.
         let vars = loads(&["TEHAS_PLUGIN=off", "TEHAS_PLUGIN_GRANTS_X="]);
         assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
-        assert_eq!(vars.text("TEHAS_PLUGIN_LIMITS"), "memory=2 cpus=2 disk=4");
-        assert_eq!(vars.text("TEHAS_PLUGIN_MODEL_DAY"), "5000000");
         assert!(!vars.is_set("TEHAS_PLUGIN_GRANTS_X"));
         // A malformed line is named as such before the feature.
         assert!(refused(&["TEHAS_PLUGIN_GRANTS_X=view"])
@@ -1631,11 +1663,9 @@ mod tests {
             &grants,
             "TEHAS_PLUGIN_ACCESS=write",
             "TEHAS_DOMAIN=example.org",
-            "TEHAS_PLUGIN_LIMITS=memory=4 cpus=1 disk=8",
         ]);
         assert_eq!(got, Ok(()));
         assert_eq!(vars.text("TEHAS_PLUGIN"), "1");
-        assert_eq!(vars.text("TEHAS_PLUGIN_LIMITS"), "memory=4 cpus=1 disk=8");
         // A plugin with no grants line, or grants for another commit, loads:
         // it is refused at the update, not here.
         let other = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={} product", "f".repeat(40));
@@ -1652,6 +1682,36 @@ mod tests {
         let lower = format!("TEHAS_PLUGIN_GRANTS_floorplan={PIN} product");
         assert!(plugged_refused(&[&line, &lower])
             .starts_with("TEHAS_PLUGIN_GRANTS_floorplan names no plugin of TEHAS_PLUGINS"));
+    }
+
+    #[test]
+    fn the_max_line_bounds_the_pins_at_its_bound_and_one_over_refuses() {
+        let many: Vec<String> = (0..3)
+            .map(|n| format!("p{n}=https://h.example/{n}@{PIN}"))
+            .collect();
+        let two = format!("TEHAS_PLUGINS={}", many[..2].join(" "));
+        let three = format!("TEHAS_PLUGINS={}", many.join(" "));
+        assert_eq!(plugged(&[&two, "TEHAS_PLUGINS_MAX=2"]).1, Ok(()));
+        assert_eq!(plugged(&[&three, "TEHAS_PLUGINS_MAX=3"]).1, Ok(()));
+        assert_eq!(
+            plugged_refused(&[&three, "TEHAS_PLUGINS_MAX=2"]),
+            format!(
+                "TEHAS_PLUGINS names 3 plugins, more than the 2 of TEHAS_PLUGINS_MAX (see {FILE})"
+            )
+        );
+        // With no line the row's default of 42 holds, so these load.
+        assert_eq!(plugged(&[&three]).1, Ok(()));
+    }
+
+    #[test]
+    fn an_off_name_must_be_a_plugin_of_the_pins() {
+        let line = plugins_line();
+        assert_eq!(
+            plugged_refused(&[&line, "TEHAS_PLUGINS_OFF=stats"]),
+            format!("TEHAS_PLUGINS_OFF names stats, which TEHAS_PLUGINS does not name: take the name out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {FILE})")
+        );
+        assert_eq!(plugged(&[&line, "TEHAS_PLUGINS_OFF=floorplan"]).1, Ok(()));
+        assert_eq!(plugged(&[&line, "TEHAS_PLUGINS_OFF="]).1, Ok(()));
     }
 
     #[test]

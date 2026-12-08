@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plugins_timer_is_restarted_and_no_template_is_named() {
+    fn the_plugins_gate_is_restarted_as_the_feature_is_on() {
         let on = |name: &str| {
             match name {
                 "TEHAS_PLUGIN" => "on",
@@ -517,16 +517,8 @@ mod tests {
             .to_string()
         };
         // The gate is a server of the feature, on as the feature is.
-        let all = format!(
-            "units {} tehas-plugin.timer tehas-plugin-gate.service",
-            UNITS.join(" ")
-        );
-        let files = [
-            "systemd/tehas-plugin@.service",
-            "systemd/tehas-plugin-hook@.service",
-            "systemd/tehas-plugin.service",
-        ];
-        assert_eq!(steps_for_in(&lines(&files), &on), [all.as_str()]);
+        let all = format!("units {} tehas-plugin-gate.service", UNITS.join(" "));
+        assert_eq!(steps_for_in(&lines(&["env.sh"]), &on), [all.as_str()]);
     }
 
     #[test]

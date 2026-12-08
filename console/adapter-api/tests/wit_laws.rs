@@ -59,26 +59,54 @@ fn the_world_is_tehas_adapter_2_0_0() {
 }
 
 #[test]
-fn the_world_imports_its_type_owner_and_exports_the_site() {
+fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_exports_the_site() {
     let (resolve, package, world) = world();
     let w = &resolve.worlds[world];
     assert_eq!(
         names(&resolve, package, w.imports.keys().cloned()),
-        ["outcome"]
+        ["blobs", "http", "log", "outcome"]
     );
     assert_eq!(
         names(&resolve, package, w.exports.keys().cloned()),
         ["site"]
     );
-    for item in w.imports.values() {
-        let WorldItem::Interface { id, .. } = item else {
-            panic!("the world imports a function or a type of its own");
-        };
-        assert!(
-            resolve.interfaces[*id].functions.is_empty(),
-            "the type owner holds a function"
-        );
-    }
+    // Each import's functions: the type owner holds none, `http` its one
+    // request, `log` its one line and `blobs` its one read.
+    let mut functions: Vec<(String, Vec<String>)> = w
+        .imports
+        .values()
+        .map(|item| {
+            let WorldItem::Interface { id, .. } = item else {
+                panic!("the world imports a function or a type of its own");
+            };
+            let i = &resolve.interfaces[*id];
+            (
+                i.name.clone().unwrap_or_default(),
+                i.functions.keys().cloned().collect(),
+            )
+        })
+        .collect();
+    functions.sort();
+    assert_eq!(
+        functions,
+        [
+            ("blobs".to_string(), vec!["read".to_string()]),
+            ("http".to_string(), vec!["request".to_string()]),
+            ("log".to_string(), vec!["log".to_string()]),
+            ("outcome".to_string(), vec![]),
+        ]
+    );
+}
+
+#[test]
+fn the_package_holds_one_world() {
+    let (resolve, package, _) = world();
+    let worlds: Vec<&str> = resolve.packages[package]
+        .worlds
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(worlds, ["adapter"], "a second world beside the adapter's");
 }
 
 #[test]
@@ -158,6 +186,8 @@ fn an_enum_that_may_grow_ends_in_unknown_and_an_outcome_is_closed() {
         "verdict",
         "conclusion",
         "overall",
+        "merge-how",
+        "takeover",
     ] {
         let cases: Vec<String> = match owner_type(&resolve, name) {
             TypeDefKind::Enum(e) => e.cases.iter().map(|c| c.name.clone()).collect(),
@@ -177,7 +207,7 @@ fn no_function_hands_a_secret_across() {
     let (resolve, _, _) = world();
     for (_, i) in resolve.interfaces.iter() {
         for (name, _) in i.functions.iter() {
-            for secret in ["token", "token-over", "signed-in", "secret", "remote"] {
+            for secret in ["token", "token-over", "signed-in", "secret"] {
                 assert!(
                     !name.ends_with(&format!(".{secret}")) && name != secret,
                     "{name} crosses"
@@ -213,7 +243,19 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
         .map(|(name, _)| name.as_str())
         .collect();
     resources.sort();
-    assert_eq!(resources, ["code-host", "identity", "tickets"]);
+    assert_eq!(
+        resources,
+        [
+            "blueprint-writes",
+            "blueprints",
+            "board",
+            "code-host",
+            "code-host-writes",
+            "identity",
+            "ticket-writes",
+            "tickets"
+        ]
+    );
     for resource in resources {
         for method in ["open", "take-reports"] {
             let name = if method == "open" {
@@ -224,7 +266,7 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
             assert!(site.functions.contains_key(&name), "{name}");
         }
     }
-    for read in ["tickets", "code-host"] {
+    for read in ["tickets", "blueprints", "code-host"] {
         for cites in ["cite", "link"] {
             let name = format!("[method]{read}.{cites}");
             assert!(site.functions.contains_key(&name), "{name}");
@@ -232,14 +274,737 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
     }
 }
 
+/// A type as the WIT writes it: named types by name, options, lists,
+/// tuples and results spelled out.
+fn shape(resolve: &Resolve, ty: &Type) -> String {
+    match ty {
+        Type::U8 => "u8".to_string(),
+        Type::U32 => "u32".to_string(),
+        Type::U64 => "u64".to_string(),
+        Type::S64 => "s64".to_string(),
+        Type::Bool => "bool".to_string(),
+        Type::String => "string".to_string(),
+        Type::Id(id) => match &resolve.types[*id].kind {
+            TypeDefKind::Option(t) => format!("option<{}>", shape(resolve, t)),
+            TypeDefKind::List(t) => format!("list<{}>", shape(resolve, t)),
+            TypeDefKind::Tuple(t) => format!(
+                "tuple<{}>",
+                t.types
+                    .iter()
+                    .map(|t| shape(resolve, t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            TypeDefKind::Result(r) => format!(
+                "result<{}, {}>",
+                r.ok.as_ref()
+                    .map(|t| shape(resolve, t))
+                    .unwrap_or_else(|| "_".to_string()),
+                r.err
+                    .as_ref()
+                    .map(|t| shape(resolve, t))
+                    .unwrap_or_default()
+            ),
+            TypeDefKind::Handle(wit_parser::Handle::Own(id)) => {
+                resolve.types[*id].name.clone().expect("a named resource")
+            }
+            TypeDefKind::Handle(wit_parser::Handle::Borrow(id)) => {
+                format!(
+                    "borrow {}",
+                    resolve.types[*id].name.clone().expect("a named resource")
+                )
+            }
+            other => resolve.types[*id]
+                .name
+                .clone()
+                .unwrap_or_else(|| panic!("an unnamed {other:?}")),
+        },
+        other => panic!("an unexpected {other:?}"),
+    }
+}
+
+/// One expected method: its name, its arguments, its answer.
+type Method = (String, Vec<(String, String)>, String);
+
+fn m(name: impl Into<String>, params: &[(&str, &str)], result: &str) -> Method {
+    (
+        name.into(),
+        params
+            .iter()
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect(),
+        result.to_string(),
+    )
+}
+
+/// The functions of the resource `owner`, in the WIT's order.
+fn held(resolve: &Resolve, owner: &str) -> Vec<Method> {
+    let site = site(resolve);
+    let mut held: Vec<Method> = Vec::new();
+    for f in site.functions.values() {
+        let of = match &f.kind {
+            wit_parser::FunctionKind::Method(r) | wit_parser::FunctionKind::Static(r) => {
+                resolve.types[*r].name.clone().unwrap_or_default()
+            }
+            _ => continue,
+        };
+        if of != owner {
+            continue;
+        }
+        held.push((
+            f.name.clone(),
+            f.params
+                .iter()
+                // The method's own handle is not an argument of the WIT's.
+                .filter(|p| p.name != "self")
+                .map(|p| (p.name.clone(), shape(resolve, &p.ty)))
+                .collect(),
+            f.result
+                .as_ref()
+                .map(|t| shape(resolve, t))
+                .unwrap_or_default(),
+        ));
+    }
+    held
+}
+
+/// The write resource holds its own trait's methods alone, in the design's
+/// order, names and argument order, and none of the reads: the host pairs
+/// it with the read handle it opens for the same actor and caller (Q-12).
 #[test]
-fn a_stream_and_a_remote_are_not_in_the_world_yet() {
+fn the_ticket_writes_resource_holds_its_own_methods_in_the_writers_order() {
+    let (resolve, _, _) = world();
+    let held = held(&resolve, "ticket-writes");
+    let did = "[method]ticket-writes.";
+    let o = "result<_, outcome>";
+    let key = ("key", "ticket-key");
+    assert_eq!(
+        held,
+        [
+            m(
+                "[static]ticket-writes.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<ticket-writes, outcome>"
+            ),
+            m(did.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                did.to_string() + "apply",
+                &[key, ("step", "step")],
+                "tuple<applied-step-part, option<posted-comment-id>>"
+            ),
+            m(did.to_string() + "prepare", &[], "result<_, unprepared>"),
+            m(did.to_string() + "prepare-one", &[("mark", "mark")], o),
+            m(did.to_string() + "ensure-mark", &[("spec", "mark-spec")], o),
+            m(did.to_string() + "mark", &[key, ("mark", "mark")], o),
+            m(did.to_string() + "unmark", &[key, ("mark", "mark")], o),
+            m(
+                did.to_string() + "close",
+                &[key, ("reason", "close-reason")],
+                o
+            ),
+            m(
+                did.to_string() + "close-at",
+                &[key, ("reason", "close-reason")],
+                "result<option<at>, outcome>"
+            ),
+            m(
+                did.to_string() + "note",
+                &[key, ("body", "string"), ("markers", "list<marker>")],
+                "result<posted-comment-id, outcome>"
+            ),
+            m(
+                did.to_string() + "file",
+                &[("new", "new-ticket")],
+                "result<posted-ticket-key, outcome>"
+            ),
+            m(
+                did.to_string() + "edit",
+                &[
+                    key,
+                    ("title", "option<string>"),
+                    ("text", "option<string>"),
+                    ("markers", "marker-edit"),
+                    ("since", "revision"),
+                ],
+                "result<web-link, outcome>"
+            ),
+            m(did.to_string() + "reopen", &[key], o),
+            m(
+                did.to_string() + "set-kind",
+                &[key, ("kind", "option<kind>")],
+                o
+            ),
+            m(
+                did.to_string() + "set-priority",
+                &[key, ("p", "priority")],
+                o
+            ),
+            m(did.to_string() + "wait-on", &[key, ("on", "item")], o),
+            m(did.to_string() + "stop-waiting", &[key, ("on", "item")], o),
+            m(did.to_string() + "assign", &[key, ("who", "account-id")], o),
+            m(
+                did.to_string() + "add-part",
+                &[("parent", "ticket-key"), ("child", "ticket-key")],
+                o
+            ),
+            m(
+                did.to_string() + "remove-part",
+                &[("parent", "ticket-key"), ("child", "ticket-key")],
+                o
+            ),
+            m(
+                did.to_string() + "new-target",
+                &[("title", "string"), ("due", "option<at>")],
+                "result<target-id, outcome>"
+            ),
+            m(
+                did.to_string() + "edit-target",
+                &[("id", "target-id"), ("edit", "target-edit")],
+                o
+            ),
+            m(
+                did.to_string() + "set-target",
+                &[key, ("target", "option<target-id>")],
+                o
+            ),
+        ]
+    );
+}
+
+/// The site's own functions, beside its handles: the realms, the meter,
+/// a mark's name and a marker's text. `Site::until` is not one of them:
+/// the host answers it (10.2).
+#[test]
+fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
     let (resolve, _, _) = world();
     let site = site(&resolve);
-    for method in ["download", "archive", "remote"] {
-        let name = format!("[method]code-host.{method}");
-        assert!(!site.functions.contains_key(&name), "{name} crosses");
+    let mut own: Vec<&str> = site
+        .functions
+        .values()
+        .filter(|f| matches!(f.kind, wit_parser::FunctionKind::Freestanding))
+        .map(|f| f.name.as_str())
+        .collect();
+    own.sort();
+    assert_eq!(own, ["mark-name", "marker-text", "meter", "realms"]);
+    assert!(!site.functions.keys().any(|n| n.contains("until")));
+    let TypeDefKind::Record(row) = owner_type(&resolve, "meter-row") else {
+        panic!("meter-row is not a record");
+    };
+    let fields: Vec<(&str, String)> = row
+        .fields
+        .iter()
+        .map(|f| {
+            let ty = match f.ty {
+                Type::U32 => "u32".to_string(),
+                Type::Id(id) => resolve.types[id].name.clone().unwrap_or_default(),
+                other => format!("{other:?}"),
+            };
+            (f.name.as_str(), ty)
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("caller", "caller".to_string()),
+            ("port", "port-name".to_string()),
+            ("pool", "pool".to_string()),
+            ("calls", "u32".to_string()),
+            ("points", "u32".to_string()),
+        ]
+    );
+}
+
+/// The blueprints' read resource holds the fifteen methods of its trait,
+/// with `cite` and `link` before them, in design 2.2's order, names,
+/// argument order and answers; `fetch` is a sink, answering the request
+/// the host sends (10.2).
+#[test]
+fn the_blueprints_resource_holds_its_reads_in_the_designs_order() {
+    let (resolve, _, _) = world();
+    let r = "[method]blueprints.";
+    let no = ("no", "blueprint-no");
+    let nos = ("nos", "list<blueprint-no>");
+    let bound = ("bound", "bound");
+    let edits_each = "list<tuple<blueprint-no, result<whole-edit, outcome>>>";
+    assert_eq!(
+        held(&resolve, "blueprints"),
+        [
+            m(
+                "[static]blueprints.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<blueprints, outcome>"
+            ),
+            m(r.to_string() + "take-reports", &[], "list<report>"),
+            m(r.to_string() + "cite", &[("what", "cite")], "string"),
+            m(
+                r.to_string() + "link",
+                &[("what", "cite")],
+                "option<web-link>"
+            ),
+            m(
+                r.to_string() + "blueprint",
+                &[no, ("depth", "depth")],
+                "result<blueprint, outcome>"
+            ),
+            m(
+                r.to_string() + "several",
+                &[nos, ("depth", "depth")],
+                "list<tuple<blueprint-no, result<blueprint, outcome>>>"
+            ),
+            m(
+                r.to_string() + "comments",
+                &[no, bound],
+                "result<whole-comment, outcome>"
+            ),
+            m(
+                r.to_string() + "comments-by-id",
+                &[("ids", "list<comment-id>")],
+                "list<tuple<comment-id, result<comment, outcome>>>"
+            ),
+            m(
+                r.to_string() + "body-edits",
+                &[no, bound],
+                "result<whole-edit, outcome>"
+            ),
+            m(
+                r.to_string() + "comment-edits",
+                &[("id", "comment-id"), bound],
+                "result<whole-edit, outcome>"
+            ),
+            m(r.to_string() + "body-edits-of", &[nos, bound], edits_each),
+            m(
+                r.to_string() + "body-edits-together",
+                &[nos, bound],
+                &format!("result<{edits_each}, outcome>")
+            ),
+            m(
+                r.to_string() + "comment-edits-of",
+                &[("ids", "list<comment-id>"), bound],
+                "list<tuple<comment-id, result<whole-edit, outcome>>>"
+            ),
+            m(
+                r.to_string() + "search",
+                &[
+                    ("words", "string"),
+                    ("within", "within"),
+                    ("open", "option<bool>"),
+                    ("first", "u32"),
+                ],
+                "result<took-blueprint-hit, outcome>"
+            ),
+            m(
+                r.to_string() + "attachments",
+                &[no],
+                "result<whole-attachment, outcome>"
+            ),
+            m(
+                r.to_string() + "attachments-in",
+                &[("text", "string")],
+                "list<attachment>"
+            ),
+            m(
+                r.to_string() + "fetch",
+                &[("a", "attachment-id"), ("limit", "string")],
+                "result<outbound, outcome>"
+            ),
+            m(
+                r.to_string() + "changed",
+                &[("since", "option<change-token>")],
+                "result<tuple<bool, change-token>, outcome>"
+            ),
+            m(
+                r.to_string() + "delta",
+                &[("from", "option<cursor>"), bound],
+                "result<blueprint-delta, outcome>"
+            ),
+        ]
+    );
+}
+
+/// The sink's answer is the `http` interface's own `outbound`, the request
+/// `http.request` takes, used by the site, never a second shape.
+#[test]
+fn a_sink_answers_the_networks_own_outbound() {
+    let (resolve, _, _) = world();
+    let site = site(&resolve);
+    let fetch = &site.functions["[method]blueprints.fetch"];
+    let Some(Type::Id(answer)) = fetch.result else {
+        panic!("fetch answers a result")
+    };
+    let TypeDefKind::Result(r) = &resolve.types[answer].kind else {
+        panic!("fetch answers a result")
+    };
+    let Some(Type::Id(ok)) = r.ok else {
+        panic!("a sink answers a request")
+    };
+    let used = match &resolve.types[ok].kind {
+        TypeDefKind::Type(Type::Id(used)) => *used,
+        other => panic!("outbound is used from http, not {other:?}"),
+    };
+    let owner = match resolve.types[used].owner {
+        wit_parser::TypeOwner::Interface(i) => resolve.interfaces[i].name.clone(),
+        _ => None,
+    };
+    assert_eq!(owner.as_deref(), Some("http"));
+    assert_eq!(resolve.types[used].name.as_deref(), Some("outbound"));
+}
+
+/// The blueprints' write resource holds its own trait's five methods
+/// alone, `open` written `open-blueprint` since `open` is the
+/// constructor's, in design 2.2's order, names, argument order and
+/// answers, and none of the reads (Q-12).
+#[test]
+fn the_blueprint_writes_resource_holds_its_own_methods_in_the_designs_order() {
+    let (resolve, _, _) = world();
+    let w = "[method]blueprint-writes.";
+    let no = ("no", "blueprint-no");
+    let link = "result<web-link, outcome>";
+    assert_eq!(
+        held(&resolve, "blueprint-writes"),
+        [
+            m(
+                "[static]blueprint-writes.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<blueprint-writes, outcome>"
+            ),
+            m(w.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                w.to_string() + "open-blueprint",
+                &[("new", "new-blueprint")],
+                "result<posted-blueprint-no, outcome>"
+            ),
+            m(
+                w.to_string() + "edit",
+                &[
+                    no,
+                    ("title", "option<string>"),
+                    ("body", "option<string>"),
+                    ("markers", "marker-edit"),
+                    ("since", "revision"),
+                ],
+                link
+            ),
+            m(
+                w.to_string() + "comment",
+                &[no, ("body", "string"), ("markers", "list<marker>")],
+                "result<posted-comment-id, outcome>"
+            ),
+            m(
+                w.to_string() + "edit-comment",
+                &[
+                    ("id", "comment-id"),
+                    ("body", "string"),
+                    ("markers", "marker-edit"),
+                    ("since", "revision"),
+                ],
+                link
+            ),
+            m(
+                w.to_string() + "close",
+                &[no, ("done", "bool")],
+                "result<_, outcome>"
+            ),
+        ]
+    );
+}
+
+/// The interface of the outcome type a function answers with: the type it
+/// uses, through its alias, and the interface that owns that.
+fn owner_of(resolve: &Resolve, ty: Type) -> (Option<String>, Option<String>) {
+    let Type::Id(mut id) = ty else {
+        panic!("a named type")
+    };
+    while let TypeDefKind::Type(Type::Id(used)) = resolve.types[id].kind {
+        id = used;
     }
+    let owner = match resolve.types[id].owner {
+        wit_parser::TypeOwner::Interface(i) => resolve.interfaces[i].name.clone(),
+        _ => None,
+    };
+    (owner, resolve.types[id].name.clone())
+}
+
+/// `blobs` reads a piece of a file the write call in flight was given, by
+/// its sum, and answers bytes or the outcome; its `sum` and `outcome` are
+/// the type owner's, and it defines no type of its own.
+#[test]
+fn the_blobs_interface_reads_a_piece_of_a_given_file_by_its_sum() {
+    let (resolve, _, _) = world();
+    let (_, blobs) = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("blobs"))
+        .expect("the blobs interface");
+    let read: Vec<Method> = blobs
+        .functions
+        .values()
+        .map(|f| {
+            (
+                f.name.clone(),
+                f.params
+                    .iter()
+                    .map(|p| (p.name.clone(), shape(&resolve, &p.ty)))
+                    .collect(),
+                f.result
+                    .as_ref()
+                    .map(|t| shape(&resolve, t))
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [m(
+            "read",
+            &[("file", "sum"), ("at", "u32"), ("len", "u32")],
+            "result<list<u8>, outcome>"
+        )]
+    );
+    let mut types: Vec<(Option<String>, Option<String>)> = blobs
+        .types
+        .values()
+        .map(|id| owner_of(&resolve, Type::Id(*id)))
+        .collect();
+    types.sort();
+    assert_eq!(
+        types,
+        [
+            (Some("outcome".into()), Some("outcome".into())),
+            (Some("outcome".into()), Some("sum".into())),
+        ]
+    );
+}
+
+/// The code host's sinks, `download` and `archive`, answer the request
+/// the host sends, `http`'s own `outbound`, in the argument names and
+/// orders of design 2.2, and `remote` answers the URL alone: `git-remote`
+/// is text, and no credential type crosses (10.2).
+#[test]
+fn the_code_host_streams_as_sinks_and_answers_its_remote_as_a_url() {
+    let (resolve, _, _) = world();
+    let r = "[method]code-host.";
+    let held = held(&resolve, "code-host");
+    for want in [
+        m(
+            r.to_string() + "download",
+            &[
+                ("tag", "tag-name"),
+                ("file", "file-name"),
+                ("limit", "string"),
+            ],
+            "result<outbound, outcome>",
+        ),
+        m(
+            r.to_string() + "archive",
+            &[("at", "commit-id"), ("limit", "string")],
+            "result<outbound, outcome>",
+        ),
+        m(
+            r.to_string() + "remote",
+            &[("access", "access")],
+            "result<git-remote, outcome>",
+        ),
+    ] {
+        assert!(held.contains(&want), "{want:?} is not in {held:#?}");
+    }
+    let site = site(&resolve);
+    for sink in ["download", "archive"] {
+        let f = &site.functions[&format!("{r}{sink}")];
+        let Some(Type::Id(answer)) = f.result else {
+            panic!("{sink} answers a result")
+        };
+        let TypeDefKind::Result(res) = &resolve.types[answer].kind else {
+            panic!("{sink} answers a result")
+        };
+        assert_eq!(
+            owner_of(&resolve, res.ok.expect("a request")),
+            (Some("http".into()), Some("outbound".into())),
+            "{sink}"
+        );
+    }
+    assert!(matches!(
+        owner_type(&resolve, "git-remote"),
+        TypeDefKind::Type(Type::String)
+    ));
+    let TypeDefKind::Enum(access) = owner_type(&resolve, "access") else {
+        panic!("access is not an enum")
+    };
+    let cases: Vec<&str> = access.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(cases, ["fetch", "push"]);
+}
+
+/// The code host's write resource holds its own trait's thirteen methods
+/// alone, in design 2.2's order, names, argument order and answers, and
+/// none of the reads (Q-12). `propose` keeps the ports' answer of how far
+/// it got; `propose` and `upload` take no files: those are read through
+/// `blobs`.
+#[test]
+fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
+    let (resolve, _, _) = world();
+    let w = "[method]code-host-writes.";
+    let no = ("no", "change-no");
+    let o = "result<_, outcome>";
+    assert_eq!(
+        held(&resolve, "code-host-writes"),
+        [
+            m(
+                "[static]code-host-writes.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<code-host-writes, outcome>"
+            ),
+            m(w.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                w.to_string() + "open-change",
+                &[("new", "new-change")],
+                "result<posted-change-no, outcome>"
+            ),
+            m(
+                w.to_string() + "edit-change",
+                &[
+                    no,
+                    ("title", "option<string>"),
+                    ("body", "option<string>"),
+                    ("markers", "marker-edit"),
+                ],
+                "result<web-link, outcome>"
+            ),
+            m(w.to_string() + "mark-change", &[no, ("mark", "mark")], o),
+            m(w.to_string() + "unmark-change", &[no, ("mark", "mark")], o),
+            m(
+                w.to_string() + "comment-change",
+                &[no, ("body", "string"), ("markers", "list<marker>")],
+                "result<posted-comment-id, outcome>"
+            ),
+            m(w.to_string() + "close-change", &[no], o),
+            m(
+                w.to_string() + "merge",
+                &[no, ("head", "commit-id"), ("how", "merge-how")],
+                o
+            ),
+            m(
+                w.to_string() + "propose",
+                &[("p", "proposal")],
+                "result<proposed, applied-proposal-part>"
+            ),
+            m(
+                w.to_string() + "tag",
+                &[("name", "tag-name"), ("at", "commit-id")],
+                o
+            ),
+            m(
+                w.to_string() + "set-status",
+                &[("at", "commit-id"), ("status", "status")],
+                o
+            ),
+            m(
+                w.to_string() + "new-release",
+                &[("new", "new-release")],
+                "result<posted-release-id, outcome>"
+            ),
+            m(
+                w.to_string() + "upload",
+                &[
+                    ("release", "release-id"),
+                    ("name", "file-name"),
+                    ("file", "sum"),
+                ],
+                o
+            ),
+            m(
+                w.to_string() + "publish-release",
+                &[("release", "release-id")],
+                o
+            ),
+        ]
+    );
+}
+
+/// The board holds the joined reads of `Board`, in the design's order,
+/// names and argument order (design 2.2): `as-blockers`, provided in the
+/// ports, crosses too, and answers each number alone. The reads only: the
+/// host answers a board the adapter leaves out with the ports' `Join`.
+#[test]
+fn the_board_resource_holds_the_joined_reads_in_the_designs_order() {
+    let (resolve, _, _) = world();
+    let b = "[method]board.";
+    let per_item = "result<whole-tuple-ticket-key-result-work-item-outcome, outcome>";
+    assert_eq!(
+        held(&resolve, "board"),
+        [
+            m(
+                "[static]board.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<board, outcome>"
+            ),
+            m(b.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                b.to_string() + "open-work",
+                &[("ask", "board-ask"), ("bound", "bound")],
+                "result<open-work, outcome>"
+            ),
+            m(
+                b.to_string() + "work-item",
+                &[("key", "ticket-key"), ("ask", "board-ask")],
+                "result<work-item, outcome>"
+            ),
+            m(
+                b.to_string() + "closed-work",
+                &[("ask", "board-ask"), ("since", "at"), ("bound", "bound")],
+                per_item
+            ),
+            m(
+                b.to_string() + "target-work",
+                &[
+                    ("ask", "board-ask"),
+                    ("target", "target-id"),
+                    ("bound", "bound")
+                ],
+                per_item
+            ),
+            m(
+                b.to_string() + "open-changes",
+                &[("ask", "change-ask"), ("bound", "bound")],
+                "result<whole-change-item, outcome>"
+            ),
+            m(
+                b.to_string() + "as-blockers",
+                &[("numbers", "list<string>")],
+                "list<tuple<string, result<blocker, outcome>>>"
+            ),
+        ]
+    );
+    // The per item lists hold each item's own answer, and the open work its
+    // control ticket's.
+    let alias = |name: &str| match owner_type(&resolve, name) {
+        TypeDefKind::List(t) => format!("list<{}>", shape(&resolve, t)),
+        other => panic!("{name} is {other:?}"),
+    };
+    assert_eq!(
+        alias("whole-tuple-ticket-key-result-work-item-outcome"),
+        "list<tuple<ticket-key, result<work-item, outcome>>>"
+    );
+    assert_eq!(alias("whole-change-item"), "list<change-item>");
+    let TypeDefKind::Record(open) = owner_type(&resolve, "open-work") else {
+        panic!("open-work is no record");
+    };
+    let fields: Vec<(String, String)> = open
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), shape(&resolve, &f.ty)))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (
+                "items".to_string(),
+                "list<tuple<ticket-key, result<work-item, outcome>>>".to_string()
+            ),
+            (
+                "control".to_string(),
+                "option<result<ticket, outcome>>".to_string()
+            ),
+        ]
+    );
 }
 
 /// The types a type holds, one level down.

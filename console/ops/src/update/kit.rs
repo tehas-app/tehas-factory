@@ -130,18 +130,11 @@ pub(super) fn manifest(kit: &Path) -> Vec<String> {
     wrong
 }
 
-/// The names the library exports: its closing `export{a as B,…}`.
+/// The names the library exports: its closing `export{a as B,…}`. The one
+/// parser is core's, the one dist vetting reads the kit with, so the lint
+/// and the vetting cannot drift apart on how the list is read.
 pub(super) fn exports(library: &str) -> Vec<String> {
-    let Some(at) = library.rfind("export{") else {
-        return Vec::new();
-    };
-    let list = &library[at + "export{".len()..];
-    let list = &list[..list.find('}').unwrap_or(list.len())];
-    list.split(',')
-        .filter_map(|item| item.split(" as ").last())
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .collect()
+    tehas_core::plugin::dist::kit::exports(library)
 }
 
 /// The values a `.d.ts` file declares: its `export function` and

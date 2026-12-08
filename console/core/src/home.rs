@@ -24,6 +24,9 @@ pub enum State {
     AnalyticsDb,
     /// Held while a program opens the analytics database.
     AnalyticsLock,
+    /// What says an issue's comment-approval reply was told, `<issue>.said`
+    /// each.
+    Approval,
     /// The store's backups.
     Backups,
     /// The login of the app the factory acts as.
@@ -127,6 +130,7 @@ impl State {
             State::AccountIds => "state/account-ids",
             State::AnalyticsDb => "state/analytics.db",
             State::AnalyticsLock => "state/analytics.db.lock",
+            State::Approval => "state/approval",
             State::Backups => "state/backup",
             State::BotLogin => "state/github/login",
             State::BranchCheck => "state/branch-check",
@@ -274,15 +278,12 @@ pub enum Socket {
     /// Where `tehas-mcp-fetch.socket` listens: a connection asks for a fetch
     /// of the MCP server's checkout.
     McpFetch,
-    /// Where the broker of plugin calls keeps its socket.
-    PluginCalls,
 }
 
 impl Socket {
     const fn relative(self) -> &'static str {
         match self {
             Socket::McpFetch => "run/mcp-fetch",
-            Socket::PluginCalls => "run/plugin-calls",
         }
     }
 }
@@ -361,6 +362,12 @@ impl Home {
     /// `state/refresh/<issue>.said`, what says an issue's hold was told.
     pub fn refresh_said(&self, issue: u64) -> PathBuf {
         self.state(State::Refreshes).join(format!("{issue}.said"))
+    }
+
+    /// `state/approval/<issue>.said`: the key of the comment-approval
+    /// reply that stands told on the issue.
+    pub fn approval_said(&self, issue: u64) -> PathBuf {
+        self.state(State::Approval).join(format!("{issue}.said"))
     }
 
     /// `state/dev/<name>.lock`, what `tehas dev` holds for a clone's session.
@@ -466,6 +473,7 @@ mod tests {
             (State::AccountIds, "/h/state/account-ids"),
             (State::AnalyticsDb, "/h/state/analytics.db"),
             (State::AnalyticsLock, "/h/state/analytics.db.lock"),
+            (State::Approval, "/h/state/approval"),
             (State::Backups, "/h/state/backup"),
             (State::BotLogin, "/h/state/github/login"),
             (State::BranchCheck, "/h/state/branch-check"),
@@ -539,6 +547,7 @@ mod tests {
         assert_eq!(at(h().plan_start(7)), "/h/state/plan-start/7.json");
         assert_eq!(at(h().refresh_request(7)), "/h/state/refresh/7.json");
         assert_eq!(at(h().refresh_said(7)), "/h/state/refresh/7.said");
+        assert_eq!(at(h().approval_said(7)), "/h/state/approval/7.said");
     }
 
     #[test]
@@ -576,10 +585,6 @@ mod tests {
     #[test]
     fn each_socket_has_its_directory() {
         assert_eq!(at(h().socket_dir(Socket::McpFetch)), "/h/run/mcp-fetch");
-        assert_eq!(
-            at(h().socket_dir(Socket::PluginCalls)),
-            "/h/run/plugin-calls"
-        );
         assert_eq!(at(h().code_copies()), "/h/run");
     }
 

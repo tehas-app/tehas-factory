@@ -1087,26 +1087,38 @@ fn platform(live: &Path) -> J {
     }
 }
 
-/// The pi-rukas the sandbox image runs against the one the host follows, and
-/// its instance layer against the instance's sandbox.Dockerfile, as tehasbot
-/// status last read them (src/rukas.rs).
-fn rukas(live: &Path) -> J {
+/// The program the cycles run in (the harness), as tehasbot status last read
+/// it (src/rukas.rs): today always pi-rukas. `name`, `version` (the version
+/// the image's pi-rukas answers), `commit` (the pi-rukas commit the image
+/// runs, its tehas.rukas label), `image` (the image's name), `latest` (the
+/// release the host follows) and `behind`, each null when it cannot be read,
+/// and under `detail` what is pi-rukas's own: what the host follows and the
+/// commit it names, the clone's commit and the instance layer against
+/// sandbox.Dockerfile. Null on a host with no pi-rukas.
+fn harness(live: &Path) -> J {
     match read(&live.join(Live::Rukas.name())) {
-        Some(r @ J::Obj(_)) if matches!(r.get("behind"), J::Bool(_)) => J::Obj(get_fields(
-            &r,
-            &[
-                "follow",
-                "target",
-                "targetVersion",
-                "image",
-                "imageVersion",
-                "clone",
-                "behind",
-                "layer",
-                "instanceLayer",
-                "layerMoved",
-            ],
-        )),
+        Some(r @ J::Obj(_)) if matches!(r.get("behind"), J::Bool(_)) => obj(vec![
+            ("name", J::str("pi-rukas")),
+            ("version", r.get("imageVersion").clone()),
+            ("commit", r.get("image").clone()),
+            ("image", r.get("imageName").clone()),
+            ("latest", r.get("targetVersion").clone()),
+            ("behind", r.get("behind").clone()),
+            (
+                "detail",
+                J::Obj(get_fields(
+                    &r,
+                    &[
+                        "follow",
+                        "target",
+                        "clone",
+                        "layer",
+                        "instanceLayer",
+                        "layerMoved",
+                    ],
+                )),
+            ),
+        ]),
         _ => J::Null,
     }
 }
@@ -1721,7 +1733,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let view = snapshot(&live.join(Live::Running.name()));
     let disk = disk(&live, now);
     let platform = platform(&live);
-    let rukas = rukas(&live);
+    let harness = harness(&live);
     let slice = slice(&live, now);
     let demand = demand(&live, now);
     let epics = epics(&live, now);
@@ -1823,8 +1835,8 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
                 .and_then(time::from_iso_jq)
                 .unwrap_or(0)
             > BEHIND_FOR;
-    let rukas_behind = rukas.get("behind").is_true();
-    let layer_moved = rukas.get("layerMoved").is_true();
+    let harness_behind = harness.get("behind").is_true();
+    let layer_moved = harness.get("detail").get("layerMoved").is_true();
     // The lists are as old as the last read of them: a snapshot that kept
     // them from the file before, as its read of GitHub failed, says when, and
     // one that had none to keep is as old as can be.
@@ -1891,7 +1903,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         || has_units
         || disk_low
         || behind
-        || rukas_behind
+        || harness_behind
         || layer_moved
         || old_backup
         || over_budget
@@ -1978,15 +1990,15 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
             platform.get("upstream").text(),
             first(&platform.get("behindSince").text_or_empty(), 10)
         )
-    } else if rukas_behind {
-        let named = |version: &str, commit: &str| match rukas.get(version).as_str() {
+    } else if harness_behind {
+        let named = |version: &J, commit: &J| match version.as_str() {
             Some(v) => v.to_string(),
-            None => first(&rukas.get(commit).text_or_empty(), 8),
+            None => first(&commit.text_or_empty(), 8),
         };
         format!(
             "The sandbox image runs pi-rukas {} and the host follows {}: run tehas update.",
-            named("imageVersion", "image"),
-            named("targetVersion", "target")
+            named(harness.get("version"), harness.get("commit")),
+            named(harness.get("latest"), harness.get("detail").get("target"))
         )
     } else if layer_moved {
         "The sandbox image was built from another instance layer than sandbox.Dockerfile is now: run tehas update.".to_string()
@@ -2164,7 +2176,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         ("order", order),
         ("pause", pause),
         ("platform", platform),
-        ("rukas", rukas),
+        ("harness", harness),
         ("units", units.unwrap_or(J::Null)),
         ("backup", backup_check),
         ("upkeep", upkeep),
@@ -3039,7 +3051,7 @@ mod tests {
         h.write(
             Live::Rukas,
             &format!(
-                r#"{{"follow":"release:0","target":"{b}","targetVersion":"v0.14.54","image":"{a}","imageVersion":"v0.14.53","clone":"{b}","behind":true,"generatedAt":"x"}}"#
+                r#"{{"follow":"release:0","target":"{b}","targetVersion":"v0.14.54","image":"{a}","imageName":"tehas/pi-rukas:uid1","imageVersion":"v0.14.53","clone":"{b}","behind":true,"generatedAt":"x"}}"#
             ),
         );
         let r = h.report(&Given::default());
@@ -3050,10 +3062,14 @@ mod tests {
                 "The sandbox image runs pi-rukas v0.14.53 and the host follows v0.14.54: run tehas update.".into()
             )
         );
-        let c = r.at(&["checks", "rukas"]);
-        assert_eq!(c.get("image").text(), a);
-        assert_eq!(c.get("clone").text(), b);
-        assert!(c.get("generatedAt").is_null());
+        let c = r.at(&["checks", "harness"]);
+        assert_eq!(
+            c.dump(),
+            format!(
+                r#"{{"name":"pi-rukas","version":"v0.14.53","commit":"{a}","image":"tehas/pi-rukas:uid1","latest":"v0.14.54","behind":true,"detail":{{"follow":"release:0","target":"{b}","clone":"{b}","layer":null,"instanceLayer":null,"layerMoved":null}}}}"#
+            )
+        );
+        assert!(r.at(&["checks", "rukas"]).is_null());
         // No version known: the commits are named.
         h.write(
             Live::Rukas,
@@ -3072,10 +3088,7 @@ mod tests {
         );
         let r = h.report(&Given::default());
         assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
-        assert_eq!(
-            r.at(&["checks", "rukas", "imageVersion"]).text(),
-            "v0.14.54"
-        );
+        assert_eq!(r.at(&["checks", "harness", "version"]).text(), "v0.14.54");
         // The image on the commit followed, its instance layer not the one
         // sandbox.Dockerfile is now.
         h.write(
@@ -3092,14 +3105,14 @@ mod tests {
                 "The sandbox image was built from another instance layer than sandbox.Dockerfile is now: run tehas update.".into()
             )
         );
-        let c = r.at(&["checks", "rukas"]);
+        let c = r.at(&["checks", "harness", "detail"]);
         assert_eq!(c.get("layer").text(), "sha256:1");
         assert_eq!(c.get("instanceLayer").text(), "sha256:2");
         assert!(c.get("layerMoved").is_true());
         // A file of another shape is no check.
         h.write(Live::Rukas, r#"{"behind":"yes"}"#);
         let r = h.report(&Given::default());
-        assert!(r.at(&["checks", "rukas"]).is_null());
+        assert!(r.at(&["checks", "harness"]).is_null());
         assert_eq!(said(&r).0, "pass");
     }
 
