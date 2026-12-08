@@ -54,6 +54,8 @@ pub const FEATURES: &[Feature] = &[
         setting: "TEHAS_PLUGIN",
         settings: &[
             "TEHAS_PLUGINS",
+            "TEHAS_PLUGINS_MAX",
+            "TEHAS_PLUGINS_OFF",
             "TEHAS_PLUGIN_GRANTS_<NAME>",
             "TEHAS_PLUGIN_ACCESS",
             "TEHAS_PLUGIN_GATE_ADDR",

@@ -431,8 +431,10 @@ certain:
 - Only JavaScript, HTML, CSS, a `.wasm` the manifest's `wasm` or
   `view_wasm` lists, the files its `vendor` lists with their sha256, and
   for an adapter its route table at `dist/routes.json`, read as
-  `api/adapter-routes.schema.json` describes it, every object closed. The
-  plugin renders the table; tehas reads it only from the released
+  `api/adapter-routes.schema.json` describes it, and its persisted GraphQL
+  operations at `dist/operations.json`, read as
+  `api/adapter-operations.schema.json` describes them, every object
+  closed. The plugin renders both; tehas reads them only from the released
   package, by its vetted hash.
   The files the manifest names (`driver`, each view's and hook's entry,
   each module) must be there. Nothing may sit in `dist/view/_kit/`, where

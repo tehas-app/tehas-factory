@@ -447,7 +447,7 @@ fn writer(
         // Made once the poll has its token: run_poll.
         ports: None,
         // The wiring's, set with the handles: run_poll.
-        mark_of: |_| None,
+        mark_of: Arc::new(|_| None),
         assignee: None,
         credits: None,
         ready_off: Vec::new(),
@@ -752,7 +752,6 @@ pub fn run_poll(
         &retry,
         events,
     );
-    w.mark_of = wiring.mark_of;
     w.assignee = match wiring.assignee {
         Some(Ok(id)) => Some(id),
         Some(Err(why)) => {
@@ -786,6 +785,17 @@ pub fn run_poll(
         w.port_calls.clone(),
     )
     .ok();
+    // The word to mark map of the poll, made at the same open: the host
+    // inverts the site's `mark-name` over the closed mark list once, and
+    // every ask's label word is resolved through it (#3325).
+    w.mark_of = (wiring.mark_of)(
+        home,
+        &w.repo,
+        &w.gh,
+        w.calls.gh_token.as_deref(),
+        w.bound,
+        w.port_calls.clone(),
+    );
     let mut end = End {
         home,
         dry,
@@ -1859,7 +1869,7 @@ mod tests {
         crate::apply::Wiring {
             handles: no_handles,
             board: no_board,
-            mark_of: |_| None,
+            mark_of: |_, _, _, _, _, _| Arc::new(|_| None),
             mark_name: |_| String::new(),
             marker_text: |_| String::new(),
             assignee: None,

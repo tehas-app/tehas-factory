@@ -130,12 +130,25 @@ fn main() {
     ));
 }
 
-/// A label word of an action as a mark: one of tehas's words by the
-/// adapter's table, None for any other, which is refused at the send.
-/// Temporary: the T4.6 pull request that types decide's actions onto `Mark`
-/// removes it.
-fn mark_of(label: &str) -> Option<tehas_ports::Mark> {
-    tehas_github::table::word(label)
+/// The word to mark map of the poll, made at the site open: the host
+/// inverts the site's `mark-name` over the closed mark list (#3325),
+/// so a word the site names answers its mark, a word that is a project's
+/// own name carries that name, and a word no mark names answers None and
+/// keeps the refusal at the send. The program keeps no word table of its
+/// own: the adapter's table answers the inversion through the site.
+/// Temporary as `mark_name` is: the T4.6 pull request that types decide's
+/// actions onto `Mark` removes both.
+fn mark_of(
+    home: &Path,
+    repo: &str,
+    gh: &str,
+    token: Option<&str>,
+    bound: std::time::Duration,
+    calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> tehas_dispatch::apply::MarkOf {
+    let site = site(home, repo, gh, token, bound, calls);
+    let marks = tehas_ports::Marks::open(&site);
+    std::sync::Arc::new(move |word: &str| marks.word(word))
 }
 
 /// A mark as the label word it is spelled by, for the queue's mapping of

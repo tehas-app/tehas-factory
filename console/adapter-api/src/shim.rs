@@ -24,8 +24,12 @@
 //! `Adapter` is the pass's `tehas_ports::Site`. A deadline is the host's
 //! too (10.2): the view `Site::until` makes carries it, and at or past it
 //! every call of its handles answers `Unavailable { why: Timeout, sent:
-//! No }` without entering the adapter, so no request leaves; before it,
-//! the host's `http` gate holds each request to the call's deadline.
+//! No }` without entering the adapter, so no request leaves. A call that
+//! enters before it is not yet bounded by it: once the adapter host opens
+//! the `http` gate for each port call (#3339), it will open it with the
+//! earlier of the call's deadline and the view's, and the gate will refuse
+//! each request past that, as it refuses one past the deadline it opened
+//! with today.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};

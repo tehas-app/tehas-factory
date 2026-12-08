@@ -1881,6 +1881,11 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
         format!(r#"{{"api":1,"state":"ready","commit":"{d}"}}"#),
     )
     .unwrap();
+    std::fs::write(
+        dir.join("plugins/floorplan/enablement.json"),
+        r#"{"api":1,"enabled":true,"why":null}"#,
+    )
+    .unwrap();
     let pins = tehas_core::plugin::pins(&format!("floorplan=https://example.test/fp@{d}")).unwrap();
     let mut grants = HashMap::new();
     grants.insert(
@@ -1917,6 +1922,72 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
             .status,
         404
     );
+}
+
+/// The gate serves a plugin only while its own state says so: the fetch's
+/// `state.json` ready at the pin, and an `enablement.json` that reads as
+/// enabled. A record of off, a file dropped to nothing, and no file at all
+/// each hold it, and the view files stay where they are.
+#[test]
+fn the_gate_holds_a_plugin_its_enablement_does_not_read_as_enabled() {
+    let dir = TestDir::new("gate-enablement");
+    let at = plugin_repo(&dir, &["Floorplan"]);
+    let d = at[0].clone();
+    tehas_ops::plugin::prepare::write_state(
+        &dir,
+        "floorplan",
+        &tehas_core::plugin::state::State::new(tehas_core::plugin::state::Word::Ready, &d),
+    )
+    .unwrap();
+    let pins = tehas_core::plugin::pins(&format!("floorplan=https://example.test/fp@{d}")).unwrap();
+    let mut grants = HashMap::new();
+    grants.insert(
+        "floorplan".to_string(),
+        tehas_core::plugin::grants(&format!("{d} view:map")).unwrap(),
+    );
+    let f = fixture_of(Level::Write, DOMAIN, false, dir, |home| {
+        Box::new(catalog::Installed::new(home.to_path_buf(), pins, grants))
+    });
+    let map = f.dir.join("plugins/floorplan/view/map");
+    std::fs::create_dir_all(&map).unwrap();
+    std::fs::write(map.join("index.html"), "<!doctype html><p>map</p>").unwrap();
+    swap(&f);
+    let cookie = sign_in(&f, P, T0);
+    let stamp = tehas_ops::plugin::runs::view_commit(&f.dir.join("plugins/floorplan/view"));
+    std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    std::fs::write(&stamp, format!("{d}\n")).unwrap();
+    let hold = |f: &Fix, want: u16| {
+        assert_eq!(f.gate.answer(&nav(P, "/map/", &cookie), T0).status, want);
+    };
+    let enablement = f.dir.join("plugins/floorplan/enablement.json");
+    // No record at all: the gate has nothing to read the plugin as, and
+    // holds it.
+    hold(&f, 404);
+    // A record of off holds it, its files and its state intact.
+    std::fs::write(
+        &enablement,
+        r#"{"api":1,"enabled":false,"why":"named in TEHAS_PLUGINS_OFF"}"#,
+    )
+    .unwrap();
+    hold(&f, 404);
+    // A record dropped to nothing readable holds it too.
+    std::fs::write(&enablement, "").unwrap();
+    hold(&f, 404);
+    std::fs::write(&enablement, "not json").unwrap();
+    hold(&f, 404);
+    // The record of on serves it again, and turning it off once more holds
+    // it without removing a file.
+    std::fs::write(&enablement, r#"{"api":1,"enabled":true,"why":null}"#).unwrap();
+    hold(&f, 200);
+    std::fs::write(
+        &enablement,
+        r#"{"api":1,"enabled":false,"why":"the host turned it off"}"#,
+    )
+    .unwrap();
+    hold(&f, 404);
+    assert!(map.join("index.html").is_file());
+    assert!(tehas_ops::plugin::prepare::read_state(&f.dir, "floorplan")
+        .is_some_and(|s| s.state == tehas_core::plugin::state::Word::Ready));
 }
 
 /// A gate listening on the loopback, `most` connections and `bodies` of them
