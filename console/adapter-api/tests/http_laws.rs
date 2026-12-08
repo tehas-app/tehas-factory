@@ -1214,7 +1214,10 @@ fn a_call_that_pages_past_its_deadline_sends_nothing_past_it() {
         ..Limits::default()
     };
     let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
-    let end = Instant::now() + Duration::from_secs(1);
+    // Ten seconds: the first request must leave before the deadline even
+    // when a loaded runner stalls the test thread for seconds, and the law
+    // waits out only what is left of them.
+    let end = Instant::now() + Duration::from_secs(10);
     g.begin(reads(), end, None).unwrap();
     g.request(item("1")).unwrap();
     std::thread::sleep(end.saturating_duration_since(Instant::now()) + Duration::from_millis(50));
