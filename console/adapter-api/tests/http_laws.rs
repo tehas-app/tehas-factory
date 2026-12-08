@@ -1205,6 +1205,25 @@ fn past_the_calls_deadline_nothing_is_sent() {
 }
 
 #[test]
+fn a_call_that_pages_past_its_deadline_sends_nothing_past_it() {
+    // The deadline a call opens with holds every request of it, not the
+    // first alone: a component that entered before it and pages on is
+    // answered `timeout`, sent no, for the request past it.
+    let limits = Limits {
+        margin: Duration::ZERO,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    let end = Instant::now() + Duration::from_secs(1);
+    g.begin(reads(), end, None).unwrap();
+    g.request(item("1")).unwrap();
+    std::thread::sleep(end.saturating_duration_since(Instant::now()) + Duration::from_millis(50));
+    assert_eq!(g.request(item("2")), Err(Error::Timeout(WSent::No)));
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(g.records()[1].decision, Decision::Held);
+}
+
+#[test]
 fn the_wires_faults_are_named_errors() {
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
