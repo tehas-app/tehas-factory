@@ -274,7 +274,7 @@ fn the_usage_names_no_person_command_and_a_folder_is_always_given() {
         &["vet"][..],
         &["vet", ""],
         &["vet", "p", "more"],
-        &["vet", "p", "--json"],
+        &["vet", "p", "--quiet"],
     ] {
         let out = operator(args);
         assert_eq!(out.status.code(), Some(64), "{args:?}");
