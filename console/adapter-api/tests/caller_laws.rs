@@ -366,7 +366,7 @@ fn a_passed_deadline_stops_the_call_before_a_frame_is_sent() {
 fn a_host_that_closes_mid_answer_is_broken_and_never_an_answer() {
     let (dir, listener) = listening("closed", Socket::Dispatch);
     let mut conn = connect(&dir);
-    let host_stream = listener.accept().expect("the caller connects").0;
+    let mut host = Host::accept(&listener);
     let answer = std::thread::spawn(move || {
         conn.call(
             Port::Tickets,
@@ -377,7 +377,20 @@ fn a_host_that_closes_mid_answer_is_broken_and_never_an_answer() {
             &mut refused(),
         )
     });
-    drop(host_stream);
+    // The whole call is read before the close, so the close always comes
+    // mid answer: half of an end goes out, then the host is gone.
+    let frame = host.recv();
+    let end = frame::encode(&Frame {
+        v: frame::PROTOCOL_V,
+        seq: host.out.next_seq(),
+        call: frame.call,
+        kind: Kind::End,
+        body: Body::map(vec![("ok".to_string(), Item::Bool(true))]),
+    });
+    host.stream
+        .write_all(&end[..end.len() / 2])
+        .expect("half an end goes out");
+    drop(host);
     let got = answer.join().expect("the call returns");
     assert_eq!(
         got,

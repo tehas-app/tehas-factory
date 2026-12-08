@@ -54,8 +54,8 @@ TEHAS_PLUGIN_ACCESS=write
 lines. [The settings table](/tools#instance-settings) has every rule of
 each setting.
 
-1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most four
-   plugins, each an `https://` address. A private repository works only when
+1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
+   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
    the factory's GitHub App is installed on it.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
@@ -441,5 +441,6 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
   `plugin-context.schema.json`, `plugin-ctx.schema.json`,
-  `plugin-test.schema.json`, `plugin-verdict.schema.json` and
-  `adapter-routes.schema.json`, an adapter's route table.
+  `plugin-test.schema.json`, `plugin-verdict.schema.json`,
+  `adapter-routes.schema.json`, an adapter's route table, and
+  `adapter-operations.schema.json`, its persisted GraphQL operations.

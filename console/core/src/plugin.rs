@@ -8,6 +8,7 @@
 #[cfg(feature = "mask")]
 pub mod dist;
 pub mod draft;
+pub mod enablement;
 pub mod fetch;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -34,8 +35,8 @@ use tehas_ports::events::{Name, When};
 /// The front of the grants settings, one per plugin:
 /// `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case.
 pub const GRANTS: &str = "TEHAS_PLUGIN_GRANTS_";
-/// Plugins a factory may have.
-pub const MAX: usize = 4;
+/// The default of TEHAS_PLUGINS_MAX: how many plugins a factory may have.
+pub const MAX_DEFAULT: usize = 42;
 /// The longest plugin name.
 pub const NAME_MAX: usize = 12;
 /// The longest action id.
@@ -113,8 +114,17 @@ fn is_url(s: &str) -> bool {
 }
 
 /// TEHAS_PLUGINS: `<name>=<url>@<commit>` entries one space apart, at most
-/// [`MAX`]. The empty value is no plugin. Err is why, as the load says it.
+/// [`MAX_DEFAULT`] of them, which is what [`pins_of`] holds the bound to when
+/// no setting gives one. The empty value is no plugin. Err is why, as the
+/// load says it.
 pub fn pins(value: &str) -> Result<Vec<Pin>, String> {
+    pins_of(value, MAX_DEFAULT)
+}
+
+/// [`pins`] with the bound the instance names on TEHAS_PLUGINS_MAX. The two
+/// bounds hold: at the bound the value loads, one over it refuses with the
+/// bound in the reason.
+pub fn pins_of(value: &str, max: usize) -> Result<Vec<Pin>, String> {
     if value.is_empty() {
         return Ok(Vec::new());
     }
@@ -158,10 +168,34 @@ pub fn pins(value: &str) -> Result<Vec<Pin>, String> {
             commit: commit.to_string(),
         });
     }
-    if pins.len() > MAX {
-        return Err(format!("at most {MAX} plugins"));
+    if pins.len() > max {
+        return Err(format!("at most {max} plugins"));
     }
     Ok(pins)
+}
+
+/// TEHAS_PLUGINS_OFF: the plugins the host keeps, names one space apart,
+/// held to the same name grammar as [`pins`]. A disabled plugin is listed
+/// and not served; the state of it is [`state`](state) and
+/// [`enablement`](enablement). The empty value disables nothing, and no name
+/// may stand twice.
+pub fn off_list(value: &str) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    if value.is_empty() {
+        return Ok(names);
+    }
+    for name in value.split(' ') {
+        if !is_name(name) {
+            return Err(format!(
+                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
+            ));
+        }
+        if names.iter().any(|n| n == name) {
+            return Err(format!("{name} is named twice"));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
 }
 
 /// A capability, as a grant or an ask names it.
@@ -663,8 +697,27 @@ mod tests {
             .iter()
             .map(|n| format!("{n}=https://h.example/{n}@{C}"))
             .collect();
-        assert_eq!(pins(&five[..4].join(" ")).unwrap().len(), 4);
-        assert_eq!(pins(&five.join(" ")).unwrap_err(), "at most 4 plugins");
+        assert_eq!(pins(&five.join(" ")).unwrap().len(), 5);
+        assert_eq!(pins_of(&five[..2].join(" "), 2).unwrap().len(), 2);
+        assert_eq!(
+            pins_of(&five.join(" "), 2).unwrap_err(),
+            "at most 2 plugins"
+        );
+    }
+
+    #[test]
+    fn the_bound_of_the_default_holds_at_it_and_one_over_refuses() {
+        let many: Vec<String> = (0..MAX_DEFAULT + 1)
+            .map(|n| format!("p{n}=https://h.example/{n}@{C}"))
+            .collect();
+        assert_eq!(
+            pins(&many[..MAX_DEFAULT].join(" ")).unwrap().len(),
+            MAX_DEFAULT
+        );
+        assert_eq!(
+            pins(&many.join(" ")).unwrap_err(),
+            format!("at most {MAX_DEFAULT} plugins")
+        );
     }
 
     #[test]

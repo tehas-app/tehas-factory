@@ -39,6 +39,7 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         "minItems",
         "prefixItems",
         "maxProperties",
+        "propertyNames",
         "default",
     ];
     for key in s.keys() {
@@ -162,6 +163,12 @@ pub fn fits(v: &Value, s: &Value) -> bool {
             .is_some_and(|n| (m.len() as u64) > n)
         {
             return false;
+        }
+        // A map's keys, each a string held to the schema there.
+        if let Some(names) = s.get("propertyNames") {
+            if !m.keys().all(|k| fits(&json!(k), names)) {
+                return false;
+            }
         }
         let props = s.get("properties").and_then(Value::as_object);
         if let Some(req) = s.get("required").and_then(Value::as_array) {

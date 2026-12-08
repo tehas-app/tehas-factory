@@ -150,6 +150,9 @@ pub enum Rule {
     Seconds(u64),
     /// `<name>=<url>@<commit>` entries, [`crate::plugin::pins`].
     Plugins,
+    /// Plugin names, the names [`crate::plugin::pins`] gives, one space
+    /// apart: TEHAS_PLUGINS_OFF.
+    PluginOff,
     /// A commit and its grants, [`crate::plugin::grants`].
     PluginGrants,
     /// Slots at once: the count grammar of [`is_count`], 0 included.
@@ -203,6 +206,7 @@ impl Rule {
             Rule::McpKeys => "mcp-keys",
             Rule::Seconds(_) => "seconds",
             Rule::Plugins => "plugins",
+            Rule::PluginOff => "plugin-off",
             Rule::PluginGrants => "plugin-grants",
             Rule::Slots => "slots",
             Rule::GateAddress => "gate-address",
@@ -252,6 +256,7 @@ impl Rule {
             Rule::McpKeys => "short",
             Rule::Seconds(_) => "-1",
             Rule::Plugins => "floorplan",
+            Rule::PluginOff => "Floorplan",
             Rule::PluginGrants => "view",
             Rule::Slots => "-1",
             Rule::GateAddress => "0.0.0.0:8095",
@@ -333,6 +338,10 @@ pub const TABLE: &[Setting] = &[
     // and the load checks what the lines mean together.
     always("TEHAS_PLUGIN", SWITCH, "0"),
     given_or("TEHAS_PLUGINS", Rule::Plugins, ""),
+    always("TEHAS_PLUGINS_MAX", Rule::Count, "42"),
+    // The plugins the host keeps but does not serve: names of TEHAS_PLUGINS,
+    // the load refusing one it does not name.
+    given_or("TEHAS_PLUGINS_OFF", Rule::PluginOff, ""),
     given("TEHAS_PLUGIN_GRANTS_<NAME>", Rule::PluginGrants),
     given(
         "TEHAS_PLUGIN_ACCESS",
@@ -645,7 +654,10 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
             is_count(v) && v.parse::<u64>().is_ok_and(|n| n <= max),
             &format!("expected a whole number of seconds from 0 to {max}"),
         ),
-        Rule::Plugins => crate::plugin::pins(v).map(|_| ()),
+        // The bound of the count is TEHAS_PLUGINS_MAX, not the rule: the
+        // load holds it, in plugins_together, where both lines are read.
+        Rule::Plugins => crate::plugin::pins_of(v, usize::MAX).map(|_| ()),
+        Rule::PluginOff => crate::plugin::off_list(v).map(|_| ()),
         Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
         Rule::GateAddress => refuse(gate_address(v), GATE_WHY),
     }
@@ -1716,6 +1728,22 @@ mod tests {
             "TEHAS_PLUGINS",
             "floorplan=https://h.example/x@main",
             "floorplan: expected the whole commit, 40 lower-case hex digits",
+        );
+    }
+
+    #[test]
+    fn the_off_list_holds_names_of_the_pins_grammar() {
+        takes("TEHAS_PLUGINS_OFF", "");
+        takes("TEHAS_PLUGINS_OFF", "floorplan stats");
+        refuses(
+            "TEHAS_PLUGINS_OFF",
+            "Floorplan",
+            "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
+        );
+        refuses(
+            "TEHAS_PLUGINS_OFF",
+            "floorplan floorplan",
+            "floorplan is named twice",
         );
     }
 

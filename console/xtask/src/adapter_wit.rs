@@ -103,7 +103,10 @@ pub const PORTS: World = World {
     ],
     later: &[
         // The code host's public fact, asked of identity by the plugin
-        // gate: answered by the adapter host until the world holds it.
+        // gate: host only for all of 2.x (tehas-app/tehas-factory#3325),
+        // the adapter host answers public, and no 2.x minor joins it to
+        // the world, so the shim's `Refused(Unsupported)` is the standing
+        // answer, not a waiting room.
         ("Identity", "public"),
     ],
     // The type owner, the one way to the network (10.3), the pass's log,
@@ -245,6 +248,64 @@ impl Ports {
                             Def::Id(attrs)
                         };
                         self.def(ident.to_string(), def);
+                    }
+                }
+                // A closed set: the macro writes the enum, its `Unknown`
+                // arm and its closed list from one declaration, so each
+                // set joins the ports' defs from the same line (#3325).
+                Item::Macro(m) if m.mac.path.is_ident("closed_set") => {
+                    let parse = |input: syn::parse::ParseStream| {
+                        let attrs = input.call(Attribute::parse_outer)?;
+                        let ident: syn::Ident = input.parse()?;
+                        let body;
+                        syn::braced!(body in input);
+                        let mut variants = Vec::new();
+                        while !body.is_empty() {
+                            let vattrs = body.call(Attribute::parse_outer)?;
+                            let vid: syn::Ident = body.parse()?;
+                            body.parse::<syn::Token![,]>()?;
+                            variants.push(syn::Variant {
+                                attrs: vattrs,
+                                ident: vid,
+                                fields: Fields::Unit,
+                                discriminant: None,
+                            });
+                        }
+                        input.parse::<syn::Token![,]>()?;
+                        let unknown: syn::LitStr = input.parse()?;
+                        input.parse::<Option<syn::Token![,]>>()?;
+                        let docs = syn::parse::Parser::parse2(
+                            Attribute::parse_outer,
+                            quote::quote!(#[doc = #unknown]),
+                        )?;
+                        let doc = docs
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| input.error("the closed set names no Unknown arm"))?;
+                        Ok((attrs, ident, variants, unknown, doc))
+                    };
+                    if let Ok((attrs, ident, mut variants, unknown, doc)) =
+                        syn::parse::Parser::parse2(parse, m.mac.tokens.clone())
+                    {
+                        let name = ident.to_string();
+                        variants.push(syn::Variant {
+                            attrs: vec![doc],
+                            ident: syn::Ident::new("Unknown", unknown.span()),
+                            fields: Fields::Unit,
+                            discriminant: None,
+                        });
+                        self.def(
+                            name,
+                            Def::Enum(syn::ItemEnum {
+                                attrs,
+                                vis: syn::Visibility::Public(Default::default()),
+                                enum_token: Default::default(),
+                                ident,
+                                generics: Default::default(),
+                                brace_token: Default::default(),
+                                variants: variants.into_iter().collect(),
+                            }),
+                        )
                     }
                 }
                 Item::Mod(m) if !cfg_test(&m.attrs) => {

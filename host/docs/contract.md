@@ -152,6 +152,7 @@ surfaces stay as they are through 2.x and no name is removed, save what
 | Events | The envelope's `api` 1, the names in `api/events.txt`, and the fields of the envelope and of each payload in `api/event*.schema.json`: names and fields only added in 2.x | `console/tests/events_contract.rs`, which writes the samples from the code and holds them to the schemas, and `test/kit_events_test.mjs`, which holds the kit's names to `api/events.txt` |
 | Host namespace | `/host/` on the factory's origin belongs to the host that fronts the factory's domain: tehas never serves a path under it, and its docs server answers 404 there, which the dashboard reads as no host. The host bridge, `/host/bridge.json`, is `bridge: 1`, by `api/host-bridge.schema.json` and [its rules](/api#the-host-bridge) | `console/tests/host_bridge.rs` (the 404 under `/host/`, the schema and its samples), `console/tests/json_contract.rs`, `test/host_bridge_test.mjs` (what the dashboard keeps of an answer) and `test/dock_test.mjs` (a menu item opens in the dock, and a page item in a new tab with no dock) |
 | Plugin pages namespace | `/pages` and every path under `/pages/` on the factory's origin are reserved for plugins from 2.1. tehas 2.0 serves nothing there and answers 404, and tehas adds no manual page, route or file there in 2.x, and a host that fronts the factory's domain claims none of it | `console/tests/host_bridge.rs` (the 404 under `/host/`, extended to `/pages` and `/pages/`) |
+| Plugin served state | `~/tehas/plugins/<name>/enablement.json`, `api` 1, is the host's record of whether it serves the plugin, kept beside the fetch's `state.json` and written by tehas alone: from 2.1 a plugin of `TEHAS_PLUGINS` is served only while that record reads as enabled, and a record of off, a file dropped to nothing readable, and no file at all each hold it; `TEHAS_PLUGINS_OFF` names the plugins the host keeps and does not build or serve, and `TEHAS_PLUGINS_MAX` (default 42) bounds how many `TEHAS_PLUGINS` may name. Through 2.x the file keeps its name, its `api` field and these readings, and tehas serves no path under it | `console/core/src/plugin/enablement.rs` (a record reads back as it was written, a file of another shape is no enablement, only a record of on serves), the tests of `console/plugin/src/gate/tests.rs` (the gate holds a plugin its enablement does not read as enabled, and turns it off and on again without removing a file), and the tests of `console/core/src/settings/rules.rs` and `console/core/src/settings/load.rs` (the bound loads at its edge and refuses one over, naming the setting; an off name must be a plugin of the pins) |
 | Plugin names | Under the factory's domain, a host name that starts (case-insensitive) with `plugins`, or with `plugin-`, a letter and up to 11 more letters or digits, and then a `.` or `-`, belongs to tehas's plugins in every 2.x release: the edge router sends it to the plugins' gate, which answers 503 when it is not running. Any other host name starting `plugin` (case-insensitive) answers 404, as no plugin can have it. tehas gives no other name there in 2.x, and a host that fronts the factory's domain claims none of these names. A plugin's name is a letter and up to 11 more letters or digits, `a` to `z` and `0` to `9`, through 2.x | `test/edge_test.sh` (the plugins' names go to the gate before anything else, and a name with no plugin and the gate down say so), and the tests of `console/core/src/plugin/manifest.rs` (the name a manifest may give) |
 | Item and preview names | Under the factory's domain, through 2.x: a host name that starts with `item-`, a number of one to nine digits with no leading zero, and then a `.`, is that item's page and its files, as the item store wrote them under `~/tehas/items/<number>`; one that starts `uat-` and such a number and a `.` is the preview of that pull request, the container `tehas-preview-<number>`; and one that starts `uat-main.` is the preview of the default branch, the container `tehas-preview-main`. Any other host name starting `item-` or `uat-` answers 404. tehas gives these names no other meaning in 2.x, and a host that fronts the factory's domain claims none of these names | `test/edge_test.sh` (the router's file names no domain and takes numbers only; the router keeps its protections) |
 
@@ -1807,7 +1808,8 @@ as JavaScript, with its optional WebAssembly modules beside it, all under
 `dist/`, which is vetted before anything of the plugin is enabled, and its
 drivers run as components for the world `tehas:plugin` inside the operator
 of `console/operator`, on wasmtime. Plugins stay outside 2.0's frozen
-surface, save the fields of an adapter's route table (below), and the
+surface, save the fields of an adapter's route table and its persisted
+operations (below), and the
 mechanisms of the 1.x plugin specifications are not promised: a plugin's
 build and container, its settings, the gate, the
 manifest and its grants may change or go in 2.1. What 2.x promises plugins
@@ -1818,7 +1820,7 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 - `tehas api --json` has `"plugins": false` in `flags`, and no word `plugins`
   in `features`.
 - The settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
-  `TEHAS_PLUGIN_ACCESS` and
+  `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_ACCESS` and
   `TEHAS_PLUGIN_GATE_ADDR`
   are in `api/settings-rules.json`, but they are not contract: a line that
   gives one a value stops every command with exit 78 and names `plugins`.
@@ -1832,10 +1834,34 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `api/plugin-verdict.schema.json` and
   their samples are not contract until the release that ships the feature.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
-  the shape is frozen at 2.1.0 and is only added to after it, and its 24
+  the shape is frozen at 2.1.0 and is only added to after it, and its 26
   fields are on the surface list now. Its enums are closed and fail
   closed, with no room for a value they do not name: a table with a new
-  value needs a newer factory, which an older one refuses.
+  value needs a newer factory, which an older one refuses. A route's
+  `operation` is a letter, then letters, digits, `_` and `.`, so a graphql
+  route names its document by the document's own name. A graphql route's
+  `type` is `query` or `mutation`, a query when left out, and no other
+  kind of route has one. `methods` maps each port method the adapter
+  supports, such as `code-host-writes.mark_change`, to its credential
+  kind, its `writes` and the route operations it may send, each the
+  `operation` of a route of the table, and for a write method its
+  `intent`: each field of the typed intent core sends with a call of it,
+  by its name, with its `ty`. The list is closed, so an intent field it
+  does not name is refused, and a method of no writes has no `intent`. A
+  table of no `methods` holds as it did. A variable's `ty` is one of `number`,
+  `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `text(max)`,
+  `bool`, `id` (an opaque ASCII node id) and `list(ty)` of any of them,
+  each with a `?` after it for a value that may be null. A variable's
+  `source` is `instance`, `argument` or `intent`, a field of the call's
+  typed intent.
+- `api/adapter-operations.schema.json`, an adapter's persisted GraphQL
+  operations at `dist/operations.json`, ships in 2.1 on the same terms:
+  frozen at 2.1.0 and only added to after it, its 6 fields on the surface
+  list now, its enums closed and failing closed. Each operation holds its
+  name, its type, `query` or `mutation`, the sha256 of its text and the
+  text, one document of exactly that one operation. The adapter names an
+  operation by a request body of exactly `operation`, its name, and
+  `variables`, never a document, and the host sends the text it holds.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu`, so a release writes none. Its
@@ -1941,6 +1967,10 @@ every command with exit 78 and says `adapter` is still being built.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program. What 2.1 builds, and what the adapter's parts
   promise, will be contract in the release that ships it.
+- `Identity`'s `public` fact, the code host's public view asked of
+  identity, is host only for all of 2.x: the world holds no
+  `public` export, the adapter host answers it, and no 2.x minor joins it
+  to the world.
 
 ### work-orders
 
