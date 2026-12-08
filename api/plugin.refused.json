@@ -9,6 +9,8 @@
       "state": "refused",
       "refusal": "the grants are for another commit",
       "manifest_sha256": null,
+      "package_sha256": null,
+      "vetted_serial": null,
       "last_run": null,
       "tokens_today": 0
     }
