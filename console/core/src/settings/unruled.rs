@@ -174,6 +174,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_ADAPTER_RUN",
         "the adapter host's run directory: a test's seam over the default under /var/lib/tehas",
     ),
+    (
+        "TEHAS_ADAPTER_LOGIN_UID",
+        "the adapter host's login uid, rendered by the instance's unit",
+    ),
     ("TEHAS_GATE_POLL", "release tooling, not installed"),
     ("TEHAS_PACK_ROOT", "release tooling, not installed"),
     (
