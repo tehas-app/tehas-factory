@@ -1,14 +1,24 @@
 //! `tehas plugin review <name> [<commit>] [--json]`: a commit of a plugin
 //! fetched and read for a person to grant (docs/specs/2026-11-21-plugins.md,
 //! "Commands"; the security part, "Granting"), its `dist/` vetted (plugin
-//! spec 2.0.0, part 3). It writes nothing but the fetched objects.
-//! api/plugin-review.schema.json is its JSON.
+//! spec 2.0.0, part 3). The two checks of part 3 that run on the operator,
+//! the engine's parse and part 1.1's audit, it asks of the operator's
+//! vetting mode the way `tehas plugin test` asks its test mode, against the
+//! commit's `dist/` written whole to a private folder that is removed
+//! after. Each vendor library it holds to the bytes its upstream holds, the
+//! only place the host fetches upstream, a person's act and never at
+//! `tehas update` or at run time. It writes nothing in the home but the
+//! fetched objects. api/plugin-review.schema.json is its JSON.
 
-use super::exec::Exec;
+use super::exec::{Cmd, Exec};
 use super::prepare::{self, Reading};
+use super::vet;
 use serde::Serialize;
-use std::path::Path;
+use std::collections::HashMap;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use tehas_core::models::ModelFile;
+use tehas_core::plugin::manifest::{self, Upstream};
 use tehas_core::plugin::review::{changes, does, grants_line, is_here, url_host, warnings};
 use tehas_core::plugin::{ask_v2, dist, Grants, Pin};
 
@@ -35,6 +45,9 @@ pub struct Review {
     pub changes: Option<Vec<String>>,
     /// With `model` asked.
     pub model: Option<Endpoint>,
+    /// What part 3 asks that was not checked, each with the why to say
+    /// with it on standard error.
+    pub left: Vec<(&'static str, String)>,
 }
 
 /// What `tehas plugin review --json` answers
@@ -58,7 +71,9 @@ struct Answer<'a> {
     changes: Option<&'a [String]>,
     refusals: Vec<String>,
     settings: Vec<String>,
-    left: [&'static str; dist::LEFT.len()],
+    /// What part 3 asks that was not checked, each named; its why reaches
+    /// standard error.
+    left: Vec<String>,
 }
 
 /// An ask of the manifest: what it does, and whether the line grants it at
@@ -85,6 +100,9 @@ pub struct Given<'a> {
     pub models: &'a ModelFile,
     /// The host's own names.
     pub names: &'a [String],
+    /// The operator's program beside the console's, asked the two checks
+    /// that run on it; None leaves them unchecked with that named.
+    pub operator: Option<&'a Path>,
 }
 
 impl Review {
@@ -182,7 +200,7 @@ impl Review {
             changes: self.changes.as_deref(),
             refusals: self.refusals(),
             settings: self.lines(),
-            left: dist::LEFT,
+            left: self.left.iter().map(|(l, _)| l.to_string()).collect(),
         }
     }
 
@@ -263,8 +281,145 @@ impl Review {
         }
         out.push("to grant it, write:".to_string());
         out.extend(self.lines().iter().map(|l| format!("  {l}")));
-        out.extend(dist::LEFT.iter().map(|l| format!("not checked here: {l}")));
+        out.extend(
+            self.left
+                .iter()
+                .map(|(l, _)| format!("not checked here: {l}")),
+        );
         out
+    }
+}
+
+/// The private scratch of one review run: the commit's `dist/` written
+/// whole so the operator can read it, and the tarballs an upstream check
+/// fetches. The folder is the account's alone and removed when the review
+/// ends.
+fn scratch_dir() -> Result<PathBuf, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let base = std::env::temp_dir().join(format!(
+        "tehas-vet.{}.{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&base)
+        .map_err(|e| format!("{} could not be made: {e}", base.display()))?;
+    Ok(base)
+}
+
+/// Write the commit's `dist/` into `base`, each file at 0600 under its
+/// path, and return nothing the rules cannot name: a path vetting refused
+/// is written nowhere and its refusal stands from vetting.
+fn write_dist(base: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    for (path, bytes) in files {
+        let plain = path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            && path.starts_with("dist/")
+            && path.split('/').all(|p| !matches!(p, "" | "." | ".."));
+        if !plain {
+            continue;
+        }
+        let to = base.join(path);
+        if let Some(parent) = to.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        tehas_core::file::write_atomic(&to, bytes, 0o600, &tehas_core::file::Temp::Unique)
+            .map_err(|e| format!("{path}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The command that reads one address with no credential: no run-commands
+/// file of the account, https only, no redirects, no timeout slack past a
+/// minute.
+fn curl(url: &str) -> Cmd {
+    Cmd::new(
+        "timeout",
+        vec![
+            "60".into(),
+            "curl".into(),
+            "--silent".into(),
+            "--show-error".into(),
+            "--fail".into(),
+            "--proto".into(),
+            "=https".into(),
+            "--max-redirs".into(),
+            "0".into(),
+            "--config".into(),
+            "/dev/null".into(),
+            url.into(),
+        ],
+    )
+}
+
+/// The bytes one file of one upstream holds, read with no credential
+/// through the same seam the commit's own fetch uses: a tarball of the
+/// registry for an npm library, its member read by `tar`; the raw file at
+/// the commit for a git library. Err names why it could not be read.
+struct Fetch<'a> {
+    x: &'a mut dyn Exec,
+    base: PathBuf,
+    npm: HashMap<String, Vec<u8>>,
+}
+
+impl Fetch<'_> {
+    fn get(&mut self, u: &Upstream, file: &str) -> Result<Vec<u8>, String> {
+        match u {
+            Upstream::Git { .. } => {
+                let url = manifest::upstream_url(u, file)?;
+                let d = self.x.run(&curl(&url));
+                if !d.ok {
+                    return Err(d.err);
+                }
+                Ok(d.out)
+            }
+            Upstream::Npm { .. } => {
+                // The address of the tarball is the address of the file
+                // up to its mark, both built by core from the parsed form.
+                let url = manifest::upstream_url(u, file)?;
+                let (tarball, _) = url
+                    .split_once('#')
+                    .ok_or_else(|| format!("no address for {file}"))?;
+                let bytes = match self.npm.get(tarball) {
+                    Some(b) => b.clone(),
+                    None => {
+                        let d = self.x.run(&curl(tarball));
+                        if !d.ok {
+                            return Err(format!("{tarball}: {}", d.err));
+                        }
+                        self.npm.insert(tarball.to_string(), d.out.clone());
+                        d.out
+                    }
+                };
+                let to = self
+                    .base
+                    .join(tarball.rsplit('/').next().unwrap_or("library.tgz"));
+                std::fs::write(&to, &bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+                let member = format!("package/{file}");
+                let t = self.x.run(&Cmd::new(
+                    "timeout",
+                    vec![
+                        "60".into(),
+                        "tar".into(),
+                        "-xzOf".into(),
+                        to.display().to_string(),
+                        member,
+                    ],
+                ));
+                std::fs::remove_file(&to).ok();
+                if !t.ok {
+                    return Err(format!("{file} is not in the tarball: {}", t.err));
+                }
+                Ok(t.out)
+            }
+        }
     }
 }
 
@@ -287,7 +442,50 @@ fn endpoint(g: &Given) -> Endpoint {
 /// changed. Err: the fetch or the read failed, with why.
 pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Review, String> {
     prepare::fetched(x, g.home, pin, commit)?;
-    let reading = prepare::read(x, g.home, &pin.name, commit)?;
+    let mut reading = prepare::read(x, g.home, &pin.name, commit)?;
+    // The four checks of part 3 that a folder's vetting cannot answer
+    // alone: the two the operator's vetting mode holds, asked the way
+    // `tehas plugin test` asks its test mode, and each vendor library
+    // against the bytes its upstream holds, the fetch a person's act that
+    // only review runs.
+    let mut left: Vec<(&'static str, String)> = Vec::new();
+    if let Some(m) = reading.manifest.clone() {
+        if !reading.dist_files.is_empty() {
+            let base = scratch_dir()?;
+            match write_dist(&base, &reading.dist_files) {
+                Ok(()) => {
+                    left = vet::vet(g.operator, &base, &m, &reading.dist_files)
+                        .merge(&mut reading.refusals);
+                }
+                Err(why) => reading
+                    .refusals
+                    .push(format!("dist/: the operator was given nothing: {why}")),
+            }
+            std::fs::remove_dir_all(&base).ok();
+        }
+        left.push((
+            dist::TESTS,
+            "tehas plugin test runs them on the operator".to_string(),
+        ));
+        if !m.vendor.is_empty() {
+            let mut fetch = Fetch {
+                x,
+                base: scratch_dir()?,
+                npm: HashMap::new(),
+            };
+            let facts = dist::upstream(&m, |lib, file| {
+                let u = m
+                    .vendor
+                    .iter()
+                    .find(|v| v.name == lib)
+                    .and_then(|v| manifest::upstream(&v.upstream))
+                    .ok_or_else(|| "the upstream is no form the host reads".to_string())?;
+                fetch.get(&u, file)
+            });
+            reading.refusals.extend(facts.refusals);
+            std::fs::remove_dir_all(&fetch.base).ok();
+        }
+    }
     let changes = (commit != pin.commit)
         .then(|| {
             prepare::fetched(x, g.home, pin, &pin.commit).ok()?;
@@ -323,12 +521,13 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
         grants,
         changes,
         model,
+        left,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::exec::fake::fails;
+    use super::super::exec::fake::{fails, ok};
     use super::super::prepare::tests::{commit_files, good, manifest, pin, C};
     use super::*;
     use serde_json::{json, Value};
@@ -385,6 +584,7 @@ mod tests {
             get: &get,
             models: &models,
             names: &names,
+            operator: None,
         };
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert!(r.refusals().is_empty(), "{:?}", r.refusals());
@@ -433,6 +633,7 @@ mod tests {
             get: &get,
             models: &models,
             names: &[],
+            operator: None,
         };
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert_eq!(
@@ -470,6 +671,7 @@ mod tests {
             get: &get,
             models: &models,
             names: &[],
+            operator: None,
         };
         let r = review(&mut x, &g, &pin(C), D).unwrap();
         assert_eq!(
@@ -508,6 +710,7 @@ mod tests {
             get: &get,
             models: &models,
             names: &[],
+            operator: None,
         };
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert_eq!(
@@ -550,6 +753,7 @@ mod tests {
             get: &get,
             models: &models,
             names: &[],
+            operator: None,
         };
         let hash = |text: &str| {
             tehas_core::plugin::dist::sha256(&[(
@@ -562,8 +766,13 @@ mod tests {
         let j: Value = serde_json::from_str(&r.json().unwrap()).unwrap();
         assert_eq!(j["dist_sha256"], hash(old));
         assert_eq!(
-            j["left"].as_array().map(Vec::len),
-            Some(tehas_core::plugin::dist::LEFT.len())
+            j["left"].as_array().map(|a| a.to_vec()),
+            Some(vec![
+                json!(tehas_core::plugin::dist::NOT_PARSED),
+                json!(tehas_core::plugin::dist::TESTS),
+            ]),
+            "with no operator beside this one, the engine's parse and the \
+             tests are named as unchecked"
         );
         assert!(r.text().contains(&format!("dist/: sha256 {}", hash(old))));
 
@@ -583,12 +792,160 @@ mod tests {
             )
         );
         let text = r.text();
-        for left in tehas_core::plugin::dist::LEFT {
+        for left in [
+            tehas_core::plugin::dist::NOT_PARSED,
+            tehas_core::plugin::dist::TESTS,
+        ] {
             assert!(
                 text.contains(&format!("not checked here: {left}")),
                 "{text:#?}"
             );
         }
+    }
+
+    /// Part 3 holds each vendor library to the bytes its upstream holds,
+    /// and the fetch runs here and nowhere else: a tarball of the registry
+    /// for an npm library, the raw file at the commit for a git one, both
+    /// with no credential. Bytes that match make it a known public
+    /// release; bytes that do not are refused by name; and a fetch that
+    /// did not run is refused with its why, never passed on silently.
+    #[test]
+    fn each_vendor_library_is_held_to_the_bytes_its_upstream_holds() {
+        let pad = "export const pad = 1;\n";
+        let other = "export const pad = 2;\n";
+        let sha = tehas_core::sum::sha256_hex(pad.as_bytes());
+        let at = |upstream: &str| {
+            json!({
+                "plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+                "asks": ["product"],
+                "vendor": {"pad": {"version": "1.0.0", "upstream": upstream,
+                                   "files": {"pad.js": sha}}}
+            })
+            .to_string()
+        };
+        let given = || {
+            let get = vars(&[]);
+            let models = ModelFile { json: Value::Null };
+            (get, models)
+        };
+
+        // The tarball of the registry holds the bytes the manifest lists:
+        // a known public release, refused nothing, and the fetch ran with
+        // no credential of the account.
+        let m = at("npm:pad@1.0.0");
+        let (home, mut x) = good("review-vendor-npm", &[("tehas-plugin.json", &m)]);
+        commit_files(
+            &mut x,
+            C,
+            &[("tehas-plugin.json", &m), ("dist/vendor/pad/pad.js", pad)],
+        );
+        let (get, models) = given();
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+        };
+        x.on("tar -xzOf", ok(pad));
+        x.on("registry.npmjs.org", ok("a tarball"));
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert!(r.refusals().is_empty(), "{:?}", r.refusals());
+        assert!(x.ran_cmd("curl"), "the registry is read through curl");
+        assert!(x.ran_cmd("tar"), "and the file is read out of the tarball");
+        assert!(
+            x.ran.iter().any(|l| l.contains("--config /dev/null")),
+            "no run-commands file of the account: {:?}",
+            x.ran
+        );
+
+        // The bytes are not the ones upstream holds: the library is
+        // refused by name, and a review that cannot check it does not
+        // let it through.
+        x.on("tar -xzOf", ok(other));
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert_eq!(
+            r.refusals(),
+            [
+                "dist/vendor/pad/pad.js: upstream npm:pad@1.0.0: its bytes are not the ones the manifest's vendor lists"
+            ]
+        );
+
+        // A fetch that did not run is refused with its why.
+        let (home, mut x) = good("review-vendor-gone", &[("tehas-plugin.json", &m)]);
+        commit_files(
+            &mut x,
+            C,
+            &[("tehas-plugin.json", &m), ("dist/vendor/pad/pad.js", pad)],
+        );
+        let (get, models) = given();
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert_eq!(r.refusals().len(), 1, "{:?}", r.refusals());
+        assert!(
+            r.refusals()[0].starts_with(
+                "dist/vendor/pad/pad.js: upstream npm:pad@1.0.0: the fetch did not run: "
+            ) && r.refusals()[0].contains("registry.npmjs.org"),
+            "{:?}",
+            r.refusals()
+        );
+
+        // The git form: the raw file at the whole commit, read from the
+        // host the release names, held to the same sha256.
+        let commit = "a".repeat(40);
+        let m = at(&format!("git:github.com/tehas-app/pad@{commit}"));
+        let (home, mut x) = good("review-vendor-git", &[("tehas-plugin.json", &m)]);
+        commit_files(
+            &mut x,
+            C,
+            &[("tehas-plugin.json", &m), ("dist/vendor/pad/pad.js", pad)],
+        );
+        let (get, models) = given();
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+        };
+        x.on("raw.githubusercontent.com/tehas-app/pad/", ok(pad));
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert!(r.refusals().is_empty(), "{:?}", r.refusals());
+        assert!(
+            x.ran.iter().any(|l| l.contains(&format!(
+                "raw.githubusercontent.com/tehas-app/pad/{commit}/pad.js"
+            ))),
+            "{:?}",
+            x.ran
+        );
+        let (home, mut x) = good("review-vendor-git-other", &[("tehas-plugin.json", &m)]);
+        commit_files(
+            &mut x,
+            C,
+            &[("tehas-plugin.json", &m), ("dist/vendor/pad/pad.js", pad)],
+        );
+        let (get, models) = given();
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+        };
+        x.on("raw.githubusercontent.com/tehas-app/pad/", ok(other));
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert_eq!(
+            r.refusals(),
+            [format!(
+                "dist/vendor/pad/pad.js: upstream git:github.com/tehas-app/pad@{commit}: its bytes are not the ones the manifest's vendor lists"
+            )]
+        );
     }
 
     #[test]
@@ -603,6 +960,7 @@ mod tests {
             get: &get,
             models: &models,
             names: &[],
+            operator: None,
         };
         let why = review(&mut x, &g, &pin(C), C).unwrap_err();
         assert_eq!(why, format!("the fetch of {C} failed: offline"));

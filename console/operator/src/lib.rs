@@ -18,9 +18,13 @@
 //! - `cases`: the runner of a plugin's tests on the world `plugin-test`
 //!   and the fakes, which the program's `test` (src/main.rs) runs for
 //!   `tehas plugin test`.
+//! - `vet`: the vetting of part 3 the program's `vet` answers for
+//!   `tehas plugin check` and `tehas plugin review`: the parse through
+//!   the engine every JavaScript of a plugin is loaded into, and part
+//!   1.1's audit of each module.
 //!
 //! The laws are in `tests/limits.rs` and `tests/fs_laws.rs` and
-//! `tests/log_laws.rs`, on WAT components.
+//! `tests/log_laws.rs`, on WAT components, and in `tests/vet_laws.rs`.
 
 pub mod cases;
 mod deadline;
@@ -31,6 +35,7 @@ mod limits;
 mod lines;
 mod run;
 mod slots;
+pub mod vet;
 
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
 pub use files::{Files, Roots, WRITE_CAP};

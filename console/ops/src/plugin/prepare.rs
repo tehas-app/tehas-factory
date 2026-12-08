@@ -157,6 +157,9 @@ pub struct Reading {
     /// The hash of `dist/` (plugin spec 2.0.0, part 3), with a manifest
     /// that could be read.
     pub dist_sha256: Option<String>,
+    /// The files of `dist/` that vetting read, by their path in the
+    /// repository: what the operator's vetting is held to.
+    pub dist_files: Vec<(String, Vec<u8>)>,
     /// Each rule the commit breaks.
     pub refusals: Vec<String>,
 }
@@ -225,6 +228,7 @@ pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
     let v = dist::vet(m, &got);
     r.refusals.extend(v.refusals);
     r.dist_sha256 = Some(v.sha256);
+    r.dist_files = got;
 }
 
 /// `git archive` applies the commit's own `.gitattributes` (export-subst,
@@ -254,6 +258,7 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
     let bytes = file(MANIFEST, manifest::BYTES_MAX as u64)?
         .ok_or_else(|| format!("{whole} has no {MANIFEST}"))?;
     let mut r = Reading {
+        dist_files: Vec::new(),
         raw: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         sha256: sha256(&bytes),
         ..Reading::default()

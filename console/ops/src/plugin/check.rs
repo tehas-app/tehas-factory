@@ -1,11 +1,16 @@
 //! `tehas plugin check <dir>`: the rules `review` applies to a fetched commit,
 //! applied to a plugin's folder on this machine (plugin specification 1.0.0,
 //! "Commands"): the manifest and its skills' text, each ask known and not
-//! reserved, and its `dist/` vetted (plugin spec 2.0.0, part 3). It reads
+//! reserved, and its `dist/` vetted (plugin spec 2.0.0, part 3). The two
+//! checks of part 3 that run on the operator, the engine's parse and part
+//! 1.1's audit of the modules, it asks of the operator's vetting mode the
+//! way `tehas plugin test` asks its test mode (plugin specification 2.0.0,
+//! part 3). It reads
 //! no settings, runs no git and reaches no network, so it runs on a laptop as well as a host. What it does not
 //! check, it names as left.
 
 use super::prepare::{self, Reading};
+use super::vet;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
@@ -19,6 +24,9 @@ use tehas_core::plugin::{dist, is_name};
 pub struct Checked {
     pub dir: String,
     pub reading: Reading,
+    /// What part 3 asks that was not checked, each with its why: the
+    /// answer names each; the why reaches standard error.
+    pub left: Vec<(&'static str, String)>,
 }
 
 impl Checked {
@@ -42,7 +50,7 @@ impl Checked {
             manifest_sha256: &self.reading.sha256,
             dist_sha256: self.reading.dist_sha256.as_deref(),
             refusals: &self.reading.refusals,
-            left: dist::LEFT.to_vec(),
+            left: self.left.iter().map(|(l, _)| l.to_string()).collect(),
         }
     }
 
@@ -71,7 +79,11 @@ impl Checked {
             out.push("refused:".to_string());
             out.extend(self.reading.refusals.iter().map(|r| format!("  {r}")));
         }
-        out.extend(dist::LEFT.iter().map(|l| format!("not checked here: {l}")));
+        out.extend(
+            self.left
+                .iter()
+                .map(|(l, _)| format!("not checked here: {l}")),
+        );
         out
     }
 }
@@ -86,7 +98,7 @@ struct Answer<'a> {
     manifest_sha256: &'a str,
     dist_sha256: Option<&'a str>,
     refusals: &'a [String],
-    left: Vec<&'static str>,
+    left: Vec<String>,
 }
 
 /// A file of the folder by its path in the repository: a regular file,
@@ -156,8 +168,11 @@ fn walk(dir: &Path, at: &str, out: &mut Vec<String>) -> std::io::Result<()> {
 }
 
 /// Check the plugin in `dir`. Err: the folder holds no manifest that can be
-/// read at all, with why.
-pub fn check(dir: &Path) -> Result<Checked, String> {
+/// read at all, with why. `operator` is the operator's program beside the
+/// console's, asked the two checks that run on the operator the way
+/// `tehas plugin test` asks its test mode; None leaves them unchecked with
+/// that named, as `tehas plugin test` does when it cannot find itself.
+pub fn check(dir: &Path, operator: Option<&Path>) -> Result<Checked, String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));
     }
@@ -185,9 +200,34 @@ pub fn check(dir: &Path) -> Result<Checked, String> {
     paths.retain(|p| !fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir()));
     let mut file = |path: &str, max: u64| file_of(dir, path, max);
     prepare::vet_dist(&mut reading, &mut file, &paths);
+    // The two checks of part 3 that run on the operator, asked the way
+    // tehas plugin test asks its test mode, and the two no local command
+    // can do: the fetch is a person's act in review, and the tests run
+    // under tehas plugin test.
+    let mut left = match reading.manifest.as_ref() {
+        Some(m) => vet::vet(operator, dir, m, &reading.dist_files).merge(&mut reading.refusals),
+        None => Vec::new(),
+    };
+    if reading
+        .manifest
+        .as_ref()
+        .is_some_and(|m| !m.vendor.is_empty())
+    {
+        left.push((
+            dist::UPSTREAM,
+            "check reaches no network: tehas plugin review fetches".to_string(),
+        ));
+    }
+    if reading.manifest.is_some() {
+        left.push((
+            dist::TESTS,
+            "tehas plugin test runs them on the operator".to_string(),
+        ));
+    }
     Ok(Checked {
         dir: shown,
         reading,
+        left,
     })
 }
 
@@ -219,7 +259,7 @@ mod tests {
     #[test]
     fn a_folder_that_keeps_the_rules_is_ok_and_says_what_it_did_not_check() {
         let d = folder("ok", &[("tehas-plugin.json", &manifest(r#""product""#))]);
-        let c = check(&d).unwrap();
+        let c = check(&d, None).unwrap();
         assert!(c.refusals().is_empty(), "{:?}", c.refusals());
         let typed = c.answer();
         assert_eq!(typed.name, Some("demo"));
@@ -233,7 +273,9 @@ mod tests {
             "{text}"
         );
         assert_eq!(j["name"], "demo");
-        assert_eq!(j["left"][0], json!(dist::LEFT[0]));
+        // A folder with nothing to run still leaves its tests unchecked:
+        // tehas plugin test runs them.
+        assert_eq!(j["left"], json!([dist::TESTS]));
         assert_eq!(
             j["dist_sha256"],
             tehas_core::plugin::dist::sha256(&[]),
@@ -253,13 +295,13 @@ mod tests {
                 &manifest(r#""product", "gate:before:work""#),
             )],
         );
-        let r = check(&d).unwrap();
+        let r = check(&d, None).unwrap();
         let joined = r.refusals().join("\n");
         assert!(joined.contains("gate:before:work"), "{joined}");
         assert_eq!(r.text().iter().filter(|l| *l == "refused:").count(), 1);
 
         let d = folder("not-json", &[("tehas-plugin.json", "not json at all")]);
-        let r = check(&d).unwrap();
+        let r = check(&d, None).unwrap();
         assert!(
             r.refusals()
                 .iter()
@@ -272,7 +314,7 @@ mod tests {
         let mut with_extra = manifest(r#""product""#);
         with_extra = with_extra.replace("\"asks\"", "\"kit\": true, \"asks\"");
         let d = folder("extra-field", &[("tehas-plugin.json", &with_extra)]);
-        let r = check(&d).unwrap();
+        let r = check(&d, None).unwrap();
         assert!(
             r.refusals()
                 .iter()
@@ -299,14 +341,14 @@ mod tests {
                 &with(r#"{"tehas": "2.1", "industry": "2.1"}"#),
             )],
         );
-        let r = check(&d).unwrap();
+        let r = check(&d, None).unwrap();
         assert!(r.refusals().is_empty(), "{:?}", r.refusals());
         let d = folder(
             "requires-unknown",
             &[("tehas-plugin.json", &with(r#"{"yokoten": "1.0"}"#))],
         );
         assert_eq!(
-            check(&d).unwrap().refusals(),
+            check(&d, None).unwrap().refusals(),
             ["tehas-plugin.json: requires.yokoten: not a part tehas knows: tehas, industry or obeya"]
         );
         let d = folder(
@@ -314,7 +356,7 @@ mod tests {
             &[("tehas-plugin.json", &with(r#"{"tehas": ">=2.1"}"#))],
         );
         assert_eq!(
-            check(&d).unwrap().refusals(),
+            check(&d, None).unwrap().refusals(),
             ["tehas-plugin.json: requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"]
         );
     }
@@ -322,8 +364,10 @@ mod tests {
     #[test]
     fn a_folder_without_a_manifest_or_with_a_linked_file_is_refused() {
         let d = folder("empty", &[("README.md", "x")]);
-        assert!(check(&d).unwrap_err().ends_with("has no tehas-plugin.json"));
-        assert!(check(&d.join("README.md"))
+        assert!(check(&d, None)
+            .unwrap_err()
+            .ends_with("has no tehas-plugin.json"));
+        assert!(check(&d.join("README.md"), None)
             .unwrap_err()
             .ends_with("is not a folder"));
 
@@ -340,7 +384,7 @@ mod tests {
         );
         fs::create_dir_all(d.join("skills/grill")).unwrap();
         symlink(d.join("real"), d.join("skills/grill/GRILL.md")).unwrap();
-        let r = check(&d).unwrap();
+        let r = check(&d, None).unwrap();
         assert!(
             r.refusals().iter().any(|w| w.contains("a link")),
             "{:?}",
@@ -356,7 +400,7 @@ mod tests {
             all.push((at, "Dockerfile export-subst\n"));
             let d = folder(&format!("attributes-{case}"), &all);
             assert_eq!(
-                check(&d).unwrap().refusals(),
+                check(&d, None).unwrap().refusals(),
                 [format!(
                     "{at}: a .gitattributes file, which would change the files the build is given"
                 )]
@@ -366,7 +410,7 @@ mod tests {
         let d = folder("attributes-git", &all);
         fs::create_dir_all(d.join(".git/info")).unwrap();
         fs::write(d.join(".git/.gitattributes"), "x").unwrap();
-        assert!(check(&d).unwrap().refusals().is_empty());
+        assert!(check(&d, None).unwrap().refusals().is_empty());
     }
 
     const MAIN: &str = "import { fs } from \"tehas\";\nexport function run(c) { fs.write(\"/out/a\", fs.read(\"/feed/host.json\")); }\n";
@@ -389,7 +433,7 @@ mod tests {
                 ("src/main.ts", "not vetted: only dist/ runs"),
             ],
         );
-        let c = check(&d).unwrap();
+        let c = check(&d, None).unwrap();
         assert!(c.refusals().is_empty(), "{:?}", c.refusals());
         let want = tehas_core::plugin::dist::sha256(&[(
             "dist/driver/main.js".to_string(),
@@ -402,13 +446,26 @@ mod tests {
             text.iter().any(|l| *l == format!("  dist/: sha256 {want}")),
             "{text:?}"
         );
-        for left in tehas_core::plugin::dist::LEFT {
+        // The engine's parse is asked of the operator; with none beside
+        // this program it is named as unchecked, together with the tests.
+        let j2: serde_json::Value = serde_json::from_str(&c.json().unwrap()).unwrap();
+        assert_eq!(j2["left"], json!([dist::NOT_PARSED, dist::TESTS]));
+        for left in [dist::NOT_PARSED, dist::TESTS] {
             assert!(
                 text.iter()
                     .any(|l| *l == format!("not checked here: {left}")),
                 "{text:?}"
             );
         }
+        assert_eq!(
+            c.left.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+            [dist::NOT_PARSED, dist::TESTS]
+        );
+        assert!(
+            c.left[0].1.contains("tehas plugin test"),
+            "the why names what it is held to: {:?}",
+            c.left[0].1
+        );
 
         // The asks must cover the calls, and a link in dist/ is no file.
         let d = folder(
@@ -424,11 +481,43 @@ mod tests {
         );
         symlink(d.join("real.js"), d.join("dist/driver/linked.js")).unwrap();
         assert_eq!(
-            check(&d).unwrap().refusals(),
+            check(&d, None).unwrap().refusals(),
             [
                 "dist/driver/linked.js: a link, which a commit's file is not",
                 "dist/driver/main.js: uses git.head, which needs product or history",
             ]
+        );
+    }
+
+    /// The fetch of part 3 against a library's upstream is a person's act
+    /// in `tehas plugin review`, never here: a folder with a vendor
+    /// library names the fetch as unchecked, with its why, beside the
+    /// parse and the tests.
+    #[test]
+    fn a_folder_with_a_vendor_library_names_the_fetch_as_unchecked() {
+        let lib = "export const pad = 1;\n";
+        let sha = tehas_core::sum::sha256_hex(lib.as_bytes());
+        let m = manifest(r#""product""#).replace(
+            "\"asks\"",
+            &format!(
+                "\"vendor\": {{\"pad\": {{\"version\": \"1.0.0\", \"upstream\": \"npm:pad@1.0.0\", \
+                 \"files\": {{\"pad.js\": \"{sha}\"}}}}}}, \"asks\""
+            ),
+        );
+        let d = folder(
+            "vendor",
+            &[("tehas-plugin.json", &m), ("dist/vendor/pad/pad.js", lib)],
+        );
+        let c = check(&d, None).unwrap();
+        assert!(c.refusals().is_empty(), "{:?}", c.refusals());
+        assert_eq!(
+            c.left.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+            [dist::NOT_PARSED, dist::UPSTREAM, dist::TESTS]
+        );
+        assert!(
+            c.left[1].1.contains("tehas plugin review"),
+            "the fetch is the review's, and the why says so: {:?}",
+            c.left[1].1
         );
     }
 

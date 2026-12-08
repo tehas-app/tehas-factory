@@ -14,6 +14,7 @@ mod review;
 pub mod runs;
 mod skills;
 mod test;
+mod vet;
 pub use test::OPERATOR;
 pub mod update;
 
@@ -118,8 +119,8 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
 /// `tehas plugin check <dir>`: no settings, no home, no feature switch, so a
 /// plugin's author runs it anywhere tehas unpacks. 0 kept; 3 refused, a
 /// folder with no manifest that can be read among them.
-fn check_main(dir: &str, json_out: bool) -> u8 {
-    let c = match check::check(std::path::Path::new(dir)) {
+fn check_main(dir: &str, json_out: bool, operator: Option<&std::path::Path>) -> u8 {
+    let c = match check::check(std::path::Path::new(dir), operator) {
         Ok(c) => c,
         Err(why) => {
             eprintln!("tehas plugin check: {why}");
@@ -138,6 +139,9 @@ fn check_main(dir: &str, json_out: bool) -> u8 {
         for line in c.text() {
             outln!("{line}");
         }
+    }
+    for (line, why) in &c.left {
+        eprintln!("tehas plugin check: not checked here: {line}: {why}");
     }
     if c.refusals().is_empty() {
         exit::OK
@@ -315,6 +319,7 @@ fn review_main(
     name: &str,
     commit: Option<&str>,
     json_out: bool,
+    operator: Option<&Path>,
 ) -> u8 {
     let pins = plugin::pins(&get("TEHAS_PLUGINS")).unwrap_or_default();
     let Some(pin) = pins.into_iter().find(|p| p.name == name) else {
@@ -329,6 +334,7 @@ fn review_main(
         get,
         models: &models,
         names: &names,
+        operator,
     };
     let r = match review::review(&mut exec::Host, &given, &pin, &commit) {
         Ok(r) => r,
@@ -350,6 +356,9 @@ fn review_main(
             outln!("{line}");
         }
     }
+    for (line, why) in &r.left {
+        eprintln!("tehas plugin review: not checked here: {line}: {why}");
+    }
     if r.refusals().is_empty() {
         exit::OK
     } else {
@@ -367,7 +376,7 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
     // No settings: an author's folder on any machine. The check needs no
     // feature switch either; the tests run only with the feature on.
     let asked = match asked {
-        Words::Check { dir, json } => return check_main(&dir, json),
+        Words::Check { dir, json } => return check_main(&dir, json, operator),
         Words::Test { dir, filter, json } => {
             return test::main(&dir, filter.as_deref(), json, &get, operator)
         }
@@ -402,10 +411,10 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             exit::OK
         }
         Words::Review { name, commit, json } => {
-            review_main(&home, &get, &name, commit.as_deref(), json)
+            review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
         // Answered above, before the settings.
-        Words::Check { dir, json } => check_main(&dir, json),
+        Words::Check { dir, json } => check_main(&dir, json, operator),
         Words::Test { dir, filter, json } => {
             test::main(&dir, filter.as_deref(), json, &get, operator)
         }
@@ -514,30 +523,33 @@ mod tests {
             r#"{"plugin": 1, "spec": "1.0.0-r0", "name": "floorplan", "label": "Floorplan", "asks": []}"#,
         )
         .unwrap();
-        let c = check::check(dir.path()).unwrap();
+        let c = check::check(dir.path(), None).unwrap();
         assert_eq!(
             c.refusals(),
             ["tehas-plugin.json: plugin is 1: this tehas reads manifest version 2"]
         );
-        assert_eq!(check_main(at, false), exit::NO);
-        assert_ne!(check_main(at, false), exit::SETTINGS);
+        assert_eq!(check_main(at, false, None), exit::NO);
+        assert_ne!(check_main(at, false, None), exit::SETTINGS);
         // A rule of the table refused at the ask is the same code.
         std::fs::write(
             dir.join("tehas-plugin.json"),
             r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": ["weather"]}"#,
         )
         .unwrap();
-        assert_eq!(check_main(at, false), exit::NO);
+        assert_eq!(check_main(at, false, None), exit::NO);
         // And a manifest of the table is kept.
         std::fs::write(
             dir.join("tehas-plugin.json"),
             r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": []}"#,
         )
         .unwrap();
-        assert_eq!(check_main(at, false), exit::OK);
+        assert_eq!(check_main(at, false, None), exit::OK);
         // A folder with no manifest at all is refused too, not a crash.
         let bare = TestDir::new("plugin-check-bare");
-        assert_eq!(check_main(bare.path().to_str().unwrap(), false), exit::NO);
+        assert_eq!(
+            check_main(bare.path().to_str().unwrap(), false, None),
+            exit::NO
+        );
     }
 
     #[test]
