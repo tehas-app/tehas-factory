@@ -15,7 +15,9 @@
 //!   xtask lean-roster --root <dir> --report <file>
 //!   xtask plugin-types --root <dir>
 //!   xtask plugin-shapes --root <dir>
-//!   xtask adapter-wit --root <dir>
+//!   xtask adapter-shapes --root <dir>
+//!   xtask adapter-wit [--check] --root <dir>
+//!   xtask adapter-component --root <dir> --component <file>
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask query-corpus [--check] --out <file>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
@@ -35,8 +37,11 @@
 //! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
-//! api/wit/shapes-2.0.0.txt from api/wit: src/plugin_shapes.rs. adapter-wit writes
-//! api/adapter/adapter.wit from console/ports: src/adapter_wit.rs.
+//! api/wit/shapes-2.0.0.txt from api/wit, and adapter-shapes writes
+//! api/adapter/shapes-2.0.0.txt from api/adapter: src/shapes.rs. adapter-wit
+//! writes api/adapter/adapter.wit from console/ports, or with --check holds
+//! the file against it: src/adapter_wit.rs. adapter-component holds a built
+//! component to the adapter's world: src/adapter_component.rs.
 //! gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
 //! src/gen.rs. query-corpus writes the corpus of the GraphQL documents
@@ -51,6 +56,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod adapter_component;
 mod adapter_wit;
 mod changelog;
 mod deploy;
@@ -60,12 +66,12 @@ mod kani;
 mod lean;
 mod notes;
 mod pack;
-mod plugin_shapes;
 mod plugin_types;
 mod polyfills;
 mod query_corpus;
 mod run;
 mod select;
+mod shapes;
 mod tag;
 
 fn main() -> ExitCode {
@@ -89,8 +95,10 @@ fn main() -> ExitCode {
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
         Some("plugin-types") => plugin_types(&args[1..]),
-        Some("plugin-shapes") => plugin_shapes(&args[1..]),
+        Some("plugin-shapes") => shapes_task("plugin-shapes", &shapes::PLUGIN, &args[1..]),
+        Some("adapter-shapes") => shapes_task("adapter-shapes", &shapes::ADAPTER, &args[1..]),
         Some("adapter-wit") => adapter_wit(&args[1..]),
+        Some("adapter-component") => adapter_component::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("query-corpus") => query_corpus(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
@@ -109,7 +117,9 @@ fn main() -> ExitCode {
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
             eprintln!("       xtask plugin-types --root <dir>");
             eprintln!("       xtask plugin-shapes --root <dir>");
-            eprintln!("       xtask adapter-wit --root <dir>");
+            eprintln!("       xtask adapter-shapes --root <dir>");
+            eprintln!("       xtask adapter-wit [--check] --root <dir>");
+            eprintln!("       xtask adapter-component --root <dir> --component <file>");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask query-corpus [--check] --out <file>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
@@ -218,38 +228,50 @@ fn plugin_types(args: &[String]) -> ExitCode {
     }
 }
 
-/// `plugin-shapes --root <dir>`: api/wit/shapes-2.0.0.txt from api/wit,
-/// under `<dir>`.
-fn plugin_shapes(args: &[String]) -> ExitCode {
+/// `plugin-shapes --root <dir>`: api/wit/shapes-2.0.0.txt from api/wit;
+/// `adapter-shapes --root <dir>`: api/adapter/shapes-2.0.0.txt from
+/// api/adapter; each under `<dir>`.
+fn shapes_task(task: &str, package: &shapes::Package, args: &[String]) -> ExitCode {
     let [flag, root] = args else {
-        eprintln!("xtask: usage: xtask plugin-shapes --root <dir>");
+        eprintln!("xtask: usage: xtask {task} --root <dir>");
         return ExitCode::from(64);
     };
     if flag != "--root" {
-        eprintln!("xtask: usage: xtask plugin-shapes --root <dir>");
+        eprintln!("xtask: usage: xtask {task} --root <dir>");
         return ExitCode::from(64);
     }
-    match plugin_shapes::write(std::path::Path::new(root)) {
+    match shapes::write(package, std::path::Path::new(root)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("xtask: plugin-shapes: {e}");
+            eprintln!("xtask: {task}: {e}");
             ExitCode::from(1)
         }
     }
 }
 
-/// `adapter-wit --root <dir>`: api/adapter/adapter.wit from console/ports,
-/// under `<dir>`.
+/// `adapter-wit [--check] --root <dir>`: api/adapter/adapter.wit from
+/// console/ports, under `<dir>`; with `--check` it writes nothing and holds
+/// the file against what the tree renders.
 fn adapter_wit(args: &[String]) -> ExitCode {
-    let [flag, root] = args else {
-        eprintln!("xtask: usage: xtask adapter-wit --root <dir>");
+    let (check, rest) = match args {
+        [flag, rest @ ..] if flag == "--check" => (true, rest),
+        rest => (false, rest),
+    };
+    let [flag, root] = rest else {
+        eprintln!("xtask: usage: xtask adapter-wit [--check] --root <dir>");
         return ExitCode::from(64);
     };
     if flag != "--root" {
-        eprintln!("xtask: usage: xtask adapter-wit --root <dir>");
+        eprintln!("xtask: usage: xtask adapter-wit [--check] --root <dir>");
         return ExitCode::from(64);
     }
-    match adapter_wit::write(std::path::Path::new(root)) {
+    let root = std::path::Path::new(root);
+    let done = if check {
+        adapter_wit::check(root)
+    } else {
+        adapter_wit::write(root)
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xtask: adapter-wit: {e}");
