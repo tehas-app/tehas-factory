@@ -14,19 +14,29 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::end_of;
+use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::operator;
-use crate::site::realm_name;
+use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
+
+/// The live connections one served socket holds at a time: past it a
+/// connection is closed on sight, so callers past their number cannot
+/// make threads on the host without end (10.5).
+const MAX_CONNECTIONS: usize = 16;
+
+/// The handles one connection may open: past it `open` is refused, so
+/// one caller cannot hold handles on the host without end (10.5).
+const MAX_HANDLES: usize = 32;
 
 /// One handle a connection opened, by its port.
 enum Open {
@@ -686,7 +696,11 @@ struct Peer<'a> {
 }
 
 impl Peer<'_> {
-    fn recv(&mut self) -> Option<Frame> {
+    /// One frame in, waiting no longer than `wait` for its first byte: a
+    /// caller that goes silent, at its first frame or mid-exchange, is
+    /// closed rather than held (10.5).
+    fn recv(&mut self, wait: Duration) -> Option<Frame> {
+        self.stream.set_read_timeout(Some(wait)).ok()?;
         let mut head = [0u8; 4];
         self.stream.read_exact(&mut head).ok()?;
         let len = u32::from_be_bytes(head) as usize;
@@ -718,7 +732,7 @@ impl Peer<'_> {
     fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
         for chunk in bytes.chunks(frame::MAX_CHUNK) {
             while self.out.send_chunk(chunk.len()).is_err() {
-                let ack = self.recv()?;
+                let ack = self.recv(ANSWER_WAIT)?;
                 if ack.kind != Kind::Ack || ack.call != call {
                     return None;
                 }
@@ -728,7 +742,7 @@ impl Peer<'_> {
         }
         // The last credit is owed before the end: every chunk is acked.
         while self.out.unacked() > 0 {
-            let ack = self.recv()?;
+            let ack = self.recv(ANSWER_WAIT)?;
             if ack.kind != Kind::Ack || ack.call != call {
                 return None;
             }
@@ -797,13 +811,28 @@ impl Peer<'_> {
                 let (marker,): (p::Marker,) = arg(args)?;
                 Ok((Item::Text(self.site.marker_text(&marker)), Vec::new()))
             }
+            "meter" => {
+                // The host's own count is the truth of what crossed
+                // (10.5): reads on a handle and writes the site refused
+                // before running are counted there as the site counts
+                // them, and nowhere else.
+                Ok((meter_rows(&self.site.meter()), Vec::new()))
+            }
             _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
         }
     }
 
     /// A handle opened on the site, or on the view `until` names when the
     /// call carries one, so the deadline holds on the host's side too.
+    /// Past the bound of `MAX_HANDLES` on this connection an open is
+    /// refused with nothing spent, never held on the host for ever.
     fn open(&mut self, port: Port, body: &Body) -> Answer {
+        if self.open.len() >= MAX_HANDLES {
+            return Err(p::Outcome::Unavailable {
+                why: p::Passing::Server,
+                sent: p::Sent::No,
+            });
+        }
         let by: p::Actor = body
             .get("by")
             .and_then(|by| decode(&by).ok())
@@ -848,7 +877,7 @@ pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
         open: HashMap::new(),
         next: 0,
     };
-    while let Some(frame) = peer.recv() {
+    while let Some(frame) = peer.recv(CALL_WAIT) {
         if frame.kind != Kind::Call {
             // Nothing but a call opens an exchange from the caller's end.
             return;
@@ -875,11 +904,14 @@ pub struct Served {
 
 impl Served {
     /// Bind the five sockets in `dir` and answer every connection on its
-    /// own thread from `site`.
+    /// own thread from `site`, at most `MAX_CONNECTIONS` of them live on
+    /// one socket: past the bound a connection is closed on sight, so no
+    /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
             let site = site.clone();
-            std::thread::spawn(move || accept(&listener, socket, &site));
+            let live = Arc::new(AtomicUsize::new(0));
+            std::thread::spawn(move || accept(&listener, socket, &site, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -998,12 +1030,29 @@ impl p::Site for ServedSite {
     }
 }
 
-fn accept(listener: &UnixListener, socket: Socket, site: &Arc<dyn p::Site>) {
+fn accept(
+    listener: &UnixListener,
+    socket: Socket,
+    site: &Arc<dyn p::Site>,
+    live: Arc<AtomicUsize>,
+) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                if live.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+                    // Past the bound: refused, closed unread, so the
+                    // caller reads the close and connects nowhere.
+                    live.fetch_sub(1, Ordering::Relaxed);
+                    continue;
+                }
                 let site = site.clone();
-                std::thread::spawn(move || answer(stream, socket, site.as_ref()));
+                let live = live.clone();
+                std::thread::spawn(move || {
+                    answer(stream, socket, site.as_ref());
+                    // The thread is the connection: when it ends, one
+                    // place frees up on this socket.
+                    live.fetch_sub(1, Ordering::Relaxed);
+                });
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return,
