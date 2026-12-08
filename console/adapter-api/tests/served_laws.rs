@@ -545,6 +545,25 @@ fn an_over_bound_handle_map_refuses() {
 }
 
 #[test]
+fn a_handle_answers_at_once_after_an_idle_gap() {
+    // The site gives a connection idle past its own limit up, but a
+    // handle that survives the gap is opened again on the fresh one:
+    // its first call after the gap answers, refused for no number the
+    // old connection knew (tehas-factory #3325). The window is the
+    // site's own: three of the quiet limits is where the site gives the
+    // connection up, four is where the host closes silence, so the site
+    // is first.
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let (_served, site) = served(&w, Socket::Dispatch);
+    let mut h = site.tickets(&full(), C).expect("a handle");
+    h.count(&Filter::default())
+        .expect("a call on the live connection");
+    std::thread::sleep(tehas_adapter_api::caller::QUIET * 3 + Duration::from_secs(1));
+    h.count(&Filter::default())
+        .expect("the first call after the gap is answered, not refused");
+}
+
+#[test]
 fn a_directory_others_may_write_to_or_a_link_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     for mode in [0o770, 0o757, 0o777] {

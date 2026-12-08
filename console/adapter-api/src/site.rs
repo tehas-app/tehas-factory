@@ -89,11 +89,11 @@ impl SiteView {
     }
 
     /// One call on the link, connecting anew when an earlier call dropped
-    /// the connection or when it has been idle past the host's quiet
-    /// limit, and dropping it when this call leaves it out of step. A
-    /// host that does not answer the new connection is unreachable, and
-    /// the call was never sent. `max_bytes` is the stream limit of a
-    /// streaming method, held by the caller as well as asked of the host.
+    /// the connection, and dropping it when this call leaves it out of
+    /// step. A host that does not answer the new connection is
+    /// unreachable, and the call was never sent. `max_bytes` is the
+    /// stream limit of a streaming method, held by the caller as well as
+    /// asked of the host.
     fn over(
         &self,
         link: &mut Link,
@@ -102,12 +102,6 @@ impl SiteView {
         args: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
     ) -> p::Got<(Wire, Vec<u8>)> {
-        if link.conn.is_some() && link.last.elapsed() > CALL_WAIT - QUIET {
-            // Idle past the limit the host itself closes on: give the
-            // connection up before the host does, so no live call ever
-            // meets that close mid-frame.
-            link.conn = None;
-        }
         self.ready(link)?;
         let Some(conn) = link.conn.as_mut() else {
             return Err(p::Outcome::Unavailable {
@@ -115,7 +109,6 @@ impl SiteView {
                 sent: p::Sent::No,
             });
         };
-        link.last = Instant::now();
         let mut refused = |_id: u64| None;
         let got = conn.stream(
             port,
@@ -125,6 +118,9 @@ impl SiteView {
             &mut refused,
             max_bytes,
         );
+        // Stamped when the answer ends, not before the call: a long call
+        // must not leave the link looking idle to the call after it.
+        link.last = Instant::now();
         if conn.is_broken() {
             link.conn = None;
         }
@@ -135,8 +131,18 @@ impl SiteView {
         }
     }
 
-    /// A live connection on the link: the one there, or a new one.
+    /// A live connection on the link: the one there, or a new one. A
+    /// connection idle past the host's own quiet limit is given up here,
+    /// before any check of the generation, so a handle that survives the
+    /// gap is opened again on the fresh connection instead of refused for
+    /// the number the old one knew.
     fn ready(&self, link: &mut Link) -> p::Got<()> {
+        if link.conn.is_some() && link.last.elapsed() > CALL_WAIT - QUIET {
+            // Idle past the limit the host itself closes on: give the
+            // connection up before the host does, so no live call ever
+            // meets that close mid-frame.
+            link.conn = None;
+        }
         if link.conn.is_some() {
             return Ok(());
         }
