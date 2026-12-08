@@ -22,7 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 # What a gate makes of a run that ended with no answer (part 1.2).
-tehas-core = { path = "../core" }
+tehas-core = { path = "../core", features = ["mask"] }
 # The world's named errors (a host call past its deadline is `timeout`).
 tehas-plugin-api = { path = "../plugin-api" }
 # The name a plugin's manifest gives itself, read before the manifest's
@@ -31,11 +31,17 @@ serde_json = "1"
 # The runtime and its compiler: the operator compiles every module itself
 # (part 1, H5). No cache, no WASI, no text format.
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
+# The module audit of part 1.1, which reads a module's imports, features
+# and name section before anything runs (part 3). The version the lock
+# already holds for wasmtime 51.
+wasmparser = "0.263"
 
 [dev-dependencies]
 # The scratch folders of a plugin the test runner reads (tests/cases.rs).
 tehas-core = { path = "../core", features = ["testing"] }
 # The WAT components the limits are tested on (tests/limits.rs).
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }
+# The module bytes the audit laws are made from (tests/vet_laws.rs).
+wasm-encoder = "0.263"
 # The run's directories in the file and log laws (tests/fs_laws.rs).
 tempfile = "3"

@@ -11,10 +11,10 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    BindingIdentifier, ExportAllDeclaration, ExportFromDeclaration, Expression, IdentifierName,
-    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
-    LabelIdentifier, MemberExpression, MethodDefinition, MethodDefinitionKind, RegExpLiteral,
-    StringLiteral, TemplateElement, TemplateLiteral, WithStatement,
+    BindingIdentifier, ExportAllDeclaration, ExportFromDeclaration, ExportSpecifier, Expression,
+    IdentifierName, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
+    ImportExpression, LabelIdentifier, MemberExpression, MethodDefinition, MethodDefinitionKind,
+    RegExpLiteral, StringLiteral, TemplateElement, TemplateLiteral, WithStatement,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
@@ -22,11 +22,17 @@ use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{BTreeSet, HashSet};
 
-/// One module a file imports, as written, and its line.
+/// One module a file imports, as written, and its line, and what the
+/// import binds: `named` the names it takes, `default` where it binds the
+/// module's default export and `namespace` where it binds the whole
+/// module. A bare `import "x"` binds none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
     pub spec: String,
     pub line: usize,
+    pub named: Vec<String>,
+    pub default: bool,
+    pub namespace: bool,
 }
 
 /// What a file uses of the `tehas` API: an interface and one of its
@@ -224,10 +230,23 @@ impl Walker<'_> {
         }
     }
 
-    fn import(&mut self, spec: &StringLiteral, at: u32) {
+    fn import(
+        &mut self,
+        spec: &StringLiteral,
+        at: u32,
+        named: Vec<String>,
+        default: bool,
+        namespace: bool,
+    ) {
         let spec = spec.value.display().to_string();
         let line = self.line(at);
-        self.facts.imports.push(Import { spec, line });
+        self.facts.imports.push(Import {
+            spec,
+            line,
+            named,
+            default,
+            namespace,
+        });
     }
 
     fn whole_api(&mut self) {
@@ -302,12 +321,23 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        self.import(&it.source, it.span.start);
+        let mut named = Vec::new();
+        let (mut default, mut namespace) = (false, false);
+        for s in it.specifiers.iter().flatten() {
+            match s {
+                ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                    named.push(s.imported.name().to_string());
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => default = true,
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => namespace = true,
+            }
+        }
+        self.import(&it.source, it.span.start, named, default, namespace);
         walk::walk_import_declaration(self, it);
     }
 
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
-        self.import(&it.source, it.span.start);
+        self.import(&it.source, it.span.start, Vec::new(), false, true);
         if it.source.value.as_str() == Some(TEHAS) {
             self.whole_api();
         }
@@ -315,7 +345,12 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
-        self.import(&it.source, it.span.start);
+        let named: Vec<String> = it
+            .specifiers
+            .iter()
+            .map(|s: &ExportSpecifier<'a>| s.local.name().to_string())
+            .collect();
+        self.import(&it.source, it.span.start, named, false, false);
         if it.source.value.as_str() == Some(TEHAS) {
             self.whole_api();
         }
@@ -325,7 +360,7 @@ impl<'a> Visit<'a> for Walker<'_> {
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match &it.source {
             Expression::StringLiteral(s) => {
-                self.import(s, it.span.start);
+                self.import(s, it.span.start, Vec::new(), false, false);
                 if s.value.as_str() == Some(TEHAS) {
                     self.whole_api();
                 }

@@ -6,6 +6,7 @@
 //! given and nothing else: the commands fetch them.
 
 mod js;
+pub mod kit;
 mod operations;
 mod routes;
 mod web;
@@ -14,7 +15,7 @@ mod web;
 mod samples;
 
 use super::grant::is_model_budget;
-use super::manifest::{Kind, Manifest};
+use super::manifest::{self, Kind, Manifest, Upstream};
 use super::page;
 use crate::sum::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,14 +34,26 @@ const MODULE_MAX: u64 = 8 << 20;
 /// driver's code no cap; this is the read's bound, a module's size.
 const FILE_MAX: u64 = 8 << 20;
 
-/// What part 3 asks that this vetting does not do yet, said with every
-/// answer of `tehas plugin check` and `tehas plugin review`.
-pub const LEFT: [&str; 4] = [
-    "that the engine parses each JavaScript file, and the plugin's tests, which need the engine",
-    "each vendor library against its upstream, which needs a fetch",
-    "each WebAssembly module's audit of part 1.1: its imports, features and name section",
-    "each import of solid-js and @solidjs/web against the kit's exports",
-];
+/// What part 3 asks that a check or a review did not do, said with every
+/// answer of `tehas plugin check` and `tehas plugin review` next to the
+/// why of each. The engine parse and the module audit answer from the
+/// operator's vetting mode; a review fetches the vendor libraries, a check
+/// never reaches the network; the tests run in their own command.
+pub const TESTS: &str = "that the plugin's tests pass, which run in tehas plugin test";
+
+/// `tehas plugin check` reaches no network, so only a review compares a
+/// listed library's bytes with its upstream.
+pub const UPSTREAM: &str =
+    "each vendor library against its upstream, which needs a fetch only tehas plugin review runs";
+
+/// The engine parse the operator could not answer. The why goes to
+/// standard error with it.
+pub const NOT_PARSED: &str = "that the engine parses each JavaScript file, which needs the engine";
+
+/// The module audit the operator could not answer. The why goes to
+/// standard error with it.
+pub const NOT_AUDITED: &str =
+    "each WebAssembly module's audit of part 1.1: its imports, features and name section";
 
 /// The longest line of a plugin's own code, in characters.
 const LINE_MAX: usize = 1000;
@@ -63,6 +76,11 @@ fn world() -> &'static str {
 /// The modules a view may import by name: the kit's Solid, through the
 /// import map the gate writes (floating 6).
 const VIEW_PACKAGES: [&str; 2] = ["solid-js", "@solidjs/web"];
+
+/// The hosts a vendor library's git upstream may stand on, part 3 :490:
+/// the release names them, and the fetch builds its URL only from the
+/// parsed form of the upstream. Today, one.
+const GIT_HOSTS: [&str; 1] = ["github.com"];
 
 /// Where the gate serves the kit on a plugin's origin (floating 6.3).
 const KIT: &str = "dist/view/_kit/";
@@ -94,6 +112,73 @@ pub fn read_max(path: &str) -> u64 {
     } else {
         FILE_MAX
     }
+}
+
+/// What part 3 asks of a vendor library that fetching its upstream answers
+/// or cannot: `fetch(lib, file)` returns the bytes the library's upstream
+/// holds for one file of one library, Err the why it could not be read.
+/// The fetch runs with no credential as a timeout bounded https curl by
+/// the account that runs the review, and only in `tehas plugin review`,
+/// never at `tehas update` or at run time. Routing that fetch through the
+/// egress process of 10.5 under the request gate's rules is carried by
+/// the operator and adapter host series (tehas-app/tehas-factory#3325,
+/// tehas-app/tehas-factory#3339).
+///
+/// Each library that matches the manifest's sha256 for every file it
+/// lists is a known public release; each that differs is refused, naming
+/// the file. A library whose fetch did not run is refused too, named with
+/// the why the fetch gave, which is how a person sees that it did not
+/// run. The why is the fetch's words, not vetting's: on a host that has
+/// no route to the upstream, every library of that upstream is refused
+/// with that why.
+pub fn upstream<F>(m: &Manifest, mut fetch: F) -> UpstreamFacts
+where
+    F: FnMut(&str, &str) -> Result<Vec<u8>, String>,
+{
+    let mut facts = UpstreamFacts::default();
+    for v in &m.vendor {
+        let mut mismatches: Vec<String> = Vec::new();
+        let mut unrun: Vec<String> = Vec::new();
+        for (file, sha) in &v.files {
+            match fetch(&v.name, file) {
+                Err(why) => unrun.push(format!(
+                    "dist/vendor/{}/{file}: upstream {}: the fetch did not run: {why}",
+                    v.name, v.upstream
+                )),
+                Ok(bytes) if sha256_hex(&bytes) != *sha => mismatches.push(format!(
+                    "dist/vendor/{}/{file}: upstream {}: its bytes are not the ones the manifest's vendor lists",
+                    v.name, v.upstream
+                )),
+                Ok(_) => {}
+            }
+        }
+        if !mismatches.is_empty() {
+            // The spec's own words: a library that doesn't match is refused.
+            facts.refusals.extend(mismatches);
+            facts.unverified.push(v.name.clone());
+        } else if !unrun.is_empty() {
+            // The fetch did not run: the library is refused, named with
+            // the why the fetch gave. The review is the person's act the
+            // fetch belongs to; it is never passed on silently.
+            facts.refusals.extend(unrun);
+            facts.unverified.push(v.name.clone());
+        } else {
+            facts.verified.push(v.name.clone());
+        }
+    }
+    facts
+}
+
+/// What [`upstream`] made of the manifest's vendor list.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UpstreamFacts {
+    /// Each rule a library breaks against its upstream, and each file
+    /// whose fetch did not run.
+    pub refusals: Vec<String>,
+    /// Each library whose every file matched its upstream.
+    pub verified: Vec<String>,
+    /// Each library that did not: a mismatch, or a fetch that did not run.
+    pub unverified: Vec<String>,
 }
 
 /// The hash of `dist/`: the sha256 of the listing `sha256sum` prints of its
@@ -286,6 +371,21 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             out.push(format!("{path}: the manifest's {field}, not in dist/"));
         }
     }
+    // A git upstream stands on a host the release names: the fetch of
+    // part 3 goes there with no credential, and a host the release does
+    // not name would take it where no rule of the request gate reaches.
+    for v in &m.vendor {
+        if let Some(Upstream::Git { host, .. }) = manifest::upstream(&v.upstream) {
+            if !GIT_HOSTS.contains(&host.as_str()) {
+                out.push(format!(
+                    "dist/vendor/{}: upstream {} names the host {host}, and the release names none but {}",
+                    v.name,
+                    v.upstream,
+                    GIT_HOSTS.join(" ")
+                ));
+            }
+        }
+    }
     for (area, cap) in [
         (VIEW, VIEW_MAX),
         (VIEW_WASM, VIEW_WASM_MAX),
@@ -400,6 +500,10 @@ fn code(
                 i.line,
                 shown(&i.spec)
             ));
+        } else if VIEW_PACKAGES.contains(&i.spec.as_str()) {
+            // A name the kit's Solid does not export is an import error
+            // the browser would only show when the view loads.
+            out.extend(kit_fit(i));
         }
     }
     // A use of an interface the world lacks is said once, however many of
@@ -460,6 +564,43 @@ fn import(
         }
         _ => Some("a package".to_string()),
     }
+}
+
+/// The kit's Solid, as the release ships it: the one file the gate serves
+/// as both packages, and the one list of names vetting holds imports to.
+const KIT_LIBRARY: &str = include_str!("../../../../host/fun/kit/vendor/solid.js");
+
+/// The names the kit's Solid exports, read once from the library.
+fn kit_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| kit::exports(KIT_LIBRARY))
+}
+
+/// Why an import of the kit's Solid (`solid-js`, `@solidjs/web`) takes a
+/// name the kit does not export: each such name, one line. The gate maps
+/// both packages to one module of the kit, so its exports are the whole
+/// of what a view or a listed library may take from them.
+fn kit_fit(i: &js::Import) -> Vec<String> {
+    let exports = kit_names();
+    let held = |n: &str| exports.iter().any(|e| e == n);
+    let mut out = Vec::new();
+    if i.default && !held("default") {
+        out.push(format!(
+            "line {}: imports the default of {}, which the kit's Solid does not export",
+            i.line,
+            shown(&i.spec)
+        ));
+    }
+    for n in &i.named {
+        if !held(n) {
+            out.push(format!(
+                "line {}: imports {n} from {}, which the kit's Solid does not export",
+                i.line,
+                shown(&i.spec)
+            ));
+        }
+    }
+    out
 }
 
 /// Why an address is outside the plugin: a scheme or a host.
@@ -1295,6 +1436,184 @@ mod tests {
                 "dist/view/a.js: line 7: imports ../driver/main.js, outside dist/view/ and dist/vendor/",
                 "dist/view/a.js: line 8: imports @solidjs/other, a package",
             ]
+        );
+    }
+
+    /// The gate maps `solid-js` and `@solidjs/web` to one module of the
+    /// kit, so every name a view or a listed library takes from them must
+    /// be one the kit exports: a name it lacks would fail only when the
+    /// view loads. A namespace binds the whole module and holds no name
+    /// to check; the default of the kit's Solid, which it has none of, is
+    /// refused as any name it lacks.
+    /// The names the kit's Solid exports: what the views of the plugins
+    /// take, and a few more, with no name a file could not have written.
+    #[test]
+    fn the_kit_s_solid_names_its_exports() {
+        let got = kit_names();
+        for name in [
+            "createSignal",
+            "createMemo",
+            "createEffect",
+            "template",
+            "html",
+            "render",
+            "mergeProps",
+        ] {
+            assert!(got.iter().any(|n| n == name), "{name} is not exported");
+        }
+        assert!(got.len() > 30, "the list read is too short: {}", got.len());
+        assert!(
+            got.iter().all(|n| !n.contains(char::is_whitespace)),
+            "{got:?}"
+        );
+        // No default export: a view that binds one takes a name the
+        // library does not hold.
+        assert!(!got.iter().any(|n| n == "default"));
+    }
+
+    /// Part 3 verifies each vendor library against its upstream: bytes
+    /// that match the manifest's sha256 make it a known public release,
+    /// bytes that do not are refused by name, and a fetch that did not run
+    /// is refused with the why the fetch gave, never passed on silently.
+    /// The fetch is a person's act in `tehas plugin review`; its port is
+    /// this function's one argument, so the laws hold it to the answer a
+    /// fake gives.
+    #[test]
+    fn a_vendor_library_is_held_to_the_bytes_its_upstream_holds() {
+        let small = "export const pad = 1;\n";
+        let sha = crate::sum::sha256_hex(small.as_bytes());
+        let m = manifest(json!({"vendor": {"pad": {
+            "version": "1.0.0", "upstream": "npm:pad@1.0.0",
+            "files": {"pad.js": sha}
+        }}}));
+        // The bytes upstream holds: verified, with nothing refused.
+        let holds = |want: &'static str| {
+            move |_: &str, _: &str| {
+                if want == "gone" {
+                    Err("the egress process is not built".to_string())
+                } else if want == "other" {
+                    Ok(b"export const pad = 2;\n".to_vec())
+                } else {
+                    Ok(small.as_bytes().to_vec())
+                }
+            }
+        };
+        let v = upstream(&m, holds("same"));
+        assert_eq!(v.refusals, Vec::<String>::new());
+        assert_eq!(v.verified, ["pad"]);
+        assert_eq!(v.unverified, Vec::<String>::new());
+        // Bytes that are not the ones the manifest lists: refused.
+        let v = upstream(&m, holds("other"));
+        assert_eq!(
+            v.refusals,
+            [
+                "dist/vendor/pad/pad.js: upstream npm:pad@1.0.0: its bytes are not the ones the manifest's vendor lists"
+            ]
+        );
+        assert_eq!(v.verified, Vec::<String>::new());
+        assert_eq!(v.unverified, ["pad"]);
+        // A fetch that did not run: refused with its why, so a review that
+        // cannot fetch says so instead of letting the library through.
+        let v = upstream(&m, holds("gone"));
+        assert_eq!(
+            v.refusals,
+            [
+                "dist/vendor/pad/pad.js: upstream npm:pad@1.0.0: the fetch did not run: the egress process is not built"
+            ]
+        );
+        assert_eq!(v.verified, Vec::<String>::new());
+        assert_eq!(v.unverified, ["pad"]);
+        // A plugin with no vendor list asks nothing of the fetch.
+        let v = upstream(&manifest(json!({})), |_, _| Err("never".to_string()));
+        assert_eq!(v, UpstreamFacts::default());
+    }
+
+    #[test]
+    fn a_view_takes_only_names_the_kit_exports() {
+        let m = manifest(json!({}));
+        let kept = files(&[
+            ("dist/driver/main.js", MAIN),
+            (
+                "dist/view/a.js",
+                "import { createSignal, createEffect as ce } from \"solid-js\";\n\
+                 import { template } from \"@solidjs/web\";\n\
+                 import * as all from \"solid-js\";\n\
+                 import \"solid-js\";\n\
+                 export { render } from \"@solidjs/web\";\n\
+                 export const view = all;\n",
+            ),
+        ]);
+        assert!(refused(&m, &kept).is_empty(), "{:?}", refused(&m, &kept));
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            (
+                "dist/view/a.js",
+                "import { createSignal, notAName } from \"solid-js\";\n\
+                 import solid from \"solid-js\";\n\
+                 import { bogus } from \"@solidjs/web\";\n\
+                 export { alsoBogus } from \"@solidjs/web\";\n\
+                 export const view = [solid, notAName];\n",
+            ),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/view/a.js: line 1: imports notAName from solid-js, which the kit's Solid does not export",
+                "dist/view/a.js: line 2: imports the default of solid-js, which the kit's Solid does not export",
+                "dist/view/a.js: line 3: imports bogus from @solidjs/web, which the kit's Solid does not export",
+                "dist/view/a.js: line 4: imports alsoBogus from @solidjs/web, which the kit's Solid does not export",
+            ]
+        );
+        // A listed library the plugin reaches keeps the rule as a view does.
+        let lib = "import { nope } from \"solid-js\";\nexport const x = 1;\n";
+        let m = manifest(json!({"vendor": {"lib": {
+            "version": "1.0.0", "upstream": "npm:lib@1.0.0",
+            "files": {"x.js": crate::sum::sha256_hex(lib.as_bytes())}
+        }}}));
+        let got = files(&[
+            (
+                "dist/driver/main.js",
+                "import \"../vendor/lib/x.js\";\nexport function run(c) { return c; }\n",
+            ),
+            ("dist/vendor/lib/x.js", lib),
+        ]);
+        assert_eq!(
+            refused(&m, &got),
+            [
+                "dist/vendor/lib/x.js: line 1: imports nope from solid-js, which the kit's Solid does not export",
+            ]
+        );
+    }
+
+    /// A git upstream stands on a host the release names, github.com
+    /// today: the fetch of part 3 would go there with no credential, and
+    /// another host would take it where no rule of the request gate
+    /// reaches.
+    #[test]
+    fn a_git_upstream_stands_on_a_host_the_release_names() {
+        let small = "export const x = 1;\n";
+        let commit = "a".repeat(40);
+        let at = |host: &str| {
+            manifest(json!({"vendor": {"lib": {
+                "version": "1.0.0",
+                "upstream": format!("git:{host}/o/r@{commit}"),
+                "files": {"x.js": crate::sum::sha256_hex(small.as_bytes())}
+            }}}))
+        };
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/lib/x.js", small),
+        ]);
+        assert!(
+            refused(&at("github.com"), &got).is_empty(),
+            "{:?}",
+            refused(&at("github.com"), &got)
+        );
+        assert_eq!(
+            refused(&at("git.example"), &got),
+            [format!(
+                "dist/vendor/lib: upstream git:git.example/o/r@{commit} names the host git.example, and the release names none but github.com"
+            )]
         );
     }
 

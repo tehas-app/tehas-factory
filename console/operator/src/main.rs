@@ -9,8 +9,16 @@
 //! and prints one object, api/plugin-test.schema.json, which `tehas plugin
 //! test` reads and says. Its error lines go to standard error.
 //!
+//! It has one command no person runs, the way `test` is one `tehas plugin
+//! test` runs: `tehas-operator vet <dir>` answers the vetting of part 3
+//! (`vet::folder`) for `tehas plugin check` and `tehas plugin review`:
+//! the engine parse of each JavaScript file of `dist/` and part 1.1's
+//! audit of each module, as one JSON object on standard output.
+//!
 //! Exit, test: 0 every case passed; 1 a case failed, or a test did not
 //! run; 64 usage; 78 the folder holds no manifest that reads or no test.
+//! Exit, vet: 0 every file kept; 1 a file was refused; 64 usage; 78 the
+//! folder holds no manifest that reads.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -29,12 +37,35 @@ fn main() -> ExitCode {
         ["test", dir, "--filter", filter] if !dir.is_empty() && !filter.is_empty() => {
             test(dir, Some(filter))
         }
+        // The one command no person runs: `tehas plugin check` and
+        // `tehas plugin review` run it, the way `tehas plugin test` runs
+        // `test`. USAGE names none of it, as it names no part of `test`
+        // that belongs to a person.
+        ["vet", dir] if !dir.is_empty() => vet(dir),
         _ => {
             eprintln!("{USAGE}");
             exit::USAGE
         }
     };
     ExitCode::from(code)
+}
+
+/// `vet`: the answer on standard output, and its exit.
+fn vet(dir: &str) -> u8 {
+    let answer = match tehas_operator::vet::folder(Path::new(dir)) {
+        Ok(answer) => answer,
+        Err(why) => {
+            eprintln!("tehas-operator: {why}");
+            return exit::SETTINGS;
+        }
+    };
+    let (text, failed) = answer.json();
+    outln!("{text}");
+    if failed == 0 {
+        exit::OK
+    } else {
+        exit::FAILED
+    }
 }
 
 /// `test`: the answer on standard output, and its exit.

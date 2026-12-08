@@ -634,35 +634,111 @@ fn is_version(s: &str) -> bool {
 /// `git:<host>/<owner>/<repo>@<commit>` with a whole commit. A range, a tag,
 /// a branch or a URL is refused, because the host builds the fetch URL from
 /// the form and never from a manifest's text.
-fn is_upstream(s: &str) -> bool {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Upstream {
+    /// `npm:<name>@<version>`: a tarball of the public npm registry, by
+    /// name and exact version. `name` is the package name, scope included.
+    Npm { name: String, version: String },
+    /// `git:<host>/<owner>/<repo>@<commit>`: a whole commit on a host the
+    /// release names. The parts are as written; the fetch holds `host` to
+    /// the release's list.
+    Git {
+        host: String,
+        owner: String,
+        repo: String,
+        commit: String,
+    },
+}
+
+/// The two forms of [`Upstream`], read apart; None when the text is
+/// neither. The host builds every fetch URL from these parts, never from
+/// the manifest's text.
+pub fn upstream(s: &str) -> Option<Upstream> {
     if let Some(rest) = s.strip_prefix("npm:") {
-        let Some((name, version)) = rest.rsplit_once('@') else {
-            return false;
-        };
-        let name = name.strip_prefix('@').unwrap_or(name);
-        return !name.is_empty()
-            && name
+        let (name, version) = rest.rsplit_once('@')?;
+        let bare = name.strip_prefix('@').unwrap_or(name);
+        if bare.is_empty()
+            || !bare
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
-            && is_version(version);
+            || !is_version(version)
+        {
+            return None;
+        }
+        return Some(Upstream::Npm {
+            name: name.to_string(),
+            version: version.to_string(),
+        });
     }
-    let Some(rest) = s.strip_prefix("git:") else {
-        return false;
+    let rest = s.strip_prefix("git:")?;
+    let (path, commit) = rest.rsplit_once('@')?;
+    let parts: Vec<&str> = path.split('/').collect();
+    let Ok([host, owner, repo]) = <[&str; 3]>::try_from(parts.as_slice()) else {
+        return None;
     };
-    let Some((repo, commit)) = rest.rsplit_once('@') else {
-        return false;
+    let holds = |p: &str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     };
-    let parts: Vec<&str> = repo.split('/').collect();
-    parts.len() == 3
-        && commit.len() == 40
+    let commit_holds = commit.len() == 40
         && commit
             .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    if !commit_holds || !holds(host) || !holds(owner) || !holds(repo) {
+        return None;
+    }
+    Some(Upstream::Git {
+        host: host.to_string(),
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        commit: commit.to_string(),
+    })
+}
+
+/// Whether `s` is one of the two forms of [`Upstream`].
+fn is_upstream(s: &str) -> bool {
+    upstream(s).is_some()
+}
+
+/// The address one file of an upstream is read at, built only from the
+/// parsed form: the public npm registry for a tarball, and the commit of
+/// the named git host for a commit. Part 3: the host builds the fetch URL
+/// from the form, never from text in the manifest. `file` is the file's
+/// name as the manifest's vendor lists it. Err: the file's name is not a
+/// plain path, which vetting of `dist/` refuses too.
+pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
+    let plain = !file.is_empty()
+        && !file.starts_with('/')
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        && file.split('/').all(|p| !matches!(p, "" | "." | ".."));
+    if !plain {
+        return Err(format!("not a file name: {file:?}"));
+    }
+    Ok(match u {
+        Upstream::Npm { name, version } => {
+            let bare = name.strip_prefix('@').unwrap_or(name);
+            let base = bare.rsplit('/').next().unwrap_or(bare);
+            format!("https://registry.npmjs.org/{name}/-/{base}-{version}.tgz#{file}")
+        }
+        Upstream::Git {
+            host,
+            owner,
+            repo,
+            commit,
+        } => {
+            // The release names github.com today: this is the address that
+            // host reads one file of one commit at, built only from the
+            // parsed parts. Another host has no address to build, and
+            // vetting of `dist/` refuses the library before anything asks.
+            if host != "github.com" {
+                return Err(format!("no address to build for the host {host}"));
+            }
+            format!("https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{file}")
+        }
+    })
 }
 
 /// The world id of the adapter, 10.1 :1339: a scheme, a local name and a
@@ -1706,6 +1782,72 @@ mod tests {
 
     fn value(m: &impl Display) -> Result<Manifest, Vec<String>> {
         read(m.to_string().as_bytes(), "demo")
+    }
+
+    /// Part 3 :487-492, read apart: the two forms and nothing else, and
+    /// the fetch address built only from the parsed parts. A range, a tag,
+    /// a branch, an address typed into the text or a host the release
+    /// does not name answers no address to fetch at.
+    #[test]
+    fn an_upstream_is_read_apart_and_built_to_one_address() {
+        let commit = "a".repeat(40);
+        assert_eq!(
+            super::upstream("npm:@tehas/pad@1.2.3"),
+            Some(super::Upstream::Npm {
+                name: "@tehas/pad".into(),
+                version: "1.2.3".into()
+            })
+        );
+        assert_eq!(
+            super::upstream(&format!("git:github.com/tehas-app/pad@{commit}")),
+            Some(super::Upstream::Git {
+                host: "github.com".into(),
+                owner: "tehas-app".into(),
+                repo: "pad".into(),
+                commit: commit.clone()
+            })
+        );
+        assert_eq!(
+            super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "lib/pad.js").unwrap(),
+            "https://registry.npmjs.org/pad/-/pad-1.0.0.tgz#lib/pad.js"
+        );
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
+                "x.js"
+            )
+            .unwrap(),
+            format!("https://raw.githubusercontent.com/o/r/{commit}/x.js")
+        );
+        // None of these is a form the host reads.
+        for bad in [
+            "npm:pad",
+            "npm:pad@^1.0.0",
+            "npm:@scope/name",
+            "git:github.com/o/r@main",
+            "git:github.com/o/r/v1.2.3",
+            &format!("git:github.com/o/r@{}", "A".repeat(40)),
+            &format!("git:github.com/o/r/r@{commit}"),
+            "https://github.com/o/r",
+            "pad",
+        ] {
+            assert_eq!(super::upstream(bad), None, "{bad}");
+            assert!(!super::is_upstream(bad), "{bad}");
+        }
+        // A file that is not a plain path, and a host the release does
+        // not name, build no address.
+        assert!(
+            super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "../x.js").is_err()
+        );
+        assert!(super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "").is_err());
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:git.example/o/r@{commit}")).unwrap(),
+                "x.js"
+            )
+            .unwrap_err(),
+            "no address to build for the host git.example"
+        );
     }
 
     /// The manifest is read, or the test panics with every reason.

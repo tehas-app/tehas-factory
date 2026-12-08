@@ -492,6 +492,7 @@ fn the_query_is_the_routes_and_the_host_encodes_it() {
 fn headers_go_by_allow_list_both_ways() {
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
+    let long = "a".repeat(1025);
     for (k, v) in [
         ("Host", "evil.example"),
         ("Proxy-Authorization", "x"),
@@ -508,10 +509,25 @@ fn headers_go_by_allow_list_both_ways() {
         ("Accept", "a\r\nX-Evil: 1"),
         ("Accept", "a\nb"),
         ("Accept", "a\0"),
+        ("Accept", "a\u{1}b"),
+        ("Accept", "a\u{7f}"),
+        ("Accept", "a\u{1b}[0m"),
+        ("Accept", "caf\u{e9}"),
+        ("Accept", " leading"),
+        ("Accept", "trailing\t"),
+        ("Accept", long.as_str()),
     ] {
         let mut r = item("7");
         r.headers = vec![(s(k), s(v))];
-        assert_eq!(refused(g.request(r)), Rule::Header, "{k}");
+        assert_eq!(refused(g.request(r)), Rule::Header, "{k} {v:?}");
+    }
+    for twice in [["Accept", "Accept"], ["Accept", "accept"]] {
+        let mut r = item("7");
+        r.headers = twice
+            .iter()
+            .map(|k| (s(k), s("application/json")))
+            .collect();
+        assert_eq!(refused(g.request(r)), Rule::Header, "{twice:?}");
     }
     assert!(g.wire().seen.is_empty());
     g.wire_mut().script.push_back(Ok(answer(
@@ -1010,6 +1026,55 @@ fn the_paging_limit_cuts_and_the_budget_is_spent() {
 }
 
 #[test]
+fn requests_answered_unsent_cost_from_a_cap_of_their_own() {
+    let limits = Limits {
+        unsent: 3,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(refused(g.request(item("x"))), Rule::Path);
+    let mut bad = item("7");
+    bad.headers = vec![(s("X-Unlisted"), s("1"))];
+    assert_eq!(refused(g.request(bad.clone())), Rule::Header);
+    for _ in 0..10_000 {
+        assert_eq!(g.request(bad.clone()), Err(Error::Cut));
+    }
+    let decisions: Vec<Decision> = g.records().iter().map(|r| r.decision).collect();
+    assert_eq!(
+        decisions,
+        [
+            Decision::Refused(Rule::NoCall),
+            Decision::Refused(Rule::Path),
+            Decision::Refused(Rule::Header),
+            Decision::Held
+        ]
+    );
+    assert_eq!(g.left(), Limits::default().pass);
+    assert!(g.wire().seen.is_empty());
+    // A request the gate lets through still goes out and is recorded.
+    g.request(item("7")).unwrap();
+    assert_eq!(g.records().len(), 5);
+    assert_eq!(g.wire().seen.len(), 1);
+
+    // A request held at the paging limit is one of them too.
+    let limits = Limits {
+        call: 1,
+        unsent: 2,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("1")).unwrap();
+    for _ in 0..1000 {
+        assert_eq!(g.request(item("2")), Err(Error::Cut));
+    }
+    assert_eq!(g.records().len(), 4);
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
 fn past_the_calls_deadline_nothing_is_sent() {
     let mut g = gate();
     g.begin(reads(), Instant::now() + Duration::from_millis(500), None)
@@ -1134,6 +1199,63 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused_after_the_send() {
     assert_eq!(g.wire().seen.len(), 1);
     assert_eq!(g.wire().seen[0].method, "POST");
     assert_eq!(g.wire().seen[0].body.as_deref(), Some(&b"{}"[..]));
+}
+
+#[test]
+fn a_redirect_is_held_to_the_fill_rules_and_the_routes_query() {
+    let items = "https://api.example.com/spaces/acme/widgets/items";
+    for to in [
+        "/spaces/other/widgets/items/7",
+        "/spaces/acme/gadgets/items/7",
+        "/spaces/acme/widgets/items/seven",
+        "/spaces/acme/widgets/items/7?state=all",
+        "/spaces/acme/widgets/items/7?page=two",
+        "/spaces/acme/widgets/items/7?page=1&page=2",
+        "/assets/9?sig=abc",
+        "https://objects.example.net/assets/9?sig=abc",
+    ] {
+        let mut g = gate();
+        g.begin(reads(), soon(), None).unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        assert_eq!(after_send(g.request(item("7"))), Rule::Redirect, "{to}");
+        assert_eq!(g.wire().seen.len(), 1, "{to}");
+    }
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8?page=2"),
+        redirect_to("/spaces/acme/widgets/items/%39"),
+    ]);
+    g.request(item("7")).unwrap();
+    let urls: Vec<&str> = g.wire().seen.iter().map(|s| s.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            format!("{items}/7"),
+            format!("{items}/8?page=2"),
+            format!("{items}/%39")
+        ]
+    );
+    // The intent's value holds a redirect as it holds a request.
+    let mine = Route {
+        path: s("/items/{item}"),
+        vars: vec![(s("item"), Var::Intent(s("7")))],
+        query: vec![],
+        ..read_route()
+    };
+    for (to, followed) in [("/items/8", false), ("/items/7", true)] {
+        let mut g = gate();
+        g.begin(
+            call(Credential::Factory, vec![mine.clone()], 0),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        let r = g.request(get("/items/{item}", &[]));
+        assert_eq!(r.is_ok(), followed, "{to}");
+        assert_eq!(g.wire().seen.len(), 1 + usize::from(followed), "{to}");
+    }
 }
 
 #[test]

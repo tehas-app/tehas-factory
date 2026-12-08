@@ -135,6 +135,39 @@ pub fn fill(
     Ok(out)
 }
 
+/// Whether `path`, a filled path such as a redirect's, is one `fill` could
+/// have made of `template` and `vars`: as many segments, each literal one
+/// the same once percent-decoded, and each variable's segment, decoded,
+/// the host's value where the host fills it and of its type and the
+/// segment rules where the adapter does.
+pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
+    let t: Vec<&str> = template.split('/').collect();
+    let p: Vec<&str> = path.split('/').collect();
+    t.len() == p.len()
+        && t.iter().zip(&p).all(|(x, y)| {
+            let Some(got) = decode(y) else {
+                return false;
+            };
+            let Some(name) = variable(x) else {
+                return decode(x).is_some_and(|want| want == got);
+            };
+            match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
+                Some(Var::Instance(v) | Var::Intent(v)) => got == *v,
+                Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
+                None => false,
+            }
+        })
+}
+
+/// Whether `query`, a redirect's decoded query pairs, keeps the route's
+/// `keys`: each key the route's, each once, and each value of its type.
+pub fn query_ok(keys: &[(String, Type)], query: &[(String, String)]) -> bool {
+    query.iter().enumerate().all(|(n, (k, v))| {
+        let ty = keys.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
+        !query[..n].iter().any(|(j, _)| j == k) && ty.is_some_and(|t| typed(v, t))
+    })
+}
+
 /// `value` percent-encoded as one segment, every byte but the unreserved
 /// ones of RFC 3986; None where it is empty, `.` or `..`, or holds a `/`,
 /// a `%`, a control character or NUL.
@@ -297,7 +330,22 @@ pub fn extra_read_ok(name: &str) -> bool {
 /// the grant's.
 pub fn sent(name: &str, value: &str, extras: &[String]) -> bool {
     let named = listed(name, &SENT) || extras.iter().any(|e| e.eq_ignore_ascii_case(name));
-    named && token(name) && !listed(name, &NEVER_SENT) && !value.contains(['\r', '\n', '\0'])
+    named && token(name) && !listed(name, &NEVER_SENT) && field_value(value)
+}
+
+/// The most bytes of one request header's value.
+const VALUE_MAX: usize = 1024;
+
+/// Whether `value` is an HTTP field value (RFC 9110, 5.5) of at most
+/// `VALUE_MAX` bytes: visible ASCII, space and HTAB, with no space or HTAB
+/// at either end. No other control byte, no DEL and no byte past ASCII.
+fn field_value(value: &str) -> bool {
+    let b = value.as_bytes();
+    let blank = |c: &u8| *c == b' ' || *c == b'\t';
+    b.len() <= VALUE_MAX
+        && b.iter().all(|c| blank(c) || (b'!'..=b'~').contains(c))
+        && !b.first().is_some_and(blank)
+        && !b.last().is_some_and(blank)
 }
 
 /// Whether the adapter may read the answer header `name`, with `extras` the
@@ -461,6 +509,43 @@ mod tests {
     }
 
     #[test]
+    fn a_filled_path_fits_its_template_by_the_fill_rules() {
+        let vars = vec![
+            ("space".to_string(), Var::Instance("acme".to_string())),
+            ("item".to_string(), Var::Intent("7".to_string())),
+            ("mark".to_string(), Var::Adapter(Type::Label)),
+        ];
+        let t = "/r/{space}/items/{item}/marks/{mark}";
+        assert!(fits(t, &vars, "/r/acme/items/7/marks/kind%3Abug"));
+        assert!(fits(t, &vars, "/r/acme/items/%37/marks/x"));
+        assert!(fits(t, &vars, "/%72/acme/items/7/marks/x"));
+        for p in [
+            "/r/other/items/7/marks/x",
+            "/r/acme/items/8/marks/x",
+            "/r/acme/items/7/marks/a%20b",
+            "/r/acme/items/7/marks/",
+            "/r/acme/items/7/marks/x/y",
+            "/r/acme/things/7/marks/x",
+            "/r/acme/items/7/marks/%zz",
+        ] {
+            assert!(!fits(t, &vars, p), "{p}");
+        }
+        assert!(!fits("/a/{nope}", &vars, "/a/x"));
+        let keys = vec![("page".to_string(), Type::Number)];
+        let q = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert!(query_ok(&keys, &[]));
+        assert!(query_ok(&keys, &q(&[("page", "2")])));
+        assert!(!query_ok(&keys, &q(&[("page", "x")])));
+        assert!(!query_ok(&keys, &q(&[("sig", "abc")])));
+        assert!(!query_ok(&keys, &q(&[("page", "1"), ("page", "2")])));
+    }
+
+    #[test]
     fn templates_name_whole_segments() {
         assert!(template_ok("/r/{space}/items/{item}"));
         for t in [
@@ -483,6 +568,28 @@ mod tests {
         assert!(!sent("X-Other", "1", &extras));
         assert!(!sent("Accept", "a\r\nb", &extras));
         assert!(!sent("Accept", "a\0", &extras));
+        assert!(sent("Accept", "", &extras));
+        assert!(sent(
+            "Accept",
+            "text/html,\tapplication/json; q=0.9",
+            &extras
+        ));
+        assert!(sent("If-None-Match", "W/\"abc\"", &extras));
+        assert!(sent("Accept", &"a".repeat(1024), &extras));
+        assert!(!sent("Accept", &"a".repeat(1025), &extras));
+        for v in [
+            "a\u{1}b",
+            "a\u{1f}",
+            "a\u{7f}",
+            "a\u{1b}[0m",
+            "é",
+            " a",
+            "a ",
+            "\ta",
+            "a\t",
+        ] {
+            assert!(!sent("Accept", v, &extras), "{v:?}");
+        }
         for name in [
             "Host",
             "Proxy-Authorization",

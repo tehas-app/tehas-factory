@@ -1801,7 +1801,12 @@ does once it ships.
 ### plugins
 
 Building since v1.2.0, and off in 2.0. 2.1 builds the plugin
-specification that is current at 2.1. Plugins stay outside 2.0's frozen
+specification that is current at 2.1, the one the release writes in
+`docs/specs/2026-11-25-plugins-2.0.0-operator.md`: a plugin ships its code
+as JavaScript, with its optional WebAssembly modules beside it, all under
+`dist/`, which is vetted before anything of the plugin is enabled, and its
+drivers run as components for the world `tehas:plugin` inside the operator
+of `console/operator`, on wasmtime. Plugins stay outside 2.0's frozen
 surface, save the fields of an adapter's route table (below), and the
 mechanisms of the 1.x plugin specifications are not promised: a plugin's
 build and container, its settings, the gate, the
