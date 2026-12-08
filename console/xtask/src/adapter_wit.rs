@@ -103,7 +103,10 @@ pub const PORTS: World = World {
     ],
     later: &[
         // The code host's public fact, asked of identity by the plugin
-        // gate: answered by the adapter host until the world holds it.
+        // gate: host only for all of 2.x (tehas-app/tehas-factory#3325),
+        // the adapter host answers public, and no 2.x minor joins it to
+        // the world, so the shim's `Refused(Unsupported)` is the standing
+        // answer, not a waiting room.
         ("Identity", "public"),
     ],
     // The type owner, the one way to the network (10.3), the pass's log,
