@@ -163,6 +163,13 @@ pub struct Row {
     pub last: Option<Value>,
     /// The model tokens of its runs that started today, UTC.
     pub tokens_today: u64,
+    /// The sha256 of the package's own checksum file `tehas-package.sha256`,
+    /// the value a release pins. None: not an adapter, or the package is not
+    /// read. No source yet: the fetch is by git and reads no package.
+    pub package_sha256: Option<String>,
+    /// The serial of the accepted vetted list. None: the host has accepted
+    /// no vetted list yet.
+    pub vetted_serial: Option<i64>,
 }
 
 /// What the store's runs of a plugin come to: its last run and today's tokens.
@@ -189,6 +196,10 @@ pub fn rows(
             let line = get(&plugin::grants_setting(&pin.name));
             let grants = plugin::grants(&line).ok();
             let (last, tokens_today) = runs(&pin.name);
+            // No source yet for the package digest and the accepted vetted
+            // serial: the fetch is by git, no release package is read, and
+            // there is no accepted vetted list. The fields stay null until
+            // those land.
             match grants {
                 Some(g) if g.commit != pin.commit => Row {
                     state: State::refused(&pin.commit, "the grants are for another commit"),
@@ -196,6 +207,8 @@ pub fn rows(
                     grants: Vec::new(),
                     last,
                     tokens_today,
+                    package_sha256: None,
+                    vetted_serial: None,
                 },
                 g => Row {
                     state: state(&pin.name)
@@ -205,6 +218,8 @@ pub fn rows(
                     grants: g.map(|g| g.words).unwrap_or_default(),
                     last,
                     tokens_today,
+                    package_sha256: None,
+                    vetted_serial: None,
                 },
             }
         })
@@ -260,6 +275,8 @@ pub fn json(rows: &[Row]) -> J {
                 ("state", J::str(r.state.state.word())),
                 ("refusal", text_or_null(&r.state.refusal)),
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
+                ("package_sha256", text_or_null(&r.package_sha256)),
+                ("vetted_serial", r.vetted_serial.map_or(J::Null, J::int)),
                 ("last_run", r.last.as_ref().map_or(J::Null, last_json)),
                 ("tokens_today", J::int(r.tokens_today as i64)),
             ])
@@ -710,6 +727,30 @@ mod tests {
                 "floorplan\t{URL}@{PIN}\trefused: the grants are for another commit\tgrants: none\tlast run: none\ttokens today: 0"
             )]
         );
+    }
+
+    /// `rows` leaves the digest and the serial null: no source yet. The
+    /// printer shows both once a later step fills the row.
+    #[test]
+    fn the_json_shows_a_package_digest_and_a_vetted_serial() {
+        let r = Row {
+            pin: Pin {
+                name: "floorplan".into(),
+                url: URL.into(),
+                commit: PIN.into(),
+            },
+            grants: vec!["view".into()],
+            state: State::new(Word::Ready, PIN),
+            last: None,
+            tokens_today: 0,
+            package_sha256: Some("a".repeat(64)),
+            vetted_serial: Some(7),
+        };
+        let want = format!(
+            r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"last_run":null,"tokens_today":0}}]}}"#,
+            "a".repeat(64)
+        );
+        assert_eq!(json(std::slice::from_ref(&r)), J::parse(&want).unwrap());
     }
 
     #[test]
