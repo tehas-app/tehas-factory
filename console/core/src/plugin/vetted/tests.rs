@@ -73,7 +73,7 @@ fn entry_json_at(commit: &str, grants: &[&str], policy: &str, at: &str) -> Strin
         String::new()
     };
     let origins = if adapter {
-        "\"origins\":[{\"id\":\"github\",\"host\":\"api.github.com\",\"credential\":true}],"
+        "\"origins\":[{\"id\":\"github\",\"host\":\"crates.io\",\"credential\":true}],"
     } else {
         ""
     };
@@ -475,7 +475,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         wasm: BTreeMap::new(),
         origins: Some(vec![Origin {
             id: "github".to_string(),
-            host: "api.github.com".to_string(),
+            host: "crates.io".to_string(),
             credential: true,
         }]),
         grants: vec![],
