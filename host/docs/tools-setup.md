@@ -139,14 +139,27 @@ In order, stopping at the first step that fails:
    default, and enables `tehas-dispatch.timer` and `tehas-dispatch.path`,
    restarting the timer when the drop-in changed. It starts the docs
    server, runs `tehas github check` (one mint, the login, the reach
-   of `TEHAS_REPO`, never the token) and prints the dashboard's address.
+   of `TEHAS_REPO`, never the token). It then records the repository's
+   id in the state store: GitHub's list of the app's repositories
+   answers the id of `TEHAS_REPO`, and the store keeps the first id it
+   is given. The adapter checks a write against the id on record before
+   anything is sent, so a name that has moved to another repository
+   writes nothing; an id not on record pins nothing. An answer whose id
+   differs from the one on record stops the run with 1 and names both
+   ids: the project was made again under its name, or the name moved.
+   It prints the dashboard's address.
 
 A second run changes nothing that is right: a value that is there is kept, no
 second app is made and an image that is
-there is not rebuilt unless its recipe changed. A
+there is not rebuilt unless its recipe changed, and the id already on record
+stands. A
 setting that is there and differs is never replaced without `--force`. The run
 names each one and stops with 78 before it calls GitHub or the endpoint and
 before it writes anything.
+
+An instance set up before the id was recorded has none until its next
+`tehas setup`: writes go by unpinned until then. Run setup again to put the
+id on record.
 
 The whole run is the console's (`console setup run`), and what steps 1 and 2
 say goes to standard error. It writes `models.json` with its keys sorted. A
