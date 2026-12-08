@@ -395,16 +395,16 @@ mod tests {
     fn the_host_answers_a_known_word_with_the_mark_the_site_names() {
         let site = WordSite {
             named: vec![
-                (Mark::State(State::Running), "tehas:running".into()),
-                (Mark::Epic, "epic".into()),
+                (Mark::State(State::Running), "state:running".into()),
+                (Mark::Epic, "mark:epic".into()),
             ],
         };
         let marks = Marks::open(&site);
         assert_eq!(
-            marks.word("tehas:running"),
+            marks.word("state:running"),
             Some(Mark::State(State::Running))
         );
-        assert_eq!(marks.word("epic"), Some(Mark::Epic));
+        assert_eq!(marks.word("mark:epic"), Some(Mark::Epic));
     }
 
     /// A mark the site spells by another word is answered by that word
@@ -413,20 +413,20 @@ mod tests {
     /// project's own, as any word no mark names does.
     #[test]
     fn a_mark_the_site_renames_is_answered_by_the_new_word_only() {
-        let named = vec![(Mark::Act(Act::Approve), "tehas:ready".to_string())];
+        let named = vec![(Mark::Act(Act::Approve), "act:ready".to_string())];
         assert_eq!(
             Marks::open(&WordSite {
                 named: named.clone()
             })
-            .word("tehas:ready"),
+            .word("act:ready"),
             Some(Mark::Act(Act::Approve))
         );
         let renamed = vec![(Mark::Act(Act::Approve), "ready".to_string())];
         let marks = Marks::open(&WordSite { named: renamed });
         assert_eq!(marks.word("ready"), Some(Mark::Act(Act::Approve)));
         assert_eq!(
-            marks.word("tehas:ready"),
-            Some(Mark::Project(MarkName::new("tehas:ready").unwrap()))
+            marks.word("act:ready"),
+            Some(Mark::Project(MarkName::new("act:ready").unwrap()))
         );
     }
 

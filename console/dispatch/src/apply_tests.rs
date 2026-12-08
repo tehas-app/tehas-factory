@@ -1090,29 +1090,31 @@ fn a_label_no_mark_has_is_not_sent() {
     assert!(t.writes().is_empty());
 }
 
-/// The map the host builds at the poll's site open: the GitHub adapter's
-/// `mark-name` inverted over the closed mark list (#3325). Building
-/// it asks the site nothing: `mark-name` makes no handle and no request,
-/// and the runner the site is handed is never reached.
+/// The map the host builds at the poll's site open: the site's
+/// `mark-name` inverted over the closed mark list (#3325), read here
+/// through the ports' fake. Building it asks the site nothing:
+/// `mark-name` makes no handle and no request, and no pool is drawn.
 fn marks_of_the_site() -> crate::apply::MarkOf {
-    let make: tehas_github::MakeRunner =
-        std::sync::Arc::new(|_| Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid)));
-    let site = tehas_github::GitHubSite::new("tehas-app/tehas-factory", "tehasbot", None, make);
+    let site = tehas_ports::fake::FakeSite::new(&open_issues());
     let marks = tehas_ports::Marks::open(&site);
     std::sync::Arc::new(move |word: &str| marks.word(word))
 }
 
-/// A word of tehas's, asked of the map the site open made, answers the
-/// mark the adapter names it with: the write carries the mark, not the
-/// word (#3325).
+/// A word of the site's, asked of the map the site open made, answers the
+/// mark the site names it with: the write carries the mark, not the
+/// word (#3325). The wiring through the binary reads the adapter's own
+/// words the same way; no unit test names the adapter.
 #[test]
 fn the_ask_word_is_answered_by_the_map_the_site_open_made() {
     let mut t = world();
     t.w.mark_of = marks_of_the_site();
-    let a = t.apply(json!([label()]));
-    assert_eq!(a.log, vec!["clear #7: done"]);
-    // `tehas:ready` is the adapter's word for the approve act, and
-    // `needs-human-attention` its word for the needs-person state.
+    let mut a = label();
+    // `act:approve` is the fake's word for the approve act, and
+    // `state:needsperson` its word for the needs-person state.
+    a["remove"] = json!(["act:approve"]);
+    a["add"] = json!(["state:needsperson"]);
+    let got = t.apply(json!([a]));
+    assert_eq!(got.log, vec!["clear #7: done"]);
     assert_eq!(
         t.writes(),
         vec![
@@ -1158,6 +1160,9 @@ fn a_projects_own_word_of_an_ask_reaches_the_ticket_as_its_mark() {
     let mut t = world();
     t.w.mark_of = marks_of_the_site();
     let mut a = label();
+    // The approve act by the site's own word, and a word of the
+    // project's own.
+    a["remove"] = json!(["act:approve"]);
     a["add"] = json!(["my-project"]);
     a["fail"] = json!("WARN: label change on #7 failed: --add-label my-project");
     let got = t.apply(json!([a]));
