@@ -1844,7 +1844,9 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   table of no `methods` holds as it did. A variable's `ty` is one of `number`,
   `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `text(max)`,
   `bool`, `id` (an opaque ASCII node id) and `list(ty)` of any of them,
-  each with a `?` after it for a value that may be null.
+  each with a `?` after it for a value that may be null. A variable's
+  `source` is `instance`, `argument` or `intent`, a field of the call's
+  typed intent.
 - `api/adapter-operations.schema.json`, an adapter's persisted GraphQL
   operations at `dist/operations.json`, ships in 2.1 on the same terms:
   frozen at 2.1.0 and only added to after it, its 6 fields on the surface

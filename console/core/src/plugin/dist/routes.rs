@@ -147,6 +147,8 @@ struct Variable {
 enum Source {
     Instance,
     Argument,
+    /// A field of the typed intent core sends with the call.
+    Intent,
 }
 
 /// An optional field that is there holds a value: a `null` is refused, as
@@ -348,6 +350,11 @@ mod tests {
             assert!(fits(&before, &schema), "the schema left {name}");
             assert_eq!(refused(before.to_string().as_bytes()), None, "{name}");
         }
+        // A variable's value may come from the call's typed intent.
+        let mut by_intent = t.clone();
+        by_intent["routes"][0]["variables"][0]["source"] = json!("intent");
+        assert!(fits(&by_intent, &schema));
+        assert_eq!(refused(by_intent.to_string().as_bytes()), None);
         let bent = [
             ("/mapping", json!(2)),
             ("/origins", json!([])),
@@ -565,5 +572,95 @@ mod tests {
             said(&t).as_deref(),
             Some("a port method names only operations of the table's routes, as api/adapter-routes.schema.json has it")
         );
+    }
+
+    /// The operation names the GitHub adapter's table holds, all 63, fit
+    /// the schema and the reader, and so do names the 2.0 pattern took,
+    /// such as a..b and a.; a leading digit, _ or ., a dash, a space and
+    /// an empty name do not.
+    #[test]
+    fn the_operation_pattern_takes_the_adapter_names_and_every_older_one() {
+        let schema = api("adapter-routes.schema.json");
+        let mut t = api("adapter-routes.sample.json");
+        t.as_object_mut().unwrap().remove("methods");
+        let takes = |t: &Value| fits(t, &schema) && refused(t.to_string().as_bytes()).is_none();
+        let adapter = [
+            "tickets.notes",
+            "code_host.releases",
+            "labels.create",
+            "labels.update",
+            "BoardMoreFiles",
+            "BoardOnePull",
+            "BoardOnePullClosers",
+            "BoardPulls",
+            "BoardPullsFiles",
+            "BodiesHistory",
+            "BodyEdit",
+            "Branch",
+            "BranchChecks",
+            "ChangeComments",
+            "ChangeEdits",
+            "ChangeEditsComments",
+            "ChangeRepository",
+            "ClosedMarked",
+            "ClosedSince",
+            "CommentEdits",
+            "CommentsHistory",
+            "ForgeIssueTypes",
+            "ForgeTypeEvents",
+            "IssueBlockers",
+            "IssueEvents",
+            "IssueEventsLast",
+            "IssueFirst",
+            "IssueFirstLast",
+            "IssueFirstWhole",
+            "IssueList",
+            "IssueMentions",
+            "IssueParents",
+            "IssueParts",
+            "IssueTypes",
+            "IssuesWithClosers",
+            "Items",
+            "ItemsWithState",
+            "Label",
+            "LabelsHeld",
+            "LabelsWithIds",
+            "OneTag",
+            "OpenWork",
+            "OpenWorkChanges",
+            "OpenWorkEvents",
+            "OpenWorkEventsChanges",
+            "PullEvents",
+            "PullEventsLast",
+            "PullsByNumber",
+            "PullsByNumberBodies",
+            "PullsByNumberViewer",
+            "PullsByNumberViewerBodies",
+            "PullsList",
+            "PullsListBodies",
+            "PullsListViewer",
+            "PullsListViewerBodies",
+            "Repository",
+            "SearchCount",
+            "SearchIssues",
+            "SearchIssuesPage",
+            "Tags",
+            "Viewer",
+            "code_host.download",
+            "code_host.release_download",
+        ];
+        assert_eq!(adapter.len(), 63);
+        for name in adapter.into_iter().chain(["a..b", "a.", "issues.get"]) {
+            t["routes"][2]["operation"] = json!(name);
+            assert!(takes(&t), "{name}");
+        }
+        for name in ["9Items", "_Items", ".items", "Issue-List", "Issue List", ""] {
+            t["routes"][2]["operation"] = json!(name);
+            assert!(!fits(&t, &schema), "the schema took {name:?}");
+            assert!(
+                refused(t.to_string().as_bytes()).is_some(),
+                "the reader took {name:?}"
+            );
+        }
     }
 }

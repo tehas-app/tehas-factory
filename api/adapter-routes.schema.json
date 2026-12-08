@@ -83,7 +83,7 @@
                   "description": "The variable's type, a word of the contract's list (host/docs/contract.md): number, bigid, sha, ref, tag, label, login, datetime, text(max), bool, id, list(ty), and any of them with ? after it for a value that may be null.",
                   "type": "string"
                 },
-                "source": {"enum": ["instance", "argument"]}
+                "source": {"enum": ["instance", "argument", "intent"]}
               }
             }
           }
