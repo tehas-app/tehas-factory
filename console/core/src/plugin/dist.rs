@@ -116,17 +116,20 @@ pub fn read_max(path: &str) -> u64 {
 /// What part 3 asks of a vendor library that fetching its upstream answers
 /// or cannot: `fetch(lib, file)` returns the bytes the library's upstream
 /// holds for one file of one library, Err the why it could not be read.
-/// The fetch runs with no credential through the egress process of 10.5,
-/// under the request gate's rules, and only in `tehas plugin review`,
-/// never at `tehas update` or at run time.
+/// The fetch runs with no credential as a timeout bounded https curl by
+/// the account that runs the review, and only in `tehas plugin review`,
+/// never at `tehas update` or at run time. Routing that fetch through the
+/// egress process of 10.5 under the request gate's rules is carried by
+/// the operator and adapter host series (tehas-app/tehas-factory#3325,
+/// tehas-app/tehas-factory#3339).
 ///
 /// Each library that matches the manifest's sha256 for every file it
 /// lists is a known public release; each that differs is refused, naming
-/// the file. A library whose fetch did not run is neither passed nor
-/// refused: it is left unchecked, named with the why the fetch gave, which
-/// is how a person sees that it did not run. The why is the fetch's words,
-/// not vetting's: on a host that has no egress process yet, the fetch
-/// never runs and every library stands unchecked with that why.
+/// the file. A library whose fetch did not run is refused too, named with
+/// the why the fetch gave, which is how a person sees that it did not
+/// run. The why is the fetch's words, not vetting's: on a host that has
+/// no route to the upstream, every library of that upstream is refused
+/// with that why.
 pub fn upstream<F>(m: &Manifest, mut fetch: F) -> UpstreamFacts
 where
     F: FnMut(&str, &str) -> Result<Vec<u8>, String>,
@@ -153,9 +156,9 @@ where
             facts.refusals.extend(mismatches);
             facts.unverified.push(v.name.clone());
         } else if !unrun.is_empty() {
-            // The fetch did not run: the library is not verified and not
-            // refused. The review says so, the person's act that the fetch
-            // belongs to; it is never passed on silently.
+            // The fetch did not run: the library is refused, named with
+            // the why the fetch gave. The review is the person's act the
+            // fetch belongs to; it is never passed on silently.
             facts.refusals.extend(unrun);
             facts.unverified.push(v.name.clone());
         } else {
