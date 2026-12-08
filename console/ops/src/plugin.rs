@@ -360,6 +360,10 @@ fn review_main(
         models: &models,
         names: &names,
         operator,
+        // No store keeps an accepted vetted list yet, as the status
+        // answer's vetted_serial says: no entry, so nothing to list
+        // apart under "needs your grant".
+        vetted: None,
     };
     let r = match review::review(&mut exec::Host, &given, &pin, &commit) {
         Ok(r) => r,
