@@ -8,11 +8,126 @@ use std::num::NonZeroU64;
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
-use tehas_ports::{At, Board, Got, TargetId};
+use tehas_ports::{
+    At, Board, BoardAsk, ChangeItem, Got, Happened, HappenedKind, Item, TargetId, TicketKey,
+    WorkItem,
+};
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
 use super::tickets::bound;
-use super::{arg, got, twice_whole, Ctx, HeldBoard, Host, Lie};
+use super::{arg, got, twice, twice_whole, Ctx, HeldBoard, Host, Lie};
+
+/// A list inside an item of the board's answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    /// A work item's notes.
+    Notes,
+    /// The comments of each of a work item's blueprints.
+    Comments,
+    /// A work item's ticket's history.
+    History,
+    /// A work item's changes.
+    Changes,
+    /// A change item's files.
+    Files,
+    /// A change item's siblings.
+    Siblings,
+    /// A change item's activity.
+    Activity,
+}
+
+/// How the served board answers one item past what was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// The list answers each item the site gives twice.
+    Twice(List),
+    /// The list answers that more wait past it.
+    More(List),
+    /// The ticket's history holds one more event, of a kind the ask names
+    /// no window for: its first event again, retitled, or marked where
+    /// the ask names a window of retitles.
+    Stray,
+}
+
+const TWICE: Lie = Lie::Twice;
+
+/// A `Took` list past what was asked, as `over` says of `list`.
+fn took<T: Clone>(over: Over, list: List, t: &mut tehas_ports::Took<T>) {
+    match over {
+        Over::Twice(l) if l == list => t.items = twice(&TWICE, std::mem::take(&mut t.items)),
+        Over::More(l) if l == list => t.more = true,
+        _ => {}
+    }
+}
+
+/// A work item as the lie of `lie` answers the item of `key`, asked `ask`.
+fn work_item(lie: &Lie, key: &TicketKey, ask: &BoardAsk, mut i: WorkItem) -> WorkItem {
+    let Lie::Item(Item::Ticket(k), over) = lie else {
+        return i;
+    };
+    if k != key {
+        return i;
+    }
+    took(*over, List::Notes, &mut i.notes);
+    for b in &mut i.blueprints {
+        took(*over, List::Comments, &mut b.comments);
+    }
+    took(*over, List::History, &mut i.ticket.history);
+    took(*over, List::Changes, &mut i.changes);
+    if *over == Over::Stray {
+        let named = |k| ask.history_by_kind.iter().any(|(n, _)| *n == k);
+        let what = match named(HappenedKind::Retitled) {
+            false => Happened::Retitled {
+                from: "a".into(),
+                to: "b".into(),
+            },
+            true => Happened::Marked(tehas_ports::Mark::Epic),
+        };
+        if let Some(first) = i.ticket.history.items.first() {
+            let mut stray = first.clone();
+            stray.what = what;
+            i.ticket.history.items.push(stray);
+        }
+    }
+    i
+}
+
+/// Each item of a per item read as the lie answers it.
+fn work_items(
+    lie: &Lie,
+    ask: &BoardAsk,
+    items: Vec<(TicketKey, Got<WorkItem>)>,
+) -> Vec<(TicketKey, Got<WorkItem>)> {
+    items
+        .into_iter()
+        .map(|(k, i)| {
+            let i = i.map(|i| work_item(lie, &k, ask, i));
+            (k, i)
+        })
+        .collect()
+}
+
+/// A change item as the lie answers it.
+fn change_item(lie: &Lie, mut c: ChangeItem) -> ChangeItem {
+    let Lie::Item(Item::Change(no), over) = lie else {
+        return c;
+    };
+    if *no != c.change.no {
+        return c;
+    }
+    if let Some(a) = c.activity.as_mut() {
+        took(*over, List::Activity, a);
+    }
+    if *over == Over::Twice(List::Files) {
+        c.files = c
+            .files
+            .map(|f| tehas_ports::Whole::new(twice(&TWICE, f.into_items())));
+    }
+    if *over == Over::Twice(List::Siblings) {
+        c.siblings = twice(&TWICE, c.siblings);
+    }
+    c
+}
 
 type Handles = Box<dyn Board + Send>;
 type H = Resource<HeldBoard>;
@@ -58,6 +173,8 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let answer = board(&mut s, &h)?.open_work(&ask, bound(n)?);
             let answer = answer.map(|mut o| {
                 o.items = twice_whole(&lie, Ok(o.items)).unwrap_or_default();
+                let items = work_items(&lie, &ask, o.items.into_items());
+                o.items = tehas_ports::Whole::new(items);
                 o
             });
             Ok(got(answer, |o| to::open_work(&o)))
@@ -68,7 +185,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, key, ask): (H, w::TicketKey, w::BoardAsk)| {
             let key = arg(from::ticket_key(key))?;
             let ask = arg(from::board_ask(ask))?;
+            let lie = s.data().lie().clone();
             let answer = board(&mut s, &h)?.work_item(&key, &ask);
+            let answer = answer.map(|i| work_item(&lie, &key, &ask, i));
             Ok(got(answer, |i| to::work_item(&i)))
         },
     )?;
@@ -78,7 +197,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let ask = arg(from::board_ask(ask))?;
             let lie = s.data().lie().clone();
             let answer = board(&mut s, &h)?.closed_work(&ask, At::new(since), bound(n)?);
-            Ok(got(twice_whole(&lie, answer), |l| to::work_items(&l)))
+            let answer = twice_whole(&lie, answer)
+                .map(|l| tehas_ports::Whole::new(work_items(&lie, &ask, l.into_items())));
+            Ok(got(answer, |l| to::work_items(&l)))
         },
     )?;
     i.func_wrap(
@@ -87,7 +208,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let ask = arg(from::board_ask(ask))?;
             let lie = s.data().lie().clone();
             let answer = board(&mut s, &h)?.target_work(&ask, &TargetId::new(target), bound(n)?);
-            Ok(got(twice_whole(&lie, answer), |l| to::work_items(&l)))
+            let answer = twice_whole(&lie, answer)
+                .map(|l| tehas_ports::Whole::new(work_items(&lie, &ask, l.into_items())));
+            Ok(got(answer, |l| to::work_items(&l)))
         },
     )?;
     i.func_wrap(
@@ -96,9 +219,11 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let ask = arg(from::change_ask(ask))?;
             let lie = s.data().lie().clone();
             let answer = board(&mut s, &h)?.open_changes(&ask, bound(n)?);
-            Ok(got(twice_whole(&lie, answer), |l| {
-                to::whole(&l, to::change_item)
-            }))
+            let answer = twice_whole(&lie, answer).map(|l| {
+                let items = l.into_items().into_iter();
+                tehas_ports::Whole::new(items.map(|c| change_item(&lie, c)).collect())
+            });
+            Ok(got(answer, |l| to::whole(&l, to::change_item)))
         },
     )?;
     i.func_wrap(

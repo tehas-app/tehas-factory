@@ -34,9 +34,9 @@ use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
     BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
-    Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
-    CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeState, ChangeToken, ChangedFile,
+    Checks, Cite, Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment,
+    CommentId, CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
     HappenedKind, Identity, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
     MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewRelease,
     NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectName, Proposal,
@@ -2639,9 +2639,98 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
     }
 }
 
+/// A served board's item held to the windows its ask named, as the
+/// tickets, blueprints and code host handles hold the same lists: its
+/// notes, and each blueprint's comments, to the depth's; its history to
+/// each kind's window where the ask names any (an event of a kind it does
+/// not name is past its window of none), else to `BoardAsk.history` or the
+/// depth's; its changes to the changes window. Else it is `Unread(Cut)`.
+fn item_within(item: &WorkItem, ask: &BoardAsk) -> Got<()> {
+    let notes = ask.depth.notes();
+    taken(item.notes.items.len(), item.notes.more, notes)?;
+    for b in &item.blueprints {
+        taken(b.comments.items.len(), b.comments.more, notes)?;
+    }
+    let history = &item.ticket.history;
+    if ask.history_by_kind.is_empty() {
+        taken(
+            history.items.len(),
+            history.more,
+            ask.history.or(ask.depth.history()),
+        )?;
+    } else {
+        // A kind named again is read by its first window alone.
+        let window_of = |kind: HappenedKind| {
+            ask.history_by_kind
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map(|(_, w)| *w)
+        };
+        if history
+            .items
+            .iter()
+            .any(|e| window_of(e.what.kind()).is_none())
+        {
+            return Err(CUT);
+        }
+        let mut whole = true;
+        for (kind, asked) in &ask.history_by_kind {
+            let window = window_of(*kind).unwrap_or(*asked);
+            let of_kind = history.items.iter().filter(|e| e.what.kind() == *kind);
+            at_most(of_kind.count(), most(window))?;
+            whole &= matches!(window, Window::Whole(_));
+        }
+        // Each window read whole holds every event of its kind.
+        if whole && history.more {
+            return Err(CUT);
+        }
+    }
+    taken(
+        item.changes.items.len(),
+        item.changes.more,
+        ask.changes.map(|(_, window)| window),
+    )
+}
+
+/// A served board's change item held to the change ask, as the code host
+/// handle holds the same lists: its files to the bound of files, its
+/// siblings to the bound of siblings, the change itself counted where it
+/// is open, its activity to the window of activity. A list not asked holds
+/// none. Else it is `Unread(Cut)`.
+fn change_within(item: &ChangeItem, ask: &ChangeAsk) -> Got<()> {
+    let files = item.files.as_ref().map_or(0, |f| f.items().len());
+    at_most(files, ask.files.map_or(0, Bound::get))?;
+    let itself = u32::from(matches!(item.change.state, ChangeState::Open));
+    let siblings = ask.siblings.map_or(0, |b| b.get() - itself);
+    at_most(item.siblings.len(), siblings)?;
+    match &item.activity {
+        Some(t) => taken(t.items.len(), t.more, ask.activity),
+        None => Ok(()),
+    }
+}
+
+/// Each item of a served per item read held to its windows: one that
+/// breaks a window is `Unread(Cut)` alone, as one past its bound is.
+fn items_within(
+    items: Whole<(TicketKey, Got<WorkItem>)>,
+    ask: &BoardAsk,
+) -> Whole<(TicketKey, Got<WorkItem>)> {
+    Whole::new(
+        items
+            .into_items()
+            .into_iter()
+            .map(|(key, item)| {
+                let item = item.and_then(|i| item_within(&i, ask).map(|()| i));
+                (key, item)
+            })
+            .collect(),
+    )
+}
+
 /// A board handle over the adapter's `board` resource, which the adapter
-/// serves itself. Each list answer is held to the bound asked; an item that
-/// does not read fails alone, as one past its bound does.
+/// serves itself. Each list answer is held to the bound asked, and each
+/// item to the windows the ask named; an item that does not read, or
+/// breaks a window, fails alone, as one past its bound does.
 struct BoardHandle<T: 'static>(Handle<T>);
 
 impl<T: Send + 'static> Reports for BoardHandle<T> {
@@ -2654,22 +2743,30 @@ impl<T: Send + 'static> Reports for BoardHandle<T> {
 
 impl<T: Send + 'static> Board for BoardHandle<T> {
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
+        let held = ask;
         let ask = to::board_ask(ask);
         self.0.ask(
             Box::new(move |g, s, h| g.board().call_open_work(s, h, &ask, bound.get())),
             |o| {
                 at_most(o.items.len(), bound.get())?;
-                from::open_work(o)
+                let mut o = from::open_work(o)?;
+                o.items = items_within(o.items, held);
+                Ok(o)
             },
         )
     }
 
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+        let held = ask;
         let key = to::ticket_key(key);
         let ask = to::board_ask(ask);
         self.0.ask(
             Box::new(move |g, s, h| g.board().call_work_item(s, h, &key, &ask)),
-            from::work_item,
+            |i| {
+                let i = from::work_item(i)?;
+                item_within(&i, held)?;
+                Ok(i)
+            },
         )
     }
 
@@ -2679,6 +2776,7 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
         since: At,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let held = ask;
         let ask = to::board_ask(ask);
         self.0.ask(
             Box::new(move |g, s, h| {
@@ -2687,7 +2785,7 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
             }),
             |l| {
                 at_most(l.len(), bound.get())?;
-                from::work_items(l)
+                Ok(items_within(from::work_items(l)?, held))
             },
         )
     }
@@ -2698,24 +2796,32 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
         target: &TargetId,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let held = ask;
         let ask = to::board_ask(ask);
         let target = target.as_str().to_string();
         self.0.ask(
             Box::new(move |g, s, h| g.board().call_target_work(s, h, &ask, &target, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
-                from::work_items(l)
+                Ok(items_within(from::work_items(l)?, held))
             },
         )
     }
 
+    /// One change past a window fails the read, as one past its bound of
+    /// files does (`ChangeAsk.files`): the list has no answer per item.
     fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
+        let held = ask;
         let ask = to::change_ask(ask);
         self.0.ask(
             Box::new(move |g, s, h| g.board().call_open_changes(s, h, &ask, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
-                from::whole(l, from::change_item)
+                let l = from::whole(l, from::change_item)?;
+                for item in l.items() {
+                    change_within(item, held)?;
+                }
+                Ok(l)
             },
         )
     }
