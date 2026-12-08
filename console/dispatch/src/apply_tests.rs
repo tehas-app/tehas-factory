@@ -492,7 +492,7 @@ pub(super) fn world() -> World {
             }),
             ..handles(&open_issues())
         }),
-        mark_of: mark_of_word,
+        mark_of: std::sync::Arc::new(mark_of_word),
         assignee: None,
         credits: Some(credits()),
         ready_off: Vec::new(),
@@ -1081,13 +1081,101 @@ fn a_label_change_whose_reread_cannot_be_read_ends_the_poll() {
 #[test]
 fn a_label_no_mark_has_is_not_sent() {
     let mut t = world();
-    t.w.mark_of = |_| None;
+    t.w.mark_of = std::sync::Arc::new(|_| None);
     let a = t.apply(json!([label()]));
     assert_eq!(
         a.log,
         vec!["WARN: label change on #7 failed: --remove-label tehas:ready --add-label needs-human-attention: tehas:ready is no mark this poll knows"]
     );
     assert!(t.writes().is_empty());
+}
+
+/// The map the host builds at the poll's site open: the GitHub adapter's
+/// `mark-name` inverted over the closed mark list (#3325). Building
+/// it asks the site nothing: `mark-name` makes no handle and no request,
+/// and the runner the site is handed is never reached.
+fn marks_of_the_site() -> crate::apply::MarkOf {
+    let make: tehas_github::MakeRunner =
+        std::sync::Arc::new(|_| Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid)));
+    let site = tehas_github::GitHubSite::new("tehas-app/tehas-factory", "tehasbot", None, make);
+    let marks = tehas_ports::Marks::open(&site);
+    std::sync::Arc::new(move |word: &str| marks.word(word))
+}
+
+/// A word of tehas's, asked of the map the site open made, answers the
+/// mark the adapter names it with: the write carries the mark, not the
+/// word (#3325).
+#[test]
+fn the_ask_word_is_answered_by_the_map_the_site_open_made() {
+    let mut t = world();
+    t.w.mark_of = marks_of_the_site();
+    let a = t.apply(json!([label()]));
+    assert_eq!(a.log, vec!["clear #7: done"]);
+    // `tehas:ready` is the adapter's word for the approve act, and
+    // `needs-human-attention` its word for the needs-person state.
+    assert_eq!(
+        t.writes(),
+        vec![
+            sent(&tehas_ports::Write::Unmark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+            }),
+            sent(&tehas_ports::Write::Mark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::State(tehas_ports::State::NeedsPerson),
+            }),
+            note(7, "Tehas took it off."),
+        ]
+    );
+}
+
+/// A word the site names nothing with, and that cannot be a project's own
+/// name, keeps the refusal at the send: the same line, the same silence,
+/// as before the map (#3325). No new refusal class.
+#[test]
+fn a_word_the_site_names_no_more_keeps_the_refusal_at_the_send() {
+    let mut t = world();
+    t.w.mark_of = marks_of_the_site();
+    let mut a = label();
+    // One part only: the word nothing names, so the change stops before
+    // any write goes.
+    a["remove"] = json!([]);
+    a["add"] = json!(["no good word!"]);
+    a["fail"] = json!("WARN: label change on #7 failed: --add-label no good word!");
+    let got = t.apply(json!([a]));
+    assert_eq!(
+        got.log,
+        vec!["WARN: label change on #7 failed: --add-label no good word!: no good word! is no mark this poll knows"]
+    );
+    assert!(t.writes().is_empty());
+}
+
+/// A word that is no word of tehas's but can be a project's own name is
+/// carried through as that project's mark, as the site carries its own
+/// marks by name (#3325).
+#[test]
+fn a_projects_own_word_of_an_ask_reaches_the_ticket_as_its_mark() {
+    let mut t = world();
+    t.w.mark_of = marks_of_the_site();
+    let mut a = label();
+    a["add"] = json!(["my-project"]);
+    a["fail"] = json!("WARN: label change on #7 failed: --add-label my-project");
+    let got = t.apply(json!([a]));
+    assert_eq!(got.log, vec!["clear #7: done"]);
+    assert_eq!(
+        t.writes(),
+        vec![
+            sent(&tehas_ports::Write::Unmark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+            }),
+            sent(&tehas_ports::Write::Mark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::Project(tehas_ports::MarkName::new("my-project").unwrap()),
+            }),
+            note(7, "Tehas took it off."),
+        ]
+    );
 }
 
 /// The token both token tests give the poll, and the file their stubs say

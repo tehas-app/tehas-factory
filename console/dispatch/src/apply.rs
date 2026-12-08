@@ -99,9 +99,13 @@ pub struct Writer {
     /// with, from the program's wiring. None when the wiring could not make
     /// them: a row of the ports then stays open for the next poll.
     pub ports: Option<Handles>,
-    /// A label word of an action as a mark, from the program's wiring.
-    /// Temporary (T4.7, Decided by the branch owner): the T4.6 pull request
-    /// that types decide's actions onto `Mark` removes it.
+    /// A label word of an action as a mark, resolved through the map the
+    /// host built at the poll's site open (`Wiring::mark_of`): a word the
+    /// site names answers its mark, a word that is a project's own name
+    /// carries that name, and a word no mark names answers None and is
+    /// refused at the send, as it was before (#3325). Temporary
+    /// (T4.7, Decided by the branch owner): the T4.6 pull request that
+    /// types decide's actions onto `Mark` removes it.
     pub mark_of: MarkOf,
     /// The account a claim assigns: `Wiring::assignee` resolved. None
     /// assigns nobody.
@@ -123,7 +127,11 @@ pub struct Wiring {
     /// The board the snapshot reads the blockers' states through, made as
     /// the handles are.
     pub board: BoardOf,
-    pub mark_of: MarkOf,
+    /// The poll's word to mark map, made as [`HandlesOf`] opens the site:
+    /// the host inverts the site's `mark-name` over the closed mark list
+    /// once per open, and the poll resolves every ask's label word
+    /// through it (#3325).
+    pub mark_of: MarksOf,
     /// A mark as the label word it is spelled by, from the program's wiring:
     /// the queue's mapping names the marks of the open work with it.
     pub mark_name: MarkName,
@@ -137,10 +145,26 @@ pub struct Wiring {
     pub assignee: Option<Result<tehas_ports::AccountId, String>>,
 }
 
-/// The wiring's word for a label as a mark: tehas's words, None for any
-/// other. A word it does not know is refused at the send, never sent as a
-/// raw label.
-pub type MarkOf = fn(&str) -> Option<tehas_ports::Mark>;
+/// The wiring's word for a label as a mark, read through the map the host
+/// built at the site open: the site's `mark-name` inverted over the closed
+/// mark list (#3325). A word the site names answers its mark, a word
+/// that is a project's own name carries that name through, and a word no
+/// mark names answers None and is refused at the send, never sent as a raw
+/// label.
+pub type MarkOf = std::sync::Arc<dyn Fn(&str) -> Option<tehas_ports::Mark> + Send + Sync>;
+
+/// The wiring's map of the poll, made as [`HandlesOf`] makes the handles,
+/// from the same token and bound: the host builds the word to mark map at
+/// the site open and hands it to the poll (#3325). The library names
+/// no adapter (R8): the program's main.rs opens the site and inverts.
+pub type MarksOf = fn(
+    home: &Path,
+    repo: &str,
+    gh: &str,
+    token: Option<&str>,
+    bound: Duration,
+    calls: Arc<AtomicU64>,
+) -> MarkOf;
 
 /// The wiring's word for a mark as the site spells its label. The queue's
 /// mapping renders marks back to the words the snapshot names them by.
