@@ -30,6 +30,9 @@ static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
 
 /// A temporary directory of a case, removed when the case lets go of it:
 /// the gate runs the workspace's tests in a TMPDIR that must be left empty.
+/// The name stays as short as the counter and the pid allow: a case that
+/// binds sockets puts them directly in it, and the kernel gives a socket
+/// path at most 107 bytes, however long the gate's TMPDIR is.
 struct Temp(PathBuf);
 
 impl Drop for Temp {
@@ -45,9 +48,9 @@ impl std::ops::Deref for Temp {
     }
 }
 
-fn temp(name: &str) -> Temp {
+fn temp() -> Temp {
     let dir = std::env::temp_dir().join(format!(
-        "adhost-{}-{}-{name}",
+        "ah-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
@@ -223,7 +226,7 @@ fn happy(run: &Path, id: &str) -> impl Fn(&str) -> Option<String> + 'static {
 
 #[test]
 fn the_load_takes_the_layout_the_bootstrap_makes() {
-    let run = temp("load");
+    let run = temp();
     let lookup = happy(&run, "0a1b2c3d");
     let login = format!(
         "tehas-user:x:{}:{}::/nowhere:/bin/sh\n",
@@ -249,7 +252,7 @@ fn the_load_takes_the_layout_the_bootstrap_makes() {
 
 #[test]
 fn the_load_never_reads_the_login_users_home() {
-    let run = temp("home");
+    let run = temp();
     let asked: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
     let inner = happy(&run, "0a1b2c3d");
     let lookup = |name: &str| {
@@ -305,7 +308,7 @@ fn an_account_that_is_no_adapter_host_without_a_socket_directory_stops() {
 
 #[test]
 fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
-    let run = temp("miss");
+    let run = temp();
     let inner = happy(&run, "0a1b2c3d");
     let passwd = system("tehas-ad-0a1b2c3d");
     let no_record = |n: &str| (n != INSTANCE_RECORD).then(|| inner(n)).flatten();
@@ -337,14 +340,8 @@ fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
 
 #[test]
 fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
-    let run = temp("peer");
-    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
-    let sock = run.join("0a1b2c3d").join("sock");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sock)
-        .expect("the socket directory");
-    let mut cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let sock = temp();
+    let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     cfg.peer.login_uid = own_uid() + 1;
     let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
     let stream = UnixStream::connect(sock.join(tehas_adapter_api::sockets::NAMES[0]))
@@ -372,14 +369,8 @@ fn closed(mut stream: &UnixStream) {
 
 #[test]
 fn a_host_without_a_component_answers_as_one_that_cannot_be_reached() {
-    let run = temp("absent");
-    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
-    let sock = run.join("0a1b2c3d").join("sock");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sock)
-        .expect("the socket directory");
-    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let sock = temp();
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let rt = runtime(&cfg);
     assert!(rt.held().is_some(), "a missing component holds the adapter");
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
@@ -406,15 +397,9 @@ fn a_host_without_a_component_answers_as_one_that_cannot_be_reached() {
 
 #[test]
 fn a_component_that_will_not_compile_holds_the_adapter() {
-    let run = temp("broken");
-    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
-    let sock = run.join("0a1b2c3d").join("sock");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sock)
-        .expect("the socket directory");
-    fs::write(run.join("absent.wasm"), b"not a component").expect("the bytes go");
-    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let sock = temp();
+    fs::write(sock.join("absent.wasm"), b"not a component").expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let rt = runtime(&cfg);
     assert!(rt.held().expect("the why is kept").contains("does not"));
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
@@ -430,16 +415,10 @@ fn a_component_that_will_not_compile_holds_the_adapter() {
 
 #[test]
 fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
-    let run = temp("whole");
-    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
-    let sock = run.join("0a1b2c3d").join("sock");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sock)
-        .expect("the socket directory");
+    let sock = temp();
     let world = World::same_item().ticket(1, |t| t.title("a ticket"));
     let fake = Arc::new(FakeSite::new(&world));
-    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
         move || fake.clone() as Arc<dyn p::Site>
@@ -473,16 +452,10 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
 
 #[test]
 fn past_its_bound_the_host_closes_a_further_connection_unread() {
-    let run = temp("bound");
-    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
-    let sock = run.join("0a1b2c3d").join("sock");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sock)
-        .expect("the socket directory");
+    let sock = temp();
     let world = World::same_item();
     let fake = Arc::new(FakeSite::new(&world));
-    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
         move || fake.clone() as Arc<dyn p::Site>
@@ -527,14 +500,14 @@ fn run_config(run: &Path) -> Config {
 
 #[test]
 fn an_empty_spool_is_the_run_going_well() {
-    let run = temp("spool");
+    let run = temp();
     fs::create_dir(run.join("fetch")).expect("the spool");
     assert_eq!(fetch::run(&run_config(&run)), Ok(()));
 }
 
 #[test]
 fn a_job_of_no_known_format_is_refused_not_fetched() {
-    let run = temp("job");
+    let run = temp();
     fs::create_dir(run.join("fetch")).expect("the spool");
     fs::write(run.join("fetch").join("zebra.job"), "x").expect("a job");
     fs::write(run.join("fetch").join("alpha.job"), "x").expect("another job");
@@ -551,7 +524,7 @@ fn a_job_of_no_known_format_is_refused_not_fetched() {
 
 #[test]
 fn a_spool_that_will_not_open_stops_the_run() {
-    let run = temp("nosuch");
+    let run = temp();
     let why = fetch::run(&run_config(&run)).expect_err("with no spool nothing is fetched");
     assert!(why.contains("fetch"), "the word names the spool: {why}");
 }
