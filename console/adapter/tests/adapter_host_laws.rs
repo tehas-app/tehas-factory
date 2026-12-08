@@ -262,7 +262,13 @@ fn the_load_never_reads_the_login_users_home() {
         // The state word is put together here so that this file, too,
         // holds no place of the home layout (R1, the home-layout count).
         let state = ["sta", "te/"].concat();
-        for forbidden in [".config", "tehas.db", "/home/", "TEHAS_HOME", state.as_str()] {
+        for forbidden in [
+            ".config",
+            "tehas.db",
+            "/home/",
+            "TEHAS_HOME",
+            state.as_str(),
+        ] {
             assert!(
                 !text.contains(forbidden),
                 "the host names {forbidden}, which belongs to the login user's home"
