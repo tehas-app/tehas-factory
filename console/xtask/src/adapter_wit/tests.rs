@@ -1094,3 +1094,30 @@ fn a_stray_byte_in_the_held_world_is_refused_and_the_check_writes_nothing() {
     std::fs::write(&held, &good).unwrap();
     check(&d).expect("the held bytes hold");
 }
+
+/// A closed set's one declaration is its enum too: the generator reads
+/// `closed_set!` as the enum with the `Unknown` arm the macro writes, so
+/// a set declares its closed list and its WIT from the same line (#3325).
+#[test]
+fn a_closed_set_is_read_as_its_enum_with_its_unknown_arm() {
+    let text = r#"
+closed_set! {
+    /// The moods of a run.
+    Mood {
+        /// Up.
+        Up,
+        /// Down.
+        Down,
+    },
+    "A mood this copy does not know.",
+}
+"#;
+    let ports = Ports::read(&[("mood.rs".to_string(), text.to_string())]).unwrap();
+    match ports.defs.get("Mood") {
+        Some(Def::Enum(e)) => {
+            let names: Vec<String> = e.variants.iter().map(|v| v.ident.to_string()).collect();
+            assert_eq!(names, ["Up", "Down", "Unknown"]);
+        }
+        _ => panic!("the closed set declares no enum"),
+    }
+}
