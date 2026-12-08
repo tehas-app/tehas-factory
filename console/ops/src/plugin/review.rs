@@ -987,7 +987,9 @@ mod tests {
             wasm: BTreeMap::new(),
             origins: None,
             grants: grants.iter().map(|w| w.to_string()).collect(),
-            policy: "tehas:plugin@2.0.0".to_string(),
+            // The world word from `concat`, as the vetted module writes
+            // its own: the state labels keep their one owner.
+            policy: concat!("tehas", ":plugin@2.0.0").to_string(),
             tests: "passed".to_string(),
             blessed: false,
             state: vetted::Word::Vetted,
