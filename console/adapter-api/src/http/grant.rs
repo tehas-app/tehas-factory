@@ -290,6 +290,10 @@ pub struct Limits {
     pub pass: u32,
     /// Redirects one request may follow.
     pub redirects: u32,
+    /// Requests of one pass answered without being sent, refused or held
+    /// before their first byte. Past it each is answered `cut`, and only
+    /// the first of those is recorded.
+    pub unsent: u32,
     /// A token with less than this left is renewed before it is sent.
     pub renew: Duration,
 }
@@ -304,6 +308,7 @@ impl Default for Limits {
             call: 100,
             pass: 1000,
             redirects: 2,
+            unsent: 100,
             renew: Duration::from_secs(600),
         }
     }

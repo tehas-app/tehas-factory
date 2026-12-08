@@ -1026,6 +1026,55 @@ fn the_paging_limit_cuts_and_the_budget_is_spent() {
 }
 
 #[test]
+fn requests_answered_unsent_cost_from_a_cap_of_their_own() {
+    let limits = Limits {
+        unsent: 3,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(refused(g.request(item("x"))), Rule::Path);
+    let mut bad = item("7");
+    bad.headers = vec![(s("X-Unlisted"), s("1"))];
+    assert_eq!(refused(g.request(bad.clone())), Rule::Header);
+    for _ in 0..10_000 {
+        assert_eq!(g.request(bad.clone()), Err(Error::Cut));
+    }
+    let decisions: Vec<Decision> = g.records().iter().map(|r| r.decision).collect();
+    assert_eq!(
+        decisions,
+        [
+            Decision::Refused(Rule::NoCall),
+            Decision::Refused(Rule::Path),
+            Decision::Refused(Rule::Header),
+            Decision::Held
+        ]
+    );
+    assert_eq!(g.left(), Limits::default().pass);
+    assert!(g.wire().seen.is_empty());
+    // A request the gate lets through still goes out and is recorded.
+    g.request(item("7")).unwrap();
+    assert_eq!(g.records().len(), 5);
+    assert_eq!(g.wire().seen.len(), 1);
+
+    // A request held at the paging limit is one of them too.
+    let limits = Limits {
+        call: 1,
+        unsent: 2,
+        ..Limits::default()
+    };
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("1")).unwrap();
+    for _ in 0..1000 {
+        assert_eq!(g.request(item("2")), Err(Error::Cut));
+    }
+    assert_eq!(g.records().len(), 4);
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
 fn past_the_calls_deadline_nothing_is_sent() {
     let mut g = gate();
     g.begin(reads(), Instant::now() + Duration::from_millis(500), None)

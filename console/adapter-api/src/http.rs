@@ -3,7 +3,8 @@
 //! gate holds the credential and sends a request only to a granted origin,
 //! on a route of the port call in flight, within the call's deadline, its
 //! paging limit, its writes and the pass's request budget. It records every
-//! request, refused ones too.
+//! request, refused ones too, while the pass's requests it answers without
+//! sending keep their cap: past it each is answered `cut`, unrecorded.
 //!
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
@@ -41,6 +42,8 @@ pub struct Gate<W, K> {
     left: u32,
     call: Option<InFlight>,
     records: Vec<Record>,
+    /// The requests of the pass answered without being sent.
+    unsent: u32,
 }
 
 /// The port call in flight, and what it has spent.
@@ -140,6 +143,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             keys,
             call: None,
             records: Vec::new(),
+            unsent: 0,
         }
     }
 
@@ -344,8 +348,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 if hops > 0 {
                     return Err(self.refusal(req, &path, hops, rule, started));
                 }
-                self.note(req, &path, Decision::Held, started);
-                return Err(e);
+                return Err(self.unsent(req, &path, Decision::Held, started, e));
             }
             // The first hop was held to the call's writes before it left;
             // each redirect hop onto a write route is held to them again,
@@ -361,8 +364,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .unwrap_or(f.deadline)
                 .min(started + self.limits.request);
             if end <= now {
-                self.note(req, &path, Decision::Held, started);
-                return Err(Error::Timeout(after(Sent::No, hops)));
+                let e = Error::Timeout(after(Sent::No, hops));
+                return Err(self.held(req, &path, hops, started, e));
             }
             let Some(origin) = self.grant.origin_of(&url) else {
                 return Err(self.refusal(req, &path, hops, Rule::Redirect, started));
@@ -388,8 +391,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             .filter(|t| t.until.secs() > secs());
             if kind != Credential::None && credential.is_none() {
-                self.note(req, &path, Decision::Held, started);
-                return Err(Error::Unavailable(after(Sent::No, hops)));
+                let e = Error::Unavailable(after(Sent::No, hops));
+                return Err(self.held(req, &path, hops, started, e));
             }
             let out = Outgoing {
                 origin: &origin_id,
@@ -509,6 +512,42 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         ok.then_some((next, hit))
     }
 
+    /// A request answered `e` without being sent, at its hop `hops`: one
+    /// of the pass's unsent while nothing has left the host, and recorded
+    /// as held either way while that count keeps its cap.
+    fn held(&mut self, req: &Outbound, path: &str, hops: u32, started: Instant, e: Error) -> Error {
+        if hops == 0 {
+            return self.unsent(req, path, Decision::Held, started, e);
+        }
+        self.note(req, path, Decision::Held, started);
+        e
+    }
+
+    /// A request the gate answers without sending it, refused or held
+    /// before its first byte. Each costs one from the pass's count of
+    /// those, `Limits::unsent`: within it the request is recorded as
+    /// `decision` and answered `e`; past it, every one is answered `cut`,
+    /// and only the first is recorded, as held, so the records never grow
+    /// without bound.
+    fn unsent(
+        &mut self,
+        req: &Outbound,
+        path: &str,
+        decision: Decision,
+        started: Instant,
+        e: Error,
+    ) -> Error {
+        self.unsent = self.unsent.saturating_add(1);
+        if self.unsent <= self.limits.unsent {
+            self.note(req, path, decision, started);
+            return e;
+        }
+        if self.unsent - 1 == self.limits.unsent {
+            self.note(req, path, Decision::Held, started);
+        }
+        Error::Cut
+    }
+
     /// Marks the last record, a request that went out, as refused after
     /// it was sent.
     fn refuse_last(&mut self, rule: Rule) {
@@ -528,8 +567,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         started: Instant,
     ) -> Error {
         if hops == 0 {
-            self.note(req, path, Decision::Refused(rule), started);
-            Error::Refused(rule)
+            self.unsent(
+                req,
+                path,
+                Decision::Refused(rule),
+                started,
+                Error::Refused(rule),
+            )
         } else {
             self.refuse_last(rule);
             Error::RefusedAfterSend(rule)
@@ -582,8 +626,7 @@ impl<W: Wire, K: Keys> Host for Gate<W, K> {
                     _ => Rule::Unknown,
                 };
                 let path = req.path.clone();
-                self.note(&req, &path, Decision::Refused(rule), started);
-                Err(e)
+                Err(self.unsent(&req, &path, Decision::Refused(rule), started, e))
             }
         }
     }

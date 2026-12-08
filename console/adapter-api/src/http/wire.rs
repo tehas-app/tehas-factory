@@ -77,8 +77,9 @@ pub enum Decision {
     RefusedAfterSend(Rule),
     /// The gate let it go and the wire failed.
     Failed(Fault),
-    /// It was not sent: the deadline, the credential, the paging limit or
-    /// the budget.
+    /// It was not sent: the deadline, the credential, the paging limit,
+    /// the budget, or the first request past the pass's unsent requests
+    /// (`Limits::unsent`).
     Held,
 }
 
