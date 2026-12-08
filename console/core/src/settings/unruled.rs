@@ -162,6 +162,18 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_ADAPTER_SOCK_DIR",
         "the adapter host's socket directory, given by the operator to each program that takes its ports",
     ),
+    (
+        "TEHAS_ADAPTER_COMPONENT",
+        "the adapter host's component: a test's seam over the default beside the program",
+    ),
+    (
+        "TEHAS_ADAPTER_INSTANCE_RECORD",
+        "the adapter host's instance record: a test's seam over the default under /etc/tehas",
+    ),
+    (
+        "TEHAS_ADAPTER_RUN",
+        "the adapter host's run directory: a test's seam over the default under /var/lib/tehas",
+    ),
     ("TEHAS_GATE_POLL", "release tooling, not installed"),
     ("TEHAS_PACK_ROOT", "release tooling, not installed"),
     (
