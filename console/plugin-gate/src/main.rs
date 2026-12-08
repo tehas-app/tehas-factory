@@ -22,8 +22,12 @@
 //! With TEHAS_ADAPTER on, the questions go instead to the operator's
 //! adapter over the gate's own socket (console/adapter-api, 10.6): its
 //! realm preflight is asked before the gate listens, and a host that is
-//! down, silent or unreadable stops the command there. The App's client
-//! and the instance's gh shim belong to the built-in branch alone. The
+//! down, silent or unreadable stops the command there. The instance's gh
+//! shim belongs to the built-in branch alone. The sign-in's code exchange
+//! stays the gate's own on both branches (10.1): the App's client and the
+//! callback are read here whatever the branch, and the session's secret
+//! never crosses the socket, so the adapter's answer to `signed_in` is a
+//! refusal by design and the gate completes the exchange itself. The
 //! adapter is still being built, so a release refuses the setting and the
 //! built-in branch answers every host today.
 //!
@@ -45,6 +49,10 @@ use tehas_plugin::gate::catalog::Installed;
 use tehas_plugin::gate::github::Level;
 use tehas_plugin::gate::ports::Ports;
 use tehas_plugin::gate::{self, Gate, Press, Refresh, Settings, Signins};
+use tehas_ports::{
+    Account, AccountId, Actor, Caller, Got, Identity, Login, Outcome, ProjectName, Refusal, Report,
+    Reports, Scope, Secret, SignInCode, SignInState, Site, Standing, Token, WebLink,
+};
 
 /// Connections served at once; one more is 503.
 const MOST: usize = 64;
@@ -107,6 +115,14 @@ fn fallback(host: &str, addr: &str) -> Option<String> {
     })
 }
 
+/// The name the gate's sign-in questions are metered under, as the gate's
+/// ports module meters its other calls.
+const CALLER: Caller = Caller::new("plugin-gate");
+
+/// Who signs a person in: the factory's account at read scope, as the
+/// gate's ports module asks it.
+const READER: Actor = Actor::Ours(Scope::Read);
+
 /// Whether the instance put the callers on the operator's adapter: on only
 /// at exactly 1, as the load leaves a switch. The adapter is still being
 /// built, so a release refuses the setting.
@@ -128,18 +144,113 @@ fn adapter_ports(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Ports, Strin
     .map_err(|down| down.why)
 }
 
-/// The ports of the branch the setting picks: the operator's adapter when
-/// TEHAS_ADAPTER is on, and the built-in site otherwise. With the setting
-/// on, `built_in` never runs: no gh shim is asked, the App's client is not
-/// opened, and no site of the repository is made.
-fn gate_ports(
+/// The gate's own code exchange: the site of the App's client for people,
+/// whose sign-in handle trades a code for the person and runs no gh. The
+/// adapter's socket keeps refusing `signed_in` (the session's secret is
+/// core's, 10.1 and 10.2), so the exchange lives here on both branches;
+/// only this site's sign-in handle is ever asked, and its runner factory
+/// answers unsupported so a call that must not happen is refused.
+struct Exchange {
+    site: Arc<tehas_github::GitHubSite>,
+}
+
+impl Signins for Exchange {
+    fn handle(&self) -> Got<Box<dyn Identity + Send>> {
+        self.site.identity(&READER, CALLER)
+    }
+}
+
+/// One request's sign-in handle of the adapter branch: the adapter's
+/// identity of the factory's account answers every identity question,
+/// and the code exchange alone is answered by the gate's own client for
+/// people.
+struct Completed {
+    remote: Box<dyn Identity + Send>,
+    exchange: Box<dyn Identity + Send>,
+}
+
+impl Reports for Completed {
+    fn take_reports(&mut self) -> Vec<Report> {
+        let mut reports = self.remote.take_reports();
+        reports.extend(self.exchange.take_reports());
+        reports
+    }
+}
+
+impl Identity for Completed {
+    fn me(&mut self) -> Got<Account> {
+        self.remote.me()
+    }
+    fn standing(&mut self, who: &AccountId) -> Got<Standing> {
+        self.remote.standing(who)
+    }
+    fn account(&mut self, who: &AccountId) -> Got<Account> {
+        self.remote.account(who)
+    }
+    fn account_by_login(&mut self, login: &Login) -> Got<Account> {
+        self.remote.account_by_login(login)
+    }
+    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
+        self.remote.is_organisation(name)
+    }
+    fn assignable(&mut self, who: &AccountId) -> Got<bool> {
+        self.remote.assignable(who)
+    }
+    fn token(&mut self, scope: Scope) -> Got<Token> {
+        self.remote.token(scope)
+    }
+    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
+        self.remote.token_over(scope, projects)
+    }
+    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
+        self.remote.sign_in_link(state)
+    }
+    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
+        self.exchange.signed_in(code)
+    }
+    fn public(&mut self) -> Got<bool> {
+        self.remote.public()
+    }
+}
+
+/// The sign-in handles of the adapter branch: the adapter's identity,
+/// with the code exchange completed by the gate's own client for people.
+/// Each request asks for its own handle, as the built-in branch does.
+struct AdapterSignins {
+    ports: Ports,
+    exchange: Arc<dyn Signins>,
+}
+
+impl Signins for AdapterSignins {
+    fn handle(&self) -> Got<Box<dyn Identity + Send>> {
+        let remote = self.ports.handle()?;
+        let exchange = self.exchange.handle()?;
+        Ok(Box::new(Completed { remote, exchange }))
+    }
+}
+
+/// The ports of the branch the setting picks, with the sign-in handles
+/// that go with them: the operator's adapter when TEHAS_ADAPTER is on,
+/// and the built-in site otherwise. With the setting on, `built_in` never
+/// runs: no gh shim is asked and no site of the repository is made. The
+/// code exchange is the gate's own on both branches, so `exchange` opens
+/// the App's client only after the adapter has answered its preflight: a
+/// host that is down stops before any file of the App's client is read.
+fn gate_wiring(
     lookup: &dyn Fn(&str) -> Option<String>,
     built_in: impl FnOnce() -> Ports,
-) -> Result<Ports, String> {
+    exchange: impl FnOnce() -> Arc<dyn Signins>,
+) -> Result<(Ports, Box<dyn Signins>), String> {
     if adapter_on(lookup) {
-        adapter_ports(lookup)
+        let ports = adapter_ports(lookup)?;
+        let signins: Box<dyn Signins> = Box::new(AdapterSignins {
+            ports: ports.clone(),
+            exchange: exchange(),
+        });
+        Ok((ports, signins))
     } else {
-        Ok(built_in())
+        let ports = built_in();
+        Ok((ports.clone(), Box::new(ports)))
     }
 }
 
@@ -211,51 +322,80 @@ fn main() {
     // is the adapter's own, through the same site: its identity handle of
     // the factory's account at read scope answers the link and the person,
     // and runs no gh. The client's secret goes only to curl's standard
-    // input. With the setting on the operator's adapter answers instead,
-    // and its realm preflight has failed or passed before this line ends.
-    let ports = match gate_ports(&|name| std::env::var(name).ok(), || {
-        let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let client_id = client(&user_home, tehas_core::plugin::CLIENT_ID_FILE);
-        let client_secret = client(&user_home, tehas_core::plugin::CLIENT_SECRET_FILE);
-        let shim = tehas_ops::forge::gh_program(
-            Some(&home.display().to_string()),
-            &env("PATH"),
-            tehas_github::host_gh(),
-        )
-        .unwrap_or_else(|missing| stop(&missing.to_string()));
-        let Some(shim) = shim else {
-            stop("the instance's gh shim is not there");
-        };
-        let make: tehas_github::MakeRunner = Arc::new(move |_| {
-            Ok(Box::new(Bounded::new(&shim, tehas_ops::forge::CALL_BOUND)) as Box<dyn GhRunner>)
-        });
-        let callback = match tehas_ports::WebLink::new(gate::signin_callback(&domain, one_level)) {
-            Ok(link) => link,
-            Err(_) => stop("the sign-in's callback address is not a web link"),
-        };
-        let (bot, bot_id) = tehas_core::accounts::bot(&home);
-        let site = tehas_github::GitHubSite::new(repo.clone(), &bot, bot_id, make)
-            .with_people_client(tehas_github::PeopleClient {
-                id: client_id,
-                secret: tehas_ports::Secret::new(client_secret),
-                callback,
+    // input. With the setting on the operator's adapter answers the
+    // questions instead, and its realm preflight has failed or passed
+    // before the App's client is opened; the code exchange stays the
+    // gate's own there too, on a site that trades nothing else.
+    let (ports, signins) = match gate_wiring(
+        &|name| std::env::var(name).ok(),
+        || {
+            let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+            let client_id = client(&user_home, tehas_core::plugin::CLIENT_ID_FILE);
+            let client_secret = client(&user_home, tehas_core::plugin::CLIENT_SECRET_FILE);
+            let shim = tehas_ops::forge::gh_program(
+                Some(&home.display().to_string()),
+                &env("PATH"),
+                tehas_github::host_gh(),
+            )
+            .unwrap_or_else(|missing| stop(&missing.to_string()));
+            let Some(shim) = shim else {
+                stop("the instance's gh shim is not there");
+            };
+            let make: tehas_github::MakeRunner = Arc::new(move |_| {
+                Ok(Box::new(Bounded::new(&shim, tehas_ops::forge::CALL_BOUND))
+                    as Box<dyn GhRunner>)
             });
-        Ports::new(Arc::new(site))
-    }) {
-        Ok(ports) => ports,
-        Err(why) => stop(&format!("the adapter is not reachable: {why}")),
+            let callback =
+                match tehas_ports::WebLink::new(gate::signin_callback(&domain, one_level)) {
+                    Ok(link) => link,
+                    Err(_) => stop("the sign-in's callback address is not a web link"),
+                };
+            let (bot, bot_id) = tehas_core::accounts::bot(&home);
+            let site = tehas_github::GitHubSite::new(repo.clone(), &bot, bot_id, make)
+                .with_people_client(tehas_github::PeopleClient {
+                    id: client_id,
+                    secret: tehas_ports::Secret::new(client_secret),
+                    callback,
+                });
+            Ports::new(Arc::new(site))
+        },
+        || {
+            let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+            let client_id = client(&user_home, tehas_core::plugin::CLIENT_ID_FILE);
+            let client_secret = client(&user_home, tehas_core::plugin::CLIENT_SECRET_FILE);
+            let callback =
+                match tehas_ports::WebLink::new(gate::signin_callback(&domain, one_level)) {
+                    Ok(link) => link,
+                    Err(_) => stop("the sign-in's callback address is not a web link"),
+                };
+            let (bot, bot_id) = tehas_core::accounts::bot(&home);
+            let make: tehas_github::MakeRunner =
+                Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
+            let site = tehas_github::GitHubSite::new(repo.clone(), &bot, bot_id, make)
+                .with_people_client(tehas_github::PeopleClient {
+                    id: client_id,
+                    secret: tehas_ports::Secret::new(client_secret),
+                    callback,
+                });
+            Arc::new(Exchange {
+                site: Arc::new(site),
+            })
+        },
+    ) {
+        Ok(wiring) => wiring,
+        Err(why) => stop(&format!("the adapter cannot be used: {why}")),
     };
     // Each request makes its own sign-in handle, so one slow or hostile
     // flow cannot stall the other sign-ins. The first handle is tried
     // here, so a broken wiring stops the gate before it listens.
-    if let Err(why) = ports.handle() {
+    if let Err(why) = signins.handle() {
         stop(&format!("the sign-in is not available: {}", why.line()));
     }
     let catalog = Installed::new(home, pins, grants);
     let gate = Arc::new(Gate::new(
         settings,
         Box::new(ports.clone()),
-        Box::new(ports),
+        signins,
         Box::new(catalog),
         Box::new(Unwired),
     ));
@@ -272,7 +412,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{fallback, gate_ports, Ports};
+    use super::{adapter_ports, fallback, gate_wiring, Exchange, Ports, Signins};
     use std::cell::Cell;
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -284,7 +424,17 @@ mod tests {
     use tehas_adapter_api::sockets::{serves, Port, Socket};
     use tehas_core::access::{GitHub as _, Permission};
     use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::{AccountKind, Actor, Caller, Scope, Standing};
+    use tehas_ports::{
+        AccountKind, Actor, Caller, Outcome, Refusal, Scope, SignInCode, SignInState, Standing,
+    };
+
+    /// The environment of an adapter run: the switch on, beside the pairs
+    /// the case adds.
+    fn adapter_pairs<'a>(pairs: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        let mut all = vec![("TEHAS_ADAPTER", "1")];
+        all.extend_from_slice(pairs);
+        all
+    }
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave
     /// in the environment for a test.
@@ -361,16 +511,27 @@ mod tests {
         };
         let made = Cell::new(0);
         let w = world();
-        let ports = gate_ports(&found, || {
-            made.set(made.get() + 1);
-            Ports::new(Arc::new(FakeSite::new(&w)))
-        })
+        let (ports, signins) = gate_wiring(
+            &found,
+            || {
+                made.set(made.get() + 1);
+                Ports::new(Arc::new(FakeSite::new(&w)))
+            },
+            || unreachable!("the built-in branch asks no exchange of its own"),
+        )
         .expect("the built-in branch answers");
         assert_eq!(made.get(), 1);
         // The only question asked was the setting: no socket directory was
         // named, so the built-in branch never looks for the operator.
         assert_eq!(*asked.lock().unwrap(), vec!["TEHAS_ADAPTER".to_string()]);
         assert_eq!(ports.public(), Ok(true));
+        assert!(signins.handle().is_ok(), "the built-in handles stand");
+    }
+
+    /// A client for people trading through a test's fake: what the
+    /// adapter branch's exchange stands on.
+    fn exchange_of(world: &World) -> Arc<dyn Signins> {
+        Arc::new(Ports::new(Arc::new(FakeSite::new(world))))
     }
 
     #[test]
@@ -378,9 +539,13 @@ mod tests {
         let w = world();
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
-        let found = lookup(&[("TEHAS_ADAPTER", "1"), (name, dir.to_str().unwrap())]);
-        let ports = gate_ports(&found, || unreachable!("the adapter branch builds no site"))
-            .expect("the operator answers");
+        let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
+        let (ports, _) = gate_wiring(
+            &found,
+            || unreachable!("the adapter branch builds no site, gh shim included"),
+            || exchange_of(&w),
+        )
+        .expect("the operator answers");
         assert_eq!(ports.public(), Ok(true));
         assert!(matches!(ports.permission("alice"), Ok(Permission::Of(..))));
         // Reads crossed the socket, and the gate wrote nothing.
@@ -431,21 +596,22 @@ mod tests {
         // reaches it, so nothing is sent and nothing is written anywhere.
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let no_site = || unreachable!("the adapter branch builds no site, gh included");
+        let no_exchange = || unreachable!("the adapter branch opens no client before the stop");
 
         // The setting is on and the operator gave no directory.
-        let found = lookup(&[("TEHAS_ADAPTER", "1")]);
-        assert!(gate_ports(&found, no_site).is_err());
+        let found = lookup(&adapter_pairs(&[]));
+        assert!(gate_wiring(&found, no_site, no_exchange).is_err());
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
-        let found = lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, empty.to_str().unwrap())]);
-        assert!(gate_ports(&found, no_site).is_err());
+        let found = lookup(&adapter_pairs(&[(SOCK_DIR, empty.to_str().unwrap())]));
+        assert!(gate_wiring(&found, no_site, no_exchange).is_err());
 
         // A host bound that takes the bytes and answers nothing.
         let broken = broken_host();
-        let found = lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, broken.to_str().unwrap())]);
-        let Err(why) = gate_ports(&found, no_site) else {
+        let found = lookup(&adapter_pairs(&[(SOCK_DIR, broken.to_str().unwrap())]));
+        let Err(why) = gate_wiring(&found, no_site, no_exchange) else {
             panic!("a silent host answered");
         };
         // The realm preflight refused it, before any handle of the gate.
@@ -456,5 +622,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&broken);
         drop(served);
+    }
+
+    #[test]
+    fn a_sign_in_completes_over_the_adapter_branch() {
+        // The medium of the counted read: over the adapter branch a
+        // person signs in. The access questions and the sign-in link stay
+        // the adapter's; the code exchange alone is answered by the
+        // gate's own client for people.
+        let w = world();
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
+        // The gate's own served fake: a finished sign-in hands back
+        // c0de for alice, good once.
+        let exchange = World::new()
+            .with_account("alice", AccountKind::Person, Standing::Write)
+            .sign_in("c0de", "alice");
+        let (ports, signins) = gate_wiring(
+            &found,
+            || unreachable!("the adapter branch builds no site, gh included"),
+            || exchange_of(&exchange),
+        )
+        .expect("the operator answers");
+        // The other questions still ride the adapter's site.
+        assert_eq!(ports.public(), Ok(true));
+        assert!(matches!(ports.permission("alice"), Ok(Permission::Of(..))));
+        let mut handle = signins.handle().expect("a sign-in handle");
+        // The link is the adapter's answer: it stays a wire method.
+        let link = handle
+            .sign_in_link(&SignInState::new("st1"))
+            .expect("the adapter links the person in");
+        assert!(link.as_str().starts_with("https://fake.test/sign-in"));
+        // The code is traded by the gate's own client: the served fake's
+        // account and secret come back.
+        let (person, secret) = handle
+            .signed_in(&SignInCode::new("c0de"))
+            .expect("the gate completes the exchange");
+        assert_eq!(person.login.as_str(), "alice");
+        assert_eq!(person.kind, AccountKind::Person);
+        assert_eq!(secret.expose(), "secret-alice");
+        // A sign-in asks reads of both sides and writes on neither.
+        assert!(exchange.sent() > 0, "the exchange traded the code");
+        assert!(w.wrote().is_empty() && exchange.wrote().is_empty());
+        // The code is good once: used again, it is no sign-in.
+        let mut again = signins.handle().expect("a fresh handle");
+        assert!(matches!(
+            again.signed_in(&SignInCode::new("c0de")),
+            Err(Outcome::Refused(Refusal::Invalid))
+        ));
+    }
+
+    #[test]
+    fn the_socket_refuses_the_exchange_and_an_unwired_exchange_is_a_stop() {
+        let w = world();
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
+        let no_site = || unreachable!("the adapter branch builds no site, gh included");
+
+        // The adapter's own handle still refuses the code exchange: the
+        // session's secret is core's (10.1, 10.2), never the host's.
+        let mut remote = adapter_ports(&found)
+            .expect("the operator answers")
+            .handle()
+            .expect("the adapter opens an identity handle");
+        let Err(why) = remote.signed_in(&SignInCode::new("c0de")) else {
+            panic!("the socket answered a code exchange");
+        };
+        assert!(matches!(why, Outcome::Refused(Refusal::Unsupported)));
+        assert_eq!(w.sent(), 0, "the refusal crosses no wire");
+
+        // An adapter-branch wiring whose exchange holds no client for
+        // people makes no handle: the sign-in preflight stops the gate
+        // with 78 before it listens, and never half signs anyone in.
+        let (_, signins) = gate_wiring(&found, no_site, || {
+            let make: tehas_github::MakeRunner =
+                Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
+            let site =
+                tehas_github::GitHubSite::new("acme/widget", "tehas-bot[bot]", Some(900), make);
+            Arc::new(Exchange {
+                site: Arc::new(site),
+            })
+        })
+        .expect("the operator answers");
+        assert!(
+            signins.handle().is_err(),
+            "no client for people is no sign-in"
+        );
     }
 }
