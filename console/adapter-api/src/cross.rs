@@ -3,12 +3,13 @@
 //! what the ports check when a value is made, `from` checks again, and an
 //! answer that does not keep the rule is `Unread(Malformed)`, never a value
 //! (10.2, "the shim checks every answer"). The ticket writes, the
-//! blueprints, the blueprint writes and the code host writes have a file
-//! each; their `to` and `from` join these so every crossing stays
+//! blueprints, the blueprint writes, the code host writes and the board
+//! have a file each; their `to` and `from` join these so every crossing stays
 //! reachable as `cross::to` and `cross::from`.
 
 mod blueprint_writes;
 mod blueprints;
+mod board;
 mod code_host_writes;
 mod ticket_writes;
 
@@ -19,6 +20,7 @@ pub mod to {
 
     pub use super::blueprint_writes::to::*;
     pub use super::blueprints::to::*;
+    pub use super::board::to::*;
     pub use super::code_host_writes::to::*;
     pub use super::ticket_writes::to::*;
 
@@ -1154,6 +1156,7 @@ pub mod from {
 
     pub use super::blueprint_writes::from::*;
     pub use super::blueprints::from::*;
+    pub use super::board::from::*;
     pub use super::code_host_writes::from::*;
     pub use super::ticket_writes::from::*;
 

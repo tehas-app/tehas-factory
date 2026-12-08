@@ -248,6 +248,7 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
         [
             "blueprint-writes",
             "blueprints",
+            "board",
             "code-host",
             "code-host-writes",
             "identity",
@@ -913,6 +914,94 @@ fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
                 w.to_string() + "publish-release",
                 &[("release", "release-id")],
                 o
+            ),
+        ]
+    );
+}
+
+/// The board holds the joined reads of `Board`, in the design's order,
+/// names and argument order (design 2.2): `as-blockers`, provided in the
+/// ports, crosses too, and answers each number alone. The reads only: the
+/// host answers a board the adapter leaves out with the ports' `Join`.
+#[test]
+fn the_board_resource_holds_the_joined_reads_in_the_designs_order() {
+    let (resolve, _, _) = world();
+    let b = "[method]board.";
+    let per_item = "result<whole-tuple-ticket-key-result-work-item-outcome, outcome>";
+    assert_eq!(
+        held(&resolve, "board"),
+        [
+            m(
+                "[static]board.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<board, outcome>"
+            ),
+            m(b.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                b.to_string() + "open-work",
+                &[("ask", "board-ask"), ("bound", "bound")],
+                "result<open-work, outcome>"
+            ),
+            m(
+                b.to_string() + "work-item",
+                &[("key", "ticket-key"), ("ask", "board-ask")],
+                "result<work-item, outcome>"
+            ),
+            m(
+                b.to_string() + "closed-work",
+                &[("ask", "board-ask"), ("since", "at"), ("bound", "bound")],
+                per_item
+            ),
+            m(
+                b.to_string() + "target-work",
+                &[
+                    ("ask", "board-ask"),
+                    ("target", "target-id"),
+                    ("bound", "bound")
+                ],
+                per_item
+            ),
+            m(
+                b.to_string() + "open-changes",
+                &[("ask", "change-ask"), ("bound", "bound")],
+                "result<whole-change-item, outcome>"
+            ),
+            m(
+                b.to_string() + "as-blockers",
+                &[("numbers", "list<string>")],
+                "list<tuple<string, result<blocker, outcome>>>"
+            ),
+        ]
+    );
+    // The per item lists hold each item's own answer, and the open work its
+    // control ticket's.
+    let alias = |name: &str| match owner_type(&resolve, name) {
+        TypeDefKind::List(t) => format!("list<{}>", shape(&resolve, t)),
+        other => panic!("{name} is {other:?}"),
+    };
+    assert_eq!(
+        alias("whole-tuple-ticket-key-result-work-item-outcome"),
+        "list<tuple<ticket-key, result<work-item, outcome>>>"
+    );
+    assert_eq!(alias("whole-change-item"), "list<change-item>");
+    let TypeDefKind::Record(open) = owner_type(&resolve, "open-work") else {
+        panic!("open-work is no record");
+    };
+    let fields: Vec<(String, String)> = open
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), shape(&resolve, &f.ty)))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (
+                "items".to_string(),
+                "list<tuple<ticket-key, result<work-item, outcome>>>".to_string()
+            ),
+            (
+                "control".to_string(),
+                "option<result<ticket, outcome>>".to_string()
             ),
         ]
     );

@@ -172,6 +172,20 @@ fn the_laws_break_for_the_stub() {
         &TagName::new("v3.0.0").unwrap(),
         &TagName::new("v3.0.1").unwrap(),
     ));
+    // The stub opens its board, so the host's `Join` never answers for it,
+    // and each joined read traps.
+    let at = w.now();
+    let w = w.ticket(4, |t| t.title("big").events(5, at));
+    let a = probe::stub(FakeSite::new(&w));
+    let mut board = a.board(&full(), C).unwrap();
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.history = Some(Window::Whole(b(3)));
+    broken(laws::board::one_item_fails_alone(
+        board.as_mut(),
+        &ask,
+        b(50),
+        &w.key(4),
+    ));
 }
 
 /// The site's own answers break for the stub too: its `mark-name` and

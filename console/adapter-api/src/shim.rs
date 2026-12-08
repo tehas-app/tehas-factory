@@ -7,7 +7,10 @@
 //! a whole window that says more wait, and an answer past what the host
 //! copies of one (`ANSWER`). What core answers itself (a token, a person's
 //! sign-in) is answered here and never asked of the adapter, and so is
-//! what is not in the world yet (a board). A sink (`Blueprints::fetch`,
+//! what the world leaves to the host: a board the adapter does not serve,
+//! its `open` answering `Refused(Unsupported)`, is the ports' `Join` over
+//! the adapter's other handles for the same actor and caller, and the
+//! links the host gave (`Adapter::new`). A sink (`Blueprints::fetch`,
 //! `CodeHost::download` and `archive`) is answered with the request to
 //! make: the shim sends it through the store's `http`, the gate of the
 //! call in flight, and writes the answer into the caller's writer
@@ -30,17 +33,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
-    Bound, Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
-    ChangeReview, ChangeToken, ChangedFile, Checks, Cite, Cites, CloseReason, Closed, ClosedTicket,
-    CodeHost, CodeHostWrites, Comment, CommentId, CommitId, Compared, Cursor, Depth, Did, Edit,
-    Facts, FileName, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Login, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
-    NewChange, NewRelease, NewTicket, Outcome, Part, Passing, PortName, Posted, Priority,
-    ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote,
-    RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode,
-    SignInState, Site, Standing, Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit,
-    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
-    Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within,
+    BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
+    Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
+    CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
+    HappenedKind, Identity, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
+    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewRelease,
+    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectName, Proposal,
+    ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote, RepoPath, Report, Reports,
+    Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, Standing,
+    Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
+    WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 use wasmtime::component::{Component, Linker, ResourceAny};
 use wasmtime::{ResourceLimiter, Store};
@@ -64,7 +68,8 @@ pub const TRAPPED: Outcome = Outcome::Unavailable {
 /// so it answers a link that opens nothing (`.invalid`, RFC 6761).
 pub const NO_LINK: &str = "https://adapter.invalid/";
 
-/// What a method not in the world yet answers.
+/// What a method not in the world yet answers, and what a board's `open`
+/// answers where the adapter leaves the board to the host's `Join`.
 const LATER: Outcome = Outcome::Refused(Refusal::Unsupported);
 
 /// What an answer past its bound, or past `ANSWER`, is.
@@ -259,6 +264,7 @@ pub struct Adapter<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     realms: Vec<Realm>,
     until: Option<At>,
+    links: Arc<dyn Links>,
 }
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
@@ -285,11 +291,14 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     /// `imports::check` before it makes the pass's instance; that loader
     /// joins with the adapter host (#3339). `linker` answers the world's
     /// imports alone: a component that asks for more than the host gives
-    /// is refused before any of its code runs.
+    /// is refused before any of its code runs. `links` are the host's
+    /// (`Links`, which the caller's store answers): the `Join` that answers
+    /// a board the adapter leaves to the host reads them.
     pub fn new(
         mut store: Store<T>,
         component: &Component,
         linker: &Linker<T>,
+        links: Arc<dyn Links>,
     ) -> wasmtime::Result<Adapter<T>> {
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
@@ -304,6 +313,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
             pass: Arc::new(Mutex::new(Pass { store, world })),
             realms,
             until: None,
+            links,
         })
     }
 
@@ -439,9 +449,25 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         Ok(Box::new(IdentityHandle(h)))
     }
 
-    /// Not in the world yet.
-    fn board(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn Board + Send>> {
-        Err(LATER)
+    /// The adapter's board. Where its `open` answers
+    /// `Refused(Unsupported)`, the adapter leaves the board to the host
+    /// (10.2): the ports' `Join` over the tickets, blueprints and code host
+    /// handles this site opens for the same actor and caller, with the
+    /// host's links. Any other answer of `open` is passed on.
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        let opened = self.open(PortName::Board, by, caller, |g, s, by, caller| {
+            g.board().call_open(s, by, caller)
+        });
+        match opened {
+            Ok(h) => Ok(Box::new(BoardHandle(h))),
+            Err(o) if o == LATER => Ok(Box::new(Join {
+                tickets: self.tickets(by, caller)?,
+                blueprints: self.blueprints(by, caller)?,
+                code_host: self.code_host(by, caller)?,
+                links: Arc::clone(&self.links),
+            })),
+            Err(o) => Err(o),
+        }
     }
 
     /// The adapter's meter, each row read back; none where the call gave
@@ -486,6 +512,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             pass: Arc::clone(&self.pass),
             realms: self.realms.clone(),
             until: Some(until),
+            links: Arc::clone(&self.links),
         })
     }
 }
@@ -2608,6 +2635,102 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         self.writes.ask(
             Box::new(move |g, s, h| g.code_host_writes().call_publish_release(s, h, &id)),
             Ok,
+        )
+    }
+}
+
+/// A board handle over the adapter's `board` resource, which the adapter
+/// serves itself. Each list answer is held to the bound asked; an item that
+/// does not read fails alone, as one past its bound does.
+struct BoardHandle<T: 'static>(Handle<T>);
+
+impl<T: Send + 'static> Reports for BoardHandle<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.0.reports(Box::new(|g, s, h| {
+            g.board().call_take_reports(s, h).map(Ok)
+        }))
+    }
+}
+
+impl<T: Send + 'static> Board for BoardHandle<T> {
+    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
+        let ask = to::board_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_open_work(s, h, &ask, bound.get())),
+            |o| {
+                at_most(o.items.len(), bound.get())?;
+                from::open_work(o)
+            },
+        )
+    }
+
+    fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+        let key = to::ticket_key(key);
+        let ask = to::board_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_work_item(s, h, &key, &ask)),
+            from::work_item,
+        )
+    }
+
+    fn closed_work(
+        &mut self,
+        ask: &BoardAsk,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let ask = to::board_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| {
+                g.board()
+                    .call_closed_work(s, h, &ask, since.secs(), bound.get())
+            }),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::work_items(l)
+            },
+        )
+    }
+
+    fn target_work(
+        &mut self,
+        ask: &BoardAsk,
+        target: &TargetId,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let ask = to::board_ask(ask);
+        let target = target.as_str().to_string();
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_target_work(s, h, &ask, &target, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::work_items(l)
+            },
+        )
+    }
+
+    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
+        let ask = to::change_ask(ask);
+        self.0.ask(
+            Box::new(move |g, s, h| g.board().call_open_changes(s, h, &ask, bound.get())),
+            |l| {
+                at_most(l.len(), bound.get())?;
+                from::whole(l, from::change_item)
+            },
+        )
+    }
+
+    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
+        let asked: Vec<String> = numbers.iter().map(|n| n.get().to_string()).collect();
+        self.0.each(
+            numbers,
+            Box::new(move |g, s, h| g.board().call_as_blockers(s, h, &asked).map(Ok)),
+            |(n, blocker)| {
+                Ok((
+                    from::nonzero(&n)?,
+                    blocker.map_err(from::outcome).and_then(from::blocker),
+                ))
+            },
         )
     }
 }
