@@ -241,9 +241,9 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   written beside it (#4356). What std4 adds that is not met yet is
   written as a departure in `docs/architecture.md`, each with the issue
   that meets it: the property tests at their larger number in the
-  release gate of a release candidate (#4357), the proofs run last and no option of the
-  tag task skips them (#4358), and Kani proofs for the decisions with
-  weight (#4359). The review questions take std4's two new ones.
+  release gate of a release candidate (#4357), the proofs run last and
+  no option of the tag task skips them (#4358), and Kani proofs for the
+  decisions with weight (#4359). The review questions take std4's two new ones.
 
 ### Adopter action
 
