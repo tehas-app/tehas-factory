@@ -328,6 +328,121 @@ fn each_socket_is_made_0660_before_it_is_reachable_and_no_stage_is_left() {
     let _ = std::fs::remove_dir_all(&at);
 }
 
+/// The writes a site's meter counts: the pin laws read this over the
+/// socket and must find none past a pin that is not the project's.
+fn writes_sent(site: &dyn Site) -> u32 {
+    site.meter()
+        .iter()
+        .filter(|r| r.pool == Pool::Writes)
+        .map(|r| r.calls)
+        .sum()
+}
+
+/// A world with an open ticket, an open blueprint and an open change,
+/// the writes the pin's laws aim at, beside the code host that names the
+/// project (the same fixture `console/ports/tests/laws.rs` builds).
+fn pin_world(w: World) -> (World, TicketKey, BlueprintNo, ChangeNo) {
+    let b = match w.key(1) {
+        TicketKey::Number(_) => 1,
+        TicketKey::Key(_) => 101,
+    } + 1;
+    let n = match w.key(1) {
+        TicketKey::Number(_) => 50,
+        TicketKey::Key(_) => 501,
+    };
+    let key = w.key(1);
+    let w = w
+        .ticket(1, |t| t.title("open"))
+        .blueprint(b, |p| p.title("open"))
+        .change(n, "work", |c| c.title("open"));
+    (
+        w,
+        key,
+        BlueprintNo::new(b).unwrap(),
+        ChangeNo::new(n).unwrap(),
+    )
+}
+
+#[test]
+fn the_meter_over_the_socket_is_the_hosts_own() {
+    // The caller keeps no meter of its own: reads on a write handle and
+    // calls the host never ran move nothing, and what reads back is the
+    // host's rows whole (10.5).
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let fake = Arc::new(FakeSite::new(&w));
+    let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+    let site = served.site(Socket::Dispatch);
+    let mut wr = site.ticket_writes(&full(), C).expect("a write handle");
+    // Reads on a write handle: the caller used to count these as writes
+    // of the handle's port. The host counts what it ran, under its own
+    // pool.
+    wr.ticket(&w.key(1), Depth::Cut { notes: 0 }, None)
+        .expect("a read on the write handle");
+    assert_eq!(writes_sent(site.as_ref()), 0, "a read crossed no write");
+    wr.mark(&w.key(1), &Mark::Epic).expect("a mark");
+    assert_eq!(
+        writes_sent(site.as_ref()),
+        1,
+        "the write that crossed is one"
+    );
+    assert_eq!(
+        site.meter(),
+        fake.meter(),
+        "the host's rows, caller, port, pool and counts, read back whole"
+    );
+}
+
+#[test]
+fn the_pin_laws_hold_over_the_socket() {
+    // The pin's laws (main's #4328) over the caller's own path: a site
+    // pinned to an id its code host does not give writes nothing, and
+    // the meter the law reads is the host's, so the refused writes never
+    // moved it (the merge read's low, answered).
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let mark = Mark::Act(Act::Pause);
+        let aimed = laws::pin::Aimed {
+            ticket: &ticket,
+            mark: &mark,
+            blueprint,
+            change,
+        };
+        let fake = Arc::new(FakeSite::new(&w).pinned(ProjectId::new("another")));
+        let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+        let site = operator::site_at(served.dir(), Socket::Dispatch);
+        ok(laws::pin::another_projects_id_writes_nothing(
+            site.as_ref(),
+            C,
+            &aimed,
+        ));
+        assert_eq!(
+            site.meter(),
+            fake.meter(),
+            "the meter the law read is the host's own"
+        );
+    }
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let mark = Mark::Act(Act::Pause);
+        let aimed = laws::pin::Aimed {
+            ticket: &ticket,
+            mark: &mark,
+            blueprint,
+            change,
+        };
+        let fake = Arc::new(FakeSite::new(&w).pinned(w.project_id()));
+        let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+        let site = operator::site_at(served.dir(), Socket::Dispatch);
+        ok(laws::pin::its_own_project_is_written(
+            site.as_ref(),
+            C,
+            &aimed,
+        ));
+        assert_eq!(site.meter(), fake.meter());
+        assert!(writes_sent(site.as_ref()) >= 1, "the write crossed");
+    }
+}
+
 #[test]
 fn a_silent_caller_is_closed_by_the_read_timeout() {
     // A caller that connects and says nothing holds no host thread for

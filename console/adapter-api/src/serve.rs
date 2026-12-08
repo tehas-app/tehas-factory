@@ -25,7 +25,7 @@ use tehas_ports as p;
 use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::operator;
-use crate::site::realm_name;
+use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -702,7 +702,6 @@ impl Peer<'_> {
     fn recv(&mut self, wait: Duration) -> Option<Frame> {
         self.stream.set_read_timeout(Some(wait)).ok()?;
         let mut head = [0u8; 4];
-        let mut head = [0u8; 4];
         self.stream.read_exact(&mut head).ok()?;
         let len = u32::from_be_bytes(head) as usize;
         if len > frame::MAX_FRAME {
@@ -812,6 +811,13 @@ impl Peer<'_> {
                 let (marker,): (p::Marker,) = arg(args)?;
                 Ok((Item::Text(self.site.marker_text(&marker)), Vec::new()))
             }
+            "meter" => {
+                // The host's own count is the truth of what crossed
+                // (10.5): reads on a handle and writes the site refused
+                // before running are counted there as the site counts
+                // them, and nowhere else.
+                Ok((meter_rows(&self.site.meter()), Vec::new()))
+            }
             _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
         }
     }
@@ -898,11 +904,14 @@ pub struct Served {
 
 impl Served {
     /// Bind the five sockets in `dir` and answer every connection on its
-    /// own thread from `site`.
+    /// own thread from `site`, at most `MAX_CONNECTIONS` of them live on
+    /// one socket: past the bound a connection is closed on sight, so no
+    /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
             let site = site.clone();
-            std::thread::spawn(move || accept(&listener, socket, &site));
+            let live = Arc::new(AtomicUsize::new(0));
+            std::thread::spawn(move || accept(&listener, socket, &site, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -1021,12 +1030,29 @@ impl p::Site for ServedSite {
     }
 }
 
-fn accept(listener: &UnixListener, socket: Socket, site: &Arc<dyn p::Site>) {
+fn accept(
+    listener: &UnixListener,
+    socket: Socket,
+    site: &Arc<dyn p::Site>,
+    live: Arc<AtomicUsize>,
+) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                if live.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+                    // Past the bound: refused, closed unread, so the
+                    // caller reads the close and connects nowhere.
+                    live.fetch_sub(1, Ordering::Relaxed);
+                    continue;
+                }
                 let site = site.clone();
-                std::thread::spawn(move || answer(stream, socket, site.as_ref()));
+                let live = live.clone();
+                std::thread::spawn(move || {
+                    answer(stream, socket, site.as_ref());
+                    // The thread is the connection: when it ends, one
+                    // place frees up on this socket.
+                    live.fetch_sub(1, Ordering::Relaxed);
+                });
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return,

@@ -29,12 +29,13 @@ use crate::typed::{decode, encode};
 
 /// The shared half of one site: the connection the calls ride, the socket
 /// whose table this caller is held to and the directory it is found in,
-/// the meter the site keeps, and the realms the host gave at the start.
+/// and the realms the host gave at the start. The site keeps no meter of
+/// its own: what crossed is the host's word alone, and `meter` asks it
+/// (10.5, the pin laws read it over the socket).
 struct Inner {
     socket: Socket,
     sock_dir: PathBuf,
     link: Mutex<Link>,
-    meter: Mutex<Vec<p::MeterRow>>,
     realms: Vec<p::Realm>,
 }
 
@@ -66,20 +67,16 @@ struct SiteView {
 
 impl SiteView {
     /// One `call` frame out and its `end` back, with the bytes of any
-    /// stream that came before the end, metered by caller, port and pool.
-    /// The caller mints no tokens while the keyring stays core's (10.4):
-    /// the host's renewal question is answered refused, and the call ends
-    /// `SignedOut` (10.2), never with a request sent again behind a stale
-    /// handle.
+    /// stream that came before the end. The caller mints no tokens while
+    /// the keyring stays core's (10.4): the host's renewal question is
+    /// answered refused, and the call ends `SignedOut` (10.2), never with
+    /// a request sent again behind a stale handle.
     fn exchange(
         &self,
         port: Port,
         method: &str,
         args: Vec<(String, Wire)>,
-        caller: p::Caller,
-        pool: p::Pool,
     ) -> p::Got<(Wire, Vec<u8>)> {
-        self.count(caller, port, pool);
         let mut link = self.link();
         self.over(&mut link, port, method, args, None)
     }
@@ -177,47 +174,8 @@ impl SiteView {
     }
 
     /// One call whose answer is the end's item alone.
-    fn call(
-        &self,
-        port: Port,
-        method: &str,
-        args: Vec<(String, Wire)>,
-        caller: p::Caller,
-        pool: p::Pool,
-    ) -> p::Got<Wire> {
-        self.exchange(port, method, args, caller, pool)
-            .map(|(item, _)| item)
-    }
-
-    /// The site's own meter: one line per caller, port and pool (10.5).
-    fn count(&self, caller: p::Caller, port: Port, pool: p::Pool) {
-        let name = port_name(port);
-        let mut rows = self
-            .inner
-            .meter
-            .lock()
-            .expect("one lock, never across a wait");
-        if let Some(row) = rows
-            .iter_mut()
-            .find(|r| r.caller == caller && r.port == name && r.pool == pool)
-        {
-            row.calls += 1;
-            return;
-        }
-        rows.push(p::MeterRow::new(caller, name, pool));
-    }
-}
-
-/// The meter's name of a port handle: the reads and their writes share
-/// the ports' one name.
-fn port_name(port: Port) -> p::PortName {
-    match port {
-        Port::Tickets | Port::TicketWrites => p::PortName::Tickets,
-        Port::Blueprints | Port::BlueprintWrites => p::PortName::Blueprints,
-        Port::CodeHost | Port::CodeHostWrites => p::PortName::CodeHost,
-        Port::Identity => p::PortName::Identity,
-        Port::Board => p::PortName::Board,
-        Port::Site => p::PortName::Unknown,
+    fn call(&self, port: Port, method: &str, args: Vec<(String, Wire)>) -> p::Got<Wire> {
+        self.exchange(port, method, args).map(|(item, _)| item)
     }
 }
 
@@ -238,6 +196,104 @@ fn realm_word(word: &str) -> Option<p::Realm> {
         "tickets" => p::Realm::Tickets,
         _ => return None,
     })
+}
+
+/// The meter's word of a port: the reads and their writes share the
+/// ports' one name. `meter_words` writes it and `read_meter_rows` reads
+/// it back, one table for both ends of the socket.
+fn meter_port_word(port: p::PortName) -> &'static str {
+    match port {
+        p::PortName::Tickets => "tickets",
+        p::PortName::Blueprints => "blueprints",
+        p::PortName::CodeHost => "code-host",
+        p::PortName::Identity => "identity",
+        p::PortName::Board => "board",
+        _ => "unknown",
+    }
+}
+
+/// The port of the meter's word, or nothing for a word that is no port.
+fn meter_port_of(word: &str) -> Option<p::PortName> {
+    Some(match word {
+        "tickets" => p::PortName::Tickets,
+        "blueprints" => p::PortName::Blueprints,
+        "code-host" => p::PortName::CodeHost,
+        "identity" => p::PortName::Identity,
+        "board" => p::PortName::Board,
+        "unknown" => p::PortName::Unknown,
+        _ => return None,
+    })
+}
+
+/// The meter's word of a pool. `meter_words` writes it and
+/// `read_meter_rows` reads it back.
+fn meter_pool_word(pool: p::Pool) -> &'static str {
+    match pool {
+        p::Pool::Calls => "calls",
+        p::Pool::Priced => "priced",
+        p::Pool::Search => "search",
+        p::Pool::Writes => "writes",
+        _ => "unknown",
+    }
+}
+
+/// The pool of the meter's word, or nothing for a word that is no pool.
+fn meter_pool_of(word: &str) -> Option<p::Pool> {
+    Some(match word {
+        "calls" => p::Pool::Calls,
+        "priced" => p::Pool::Priced,
+        "search" => p::Pool::Search,
+        "writes" => p::Pool::Writes,
+        "unknown" => p::Pool::Unknown,
+        _ => return None,
+    })
+}
+
+/// The host's meter as the end's item: one entry per caller, port and
+/// pool, the words above and two counts (10.5). The host is the truth of
+/// what crossed, so `serve` answers with this and the caller only reads
+/// it back.
+pub(crate) fn meter_rows(rows: &[p::MeterRow]) -> Wire {
+    Wire::List(
+        rows.iter()
+            .map(|r| {
+                Wire::Map(vec![
+                    (
+                        "caller".to_string(),
+                        Wire::Text(r.caller.as_str().to_string()),
+                    ),
+                    (
+                        "port".to_string(),
+                        Wire::Text(meter_port_word(r.port).to_string()),
+                    ),
+                    (
+                        "pool".to_string(),
+                        Wire::Text(meter_pool_word(r.pool).to_string()),
+                    ),
+                    ("calls".to_string(), Wire::Int(i64::from(r.calls))),
+                    ("points".to_string(), Wire::Int(i64::from(r.points))),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// The rows back from the end's item, or nothing when a row does not
+/// read: an unreadable meter is no meter, never a row invented.
+pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
+    let mut rows = Vec::new();
+    for row in item.list()? {
+        let caller = crate::cross::from::caller(row.get("caller")?.text()?);
+        let port = meter_port_of(row.get("port")?.text()?)?;
+        let pool = meter_pool_of(row.get("pool")?.text()?)?;
+        let calls = u32::try_from(row.get("calls")?.int()?).ok()?;
+        let points = u32::try_from(row.get("points")?.int()?).ok()?;
+        let mut out = p::MeterRow::new(caller, port, pool);
+        out.calls = calls;
+        out.points = points;
+        rows.push(out);
+    }
+    Some(rows)
 }
 
 /// One caller's site over the adapter host's socket: what the programs
@@ -304,7 +360,6 @@ impl AdapterSite {
                         generation: 0,
                         last: Instant::now(),
                     }),
-                    meter: Mutex::new(Vec::new()),
                     realms,
                 }),
                 until: None,
@@ -315,7 +370,9 @@ impl AdapterSite {
     /// One `open` call for a handle: the table of 10.5 is mirrored here
     /// so a caller is never made to ask with another caller's ports, and
     /// the host decides it a second time from the socket alone. The actor
-    /// crosses whole, as the ports name it; it never carries a token.
+    /// crosses whole, as the ports name it; it never carries a token. The
+    /// handle's calls are metered by the host alone, under this caller's
+    /// name as the open carries it.
     fn open(&self, port: Port, by: &p::Actor, caller: p::Caller) -> p::Got<Box<Remote>> {
         if !sockets::serves(self.view.inner.socket, port) {
             // The port exists and this socket does not serve it: the
@@ -323,7 +380,6 @@ impl AdapterSite {
             return Err(p::Outcome::Forbidden);
         }
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        self.view.count(caller, port, pool_of(port));
         let opened = {
             let mut link = self.view.link();
             self.view.open_on(&mut link, port, &by, caller)?
@@ -342,26 +398,15 @@ impl AdapterSite {
         let Ok(args) = args else {
             return String::new();
         };
-        match self.view.call(
-            Port::Site,
-            method,
-            vec![("args".to_string(), args)],
-            p::Caller::new("site"),
-            p::Pool::Calls,
-        ) {
+        match self
+            .view
+            .call(Port::Site, method, vec![("args".to_string(), args)])
+        {
             Ok(Wire::Text(word)) => word,
             // A name the host does not give names as "", and is never
             // written (10.2).
             _ => String::new(),
         }
-    }
-}
-
-/// The pool a port's calls draw on: the writes' own, or the reads'.
-fn pool_of(port: Port) -> p::Pool {
-    match port {
-        Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites => p::Pool::Writes,
-        _ => p::Pool::Calls,
     }
 }
 
@@ -419,12 +464,14 @@ impl p::Site for AdapterSite {
     }
 
     fn meter(&self) -> Vec<p::MeterRow> {
-        self.view
-            .inner
-            .meter
-            .lock()
-            .expect("one lock, never across a wait")
-            .clone()
+        // The host's own meter, asked over the socket: it is the truth of
+        // what crossed, so a read that never reached a port and a write
+        // the host refused before sending never move it (10.5). An
+        // answer that does not read is no rows: never invented ones.
+        match self.view.call(Port::Site, "meter", Vec::new()) {
+            Ok(item) => read_meter_rows(&item).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
     }
 
     fn mark_name(&self, mark: &p::Mark) -> String {
@@ -470,13 +517,13 @@ impl Remote {
     /// One call with its entries, the handle named, and the end's item and
     /// stream back. A handle of an earlier connection is opened again on
     /// the live one first: its old number names nothing there.
+    /// `max_bytes` is the stream limit of the streaming methods alone.
     fn raw(
         &self,
         method: &str,
         mut entries: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
     ) -> p::Got<(Wire, Vec<u8>)> {
-        self.view.count(self.caller, self.port, pool_of(self.port));
         let mut link = self.view.link();
         self.view.ready(&mut link)?;
         let number = {
@@ -527,7 +574,10 @@ impl Remote {
 
     /// A method that writes a stream into `into`: the stream's bytes come
     /// as `chunk` frames (10.2), and the end carries the method's own
-    /// answer.
+    /// answer. `limit` is the method's own bound on the stream: the
+    /// caller holds the gathered bytes to it as well, so a host that
+    /// streams past the call's limit is answered too large, never
+    /// gathered on without end.
     fn sink<A: Serialize>(
         &self,
         method: &str,
@@ -535,7 +585,6 @@ impl Remote {
         limit: u64,
         into: &mut dyn std::io::Write,
     ) -> p::Did {
-
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let (item, bytes) = self.raw(method, vec![("args".to_string(), args)], Some(limit))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
