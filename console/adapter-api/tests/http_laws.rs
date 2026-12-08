@@ -1153,6 +1153,63 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused_after_the_send() {
 }
 
 #[test]
+fn a_redirect_is_held_to_the_fill_rules_and_the_routes_query() {
+    let items = "https://api.example.com/spaces/acme/widgets/items";
+    for to in [
+        "/spaces/other/widgets/items/7",
+        "/spaces/acme/gadgets/items/7",
+        "/spaces/acme/widgets/items/seven",
+        "/spaces/acme/widgets/items/7?state=all",
+        "/spaces/acme/widgets/items/7?page=two",
+        "/spaces/acme/widgets/items/7?page=1&page=2",
+        "/assets/9?sig=abc",
+        "https://objects.example.net/assets/9?sig=abc",
+    ] {
+        let mut g = gate();
+        g.begin(reads(), soon(), None).unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        assert_eq!(after_send(g.request(item("7"))), Rule::Redirect, "{to}");
+        assert_eq!(g.wire().seen.len(), 1, "{to}");
+    }
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8?page=2"),
+        redirect_to("/spaces/acme/widgets/items/%39"),
+    ]);
+    g.request(item("7")).unwrap();
+    let urls: Vec<&str> = g.wire().seen.iter().map(|s| s.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            format!("{items}/7"),
+            format!("{items}/8?page=2"),
+            format!("{items}/%39")
+        ]
+    );
+    // The intent's value holds a redirect as it holds a request.
+    let mine = Route {
+        path: s("/items/{item}"),
+        vars: vec![(s("item"), Var::Intent(s("7")))],
+        query: vec![],
+        ..read_route()
+    };
+    for (to, followed) in [("/items/8", false), ("/items/7", true)] {
+        let mut g = gate();
+        g.begin(
+            call(Credential::Factory, vec![mine.clone()], 0),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(redirect_to(to));
+        let r = g.request(get("/items/{item}", &[]));
+        assert_eq!(r.is_ok(), followed, "{to}");
+        assert_eq!(g.wire().seen.len(), 1 + usize::from(followed), "{to}");
+    }
+}
+
+#[test]
 fn an_answer_holding_a_secret_never_reaches_the_adapter() {
     for body in [
         format!("{{\"t\":\"{FACTORY}\"}}"),

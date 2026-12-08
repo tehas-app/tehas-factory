@@ -478,7 +478,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// it may: `https`, a granted origin, the path rules, and a path named
     /// by routes of the call in flight for `method` whose class is `write`.
     /// A path that a route of the other class also names is refused: a
-    /// redirect never changes what a request is charged to.
+    /// redirect never changes what a request is charged to. One of those
+    /// routes must also hold the target as it holds a request: its path
+    /// filled by the fill rules (the host's values equal, the adapter's
+    /// typed) and its query on the route's keys, typed, each once.
     fn redirect(
         &self,
         url: &Url,
@@ -493,11 +496,16 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let origin = self.grant.origin_of(&next)?;
         let f = self.call.as_ref()?;
         let hit = Hit::of(&f.call.routes, &origin.id, method, next.path())?;
+        let query: Vec<(String, String)> = next.query_pairs().into_owned().collect();
+        let filled = hit.routes.iter().map(|i| &f.call.routes[*i]).any(|r| {
+            rules::fits(&r.path, &r.vars, next.path()) && rules::query_ok(&r.query, &query)
+        });
         let ok = next.scheme() == "https"
             && next.username().is_empty()
             && next.password().is_none()
             && rules::path_ok(next.path())
-            && hit.write == write;
+            && hit.write == write
+            && filled;
         ok.then_some((next, hit))
     }
 
