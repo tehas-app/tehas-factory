@@ -6,7 +6,10 @@
 //! the instance's bootstrap made: the process runs as `tehas-ad-` and the
 //! id it carries names its run directory under `/var/lib/tehas`, the
 //! record under `/etc/tehas/instances` names the instance directory, and
-//! its owner is the login user. The three internal names below exist for
+//! the unit's rendered [`LOGIN_UID`] names the login user whose callers it
+//! serves. The host asks the instance directory nothing, and the settings
+//! it holds: the unit's home hides both, so a stat of either could only
+//! ever stop the host. The three internal names below exist for
 //! a test or a development run to stand in for the bootstrap layout; the
 //! units set none of them, and the host's unit reads no environment file
 //! (10.5). The host never reads the login user's home: the settings, the
@@ -28,6 +31,10 @@ pub const INSTANCE_RECORD: &str = "TEHAS_ADAPTER_INSTANCE_RECORD";
 pub const COMPONENT: &str = "TEHAS_ADAPTER_COMPONENT";
 /// The run directory, in place of `/var/lib/tehas/<id>`.
 pub const RUN: &str = "TEHAS_ADAPTER_RUN";
+/// The uid of the instance's login user, which the instance's unit renders
+/// in: the host runs as its own user, with the home and the instance
+/// directory hidden, so this, and not a stat of either, names its callers.
+pub const LOGIN_UID: &str = "TEHAS_ADAPTER_LOGIN_UID";
 
 /// Where the instance records live on a host.
 const RECORDS: &str = "/etc/tehas/instances";
@@ -130,13 +137,19 @@ pub fn load(
             record.display()
         )
     })?;
-    let instance = instance_dir(&record_text)
+    instance_dir(&record_text)
         .ok_or_else(|| format!("the instance record {} is malformed", record.display()))?;
-    let owner = std::fs::metadata(&instance)
-        .map_err(|why| format!("the instance directory {instance} does not answer: {why}"))?;
-    let login_uid = owner.uid();
+    // The login user comes from the unit, not from a stat: its home and the
+    // instance directory are hidden from this process, and the settings are
+    // in them (10.5). Absent or no number stops the host as a bad record
+    // does.
+    let login_uid = lookup(LOGIN_UID)
+        .ok_or_else(|| format!("no {LOGIN_UID} was given: the instance's unit renders it"))?;
+    let login_uid = login_uid.trim().parse::<u32>().map_err(|why| {
+        format!("the {LOGIN_UID} {login_uid} the unit gave does not read as a uid: {why}")
+    })?;
     let login_name = user_of(passwd, login_uid).ok_or_else(|| {
-        format!("the login user {login_uid} of {instance} is no account in the passwd")
+        format!("the login user {login_uid} the unit gave is no account in the passwd")
     })?;
     let sockets = std::fs::metadata(&sock_dir).map_err(|why| {
         format!(

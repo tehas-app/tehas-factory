@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, RUN, SOCK_DIR};
+use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, LOGIN_UID, RUN, SOCK_DIR};
 use tehas_adapter::fetch;
 use tehas_adapter::host::{self, MAX_LIVE};
 use tehas_adapter::peer::{self, Cred, Peer};
@@ -48,8 +48,22 @@ impl std::ops::Deref for Temp {
     }
 }
 
+/// The root a socket directory may sit under: the kernel gives a socket
+/// path at most 107 bytes, and the name of the directory and of the
+/// longest socket (fifteen bytes) leave room only under a short root. The
+/// gate's TMPDIR can be longer than that, so where it is, the cases bind
+/// under `/tmp`: a short fixed name, removed by the case as ever.
+fn socket_root() -> PathBuf {
+    let dir = std::env::temp_dir();
+    if dir.as_os_str().len() + 40 < 107 {
+        dir
+    } else {
+        PathBuf::from("/tmp")
+    }
+}
+
 fn temp() -> Temp {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = socket_root().join(format!(
         "ah-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -195,9 +209,10 @@ fn system(id: &str) -> String {
     )
 }
 
-/// The four internal names, standing in for the bootstrap layout: the
-/// record names the instance directory, the socket directory answers,
-/// and the process is the adapter host's user.
+/// The four internal names standing in for the bootstrap layout, and the
+/// login uid the unit renders: the record names the instance directory,
+/// the socket directory answers, the process is the adapter host's user,
+/// and this very process stands for the login user.
 fn happy(run: &Path, id: &str) -> impl Fn(&str) -> Option<String> + 'static {
     let sock = run.join(id).join("sock");
     fs::create_dir(run.join(id)).expect("the instance run directory");
@@ -209,17 +224,19 @@ fn happy(run: &Path, id: &str) -> impl Fn(&str) -> Option<String> + 'static {
     fs::create_dir(&instance).expect("the instance directory");
     let record = run.join("record");
     fs::write(&record, format!(" {} \n", instance.display())).expect("the record");
-    let (sock, record, run_dir, component) = (
+    let (sock, record, run_dir, component, login) = (
         sock.display().to_string(),
         record.display().to_string(),
         run.join(id).display().to_string(),
         run.join("adapter.wasm").display().to_string(),
+        own_uid().to_string(),
     );
     move |name| match name {
         SOCK_DIR => Some(sock.clone()),
         INSTANCE_RECORD => Some(record.clone()),
         RUN => Some(run_dir.clone()),
         COMPONENT => Some(component.clone()),
+        LOGIN_UID => Some(login.clone()),
         _ => None,
     }
 }
@@ -261,7 +278,7 @@ fn the_load_never_reads_the_login_users_home() {
     };
     let passwd = system("tehas-ad-0a1b2c3d");
     config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
-    let allowed = [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT];
+    let allowed = [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT, LOGIN_UID];
     let asked = asked.borrow();
     for name in asked.iter() {
         assert!(
@@ -295,6 +312,47 @@ fn the_load_never_reads_the_login_users_home() {
             );
         }
     }
+}
+
+#[test]
+fn a_host_without_a_rendered_login_uid_stops() {
+    let run = temp();
+    let lookup = happy(&run, "0a1b2c3d");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let no_uid = |n: &str| (n != LOGIN_UID).then(|| lookup(n)).flatten();
+    let why = config::load(&no_uid, own_uid(), &passwd, "")
+        .expect_err("the unit renders the login uid; without it the host has no callers");
+    assert!(why.contains(LOGIN_UID), "the word names the way in: {why}");
+    let not_a_uid = |n: &str| {
+        if n == LOGIN_UID {
+            Some("tehas-user".to_string())
+        } else {
+            lookup(n)
+        }
+    };
+    let why = config::load(&not_a_uid, own_uid(), &passwd, "")
+        .expect_err("a name where the unit renders a uid stops the host");
+    assert!(why.contains(LOGIN_UID), "the word names the way in: {why}");
+    assert!(
+        why.contains("tehas-user"),
+        "the word quotes what came: {why}"
+    );
+}
+
+#[test]
+fn the_host_never_asks_the_instance_directory() {
+    // The host's own unit hides the instance directory (ProtectHome and
+    // InaccessiblePaths), and the rendered login uid stands where a stat
+    // of it stood: the host loads whole with the directory gone, so the
+    // record is read and its directory is not.
+    let run = temp();
+    let lookup = happy(&run, "0a1b2c3d");
+    fs::remove_dir_all(run.join("instance")).expect("the instance goes");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let cfg = config::load(&lookup, own_uid(), &passwd, "")
+        .expect("the host loads with the instance hidden");
+    assert_eq!(cfg.peer.login_uid, own_uid());
+    assert_eq!(cfg.peer.login_name, "tehas-ad-0a1b2c3d");
 }
 
 #[test]
