@@ -296,6 +296,24 @@ mod tests {
     }
 
     #[test]
+    fn release_1_0_takes_the_newest_1_0_z_and_no_other_line() {
+        let (a, b, c, d, e, f) = (hex('a'), hex('b'), hex('c'), hex('d'), hex('e'), hex('f'));
+        let refs = tags(&[
+            (&a, "v0.18.0"),
+            (&b, "v1.0.0"),
+            (&c, "v1.0.1-rc1"),
+            (&d, "v1.0.2"),
+            (&e, "v1.1.0"),
+            (&f, "v1.00.5"),
+        ]);
+        assert_eq!(
+            follow("release:1.0", &refs).unwrap(),
+            (d, "release v1.0.2".to_string())
+        );
+        assert_eq!(follow("release:1", &refs).unwrap().0, e);
+    }
+
+    #[test]
     fn a_line_with_no_tag_on_it_gives_nothing() {
         let a = hex('a');
         assert_eq!(follow("release:0.14", &tags(&[(&a, "v0.15.0")])), None);
