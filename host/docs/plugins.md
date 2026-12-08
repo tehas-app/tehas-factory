@@ -362,8 +362,12 @@ It reads the version fields of a version 2 manifest too, each optional:
 - `requires` names what the plugin needs, each part at a
   `<major>.<minor>`: `{"tehas": "2.1", "industry": "2.1", "obeya": "1.1"}`.
   A part tehas does not know, a range such as `>=2.1` and an empty
-  `requires` are refused. Nothing checks a need against a running version
-  yet.
+  `requires` are refused. `tehas update` holds the `tehas` need to the
+  release in `docs/version.txt`: it is met by the same major at that minor
+  or a later one, a pre-release included, so `2.1` runs on `v2.1.0-beta.1`
+  and `v2.4.0`, not on `v2.0.1` or `v3.0.0`. An unmet need, or a home whose
+  `docs/version.txt` names no release, leaves the plugin refused with the
+  reason said. The `industry` and `obeya` needs are industry's to check.
 - A view's `area` (`top` or `bottom`), `group` and `order` place it in
   industry's navigation, with the plugin's own `groups`, each
   `{id, title, area, order}` and an optional parent `group`. A group named
