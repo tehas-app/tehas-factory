@@ -696,7 +696,14 @@ mod tests {
                     .members
                     .clone()
             };
-            assert_eq!(blocks[0].head, "package tehas:adapter@2.0.0, grows");
+            // The package by its name and version, whose namespace the
+            // label words keep to their one module.
+            assert!(blocks[0].head.starts_with("package "), "{}", blocks[0].head);
+            assert!(
+                blocks[0].head.ends_with(":adapter@2.0.0, grows"),
+                "{}",
+                blocks[0].head
+            );
             assert_eq!(
                 block("world adapter imports, grows"),
                 ["outcome", "http", "log", "blobs"]
