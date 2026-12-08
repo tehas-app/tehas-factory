@@ -954,6 +954,55 @@ pub fn which_entry(
     ))
 }
 
+/// Whether the turning-on click never gives `word`, of the narrowing of
+/// decision 28 (operator spec part 4, "Except grants on a person's
+/// path"). The held families are the gate grant `hook:before:<event>`,
+/// whose policy the admin chooses; the phase grant `phase:<id>`, whose
+/// policy is pass or hold; and the answer grant `answer:<kind>`. Each
+/// needs the admin's own grant and is listed apart under "needs your
+/// grant". A `hook:after:` grant is ordinary and not held. The shape of
+/// each family is `grant::check`'s own arms: the word must read as that
+/// family's grant there before its front and, for a hook, its when
+/// decide. So the two read one grammar by that call. A word that
+/// `grant::check` refuses is no grant: this holds nothing for it, and
+/// [`grants_at_turn_on`] refuses it at its own edge, so it is neither
+/// given by the click nor listed under "needs your grant". The load
+/// keeps the entry whatever its grant words are; this edge is what
+/// refuses them.
+pub fn held(word: &str) -> bool {
+    let Some((front, _)) = word.split_once(':') else {
+        return false;
+    };
+    if super::grant::check(word).is_err() {
+        return false;
+    }
+    match front {
+        "phase" | "answer" => true,
+        "hook" => word.starts_with("hook:before:"),
+        _ => false,
+    }
+}
+
+/// The grants the turning-on click gives of `entry`: its grant words
+/// that `grant::check` accepts, except the held ones (part 4, decision
+/// 28 as the plugins lead narrowed it). A word the checker refuses is no
+/// grant, so the click gives it nothing: the admin's own forms of the
+/// held families, `hook:before:<event>=<policy>` and
+/// `phase:<id>=<policy>`, case variants and any other non-grant are
+/// refused here, and `held` holds nothing for them either. This is the one
+/// path by which a vetted entry widens what a plugin may do on the
+/// factory, and it widens nothing past the entry itself: growth beyond
+/// this list keeps holding for the admin, in the shape `which_entry`
+/// already answers with `HoldReason::GrantsBeyond`.
+pub fn grants_at_turn_on(entry: &Entry) -> Vec<String> {
+    entry
+        .grants
+        .iter()
+        .filter(|g| super::grant::check(g).is_ok() && !held(g))
+        .cloned()
+        .collect()
+}
+
 fn running(e: &Entry, source: EntrySource) -> Running {
     Running {
         commit: e.commit.clone(),
