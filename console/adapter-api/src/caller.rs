@@ -385,10 +385,11 @@ impl Connection {
                     sent: Sent::Maybe,
                 })
             }
-            Err(why) if why.kind() == ErrorKind::UnexpectedEof => {
-                Err(broken("the adapter host closed the connection"))
-            }
-            Err(why) => Err(send_failed(&why)),
+            // The call frame has already gone out: a close, a reset or
+            // any other read error means the host may have taken the
+            // call and the answer will never come. Nothing here may
+            // claim such a call was not sent.
+            Err(_) => Err(broken("the adapter host broke the connection mid-call")),
         }
     }
 }
@@ -404,7 +405,10 @@ fn broken(_why: &str) -> Outcome {
 }
 
 fn send_failed(why: &io::Error) -> Outcome {
-    if matches!(why.kind(), ErrorKind::BrokenPipe | ErrorKind::NotConnected) {
+    if matches!(
+        why.kind(),
+        ErrorKind::BrokenPipe | ErrorKind::NotConnected | ErrorKind::ConnectionReset
+    ) {
         broken("the adapter host closed the connection")
     } else {
         Outcome::Unavailable {

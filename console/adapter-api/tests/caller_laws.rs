@@ -959,6 +959,44 @@ fn a_stalled_write_times_out_at_the_quiet_limit() {
 }
 
 #[test]
+fn a_reset_after_the_frame_answers_broken_maybe() {
+    // The call frame has already gone out when the caller reads. The
+    // host answers one chunk, never reads the caller's ack, and closes:
+    // the unread ack makes the close a reset under the caller. That
+    // reads as broken with the call maybe sent: a retry must not be
+    // told the host saw nothing, for it may have taken the call.
+    let (dir, listener) = listening("reset", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let answer = std::thread::spawn(move || {
+        conn.call(
+            Port::Tickets,
+            "list",
+            Vec::new(),
+            None,
+            None,
+            &mut refused(),
+        )
+    });
+    let frame = host.recv();
+    host.send(Kind::Chunk, frame.call, Body::bytes(b"one".to_vec()));
+    // Room for the caller to read the chunk and write its ack into the
+    // host's unread queue, then the close that resets.
+    std::thread::sleep(Duration::from_millis(400));
+    drop(host);
+    let got = answer.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::Maybe,
+        }),
+        "a reset after the frame went out reads as broken, maybe sent: {got:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
     let (dir, listener) = listening("big", Socket::Dispatch);
     let conn = connect(&dir);
