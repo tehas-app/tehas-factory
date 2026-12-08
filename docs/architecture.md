@@ -192,7 +192,7 @@ of a manifest changes the table in the same commit.
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
 | tehas-xtask | tehas-adapter-api, tehas-core, tehas-github, tehas-ops, tehas-ports | |
 | console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
-| tehas-plugin-gate | tehas-core, tehas-github, tehas-ops, tehas-plugin, tehas-ports | |
+| tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-github, tehas-ops, tehas-plugin, tehas-ports | |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
