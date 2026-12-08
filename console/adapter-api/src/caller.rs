@@ -22,8 +22,24 @@ use crate::sockets::{Port, Socket};
 
 /// The seconds a caller waits for the host's next frame before it calls
 /// the host down: kept short against the host's quiet limit, so a silent
-/// host stops a command at its start rather than mid-poll.
+/// host stops a command at its start rather than mid-poll. The same
+/// limit times four is the seconds a served connection waits for its
+/// caller (10.5), and the site gives up a connection idler than that
+/// minus one quiet limit before its next call, so the host's close of a
+/// silent connection is never the first thing a live caller meets.
 pub const QUIET: Duration = Duration::from_secs(5);
+
+/// The seconds a served connection waits for its caller's next call
+/// frame: four of the quiet limit. A caller that connects and says
+/// nothing is closed by the read timeout, so silence never holds a host
+/// thread for ever (10.5). The site gives up a connection idle past
+/// three of the limit, so a live call never meets this close mid-frame.
+pub(crate) const CALL_WAIT: Duration = Duration::from_secs(20);
+
+/// The seconds a served connection waits for its caller mid-exchange, an
+/// `ack` or a callback answer: one quiet limit. A caller that stops
+/// answering mid-stream is closed too.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The answer one call's `end` frame left: one of the ports' outcomes,
 /// with the host's diagnostic cause kept apart, or the typed answer (5.4).
@@ -253,7 +269,9 @@ impl Connection {
         }
     }
 
-    /// One frame out, numbered on this end and held to the profile.
+    /// One frame out, numbered on this end and held to the profile. A
+    /// frame after the call's own is part of an open exchange, so its
+    /// failed write leaves the connection out of step.
     fn send(&mut self, kind: Kind, call: u64, body: Body) -> Result<(), Outcome> {
         let frame = self.numbered(kind, call, body);
         let encoded = frame::encode(&frame);
@@ -265,14 +283,30 @@ impl Connection {
         self.put(&frame, &encoded)
     }
 
-    /// A numbered frame held to the profile, then written whole.
+    /// A numbered frame held to the profile, then written whole. A write
+    /// that took part of the frame and stalls past the quiet limit (10.5)
+    /// leaves the connection out of step: the call may have reached the
+    /// host, so the answer is broken with the call maybe sent, never an
+    /// unsent refusal. A peer that is gone before the first byte keeps
+    /// the ports' words: a closed write is broken, a reset before the
+    /// call is unreachable, each with its verdict on the call.
     fn put(&mut self, frame: &Frame, encoded: &[u8]) -> Result<(), Outcome> {
         self.out
             .take(frame, &mut self.inflight)
             .map_err(|_| broken("this end broke the profile's numbering"))?;
-        self.stream
-            .write_all(encoded)
-            .map_err(|why| send_failed(&why))?;
+        let mut written = 0;
+        while written < encoded.len() {
+            match self.stream.write(&encoded[written..]) {
+                Ok(0) => return Err(send_failed(&io::Error::from(ErrorKind::BrokenPipe))),
+                Ok(n) => written += n,
+                Err(why) => {
+                    if written > 0 {
+                        return Err(broken("part of the frame went out, and no more will"));
+                    }
+                    return Err(send_failed(&why));
+                }
+            }
+        }
         Ok(())
     }
 

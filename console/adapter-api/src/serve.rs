@@ -14,19 +14,29 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::end_of;
+use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::operator;
 use crate::site::realm_name;
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
+
+/// The live connections one served socket holds at a time: past it a
+/// connection is closed on sight, so callers past their number cannot
+/// make threads on the host without end (10.5).
+const MAX_CONNECTIONS: usize = 16;
+
+/// The handles one connection may open: past it `open` is refused, so
+/// one caller cannot hold handles on the host without end (10.5).
+const MAX_HANDLES: usize = 32;
 
 /// One handle a connection opened, by its port.
 enum Open {
@@ -686,7 +696,12 @@ struct Peer<'a> {
 }
 
 impl Peer<'_> {
-    fn recv(&mut self) -> Option<Frame> {
+    /// One frame in, waiting no longer than `wait` for its first byte: a
+    /// caller that goes silent, at its first frame or mid-exchange, is
+    /// closed rather than held (10.5).
+    fn recv(&mut self, wait: Duration) -> Option<Frame> {
+        self.stream.set_read_timeout(Some(wait)).ok()?;
+        let mut head = [0u8; 4];
         let mut head = [0u8; 4];
         self.stream.read_exact(&mut head).ok()?;
         let len = u32::from_be_bytes(head) as usize;
@@ -718,7 +733,7 @@ impl Peer<'_> {
     fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
         for chunk in bytes.chunks(frame::MAX_CHUNK) {
             while self.out.send_chunk(chunk.len()).is_err() {
-                let ack = self.recv()?;
+                let ack = self.recv(ANSWER_WAIT)?;
                 if ack.kind != Kind::Ack || ack.call != call {
                     return None;
                 }
@@ -728,7 +743,7 @@ impl Peer<'_> {
         }
         // The last credit is owed before the end: every chunk is acked.
         while self.out.unacked() > 0 {
-            let ack = self.recv()?;
+            let ack = self.recv(ANSWER_WAIT)?;
             if ack.kind != Kind::Ack || ack.call != call {
                 return None;
             }
@@ -803,7 +818,15 @@ impl Peer<'_> {
 
     /// A handle opened on the site, or on the view `until` names when the
     /// call carries one, so the deadline holds on the host's side too.
+    /// Past the bound of `MAX_HANDLES` on this connection an open is
+    /// refused with nothing spent, never held on the host for ever.
     fn open(&mut self, port: Port, body: &Body) -> Answer {
+        if self.open.len() >= MAX_HANDLES {
+            return Err(p::Outcome::Unavailable {
+                why: p::Passing::Server,
+                sent: p::Sent::No,
+            });
+        }
         let by: p::Actor = body
             .get("by")
             .and_then(|by| decode(&by).ok())
@@ -848,7 +871,7 @@ pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
         open: HashMap::new(),
         next: 0,
     };
-    while let Some(frame) = peer.recv() {
+    while let Some(frame) = peer.recv(CALL_WAIT) {
         if frame.kind != Kind::Call {
             // Nothing but a call opens an exchange from the caller's end.
             return;

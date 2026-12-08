@@ -5,9 +5,11 @@
 //! and answer crosses and comes back as the ports' own value.
 
 use std::io::Read;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tehas_adapter_api::operator::{self, Unreached, SOCK_DIR};
 use tehas_adapter_api::serve::Served;
@@ -324,6 +326,101 @@ fn each_socket_is_made_0660_before_it_is_reachable_and_no_stage_is_left() {
     );
     drop(bound);
     let _ = std::fs::remove_dir_all(&at);
+}
+
+#[test]
+fn a_silent_caller_is_closed_by_the_read_timeout() {
+    // A caller that connects and says nothing holds no host thread for
+    // ever: the served side reads with a quiet limit of its own and
+    // closes the silence (10.5). The host waits four of the caller's
+    // quiet limits for a call frame, so the wait plus room ends closed.
+    let w = World::same_item();
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let mut stream = UnixStream::connect(served.dir().join(Socket::Dispatch.name()))
+        .expect("the laws may connect");
+    std::thread::sleep(tehas_adapter_api::caller::QUIET * 4 + Duration::from_secs(3));
+    let mut byte = [0u8; 1];
+    match stream.read(&mut byte) {
+        Ok(0) => {}
+        other => panic!("a silent caller held its connection open: {other:?}"),
+    }
+}
+
+#[test]
+fn an_over_cap_connection_is_refused() {
+    // One socket serves at most sixteen live connections: past them a
+    // connection is closed on sight, so no caller makes threads on the
+    // host without end (10.5). The site's own connection holds one
+    // place, then twenty-four raw ones ask for the rest.
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let site = served.site(Socket::Dispatch);
+    assert!(
+        site.tickets(&full(), C).is_ok(),
+        "an under-cap caller is answered"
+    );
+    let path = served.dir().join(Socket::Dispatch.name());
+    let mut streams = Vec::new();
+    for _ in 0..24 {
+        streams.push(UnixStream::connect(&path).expect("the laws may connect"));
+    }
+    let mut refused = 0;
+    for stream in streams.iter_mut() {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a wait for a close that must come");
+        let mut byte = [0u8; 1];
+        if matches!(stream.read(&mut byte), Ok(0)) {
+            refused += 1;
+        }
+    }
+    assert!(
+        refused >= 8,
+        "sixteen is the bound: eight of the twenty-four must be refused, {refused} were"
+    );
+}
+
+#[test]
+fn an_over_bound_handle_map_refuses() {
+    // One connection opens at most thirty-two handles: past the bound an
+    // open is refused with nothing spent, and the handles made before it
+    // still answer their port (10.5).
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let site = served.site(Socket::Dispatch);
+    let mut handles = Vec::new();
+    let mut refusal = None;
+    for _ in 0..48 {
+        match site.tickets(&full(), C) {
+            Ok(h) => handles.push(h),
+            Err(why) => {
+                refusal = Some(why);
+                break;
+            }
+        }
+    }
+    let why = refusal.expect("the host bounds the handles of one connection");
+    assert_eq!(
+        why,
+        Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::No,
+        },
+        "past the bound an open is refused with nothing spent"
+    );
+    assert!(
+        handles.len() >= 24,
+        "the bound is generous: {} handles were made before it",
+        handles.len()
+    );
+    assert!(
+        handles
+            .first_mut()
+            .expect("handles before the bound")
+            .count(&Filter::default())
+            .is_ok(),
+        "a handle made before the bound still answers its port"
+    );
 }
 
 #[test]

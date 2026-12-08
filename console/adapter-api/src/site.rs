@@ -16,12 +16,13 @@ use std::io::Read as _;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::{Connection, Down, End};
+use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
@@ -41,10 +42,14 @@ struct Inner {
 /// the connection out of step drops it; the next call connects anew, and
 /// a handle opened on an earlier connection is opened again on this one
 /// before it is used, so no late answer of the old one is ever read and
-/// no handle number of the old one is ever sent on the new.
+/// no handle number of the old one is ever sent on the new. A connection
+/// idle past the host's own quiet limit is given up before the next call
+/// too: the host closes a silent connection then, and the site never
+/// lets a live call meet that close first.
 struct Link {
     conn: Option<Connection>,
     generation: u64,
+    last: Instant,
 }
 
 /// The number the host gave a handle, and the connection it was given on.
@@ -87,9 +92,10 @@ impl SiteView {
     }
 
     /// One call on the link, connecting anew when an earlier call dropped
-    /// the connection, and dropping it when this call leaves it out of
-    /// step. A host that does not answer the new connection is
-    /// unreachable, and the call was never sent.
+    /// the connection or when it has been idle past the host's quiet
+    /// limit, and dropping it when this call leaves it out of step. A
+    /// host that does not answer the new connection is unreachable, and
+    /// the call was never sent.
     fn over(
         &self,
         link: &mut Link,
@@ -97,13 +103,20 @@ impl SiteView {
         method: &str,
         args: Vec<(String, Wire)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
-        self.ready(link)?;
+        if link.conn.is_some() && link.last.elapsed() > CALL_WAIT - QUIET {
+            // Idle past the limit the host itself closes on: give the
+            // connection up before the host does, so no live call ever
+            // meets that close mid-frame.
+            link.conn = None;
+        }
+        self.ready(link)?;        self.ready(link)?;
         let Some(conn) = link.conn.as_mut() else {
             return Err(p::Outcome::Unavailable {
                 why: p::Passing::Unreachable,
                 sent: p::Sent::No,
             });
         };
+        link.last = Instant::now();
         let mut refused = |_id: u64| None;
         let got = conn.streamed(port, method, args, self.until, self.until, &mut refused);
         if conn.is_broken() {
@@ -129,6 +142,7 @@ impl SiteView {
         })?;
         link.conn = Some(conn);
         link.generation += 1;
+        link.last = Instant::now();
         Ok(())
     }
 
@@ -279,6 +293,7 @@ impl AdapterSite {
                     link: Mutex::new(Link {
                         conn: Some(conn),
                         generation: 0,
+                        last: Instant::now(),
                     }),
                     meter: Mutex::new(Vec::new()),
                     realms,
