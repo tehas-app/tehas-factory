@@ -12,7 +12,7 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dist, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, requires, skill, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -336,6 +336,7 @@ fn prepared(
     let Some(m) = &r.manifest else {
         return refused(c, &r, refusals);
     };
+    refusals.extend(tehas_unmet(home, m));
     let compared = compare(&m.asks, grants, c);
     if !compared.granted() {
         refusals.extend(compared.refusals());
@@ -352,6 +353,14 @@ fn prepared(
     s.manifest_sha256 = Some(r.sha256.clone());
     s
 }
+/// #4145: what the manifest requires of tehas, held to the release this
+/// home runs, as `docs/version.txt` names it. Fails closed: no release
+/// named leaves a plugin that requires tehas off.
+fn tehas_unmet(home: &Path, m: &Manifest) -> Option<String> {
+    let text = fs::read_to_string(home.join("docs/version.txt")).unwrap_or_default();
+    requires::tehas_unmet(&m.requires, requires::line_of(&text))
+}
+
 fn refused(commit: &str, r: &Reading, why: Vec<String>) -> State {
     let mut s = State::refused(commit, why.join("; "));
     s.manifest_sha256 = (!r.sha256.is_empty()).then(|| r.sha256.clone());
@@ -552,6 +561,34 @@ pub(super) mod tests {
         );
         let s = prepare(&mut x, &home, &pin(C), None);
         assert!(s.refusal.unwrap().starts_with("tehas-plugin.json: "));
+    }
+
+    #[test]
+    fn a_plugin_that_requires_a_tehas_this_is_not_is_left_off_with_why() {
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "requires": {"tehas": "2.1", "industry": "9.9"}, "asks": ["product"]}"#;
+        let at = |case: &str, version: Option<&str>| {
+            let (home, mut x) = good(case, &[("tehas-plugin.json", m)]);
+            if let Some(v) = version {
+                fs::create_dir_all(home.join("docs")).unwrap();
+                fs::write(home.join("docs/version.txt"), v).unwrap();
+            }
+            prepare(&mut x, &home, &pin(C), Some(&granted("product")))
+        };
+        let s = at("plugin-requires-none", None);
+        assert_eq!(s.state, Word::Refused);
+        assert_eq!(
+            s.refusal.as_deref(),
+            Some("it requires tehas 2.1, and this tehas names no release in docs/version.txt")
+        );
+        let s = at("plugin-requires-old", Some("v2.0.1+abc1234\n"));
+        assert_eq!(
+            s.refusal.as_deref(),
+            Some("it requires tehas 2.1, and this tehas is 2.0")
+        );
+        // Industry's need is industry's to check, so only tehas's is held.
+        let s = at("plugin-requires-met", Some("v2.1.0-beta.1+abc1234\n"));
+        assert_eq!(s.state, Word::Ready, "{:?}", s.refusal);
     }
 
     // git archive would expand `$Format:%B$` into the commit's message.
