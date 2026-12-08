@@ -182,6 +182,7 @@ mod tests {
     use super::super::exec::fake::Fake;
     use super::super::prepare::tests::{good, C, URL};
     use super::*;
+    use tehas_core::plugin::enablement::Enablement;
     use tehas_core::plugin::state::State;
     use tehas_core::testdir::TestDir;
 
@@ -212,6 +213,7 @@ mod tests {
         let mut s = State::new(Word::Ready, C);
         s.manifest_sha256 = Some(prepare::sha256(m.as_bytes()));
         prepare::write_state(&home, "floorplan", &s).unwrap();
+        prepare::write_enablement(&home, "floorplan", &Enablement::on()).unwrap();
         (home, x)
     }
 

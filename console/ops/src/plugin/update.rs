@@ -15,6 +15,7 @@ use super::runs;
 use std::fs;
 use std::path::Path;
 use tehas_core::home::{Home, Live};
+use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::Word;
 use tehas_core::plugin::{self, is_name, needs, Cap, Pin};
 use tehas_core::settings::rules::switch;
@@ -93,18 +94,53 @@ pub fn step(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String) -> Said
 fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &mut Said) {
     let domain = get("TEHAS_DOMAIN");
     let one_level = switch(&get("TEHAS_EDGE_ONE_LEVEL")) == Some(true);
-    let pins = plugin::pins(&get("TEHAS_PLUGINS")).unwrap_or_default();
+    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), super::allowed(get)).unwrap_or_default();
+    // The host's record of the two lists: a plugin named on
+    // TEHAS_PLUGINS_OFF keeps its files and its state, is not built here,
+    // and its enablement says off, which is what the gate holds it by.
+    let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
+    let is_off = |name: &str| off.iter().any(|n| n == name);
+    for pin in &pins {
+        let want = if is_off(&pin.name) {
+            Enablement::off("named in TEHAS_PLUGINS_OFF")
+        } else {
+            Enablement::on()
+        };
+        if prepare::read_enablement(home, &pin.name).as_ref() != Some(&want) {
+            if let Err(e) = prepare::write_enablement(home, &pin.name, &want) {
+                said.lines
+                    .push(format!("plugin {}: enablement.json: {e}", pin.name));
+            }
+        }
+    }
     // Dependencies first, by the needs of each manifest a fetch already
-    // brought; then the needs weighed again on what the builds came to.
+    // brought; then the needs weighed again on what the builds came to. A
+    // plugin that is off weighs as refused, so a plugin that needs it says
+    // so instead of running on a disabled dependency.
     let first: Vec<needs::Plugin> = pins
         .iter()
-        .map(|p| weighed(x, home, get, p, needs::State::Ready))
+        .map(|p| {
+            weighed(
+                x,
+                home,
+                get,
+                p,
+                if is_off(&p.name) {
+                    needs::State::Refused
+                } else {
+                    needs::State::Ready
+                },
+            )
+        })
         .collect();
     let mut states = Vec::new();
     for (name, _) in needs::resolve(&first) {
         let Some(pin) = pins.iter().find(|p| p.name == name) else {
             continue;
         };
+        if is_off(&pin.name) {
+            continue;
+        }
         let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name))).ok();
         let was = prepare::read_state(home, &pin.name).map(|s| s.commit);
         let (s, view) = prepare_view(x, home, pin, grants.as_ref());

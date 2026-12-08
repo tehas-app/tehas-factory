@@ -5,9 +5,10 @@
 //!
 //! The settings are read as tehas_load leaves them in the environment:
 //! TEHAS_HOME, TEHAS_DOMAIN, TEHAS_EDGE_ONE_LEVEL, TEHAS_REPO, TEHAS_PLUGINS,
-//! each TEHAS_PLUGIN_GRANTS_<NAME>, TEHAS_PLUGIN_ACCESS and
-//! TEHAS_PLUGIN_GATE_ADDR. The GitHub App's client id and secret are read
-//! from ~/.config/tehas/github-app.client-id and github-app.client-secret,
+//! TEHAS_PLUGINS_MAX, TEHAS_PLUGINS_OFF, each TEHAS_PLUGIN_GRANTS_<NAME>,
+//! TEHAS_PLUGIN_ACCESS and TEHAS_PLUGIN_GATE_ADDR. The GitHub App's client
+//! id and secret are read from ~/.config/tehas/github-app.client-id and
+//! github-app.client-secret,
 //! which no one but the host's user may read. It is off unless the feature
 //! `plugins` is on: off, it says so and ends 0, and no port is opened.
 //! GitHub is asked through the ports' `Site`, the adapter's site of
@@ -125,8 +126,20 @@ fn main() {
     if rules::check("TEHAS_PLUGIN_GATE_ADDR", &addr).is_err() {
         stop("TEHAS_PLUGIN_GATE_ADDR is not a private address and port");
     }
-    let pins = tehas_core::plugin::pins(&env("TEHAS_PLUGINS"))
+    let max = env("TEHAS_PLUGINS_MAX")
+        .parse()
+        .unwrap_or(tehas_core::plugin::MAX_DEFAULT);
+    let pins = tehas_core::plugin::pins_of(&env("TEHAS_PLUGINS"), max)
         .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS is not valid: {why}")));
+    // A plugin the instance turned off is kept and not served: the gate
+    // takes no name of TEHAS_PLUGINS_OFF, and its catalog holds the
+    // rest by enablement.json.
+    let off = tehas_core::plugin::off_list(&env("TEHAS_PLUGINS_OFF"))
+        .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS_OFF is not valid: {why}")));
+    let pins: Vec<_> = pins
+        .into_iter()
+        .filter(|p| !off.iter().any(|n| n == &p.name))
+        .collect();
     let mut grants = HashMap::new();
     for pin in &pins {
         let line = env(&tehas_core::plugin::grants_setting(&pin.name));

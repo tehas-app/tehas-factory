@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::file::{write_atomic, Temp};
+use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
@@ -44,6 +45,24 @@ pub fn write_state(home: &Path, name: &str, s: &State) -> std::io::Result<()> {
     fs::create_dir_all(&d)?;
     let text = format!("{}\n", s.json());
     write_atomic(&d.join(STATE), text.as_bytes(), 0o644, &Temp::Unique)
+}
+
+const ENABLEMENT: &str = "enablement.json";
+
+/// What `enablement.json` of a plugin holds. None: no file, or none this
+/// writes. The gate holds a plugin it cannot read, so a dropped file is not
+/// taken for served.
+pub fn read_enablement(home: &Path, name: &str) -> Option<Enablement> {
+    let text = fs::read_to_string(dir(home, name).join(ENABLEMENT)).ok()?;
+    Enablement::read(&text)
+}
+
+/// `enablement.json` written whole, by rename.
+pub fn write_enablement(home: &Path, name: &str, e: &Enablement) -> std::io::Result<()> {
+    let d = dir(home, name);
+    fs::create_dir_all(&d)?;
+    let text = format!("{}\n", e.json());
+    write_atomic(&d.join(ENABLEMENT), text.as_bytes(), 0o644, &Temp::Unique)
 }
 
 fn git_local(repo: &str, args: &[&str]) -> Cmd {
