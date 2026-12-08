@@ -15,7 +15,7 @@
 //! or with a status of its own, or answers nothing that reads, is
 //! vetting that did not run.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -43,7 +43,7 @@ impl Said {
 }
 
 /// One file of the answer.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     file: String,
@@ -272,7 +272,7 @@ fn unchecked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     const MAIN: &str = "export function run(c) { return c; }\n";
     const WASM: &[u8] = b"a module's bytes";
@@ -296,13 +296,13 @@ mod tests {
         ]
     }
 
-    fn entry(file: &str, bytes: &[u8], ok: bool, whys: &[&str]) -> Value {
-        json!({
-            "file": file,
-            "sha256": sha256_hex(bytes),
-            "ok": ok,
-            "whys": whys,
-        })
+    fn entry(file: &str, bytes: &[u8], ok: bool, whys: &[&str]) -> Entry {
+        Entry {
+            file: file.to_string(),
+            sha256: sha256_hex(bytes),
+            ok,
+            whys: whys.iter().map(|w| w.to_string()).collect(),
+        }
     }
 
     /// The kept answer: the engine parsed the driver, the audit kept the
@@ -544,7 +544,8 @@ mod tests {
             r#""parsed":[]"#,
             &format!(
                 r#""parsed":[{}]"#,
-                entry("dist/driver/main.js", MAIN.as_bytes(), true, &[])
+                serde_json::to_string(&entry("dist/driver/main.js", MAIN.as_bytes(), true, &[],))
+                    .unwrap()
             ),
         );
         let s = said(&answer, 0);
