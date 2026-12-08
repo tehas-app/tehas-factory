@@ -479,11 +479,15 @@ fn an_over_cap_connection_is_refused() {
     for _ in 0..24 {
         streams.push(UnixStream::connect(&path).expect("the laws may connect"));
     }
+    // A connection past the bound is closed on sight: the read that
+    // answers so arrives at once, not one quiet limit later when the
+    // host would close a silent connection of its own accord. Two
+    // seconds tell the two closes apart.
     let mut refused = 0;
     for stream in streams.iter_mut() {
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("a wait for a close that must come");
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("a wait for a close that must come at once");
         let mut byte = [0u8; 1];
         if matches!(stream.read(&mut byte), Ok(0)) {
             refused += 1;
@@ -491,7 +495,7 @@ fn an_over_cap_connection_is_refused() {
     }
     assert!(
         refused >= 8,
-        "sixteen is the bound: eight of the twenty-four must be refused, {refused} were"
+        "sixteen is the bound: eight of the twenty-four must be refused on sight, {refused} were"
     );
 }
 
