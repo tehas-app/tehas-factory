@@ -244,12 +244,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return refused(Rule::Query);
             }
         }
-        if !req
-            .headers
-            .iter()
-            .all(|(k, v)| rules::sent(k, v, self.grant.sent()))
-        {
-            return refused(Rule::Header);
+        for (n, (k, v)) in req.headers.iter().enumerate() {
+            let twice = req.headers[..n]
+                .iter()
+                .any(|(j, _)| j.eq_ignore_ascii_case(k));
+            if twice || !rules::sent(k, v, self.grant.sent()) {
+                return refused(Rule::Header);
+            }
         }
         if let Some(b) = &req.body {
             let origin_cap = match origin.body {

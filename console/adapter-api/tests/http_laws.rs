@@ -492,6 +492,7 @@ fn the_query_is_the_routes_and_the_host_encodes_it() {
 fn headers_go_by_allow_list_both_ways() {
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
+    let long = "a".repeat(1025);
     for (k, v) in [
         ("Host", "evil.example"),
         ("Proxy-Authorization", "x"),
@@ -508,10 +509,25 @@ fn headers_go_by_allow_list_both_ways() {
         ("Accept", "a\r\nX-Evil: 1"),
         ("Accept", "a\nb"),
         ("Accept", "a\0"),
+        ("Accept", "a\u{1}b"),
+        ("Accept", "a\u{7f}"),
+        ("Accept", "a\u{1b}[0m"),
+        ("Accept", "caf\u{e9}"),
+        ("Accept", " leading"),
+        ("Accept", "trailing\t"),
+        ("Accept", long.as_str()),
     ] {
         let mut r = item("7");
         r.headers = vec![(s(k), s(v))];
-        assert_eq!(refused(g.request(r)), Rule::Header, "{k}");
+        assert_eq!(refused(g.request(r)), Rule::Header, "{k} {v:?}");
+    }
+    for twice in [["Accept", "Accept"], ["Accept", "accept"]] {
+        let mut r = item("7");
+        r.headers = twice
+            .iter()
+            .map(|k| (s(k), s("application/json")))
+            .collect();
+        assert_eq!(refused(g.request(r)), Rule::Header, "{twice:?}");
     }
     assert!(g.wire().seen.is_empty());
     g.wire_mut().script.push_back(Ok(answer(

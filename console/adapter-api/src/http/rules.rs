@@ -297,7 +297,22 @@ pub fn extra_read_ok(name: &str) -> bool {
 /// the grant's.
 pub fn sent(name: &str, value: &str, extras: &[String]) -> bool {
     let named = listed(name, &SENT) || extras.iter().any(|e| e.eq_ignore_ascii_case(name));
-    named && token(name) && !listed(name, &NEVER_SENT) && !value.contains(['\r', '\n', '\0'])
+    named && token(name) && !listed(name, &NEVER_SENT) && field_value(value)
+}
+
+/// The most bytes of one request header's value.
+const VALUE_MAX: usize = 1024;
+
+/// Whether `value` is an HTTP field value (RFC 9110, 5.5) of at most
+/// `VALUE_MAX` bytes: visible ASCII, space and HTAB, with no space or HTAB
+/// at either end. No other control byte, no DEL and no byte past ASCII.
+fn field_value(value: &str) -> bool {
+    let b = value.as_bytes();
+    let blank = |c: &u8| *c == b' ' || *c == b'\t';
+    b.len() <= VALUE_MAX
+        && b.iter().all(|c| blank(c) || (b'!'..=b'~').contains(c))
+        && !b.first().is_some_and(blank)
+        && !b.last().is_some_and(blank)
 }
 
 /// Whether the adapter may read the answer header `name`, with `extras` the
@@ -483,6 +498,28 @@ mod tests {
         assert!(!sent("X-Other", "1", &extras));
         assert!(!sent("Accept", "a\r\nb", &extras));
         assert!(!sent("Accept", "a\0", &extras));
+        assert!(sent("Accept", "", &extras));
+        assert!(sent(
+            "Accept",
+            "text/html,\tapplication/json; q=0.9",
+            &extras
+        ));
+        assert!(sent("If-None-Match", "W/\"abc\"", &extras));
+        assert!(sent("Accept", &"a".repeat(1024), &extras));
+        assert!(!sent("Accept", &"a".repeat(1025), &extras));
+        for v in [
+            "a\u{1}b",
+            "a\u{1f}",
+            "a\u{7f}",
+            "a\u{1b}[0m",
+            "é",
+            " a",
+            "a ",
+            "\ta",
+            "a\t",
+        ] {
+            assert!(!sent("Accept", v, &extras), "{v:?}");
+        }
         for name in [
             "Host",
             "Proxy-Authorization",
