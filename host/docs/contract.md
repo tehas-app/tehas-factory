@@ -1807,7 +1807,8 @@ as JavaScript, with its optional WebAssembly modules beside it, all under
 `dist/`, which is vetted before anything of the plugin is enabled, and its
 drivers run as components for the world `tehas:plugin` inside the operator
 of `console/operator`, on wasmtime. Plugins stay outside 2.0's frozen
-surface, save the fields of an adapter's route table (below), and the
+surface, save the fields of an adapter's route table and its persisted
+operations (below), and the
 mechanisms of the 1.x plugin specifications are not promised: a plugin's
 build and container, its settings, the gate, the
 manifest and its grants may change or go in 2.1. What 2.x promises plugins
