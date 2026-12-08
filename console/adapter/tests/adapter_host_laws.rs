@@ -1,0 +1,531 @@
+//! The laws of the adapter host (plugin spec 10.5, tehas-factory #3339):
+//! the peer check of a served connection (#4346), the fail-closed load of
+//! what the host must be, the accept loop against the served side of the
+//! api, the bound of what one host may hold at once, and the fetch-only
+//! one-shot of 10.8. The ports' laws over the socket itself, the quiet
+//! limits and the handle bound are in the api's `tests/served_laws.rs`;
+//! the frame past the profile's bound is refused unsent in the api's
+//! `tests/caller_laws.rs`.
+
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, RUN, SOCK_DIR};
+use tehas_adapter::fetch;
+use tehas_adapter::host::{self, MAX_LIVE};
+use tehas_adapter::peer::{self, Cred, Peer};
+use tehas_adapter_api::operator;
+use tehas_adapter_api::sockets::Socket;
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{self as p, Actor, Caller, Depth, Outcome, Scope, Site};
+
+const C: Caller = Caller::new("test.adapter");
+
+static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "adhost-{}-{}-{name}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .expect("a temporary directory");
+    dir
+}
+
+fn full() -> Actor {
+    Actor::Ours(Scope::Full)
+}
+
+fn own_uid() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+fn passwd() -> String {
+    fs::read_to_string("/etc/passwd").expect("the system's passwd reads")
+}
+
+/// The config of a host serving in `sock_dir`, with this very process
+/// standing for the login user and the socket directory's own group
+/// standing for the instance's.
+fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
+    Config {
+        id: id.to_string(),
+        sock_dir: sock_dir.to_path_buf(),
+        component,
+        run: sock_dir.to_path_buf(),
+        peer: Peer {
+            login_uid: own_uid(),
+            login_name: "tehas-user".to_string(),
+            group: format!("tehas-{id}"),
+            group_gid: fs::metadata(sock_dir)
+                .expect("the socket directory answers")
+                .gid(),
+        },
+        group_text: String::new(),
+    }
+}
+
+// The peer check of 10.5 and #4346.
+
+#[test]
+fn a_group_row_holds_only_its_named_members() {
+    let text = "root:x:0:\ntehas-0a1b2c3d:x:4200:tehas-user,other\n";
+    assert!(peer::holds(text, "tehas-0a1b2c3d", 4200, "tehas-user"));
+    assert!(peer::holds(text, "tehas-0a1b2c3d", 4200, "other"));
+    assert!(
+        !peer::holds(text, "tehas-0a1b2c3d", 4200, "alice"),
+        "a name outside the row's members holds nothing"
+    );
+    assert!(
+        !peer::holds(text, "tehas-0a1b2c3d", 4201, "tehas-user"),
+        "a row of another id holds nobody for this instance"
+    );
+    assert!(!peer::holds(text, "tehas-deadbe", 4200, "tehas-user"));
+    let doubled = "tehas-0a1b2c3d:x:4200:tehas-user\ntehas-0a1b2c3d:x:4200:tehas-user\n";
+    assert!(
+        !peer::holds(doubled, "tehas-0a1b2c3d", 4200, "tehas-user"),
+        "two rows of one name read as nothing, not as either"
+    );
+    let gids = "tehas-0a1b2c3d:x:not-a-number:tehas-user\n";
+    assert!(!peer::holds(gids, "tehas-0a1b2c3d", 4200, "tehas-user"));
+}
+
+fn want() -> Peer {
+    Peer {
+        login_uid: 1000,
+        login_name: "tehas-user".to_string(),
+        group: "tehas-0a1b2c3d".to_string(),
+        group_gid: 4200,
+    }
+}
+
+#[test]
+fn the_login_user_of_the_group_is_accepted() {
+    let text = "tehas-0a1b2c3d:x:4200:tehas-user\n";
+    let as_group = Cred {
+        uid: 1000,
+        gid: 4200,
+    };
+    assert_eq!(peer::accepts(&as_group, &want(), ""), Ok(()));
+    let as_member = Cred {
+        uid: 1000,
+        gid: 1000,
+    };
+    assert_eq!(peer::accepts(&as_member, &want(), text), Ok(()));
+}
+
+#[test]
+fn another_user_or_a_peer_outside_the_group_is_refused() {
+    let text = "tehas-0a1b2c3d:x:4200:tehas-user\n";
+    let other = Cred {
+        uid: 1001,
+        gid: 4200,
+    };
+    assert!(peer::accepts(&other, &want(), text).is_err());
+    let outsider = Cred {
+        uid: 1000,
+        gid: 1000,
+    };
+    assert!(peer::accepts(&outsider, &want(), "").is_err());
+    // Nothing about a peer the kernel will not name is ever read as allow.
+    let cred = UnixStream::pair().expect("a pair");
+    let wrong_login = Peer {
+        login_uid: own_uid() + 1,
+        ..want_for_self()
+    };
+    assert!(peer::check(&cred.0, &wrong_login, "").is_err());
+}
+
+fn want_for_self() -> Peer {
+    Peer {
+        login_uid: own_uid(),
+        login_name: config::user_of(&passwd(), own_uid()).expect("the test user is an account"),
+        group: format!("tehas-{}", own_uid()),
+        group_gid: rustix::process::getgid().as_raw(),
+    }
+}
+
+#[test]
+fn the_kernel_names_the_peer_of_a_real_connection() {
+    let (a, b) = UnixStream::pair().expect("a pair");
+    let want = want_for_self();
+    let cred = peer::cred_of(&a).expect("the peer reads");
+    assert_eq!(cred.uid, own_uid());
+    assert_eq!(peer::check(&a, &want, ""), Ok(()));
+    drop(b);
+}
+
+// The load of what the host must be: fail closed, and never under the
+// login user's home.
+
+fn system(id: &str) -> String {
+    format!(
+        "{id}:x:{}:{}::/nowhere:/usr/sbin/nologin\n",
+        own_uid(),
+        own_uid()
+    )
+}
+
+/// The four internal names, standing in for the bootstrap layout: the
+/// record names the instance directory, the socket directory answers,
+/// and the process is the adapter host's user.
+fn happy(run: &Path, id: &str) -> impl Fn(&str) -> Option<String> + 'static {
+    let sock = run.join(id).join("sock");
+    fs::create_dir(run.join(id)).expect("the instance run directory");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket directory");
+    let instance = run.join("instance");
+    fs::create_dir(&instance).expect("the instance directory");
+    let record = run.join("record");
+    fs::write(&record, format!(" {} \n", instance.display())).expect("the record");
+    let (sock, record, run_dir, component) = (
+        sock.display().to_string(),
+        record.display().to_string(),
+        run.join(id).display().to_string(),
+        run.join("adapter.wasm").display().to_string(),
+    );
+    move |name| match name {
+        SOCK_DIR => Some(sock.clone()),
+        INSTANCE_RECORD => Some(record.clone()),
+        RUN => Some(run_dir.clone()),
+        COMPONENT => Some(component.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_load_takes_the_layout_the_bootstrap_makes() {
+    let run = temp("load");
+    let lookup = happy(&run, "0a1b2c3d");
+    let login = format!(
+        "tehas-user:x:{}:{}::/nowhere:/bin/sh\n",
+        own_uid(),
+        own_uid()
+    );
+    let passwd = format!("{}{}", login, system("tehas-ad-0a1b2c3d"));
+    let cfg = config::load(&lookup, own_uid(), &passwd, "group:x:1:").expect("the host loads");
+    assert_eq!(cfg.id, "0a1b2c3d");
+    assert_eq!(cfg.sock_dir, run.join("0a1b2c3d").join("sock"));
+    assert_eq!(cfg.run, run.join("0a1b2c3d"));
+    assert_eq!(cfg.component, run.join("adapter.wasm"));
+    assert_eq!(cfg.peer.login_uid, own_uid());
+    assert_eq!(cfg.peer.login_name, "tehas-user");
+    assert_eq!(cfg.peer.group, "tehas-0a1b2c3d");
+    assert_eq!(
+        cfg.peer.group_gid,
+        fs::metadata(cfg.sock_dir)
+            .expect("the socket directory")
+            .gid()
+    );
+}
+
+#[test]
+fn the_load_never_reads_the_login_users_home() {
+    let run = temp("home");
+    let asked: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| {
+        asked.borrow_mut().push(name.to_string());
+        inner(name)
+    };
+    let passwd = system("tehas-ad-0a1b2c3d");
+    config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
+    let allowed = [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT];
+    let asked = asked.borrow();
+    for name in asked.iter() {
+        assert!(
+            allowed.contains(&name.as_str()),
+            "the load asked for {name}, which no host unit sets"
+        );
+    }
+    assert!(
+        !asked.iter().any(|n| n == "HOME"),
+        "the load asked for the home, which the unit hides"
+    );
+    drop(asked);
+    // And no file the host is made of names the settings' place, the
+    // store's file, or the environment's home paths.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in fs::read_dir(&src).expect("the sources read") {
+        let text = fs::read_to_string(entry.expect("an entry").path()).expect("a source reads");
+        for forbidden in [".config", "tehas.db", "/home/", "TEHAS_HOME", "state/"] {
+            assert!(
+                !text.contains(forbidden),
+                "the host names {forbidden}, which belongs to the login user's home"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_account_that_is_no_adapter_host_without_a_socket_directory_stops() {
+    let lookup: fn(&str) -> Option<String> = |_| None;
+    let passwd = system("alice");
+    let why = config::load(&lookup, own_uid(), &passwd, "").expect_err("alice is no adapter host");
+    assert!(why.contains("tehas-ad-"), "the word names the rule: {why}");
+    assert!(why.contains(SOCK_DIR), "the word names the way in: {why}");
+}
+
+#[test]
+fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
+    let run = temp("miss");
+    let inner = happy(&run, "0a1b2c3d");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let no_record = |n: &str| (n != INSTANCE_RECORD).then(|| inner(n)).flatten();
+    let no_sock = |n: &str| (n != SOCK_DIR).then(|| inner(n)).flatten();
+    assert!(config::load(&no_record, own_uid(), &passwd, "").is_err());
+    assert!(config::load(&no_sock, own_uid(), &passwd, "").is_err());
+    let relative = run.join("relative-record");
+    fs::write(&relative, "work/instance\n").expect("the record");
+    let lookup = |n: &str| {
+        if n == INSTANCE_RECORD {
+            Some(relative.display().to_string())
+        } else {
+            inner(n)
+        }
+    };
+    assert!(config::load(&lookup, own_uid(), &passwd, "").is_err());
+    assert_eq!(
+        config::instance_dir("  /srv/i \n").as_deref(),
+        Some("/srv/i")
+    );
+    assert!(config::instance_dir("work/i").is_none());
+    assert!(config::instance_dir("").is_none());
+    assert!(config::instance_dir("/srv/i/").is_none());
+    assert!(config::instance_dir("/srv//i").is_none());
+}
+
+// The accept loop: the peer before a frame, the bound of what one host
+// holds, and the served side answering whole.
+
+#[test]
+fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
+    let run = temp("peer");
+    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
+    let sock = run.join("0a1b2c3d").join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket directory");
+    let mut cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    cfg.peer.login_uid = own_uid() + 1;
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    let stream = UnixStream::connect(sock.join(tehas_adapter_api::sockets::NAMES[0]))
+        .expect("the connect goes through the file's group");
+    closed(&stream);
+}
+
+fn runtime(cfg: &Config) -> Arc<host::Runtime> {
+    Arc::new(host::Runtime::open(&cfg.component, "adapter", &cfg.id).expect("the engine starts"))
+}
+
+/// The host closed this end without an answer: nothing was read, and a
+/// caller reads the close as a host that is not there, never as an answer.
+fn closed(mut stream: &UnixStream) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    let mut byte = [0u8; 1];
+    let got = stream.read(&mut byte);
+    assert!(
+        matches!(got, Ok(0)),
+        "the host closed the connection unread: {got:?}"
+    );
+}
+
+#[test]
+fn a_host_without_a_component_answers_as_one_that_cannot_be_reached() {
+    let run = temp("absent");
+    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
+    let sock = run.join("0a1b2c3d").join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket directory");
+    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let rt = runtime(&cfg);
+    assert!(rt.held().is_some(), "a missing component holds the adapter");
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Mcp);
+    for got in [
+        site.tickets(&full(), C).err(),
+        site.identity(&full(), C).err(),
+        site.board(&full(), C).err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert_eq!(
+            got,
+            Outcome::Unavailable {
+                why: tehas_ports::Passing::Unreachable,
+                sent: tehas_ports::Sent::No,
+            },
+            "no handle of a held adapter answers, and nothing is sent"
+        );
+    }
+    assert!(site.realms().is_empty() && site.meter().is_empty());
+}
+
+#[test]
+fn a_component_that_will_not_compile_holds_the_adapter() {
+    let run = temp("broken");
+    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
+    let sock = run.join("0a1b2c3d").join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket directory");
+    fs::write(run.join("absent.wasm"), b"not a component").expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let rt = runtime(&cfg);
+    assert!(rt.held().expect("the why is kept").contains("does not"));
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Dispatch);
+    assert_eq!(
+        site.tickets(&full(), C).err(),
+        Some(Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        })
+    );
+}
+
+#[test]
+fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
+    let run = temp("whole");
+    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
+    let sock = run.join("0a1b2c3d").join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket directory");
+    let world = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let fake = Arc::new(FakeSite::new(&world));
+    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let make = {
+        let fake = fake.clone();
+        move || fake.clone() as Arc<dyn p::Site>
+    };
+    let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
+    let caller = operator::site_at(&sock, Socket::Dispatch);
+    assert_eq!(caller.realms(), fake.realms());
+    let want = fake
+        .tickets(&full(), C)
+        .expect("the fake opens")
+        .ticket(&world.key(1), Depth::Cut { notes: 0 }, None)
+        .expect("the fake answers");
+    let got = caller
+        .tickets(&full(), C)
+        .expect("the socket opens")
+        .ticket(&world.key(1), Depth::Cut { notes: 0 }, None)
+        .expect("the socket answers");
+    assert_eq!(got.digest.key, want.digest.key);
+    assert_eq!(
+        got.digest.title, want.digest.title,
+        "the title crossed whole"
+    );
+    // The socket decides the port set, never the frame: mcp is reads only.
+    let mcp = operator::site_at(&sock, Socket::Mcp);
+    assert_eq!(
+        mcp.ticket_writes(&full(), C).err(),
+        Some(Outcome::Forbidden)
+    );
+    assert_eq!(mcp.realms(), fake.realms());
+}
+
+#[test]
+fn past_its_bound_the_host_closes_a_further_connection_unread() {
+    let run = temp("bound");
+    fs::create_dir(run.join("0a1b2c3d")).expect("the run directory");
+    let sock = run.join("0a1b2c3d").join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket directory");
+    let world = World::same_item();
+    let fake = Arc::new(FakeSite::new(&world));
+    let cfg = test_config("0a1b2c3d", &sock, run.join("absent.wasm"));
+    let make = {
+        let fake = fake.clone();
+        move || fake.clone() as Arc<dyn p::Site>
+    };
+    let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
+    let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
+    let mut held = Vec::new();
+    for _ in 0..MAX_LIVE {
+        let stream = UnixStream::connect(&path).expect("a caller connects");
+        held.push(stream);
+        // The accept loop registers a connection before the next connect
+        // arrives: the delay is the loop's own work, generously timed.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let extra = UnixStream::connect(&path).expect("the file admits the connect");
+    closed(&extra);
+    // Freeing a place lets the next caller through.
+    drop(held);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut next = UnixStream::connect(&path).expect("a caller connects");
+    let mut byte = [0u8; 1];
+    next.set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a read timeout");
+    assert!(
+        next.read(&mut byte).is_err(),
+        "a freed place holds an open connection, not a closed one"
+    );
+}
+
+// The fetch-only one-shot of 10.8.
+
+fn run_config(run: &Path) -> Config {
+    Config {
+        id: "0a1b2c3d".to_string(),
+        sock_dir: run.join("sock"),
+        component: run.join("adapter.wasm"),
+        run: run.to_path_buf(),
+        peer: want(),
+        group_text: String::new(),
+    }
+}
+
+#[test]
+fn an_empty_spool_is_the_run_going_well() {
+    let run = temp("spool");
+    fs::create_dir(run.join("fetch")).expect("the spool");
+    assert_eq!(fetch::run(&run_config(&run)), Ok(()));
+}
+
+#[test]
+fn a_job_of_no_known_format_is_refused_not_fetched() {
+    let run = temp("job");
+    fs::create_dir(run.join("fetch")).expect("the spool");
+    fs::write(run.join("fetch").join("zebra.job"), "x").expect("a job");
+    fs::write(run.join("fetch").join("alpha.job"), "x").expect("another job");
+    let why = fetch::run(&run_config(&run)).expect_err("no format is known yet");
+    assert!(
+        why.contains("alpha.job") && why.contains("zebra.job"),
+        "{why}"
+    );
+    assert!(
+        why.contains("refused"),
+        "the word says nothing was fetched: {why}"
+    );
+}
+
+#[test]
+fn a_spool_that_will_not_open_stops_the_run() {
+    let run = temp("nosuch");
+    let why = fetch::run(&run_config(&run)).expect_err("with no spool nothing is fetched");
+    assert!(why.contains("fetch"), "the word names the spool: {why}");
+}

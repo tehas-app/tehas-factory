@@ -3203,6 +3203,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
+name = "tehas-adapter"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tehas-adapter-api",
+ "tehas-core",
+ "tehas-ports",
+ "wasmtime",
+]
+
+[[package]]
 name = "tehas-adapter-api"
 version = "0.1.0"
 dependencies = [
