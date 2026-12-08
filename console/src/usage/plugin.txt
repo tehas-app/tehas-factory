@@ -25,7 +25,13 @@ its last run and the model tokens its runs used today:
   ready     fetched and checked
   refused   it may not run, and the line says why
 
-  {"api":1,"plugins":[{"name":"floorplan","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0}]}
+  {"api":1,"plugins":[{"name":"floorplan","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","package_sha256":null,"vetted_serial":null,"last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0}]}
+
+package_sha256 is the sha256 of `tehas-package.sha256`, the checksum file an
+adapter's package carries of its own, the value a release pins, and
+vetted_serial the serial of the vetted list the host accepted. Both are null
+until the factory reads the release package and a vetted list
+(api/plugin.schema.json).
 
 It reads the settings, what tehas update left in
 ~/tehas/plugins/<name>/state.json and the runs in the state store: no

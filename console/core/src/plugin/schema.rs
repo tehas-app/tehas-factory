@@ -263,6 +263,20 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     let mut v2 = api("plugin.sample.json");
     v2["plugins"][0]["grants"][0] = json!("gate:verify");
     assert!(!fits(&v2, &s));
+    // An adapter's package digest and the serial it was accepted under.
+    let mut filled = api("plugin.ready.json");
+    filled["plugins"][0]["package_sha256"] = json!("a".repeat(64));
+    filled["plugins"][0]["vetted_serial"] = json!(7);
+    assert!(fits(&filled, &s), "a digested adapter under a serial");
+    let mut short = api("plugin.sample.json");
+    short["plugins"][0]["package_sha256"] = json!("abc");
+    assert!(!fits(&short, &s), "a digest that is not a whole sha");
+    let mut under = api("plugin.sample.json");
+    under["plugins"][0]["vetted_serial"] = json!(-1);
+    assert!(!fits(&under, &s), "a serial under zero");
+    let mut word = api("plugin.sample.json");
+    word["plugins"][0]["vetted_serial"] = json!("seven");
+    assert!(!fits(&word, &s), "a serial that is text");
 }
 
 #[test]
