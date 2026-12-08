@@ -299,12 +299,27 @@ fn the_load_never_reads_the_login_users_home() {
         // The state word is put together here so that this file, too,
         // holds no place of the home layout (R1, the home-layout count).
         let state = ["sta", "te/"].concat();
+        // The same rule against the other ways in: no read of the home
+        // from the environment, and no use of the core module that knows
+        // the home's layout or of the state store's module (10.5).
+        let home_var = ["env::var(\"HO", "ME\")"].concat();
+        let home_var_os = ["env::var_os(\"HO", "ME\")"].concat();
+        let home_dir = ["home_", "dir"].concat();
+        let settings = ["tehas_core::set", "tings"].concat();
+        let home_mod = ["tehas_core::ho", "me"].concat();
+        let store_mod = ["::sto", "re::"].concat();
         for forbidden in [
             ".config",
             "tehas.db",
             "/home/",
             "TEHAS_HOME",
             state.as_str(),
+            home_var.as_str(),
+            home_var_os.as_str(),
+            home_dir.as_str(),
+            settings.as_str(),
+            home_mod.as_str(),
+            store_mod.as_str(),
         ] {
             assert!(
                 !text.contains(forbidden),

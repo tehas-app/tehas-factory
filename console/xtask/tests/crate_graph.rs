@@ -272,3 +272,17 @@ fn only_a_program_depends_on_the_adapter() {
         }
     }
 }
+
+/// The store, whose state belongs to the dispatcher and the console:
+/// the adapter host is none of their callers.
+const STORE: &str = "store";
+
+#[test]
+fn the_adapter_host_reads_no_state_store() {
+    let krate = &workspace()["tehas-adapter"];
+    assert!(
+        !krate.edges.normal.contains(STORE) && !krate.edges.dev.contains(STORE),
+        "tehas-adapter depends on {STORE}: the adapter host asks the state \
+         store nothing, its own settings and the unit's words are all it reads (R2, R8)"
+    );
+}
