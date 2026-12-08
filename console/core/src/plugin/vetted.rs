@@ -1,0 +1,1219 @@
+//! The signed vetted list of tehas-app/tehas-plugins, and the one rule of
+//! 4.1: what a host keeps, when a candidate is accepted, and which entry
+//! runs (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302).
+//!
+//! The list is `plugins.json` beside its Sigstore bundle `plugins.json.sig`.
+//! A host trusts it only through the signature, never through where it was
+//! fetched from. The bytes go to the port below, which answers bytes in and
+//! a typed verdict out; the rules beside it keep the accepted state. The
+//! signature check itself is the adapter of `vetted/verify.rs`, behind the
+//! crate's `vetted-list` feature, the only place the sigstore crates are
+//! named. Nothing here reaches the network, the disk or the clock: the
+//! caller supplies the bytes, the allowed identities from
+//! `api/plugins-signers` and the moment.
+//!
+//! The accepted state is one record, replaced in one transaction (4.1):
+//! the accepted list's digest, serial and expiry, every revocation the host
+//! has ever accepted, and for each plugin its active commit with the hashes
+//! and the serial it was approved under. A candidate that fails any check
+//! is discarded: the accepted state is unchanged.
+
+use crate::time;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[cfg(feature = "vetted-list")]
+pub mod verify;
+
+/// A candidate list is stale when the host has not refreshed and verified
+/// one for this long (4.1: 4 hours). Age is measured from the host's last
+/// successful fetch, never from the list's signing time.
+pub const STALE_AFTER: i64 = 4 * 3600;
+
+/// The serial of the signed list: increasing, and a candidate below the
+/// accepted one is discarded (4.1).
+pub type Serial = u64;
+
+/// The moment a check runs at, seconds since the epoch. The rules take it
+/// as a parameter so they stay pure; the edge reads the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Now(pub i64);
+
+/// The run triggers that may sign a list (part 4): a closed set holding no
+/// pull request trigger, so a list signed from a pull request run is
+/// refused whatever the certificate says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Push,
+    WorkflowDispatch,
+}
+
+impl Trigger {
+    /// The word the certificate and the gate file carry.
+    pub fn word(self) -> &'static str {
+        match self {
+            Trigger::Push => "push",
+            Trigger::WorkflowDispatch => "workflow_dispatch",
+        }
+    }
+
+    /// The word back, None for any other, `pull_request` and
+    /// `pull_request_target` among them: unnameable here is the rule.
+    pub fn of(word: &str) -> Option<Trigger> {
+        match word {
+            "push" => Some(Trigger::Push),
+            "workflow_dispatch" => Some(Trigger::WorkflowDispatch),
+            _ => None,
+        }
+    }
+}
+
+/// One signing identity the release allows, one entry of
+/// `api/plugins-signers` read into types (part 4). The host checks the
+/// signing certificate against these, field by field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedIdentity {
+    /// The OIDC issuer the certificate must name.
+    pub issuer: String,
+    /// The producer repository, owner and name.
+    pub repository: String,
+    /// The repository's immutable code host id. A renamed or recreated
+    /// repository gains nothing.
+    pub repository_id: String,
+    /// The workflow ref, the Build Signer URI: `owner/repo/.github/
+    /// workflows/vet.yml@refs/heads/main`.
+    pub workflow: String,
+    /// The source ref the run was bound to: `refs/heads/main`.
+    pub source_ref: String,
+    /// The triggers that may sign.
+    pub triggers: Vec<Trigger>,
+}
+
+/// The claims a signing certificate actually makes, read by the adapter
+/// from the bundle's certificate chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SigningIdentity {
+    /// The OIDC issuer the certificate carries.
+    pub issuer: String,
+    /// The source repository, owner and name, from the certificate's claim.
+    pub repository: String,
+    /// The provider's immutable id for the repository, when the certificate
+    /// carries one. A certificate without it answers nothing for a
+    /// repository the gate names by id.
+    pub repository_id: Option<String>,
+    /// The Build Signer URI the certificate carries.
+    pub workflow: String,
+    /// The source ref the certificate carries, when it carries one.
+    pub source_ref: Option<String>,
+    /// The Build Trigger the certificate carries, when it carries one.
+    pub trigger: Option<String>,
+}
+
+/// The field an identity check names, so `tehas status` can say which
+/// check failed (4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityField {
+    Issuer,
+    Repository,
+    RepositoryId,
+    Workflow,
+    SourceRef,
+    Trigger,
+}
+
+/// Why a candidate was refused by the verification, each named so the
+/// status can say which check failed (4.1: a candidate that fails names
+/// its check).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyFailure {
+    /// The signature over the list bytes does not verify.
+    Signature,
+    /// The certificate chain does not build to the pinned root.
+    CertificateChain,
+    /// The pinned trust root could not be read.
+    TrustRoot,
+    /// The Rekor inclusion proof does not verify.
+    LogInclusion,
+    /// The transparency log entry is not one that covers this bundle.
+    LogEntry,
+    /// One field of the certificate differs from every allowed identity.
+    Identity {
+        field: IdentityField,
+        got: String,
+        want: String,
+    },
+    /// The bytes do not parse under the list's schema.
+    Schema(String),
+    /// The bundle file does not parse.
+    BundleFormat,
+}
+
+/// The verdict of the port: the list's bytes in, a typed answer out, with
+/// no sigstore type and no document across it (the dependency ask's seam).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyOutcome {
+    /// The signature, the chain, the log entry and the identity pass, and
+    /// the payload parsed under the list's schema.
+    Accepted {
+        list: VettedList,
+        serial: Serial,
+        signer: SigningIdentity,
+    },
+    /// One named check failed.
+    Rejected(VerifyFailure),
+}
+
+/// The port. The caller supplies the list bytes, the bundle bytes, the
+/// allowed identities read from `api/plugins-signers` and the moment; the
+/// verifier answers. It runs no network, no clock and no store.
+pub trait VettedListVerifier {
+    fn verify_candidate(
+        &self,
+        list: &[u8],
+        bundle: &[u8],
+        allowed: &[AllowedIdentity],
+        now: Now,
+    ) -> VerifyOutcome;
+}
+
+/// The state of one plugin's entry (part 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Word {
+    /// Listed, with no commit through the pipeline yet.
+    Building,
+    /// The commit passed, and hosts may auto-approve it.
+    Vetted,
+    /// Kept off, with a reason.
+    Refused,
+    /// Was vetted, now withdrawn.
+    Revoked,
+}
+
+/// What a vetted commit's entry binds: the exact manifest, artifact,
+/// `routes.json`, policy and test result, as the signing job wrote them
+/// (part 4). One shape, owned here: the release's default entries draw it
+/// by reference (`api/plugins-default`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// The repository the entry is of, owner and name.
+    pub repo: String,
+    /// The vetted commit: 40 hexadecimal characters.
+    pub commit: String,
+    /// The sha256 of `dist/`, the hash an approval ties to.
+    pub dist_sha256: String,
+    /// The sha256 of the manifest.
+    pub manifest_sha256: String,
+    /// The sha256 of `routes.json`: the adapter's entry has it, an
+    /// ordinary plugin's has none.
+    pub routes_sha256: Option<String>,
+    /// Each vendor library, with what the audit answered of its upstream.
+    pub vendor: BTreeMap<String, Vendor>,
+    /// Each WebAssembly module, hashed and rebuilt.
+    pub wasm: BTreeMap<String, Wasm>,
+    /// The network origins, with their credential flags: an adapter's
+    /// entry has them, an ordinary plugin's has none.
+    pub origins: Option<Vec<Origin>>,
+    /// The grants the vetted commit asks.
+    pub grants: Vec<String>,
+    /// The policy world and version, `tehas:plugin@2.0.0` or
+    /// `tehas:adapter@2.0.0`.
+    pub policy: String,
+    /// The tests' word: the entry only stands when they passed.
+    pub tests: String,
+    /// The blessed mark, which the host takes only for a repository
+    /// `api/plugins-blessed` names by its immutable id.
+    pub blessed: bool,
+    /// The state, equal to the row's own state.
+    pub state: Word,
+    /// When the entry was made, an ISO 8601 moment.
+    pub at: String,
+    /// Who made it.
+    pub by: String,
+    /// The reason a refused or revoked row carries.
+    #[serde(default)]
+    pub refusal: Option<String>,
+}
+
+/// A vendor library as the audit answered of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vendor {
+    pub version: String,
+    pub upstream: String,
+    /// Whether the fetched upstream matched. A vetted entry's libraries
+    /// all matched.
+    pub matches: bool,
+}
+
+/// One WebAssembly module of a vetted commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wasm {
+    pub sha256: String,
+    /// Whether the audit rebuilt it and it matched: a core plugin's
+    /// module is never binary only.
+    pub rebuilt: bool,
+}
+
+/// One network origin an adapter's entry binds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub id: String,
+    pub host: String,
+    pub credential: bool,
+}
+
+/// One row of the list: a plugin and its entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plugin {
+    /// The plugin's name: a lower-case word.
+    pub name: String,
+    pub about: Option<String>,
+    /// The repository's address for showing; the entry's `repo` is the
+    /// one the host checks.
+    pub repo: Option<String>,
+    /// The grants the listed manifest asks.
+    pub asks: Vec<String>,
+    pub model: bool,
+    pub needs: Needs,
+    pub state: Word,
+    /// The vetted entry: none while the plugin is building or refused.
+    pub vetted: Option<Entry>,
+}
+
+/// What a listed plugin needs of the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Needs {
+    /// The tehas version line the plugin needs.
+    pub tehas: String,
+}
+
+/// The signed list itself: `plugins.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VettedList {
+    /// The file's api version, one.
+    pub api: u8,
+    pub about: Option<String>,
+    /// Increasing with every signing.
+    pub serial: Serial,
+    /// When the list expires, an ISO 8601 moment. An expired list stays in
+    /// force for what is approved and turns off auto-approval of new
+    /// commits (4.1).
+    pub expires: String,
+    pub plugins: Vec<Plugin>,
+}
+
+/// The policy world and version of an entry, `tehas:plugin@2.0.0`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// `tehas:plugin` or `tehas:adapter`.
+    pub world: String,
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl Policy {
+    /// The policy word back, None for any other shape.
+    pub fn parse(word: &str) -> Option<Policy> {
+        let (world, version) = word.split_once('@')?;
+        if world != "tehas:plugin" && world != "tehas:adapter" {
+            return None;
+        }
+        let mut parts = version.split('.');
+        let mut whole = || parts.next()?.parse::<u64>().ok();
+        let (Some(major), Some(minor), Some(patch), None) =
+            (whole(), whole(), whole(), parts.next())
+        else {
+            return None;
+        };
+        Some(Policy {
+            world: world.to_string(),
+            major,
+            minor,
+            patch,
+        })
+    }
+
+    /// The world and its minor, what a host says it supports:
+    /// `tehas:plugin@2.0`.
+    pub fn world_minor(&self) -> String {
+        format!("{}@{}.{}", self.world, self.major, self.minor)
+    }
+}
+
+/// A sha256: 64 lower-case hexadecimal characters.
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// A git commit: 40 lower-case hexadecimal characters.
+fn is_commit(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// A plugin name: a lower-case word, and the core's own limit.
+fn is_plugin_name(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && s.len() <= super::NAME_MAX
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `owner/name`.
+fn is_repo(s: &str) -> bool {
+    let Some((owner, name)) = s.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && !name.is_empty()
+        && !name.contains('/')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/'))
+}
+
+fn is_hex_shape(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/'))
+}
+
+/// Read the signed list's bytes, closed objects throughout: a key the
+/// reader does not know is no list. The signature check runs before this
+/// at the port; the serial rule runs beside it at `accept_candidate`.
+pub fn parse(bytes: &[u8]) -> Result<VettedList, String> {
+    let list: VettedList =
+        serde_json::from_slice(bytes).map_err(|e| format!("the list does not parse: {e}"))?;
+    validate_list(&list)?;
+    Ok(list)
+}
+
+fn validate_list(list: &VettedList) -> Result<(), String> {
+    if list.api != 1 {
+        return Err(format!("the list's api is {}, not 1", list.api));
+    }
+    if list.serial < 1 {
+        return Err("the list carries no serial".to_string());
+    }
+    if time::from_iso(&list.expires).is_none() {
+        return Err(format!(
+            "the list's expires is not an ISO 8601 moment: {}",
+            list.expires
+        ));
+    }
+    let mut names: Vec<&str> = Vec::with_capacity(list.plugins.len());
+    for p in &list.plugins {
+        if !is_plugin_name(&p.name) {
+            return Err(format!("the plugin name is not a word: {}", p.name));
+        }
+        if names.contains(&p.name.as_str()) {
+            return Err(format!("the plugin {} is listed twice", p.name));
+        }
+        names.push(&p.name);
+        match (p.state, &p.vetted) {
+            (Word::Building | Word::Refused, None) => {}
+            (Word::Vetted | Word::Revoked, Some(e)) => {
+                if e.state != p.state {
+                    return Err(format!(
+                        "the plugin {} says {} and its entry says {}",
+                        p.name,
+                        word_str(p.state),
+                        word_str(e.state)
+                    ));
+                }
+                validate_entry(&p.name, e)?;
+            }
+            (state, other) => {
+                return Err(if other.is_some() {
+                    format!(
+                        "the plugin {} carries an entry while {}",
+                        p.name,
+                        word_str(state)
+                    )
+                } else {
+                    format!("the plugin {} is {} with no entry", p.name, word_str(state))
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn word_str(w: Word) -> &'static str {
+    match w {
+        Word::Building => "building",
+        Word::Vetted => "vetted",
+        Word::Refused => "refused",
+        Word::Revoked => "revoked",
+    }
+}
+
+fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
+    let named = |what: &str, v: &str| format!("the plugin {plugin}'s entry names no {what}: {v}");
+    if !is_repo(&e.repo) {
+        return Err(format!(
+            "the plugin {plugin}'s entry's repo is not owner and name: {}",
+            e.repo
+        ));
+    }
+    if !is_commit(&e.commit) {
+        return Err(named("commit", &e.commit));
+    }
+    for (what, v) in [
+        ("dist hash", &e.dist_sha256),
+        ("manifest hash", &e.manifest_sha256),
+    ] {
+        if !is_sha256(v) {
+            return Err(named(what, v));
+        }
+    }
+    let policy = Policy::parse(&e.policy).ok_or_else(|| {
+        format!(
+            "the plugin {plugin}'s policy is not a world and version: {}",
+            e.policy
+        )
+    })?;
+    let adapter = policy.world == "tehas:adapter";
+    if adapter != e.routes_sha256.is_some() {
+        return Err(format!(
+            "the plugin {plugin}'s routes hash {}",
+            if adapter {
+                "is missing"
+            } else {
+                "belongs to an adapter only"
+            }
+        ));
+    }
+    if let Some(h) = &e.routes_sha256 {
+        if !is_sha256(h) {
+            return Err(named("routes hash", h));
+        }
+    }
+    if adapter != e.origins.is_some() {
+        return Err(format!(
+            "the plugin {plugin}'s origins {}",
+            if adapter {
+                "are missing"
+            } else {
+                "belong to an adapter only"
+            }
+        ));
+    }
+    if let Some(origins) = &e.origins {
+        for o in origins {
+            if o.id.is_empty() || !is_hex_shape(&o.host) {
+                return Err(format!(
+                    "the plugin {plugin}'s entry names an origin without an id or a host"
+                ));
+            }
+        }
+    }
+    for (lib, v) in &e.vendor {
+        if lib.is_empty() || v.version.is_empty() || !is_hex_shape(&v.upstream) || !v.matches {
+            return Err(format!(
+                "the plugin {plugin}'s library {lib} is not one the audit matched upstream"
+            ));
+        }
+    }
+    for (name, w) in &e.wasm {
+        if name.is_empty() || !is_sha256(&w.sha256) || !w.rebuilt {
+            return Err(format!(
+                "the plugin {plugin}'s module {name} is not hashed and rebuilt"
+            ));
+        }
+    }
+    if e.grants.iter().any(|g| g.is_empty()) {
+        return Err(format!("the plugin {plugin}'s entry asks an empty grant"));
+    }
+    if e.tests != "passed" {
+        return Err(format!(
+            "the plugin {plugin}'s tests did not pass: {}",
+            e.tests
+        ));
+    }
+    if time::from_iso(&e.at).is_none() {
+        return Err(format!(
+            "the plugin {plugin}'s entry has no time it was made at: {}",
+            e.at
+        ));
+    }
+    if e.by.is_empty() {
+        return Err(format!("the plugin {plugin}'s entry says nobody made it"));
+    }
+    Ok(())
+}
+
+/// One entry of `api/plugins-default`: the vetted entry of one blessed
+/// plugin as the signed list held it at a named serial (10.8). The entry's
+/// shape has one owner, this module; the gate file draws it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultEntry {
+    pub plugin: String,
+    /// The serial of the signed list whose entry this is.
+    pub list_serial: Serial,
+    pub entry: Entry,
+}
+
+/// The release's default entries, `api/plugins-default` read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Defaults {
+    pub api: u8,
+    pub entries: Vec<DefaultEntry>,
+}
+
+/// Read the release's default entries. They are gate material: closed
+/// objects, and every entry must stand as a list entry would.
+pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
+    let d: Defaults = serde_json::from_slice(bytes)
+        .map_err(|e| format!("the default entries do not parse: {e}"))?;
+    if d.api != 1 {
+        return Err(format!("the default entries' api is {}, not 1", d.api));
+    }
+    for d in &d.entries {
+        if !is_plugin_name(&d.plugin) {
+            return Err(format!("a default entry names no plugin: {}", d.plugin));
+        }
+        if d.list_serial < 1 {
+            return Err(format!(
+                "the default entry of {} names no list serial",
+                d.plugin
+            ));
+        }
+        validate_entry(&d.plugin, &d.entry)?;
+    }
+    Ok(d)
+}
+
+/// One revocation the host has accepted: a repository and commit, with the
+/// reason when the list carried one (4.1: revocations merge, never drop).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revocation {
+    pub repo: String,
+    pub commit: String,
+    pub reason: Option<String>,
+}
+
+/// What runs of one plugin, as the accepted record keeps it: the active
+/// commit with its hashes and the serial it was approved under. The
+/// approved bytes stay on disk beside it, so an offline restart needs no
+/// fetch (4.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Active {
+    pub plugin: String,
+    pub repo: String,
+    pub commit: String,
+    pub dist_sha256: String,
+    pub routes_sha256: Option<String>,
+    /// The serial of the list the approval was recorded under.
+    pub approval_serial: Serial,
+}
+
+/// The accepted state: one record, written in one transaction (4.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedRecord {
+    /// The digest of the accepted list's bytes, as the edge computed it.
+    pub digest: String,
+    pub serial: Serial,
+    /// The accepted list's expiry, seconds since the epoch.
+    pub expires: i64,
+    /// When the host last fetched and verified a list, seconds since the
+    /// epoch. Zero when the record was rebuilt and none has been verified
+    /// since: a rebuilt record is stale by age, as 4.1 asks.
+    pub last_fetch: i64,
+    /// Every revocation the host has ever accepted, by repository and
+    /// commit, merged from every list it has ever accepted.
+    pub revocations: Vec<Revocation>,
+    /// Each plugin the host runs: its active commit, hashes and the
+    /// serial it was approved under.
+    pub actives: Vec<Active>,
+}
+
+impl AcceptedRecord {
+    /// The record a host rebuilds when its own is missing or corrupt
+    /// (4.1): from the release's defaults, with no revocations of its
+    /// own, until a list is fetched and verified. Nothing of a lost record
+    /// is invented: with no revocations accepted since the rebuild, a
+    /// commit known as revoked only by the lost record can run again, so
+    /// the rebuild keeps the revocations the caller still holds and the
+    /// edge passes what the store's copy answered before it failed its
+    /// checksum, if anything. The serial starts at none: no new commit is
+    /// auto-approved before a first verified list.
+    pub fn rebuilt(revocations: Vec<Revocation>) -> AcceptedRecord {
+        AcceptedRecord {
+            digest: String::new(),
+            serial: 0,
+            expires: 0,
+            last_fetch: 0,
+            revocations,
+            actives: Vec::new(),
+        }
+    }
+
+    /// A record with no list accepted: the state before the host's first
+    /// fetch, running only the release's defaults.
+    pub fn initial() -> AcceptedRecord {
+        AcceptedRecord::rebuilt(Vec::new())
+    }
+
+    /// The record a candidate becomes: the list's digest, serial, expiry
+    /// and fetch moment replace the old ones, the revocations merge (the
+    /// host merges the revocations of every list it accepts, never drops
+    /// one), and what runs is untouched: an accept never moves a running
+    /// plugin by itself.
+    pub fn merged(&self, list: &VettedList, digest: &str, now: Now) -> AcceptedRecord {
+        let mut revocations = self.revocations.clone();
+        for p in list
+            .plugins
+            .iter()
+            .filter(|p| p.state == Word::Revoked)
+            .filter_map(|p| p.vetted.as_ref())
+        {
+            let (repo, commit) = (p.repo.clone(), p.commit.clone());
+            let reason = p.refusal.clone();
+            if !revocations
+                .iter()
+                .any(|r| r.repo == repo && r.commit == commit)
+            {
+                revocations.push(Revocation {
+                    repo,
+                    commit,
+                    reason,
+                });
+            }
+        }
+        AcceptedRecord {
+            digest: digest.to_string(),
+            serial: list.serial,
+            expires: time::from_iso(&list.expires).unwrap_or(0),
+            last_fetch: now.0,
+            revocations,
+            actives: self.actives.clone(),
+        }
+    }
+
+    /// Whether the host knows this commit of this repository as revoked.
+    /// Only a validly signed list ever put it here (4.1).
+    pub fn is_revoked(&self, repo: &str, commit: &str) -> bool {
+        self.revocations
+            .iter()
+            .any(|r| r.repo == repo && r.commit == commit)
+    }
+
+    /// Whether new commits may be auto-approved: an expired list turns
+    /// that off and nothing else (4.1).
+    pub fn auto_approvable(&self, now: Now) -> bool {
+        now.0 < self.expires
+    }
+
+    /// The list's age, from the host's last successful fetch and
+    /// verification, never from the signing time.
+    pub fn age(&self, now: Now) -> i64 {
+        now.0.saturating_sub(self.last_fetch)
+    }
+
+    /// Some(age) when the list is stale: 4 hours without a refresh warns
+    /// and holds nothing (4.1).
+    pub fn stale(&self, now: Now) -> Option<i64> {
+        let age = self.age(now);
+        (age > STALE_AFTER).then_some(age)
+    }
+
+    /// What the record runs of one plugin, for an offline restart: the
+    /// active commit with the hashes, read back with no list in reach.
+    pub fn active(&self, plugin: &str) -> Option<&Active> {
+        self.actives.iter().find(|a| a.plugin == plugin)
+    }
+
+    /// The record's own JSON, the one text the store keeps for the
+    /// transaction and the checksum.
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| format!("the record does not write: {e}"))
+    }
+
+    /// The record back from its JSON, Err when it is corrupt: the caller
+    /// then rebuilds from the defaults (4.1).
+    pub fn from_json(text: &str) -> Result<AcceptedRecord, String> {
+        serde_json::from_str(text).map_err(|e| format!("the record is corrupt: {e}"))
+    }
+}
+
+/// The pin the admin set for one plugin (`TEHAS_ADAPTER`, 10.1): the
+/// repository and commit it runs, and the `dist/` hash the checkout
+/// answers (part 4: the pin is approved when repo, commit and `dist/`
+/// hash equal a vetted entry).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub repo: String,
+    pub commit: String,
+    pub dist_sha256: String,
+}
+
+/// Where the entry that runs came from (4.1's order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntrySource {
+    AdminPin,
+    ReleaseDefault,
+    List,
+}
+
+/// The entry that runs, and its hashes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub commit: String,
+    pub dist_sha256: String,
+    pub routes_sha256: Option<String>,
+    pub source: EntrySource,
+}
+
+/// Why the plugin holds, named (4.1: a hold names the cause; the adapter
+/// holds the factory, 10.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldReason {
+    /// No entry is left to run.
+    NoEntry,
+    /// Every entry the host has for the plugin is revoked.
+    AllRevoked,
+    /// The newest fitting entry asks grants beyond what the factory gave:
+    /// growth waits for the admin (part 4).
+    GrantsBeyond(Vec<String>),
+    /// The newest entry's world is one the host does not support.
+    UnsupportedWorld(String),
+}
+
+/// Which entry runs (4.1, the one rule, in this function alone): a commit
+/// the host knows as revoked never runs; for a blessed plugin the admin's
+/// pin if set, not revoked and of the vetted repository, else the newest
+/// release default that is not revoked and whose world the host supports;
+/// for others the newest vetted entry of the list that is not revoked,
+/// fits the grants the factory gave and whose world the host supports.
+/// `blessed` is what `api/plugins-blessed` answers for the plugin's
+/// repository, by its immutable id; the caller reads the gate file.
+/// `revoked` is the accepted record's revocation answer. A revoked
+/// adapter falls back to the newest non-revoked entry the host has, the
+/// release's default included, and holds only when there is none.
+pub struct WhichCase<'a> {
+    pub list: &'a VettedList,
+    pub defaults: &'a Defaults,
+    pub plugin: &'a str,
+    /// What `api/plugins-blessed` answers for the plugin's repository,
+    /// by its immutable id. The caller reads the gate file.
+    pub blessed: bool,
+    pub pins: &'a BTreeMap<String, Option<Pin>>,
+    /// The grants the factory gave (part 4).
+    pub grants_given: &'a [String],
+}
+
+pub fn which_entry(
+    case: &WhichCase,
+    revoked: &dyn Fn(&str, &str) -> bool,
+    supports: &dyn Fn(&Policy) -> bool,
+) -> Result<Running, HoldReason> {
+    let list = case.list;
+    let defaults = case.defaults;
+    let plugin = case.plugin;
+    let blessed = case.blessed;
+    let grants_given = case.grants_given;
+    let pin = case.pins.get(plugin).cloned().flatten();
+    let newest = |entries: Vec<(&Entry, EntrySource)>| -> Option<(Entry, EntrySource)> {
+        entries
+            .into_iter()
+            .filter(|(e, _)| !revoked(&e.repo, &e.commit))
+            .max_by(|(a, _), (b, _)| a.at.cmp(&b.at))
+            .map(|(e, s)| ((*e).clone(), s))
+    };
+
+    if blessed {
+        // The pin if set and not revoked, and of the vetted repository;
+        // the pinned commit is run by its vetted entry, never by a free
+        // hand: an entry that names the pin's commit and repository.
+        if let Some(p) = &pin {
+            if !revoked(&p.repo, &p.commit) {
+                let cands: Vec<(&Entry, EntrySource)> = list
+                    .plugins
+                    .iter()
+                    .filter(|pl| pl.name == plugin)
+                    .filter_map(|pl| pl.vetted.as_ref())
+                    .filter(|e| e.state == Word::Vetted && e.repo == p.repo && e.commit == p.commit)
+                    .map(|e| (e, EntrySource::AdminPin))
+                    .chain(
+                        defaults
+                            .entries
+                            .iter()
+                            .filter(|d| d.plugin == plugin)
+                            .map(|d| (&d.entry, EntrySource::AdminPin)),
+                    )
+                    .filter(|(e, _)| e.repo == p.repo && e.commit == p.commit)
+                    .collect();
+                if let Some((e, source)) = newest(cands) {
+                    return Ok(running(&e, source));
+                }
+            }
+            // The pin is revoked, or no entry of the vetted repository
+            // names it: a blessed plugin still runs a default, and 4.1
+            // says the default is never replaced by the pin's absence;
+            // an entry naming a commit the host knows as revoked is
+            // never run, so only non-revoked defaults answer.
+        }
+        let cands: Vec<(&Entry, EntrySource)> = defaults
+            .entries
+            .iter()
+            .filter(|d| d.plugin == plugin)
+            .filter(|d| Policy::parse(&d.entry.policy).is_some_and(|p| supports(&p)))
+            .map(|d| (&d.entry, EntrySource::ReleaseDefault))
+            .collect();
+        let any_default = defaults.entries.iter().any(|d| d.plugin == plugin);
+        let unrevoked: Vec<&Entry> = defaults
+            .entries
+            .iter()
+            .filter(|d| d.plugin == plugin)
+            .filter(|d| !revoked(&d.entry.repo, &d.entry.commit))
+            .map(|d| &d.entry)
+            .collect();
+        return match newest(cands) {
+            Some((e, source)) => Ok(running(&e, source)),
+            None if !any_default => Err(HoldReason::NoEntry),
+            None if unrevoked.is_empty() => Err(HoldReason::AllRevoked),
+            None => Err(HoldReason::UnsupportedWorld(unrevoked[0].policy.clone())),
+        };
+    }
+
+    // An ordinary plugin: the newest vetted entry of the list that is not
+    // revoked, fits the grants the factory gave and whose world the host
+    // supports, falling to older non-revoked entries when the newest is
+    // revoked or asks more.
+    let rows: Vec<&Entry> = list
+        .plugins
+        .iter()
+        .filter(|pl| pl.name == plugin)
+        .filter_map(|pl| pl.vetted.as_ref())
+        .filter(|e| e.state == Word::Vetted)
+        .filter(|e| !revoked(&e.repo, &e.commit))
+        .collect();
+    if rows.is_empty() {
+        return Err(
+            if list
+                .plugins
+                .iter()
+                .filter(|pl| pl.name == plugin)
+                .filter_map(|pl| pl.vetted.as_ref())
+                .any(|e| e.state == Word::Vetted)
+            {
+                HoldReason::AllRevoked
+            } else {
+                HoldReason::NoEntry
+            },
+        );
+    }
+    let fitting: Vec<&Entry> = rows
+        .iter()
+        .cloned()
+        .filter(|e| {
+            Policy::parse(&e.policy).is_some_and(|p| supports(&p))
+                && e.grants.iter().all(|g| grants_given.contains(g))
+        })
+        .collect();
+    if let Some(e) = fitting.into_iter().max_by(|a, b| a.at.cmp(&b.at)) {
+        return Ok(running(e, EntrySource::List));
+    }
+    // Nothing fits: name why, newest first, as 4.1 asks a hold to.
+    let newest = rows
+        .into_iter()
+        .max_by(|a, b| a.at.cmp(&b.at))
+        .expect("rows is not empty");
+    if let Some(p) = Policy::parse(&newest.policy) {
+        if !supports(&p) {
+            return Err(HoldReason::UnsupportedWorld(newest.policy.clone()));
+        }
+    }
+    Err(HoldReason::GrantsBeyond(
+        newest
+            .grants
+            .iter()
+            .filter(|g| !grants_given.contains(g))
+            .cloned()
+            .collect(),
+    ))
+}
+
+fn running(e: &Entry, source: EntrySource) -> Running {
+    Running {
+        commit: e.commit.clone(),
+        dist_sha256: e.dist_sha256.clone(),
+        routes_sha256: e.routes_sha256.clone(),
+        source,
+    }
+}
+
+/// Why the candidate was discarded, each named so `tehas status` can say
+/// which check failed and the accepted state stands unchanged (4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Discard {
+    /// The port refused it: signature, chain, log, identity, schema or
+    /// bundle.
+    Verify(VerifyFailure),
+    /// Its serial is below the accepted one: a rollback is only a
+    /// revocation, and a revocation travels in a newer list.
+    SerialLower { got: Serial, want: Serial },
+    /// It parsed at the port but not beside the accepted state.
+    Schema(String),
+}
+
+/// The one accept rule of 4.1, beside the port: a candidate is accepted
+/// only when its signature and certificate pass, its serial is at least
+/// the accepted one, and it parsed under the schema. The digest is the
+/// sha256 of the list's bytes, which the edge computed: core keeps bytes'
+/// digest, never computes one.
+pub fn accept_candidate(
+    accepted: &AcceptedRecord,
+    outcome: VerifyOutcome,
+    digest: &str,
+    now: Now,
+) -> Result<AcceptedRecord, Discard> {
+    let (list, serial) = match outcome {
+        VerifyOutcome::Accepted { list, serial, .. } => (list, serial),
+        VerifyOutcome::Rejected(f) => return Err(Discard::Verify(f)),
+    };
+    if serial != list.serial {
+        return Err(Discard::Schema(format!(
+            "the port answers serial {serial} for a list whose serial is {}",
+            list.serial
+        )));
+    }
+    if list.serial < accepted.serial {
+        return Err(Discard::SerialLower {
+            got: list.serial,
+            want: accepted.serial,
+        });
+    }
+    Ok(accepted.merged(&list, digest, now))
+}
+
+/// What the host makes of a pin at `tehas update` (part 4: a pin whose
+/// repo, commit and `dist/` hash equal a vetted entry is approved, and
+/// the approval is recorded with the list's serial and signature, which
+/// the caller keeps beside the record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoApproval {
+    /// The pin matches a vetted entry of a list that passes: the entry's
+    /// list serial is what the approval records.
+    Approved {
+        serial: Serial,
+        commit: String,
+        dist_sha256: String,
+    },
+    /// The pin is not approved, with the reason named.
+    Refused(AutoApprovalRefusal),
+}
+
+/// Why a pin was not auto-approved, each named so the status can say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoApprovalRefusal {
+    /// The port refused the candidate: the why it named.
+    Verify(VerifyFailure),
+    /// The list's serial is below the accepted one, and its bytes are
+    /// not the accepted list's.
+    SerialLower { got: Serial, want: Serial },
+    /// The list has expired: an expired list turns off auto-approval of
+    /// new commits and holds nothing else (4.1).
+    Expired,
+    /// The host knows the pinned commit of that repository as revoked.
+    Revoked,
+    /// No vetted entry of the list names the pin: the entry must be the
+    /// pin's repository, commit and `dist/` hash, all three.
+    NoMatchingEntry { repo: String, commit: String },
+}
+
+/// The auto-approval rule of part 4, pure as the port: the candidate's
+/// bytes in, the pin, the accepted record (its serial, digest, revocations
+/// and expiry) and the moment, a typed answer out. No network, no clock,
+/// no store: the caller holds those. `verifier` is the port, injected so
+/// the law runs on fixture verifiers; the digests are the sha256 of the
+/// bytes, which the edge computed: core keeps digests, never computes
+/// them. A candidate whose bytes are the accepted list's (same digest)
+/// may re-verify at the accepted serial: the same list, again.
+pub struct ApprovalCase<'a> {
+    pub list: &'a [u8],
+    pub bundle: &'a [u8],
+    pub allowed: &'a [AllowedIdentity],
+    pub pin: &'a Pin,
+    /// The accepted record: its serial, digest, revocations and expiry
+    /// answer the rules beside the port.
+    pub accepted: &'a AcceptedRecord,
+    /// The sha256 of the candidate bytes, which the edge computed.
+    pub candidate_digest: &'a str,
+    pub now: Now,
+}
+
+pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCase) -> AutoApproval {
+    let (list, bundle, allowed, pin, accepted, candidate_digest, now) = (
+        case.list,
+        case.bundle,
+        case.allowed,
+        case.pin,
+        case.accepted,
+        case.candidate_digest,
+        case.now,
+    );
+    let outcome = verifier.verify_candidate(list, bundle, allowed, now);
+    let (list, serial) = match outcome {
+        VerifyOutcome::Accepted { list, serial, .. } => (list, serial),
+        VerifyOutcome::Rejected(f) => return AutoApproval::Refused(AutoApprovalRefusal::Verify(f)),
+    };
+    let same_list = candidate_digest == accepted.digest;
+    if list.serial < accepted.serial && !same_list {
+        return AutoApproval::Refused(AutoApprovalRefusal::SerialLower {
+            got: list.serial,
+            want: accepted.serial,
+        });
+    }
+    let expired = time::from_iso(&list.expires).is_none_or(|until| until <= now.0);
+    if expired {
+        return AutoApproval::Refused(AutoApprovalRefusal::Expired);
+    }
+    if accepted.is_revoked(&pin.repo, &pin.commit) {
+        return AutoApproval::Refused(AutoApprovalRefusal::Revoked);
+    }
+    for p in &list.plugins {
+        if let Some(e) = &p.vetted {
+            if e.state == Word::Vetted
+                && e.repo == pin.repo
+                && e.commit == pin.commit
+                && e.dist_sha256 == pin.dist_sha256
+            {
+                return AutoApproval::Approved {
+                    serial,
+                    commit: e.commit.clone(),
+                    dist_sha256: e.dist_sha256.clone(),
+                };
+            }
+        }
+    }
+    AutoApproval::Refused(AutoApprovalRefusal::NoMatchingEntry {
+        repo: pin.repo.clone(),
+        commit: pin.commit.clone(),
+    })
+}
+
+/// The field-by-field identity check of part 4, in core beside the port:
+/// whatever the crate does not check itself, this does, and it refuses a
+/// certificate whose trigger is not one of the allowed words, so a list
+/// signed from a pull request run is refused whatever the certificate
+/// says. The allowed list is `api/plugins-signers` read; any one entry
+/// that matches whole accepts the certificate.
+pub fn match_identity(
+    signer: &SigningIdentity,
+    allowed: &[AllowedIdentity],
+) -> Result<(), VerifyFailure> {
+    let mut first: Option<VerifyFailure> = None;
+    for a in allowed {
+        match compare_one(signer, a) {
+            Ok(()) => return Ok(()),
+            Err(f) if first.is_none() => first = Some(f),
+            Err(_) => {}
+        }
+    }
+    Err(first.unwrap_or(VerifyFailure::Identity {
+        field: IdentityField::Repository,
+        got: signer.repository.clone(),
+        want: String::new(),
+    }))
+}
+
+fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), VerifyFailure> {
+    let bad = |field: IdentityField, got: String, want: &str| {
+        Err(VerifyFailure::Identity {
+            field,
+            got,
+            want: want.to_string(),
+        })
+    };
+    if signer.issuer != a.issuer {
+        return bad(IdentityField::Issuer, signer.issuer.clone(), &a.issuer);
+    }
+    if signer.repository != a.repository {
+        return bad(
+            IdentityField::Repository,
+            signer.repository.clone(),
+            &a.repository,
+        );
+    }
+    match &signer.repository_id {
+        Some(id) if id == &a.repository_id => {}
+        Some(id) => {
+            return bad(IdentityField::RepositoryId, id.clone(), &a.repository_id);
+        }
+        None => {
+            return Err(VerifyFailure::Identity {
+                field: IdentityField::RepositoryId,
+                got: String::new(),
+                want: a.repository_id.clone(),
+            });
+        }
+    }
+    if signer.workflow != a.workflow {
+        return bad(
+            IdentityField::Workflow,
+            signer.workflow.clone(),
+            &a.workflow,
+        );
+    }
+    match &signer.source_ref {
+        Some(r) if r == &a.source_ref => {}
+        Some(r) => return bad(IdentityField::SourceRef, r.clone(), &a.source_ref),
+        None => {
+            return Err(VerifyFailure::Identity {
+                field: IdentityField::SourceRef,
+                got: String::new(),
+                want: a.source_ref.clone(),
+            });
+        }
+    }
+    match &signer.trigger {
+        Some(t) => match Trigger::of(t) {
+            Some(t) if a.triggers.contains(&t) => {}
+            _ => {
+                return Err(VerifyFailure::Identity {
+                    field: IdentityField::Trigger,
+                    got: t.clone(),
+                    want: a
+                        .triggers
+                        .iter()
+                        .map(|t| t.word())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                });
+            }
+        },
+        None => {
+            return Err(VerifyFailure::Identity {
+                field: IdentityField::Trigger,
+                got: String::new(),
+                want: a
+                    .triggers
+                    .iter()
+                    .map(|t| t.word())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

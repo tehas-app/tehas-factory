@@ -26,6 +26,7 @@ pub mod run;
 mod schema;
 pub mod skill;
 pub mod state;
+pub mod vetted;
 pub mod verdict;
 
 use tehas_ports::events::{Name, When};
