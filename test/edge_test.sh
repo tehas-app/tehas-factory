@@ -292,7 +292,7 @@ t_contains "$view" 'const reason = typeof it.reason === "string" ? it.reason.tri
 t_contains "$view" 'return reason ? label + ": " + reason : label;'
 t_contains "$view" 'why: serving ? "" : previewWhy(it),'
 t_contains "$view" '<span class="when">${() => r().why}</span>'
-t_eq "$(grep -c -F 'STATES[it.state] || "not serving";' "$T_ROOT/host/fun/factory/tehas-factory-previews.model.js")" 1
+t_eq "$(grep -c -F 'Object.hasOwn(STATES, it.state) ? STATES[it.state] : "not serving";' "$T_ROOT/host/fun/factory/tehas-factory-previews.model.js")" 1
 
 t_case "the pages take an address only with a number of one to nine digits and no leading zero"
 # A dot or a dash after the label: TEHAS_EDGE_ONE_LEVEL names uat-12-demo.example.org.
