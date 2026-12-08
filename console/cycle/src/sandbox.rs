@@ -3,13 +3,14 @@
 //! tehas_core::sandbox's. Each verb prints its words NUL separated, so a
 //! command reads them with `mapfile -d ''`.
 //!
-//! `smoke-run` is the build's: one offline work turn started inside an image
+//! `smoke-run` is the build's: one offline work-classic turn started inside an image
 //! that would take the uid tag, and the decision on what that turn printed.
 
 use crate::loose::Node;
 use crate::runner;
 use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
+use tehas_core::driver::Driver;
 use tehas_core::sandbox;
 use tehas_core::slice::{self, Host, Load};
 
@@ -46,7 +47,7 @@ fn crash_document(v: &runner::RunResult) -> bool {
         && v.error.object().map(|e| e.code.str()) == Some("crash")
 }
 
-/// What the whole output of one offline `work` turn in an image says of it.
+/// What the whole output of one offline `work-classic` turn in an image says of it.
 ///
 /// A `step-started` line counts wherever it stands, read as a cycle's log
 /// reader reads it (`runner::stable`): a line of other text is a warning a tool
@@ -79,7 +80,7 @@ fn smoke_verdict(text: &str) -> Smoke {
 fn smoke_run(image: &str) -> Vec<String> {
     let turn = "cd /tmp && git init -q r && cd r \
  && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x \
- && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work 1 --json 2>&1 \
+ && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 \
  | sed '/\"kind\":\"step-started\"/q'";
     [
         "run",
@@ -328,7 +329,7 @@ pub fn table() -> String {
             env: &none,
             hosts: &none,
             image,
-            verb: "work",
+            verb: Driver::Classic.verb(),
             issue: 1,
             flags: &none,
         }),
@@ -511,7 +512,7 @@ mod tests {
         assert!(turn.contains("--allow-empty"), "{turn}");
         assert!(
             turn.contains(
-                "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work 1 --json 2>&1 | sed "
+                "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 | sed "
             ),
             "{turn}"
         );

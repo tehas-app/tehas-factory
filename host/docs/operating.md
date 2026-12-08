@@ -478,7 +478,7 @@ takes `tehas:ready` off, says why once, and an allowed account takes one of
 them off. Each approval record binds the driver its start ran.
 
 A lean start runs `pi-rukas-headless work-lean` in the same container classic
-`work` gets, which needs a sandbox image of pi-rukas v0.14.47 or later
+`work-classic` gets, which needs a sandbox image of pi-rukas v0.14.47 or later
 ([pi-rukas#1920](https://github.com/trail-openers/pi-rukas/issues/1920)). On an
 image that cannot run it, the start is refused and
 [parked](/troubleshooting#the-cycle-parked-needs-human-attention), and classic
@@ -2637,7 +2637,7 @@ for that issue.
 ## Watching a running cycle
 
 A cycle cannot be attached to or made interactive. It is pi-rukas run headless:
-its one-shot runner, `pi-rukas-headless work <issue>`, with no terminal and no
+its one-shot runner, `pi-rukas-headless work-classic <issue>` (`work-lean` on driver lean), with no terminal and no
 Pi session of its own: it starts a Pi process for each agent. There is no prompt to type at and nothing waits for an
 answer.
 

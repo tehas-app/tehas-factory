@@ -383,7 +383,7 @@ fn an_issue_by_someone_outside_the_repository_is_given_no_image_and_nothing_is_f
     );
     has(
         &cycle_line(&w),
-        &format!("{RUNNER} work 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
     );
 }
 
@@ -469,7 +469,7 @@ fn an_image_over_what_is_left_of_the_limit_is_left_out_and_the_cycle_starts() {
     );
     has(
         &cycle_line(&w),
-        &format!("{RUNNER} work 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
     );
 }
 
@@ -537,7 +537,7 @@ fn a_comment_that_cannot_be_posted_does_not_stop_the_cycle() {
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &cycle_line(&w),
-        &format!("{RUNNER} work 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
     );
 }
 

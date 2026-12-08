@@ -182,7 +182,7 @@ done
 
 t_case "a base whose contract tehas work cannot use is not built on, and each gap is named"
 reset
-jq '.contracts.resultSchema.version = 6 | .verbs.work.flags -= ["--timeout"]' "$caps" >"$fx/caps.json"
+jq '.contracts.resultSchema.version = 6 | .verbs["work-classic"].flags -= ["--timeout"]' "$caps" >"$fx/caps.json"
 t_run "$build"
 t_eq "$t_rc" 1
 t_contains "$t_out" "does not support what tehas work needs, not building"
