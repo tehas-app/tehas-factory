@@ -98,6 +98,9 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
     // The host's record of the two lists: a plugin named on
     // TEHAS_PLUGINS_OFF keeps its files and its state, is not built here,
     // and its enablement says off, which is what the gate holds it by.
+    // The step says each off plugin with the reason its record keeps,
+    // before the built lines, so a person reading the update sees that
+    // nothing of it is served. Its off line is no refusal.
     let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
     let is_off = |name: &str| off.iter().any(|n| n == name);
     for pin in &pins {
@@ -111,6 +114,11 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
                 said.lines
                     .push(format!("plugin {}: enablement.json: {e}", pin.name));
             }
+        }
+        if is_off(&pin.name) {
+            let reason = super::off_reason(prepare::read_enablement(home, &pin.name));
+            said.lines
+                .push(format!("plugin {}: off: {reason}", pin.name));
         }
     }
     // Dependencies first, by the needs of each manifest a fetch already
@@ -628,7 +636,13 @@ mod tests {
                 .collect()
         };
         let said = step(&mut x, &home, &pins(true));
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(
+            said.lines,
+            [
+                "plugin github: off: named in TEHAS_PLUGINS_OFF".to_string(),
+                "plugin floorplan: ready".to_string(),
+            ]
+        );
         assert!(!said.refused);
         assert_eq!(
             prepare::read_enablement(&home, "github"),
@@ -672,5 +686,56 @@ mod tests {
             Word::Ready
         );
         assert_eq!(menu_names(&home), ["github", "floorplan"]);
+    }
+
+    /// A plugin the update had left ready when `TEHAS_PLUGINS_OFF` names it:
+    /// its state.json is kept, nothing of it is built or menued, and the
+    /// step says it off with the reason its record keeps. The off line is
+    /// no refusal: the update is not held by a plugin kept off on purpose.
+    #[test]
+    fn an_off_plugin_says_off_with_its_reason_and_is_no_refusal() {
+        let m = manifest(r#""view:map""#);
+        let (home, mut x) = good("plugin-update-off-ready", &[("tehas-plugin.json", &m)]);
+        x.on(SYSTEMCTL_BIN, ok(""));
+        // The update had left it ready at the pin before the off list named
+        // it: that record stays, and the listing's off word comes from the
+        // enablement record, tested in plugin.rs.
+        prepare::write_state(
+            &home,
+            "floorplan",
+            &tehas_core::plugin::state::State::new(Word::Ready, C),
+        )
+        .unwrap();
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
+            ("TEHAS_PLUGINS_OFF", "floorplan".to_string()),
+        ]);
+        let said = step(&mut x, &home, &get);
+        assert_eq!(
+            said.lines,
+            ["plugin floorplan: off: named in TEHAS_PLUGINS_OFF"]
+        );
+        assert!(!said.refused);
+        assert_eq!(
+            prepare::read_state(&home, "floorplan"),
+            Some(tehas_core::plugin::state::State::new(Word::Ready, C))
+        );
+        assert_eq!(
+            prepare::read_enablement(&home, "floorplan"),
+            Some(Enablement::off("named in TEHAS_PLUGINS_OFF"))
+        );
+        // Nothing of it is served: no menu, and no build ran.
+        assert_eq!(menu_file(&home), None);
+        assert!(
+            !x.ran.iter().any(|l| {
+                l.contains("/floorplan/")
+                    && ["fetch --quiet", "update-ref", "gc --prune"]
+                        .iter()
+                        .any(|w| l.contains(w))
+            }),
+            "{:?}",
+            x.ran
+        );
     }
 }
