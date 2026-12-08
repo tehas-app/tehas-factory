@@ -962,6 +962,57 @@ fn every_hop_the_first_included_is_charged_to_the_routes_its_path_names() {
 }
 
 #[test]
+fn a_path_two_write_routes_name_is_held_to_the_strictest_whatever_their_order() {
+    // The example of the issue: an idempotent write route whose last
+    // segment the adapter fills, and a write route that is not idempotent
+    // and names one of its paths. Listed either way, the call never
+    // begins, so no request can be held to the laxer route's flags.
+    let lax = || item_route("{what}", true, true);
+    let strict = || item_route("unlock", true, false);
+    for routes in [vec![lax(), strict()], vec![strict(), lax()]] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 3), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert_eq!(refused(g.request(unlock("5"))), Rule::NoCall);
+        assert!(g.wire().seen.is_empty());
+    }
+
+    // Routes of one class that name one path: a maybe on that path holds
+    // every route that names it, listed either way, at the first hop and
+    // at a redirect hop alike.
+    let mut close = lock_route();
+    close.path = s("/spaces/{space}/{project}/close/{item}");
+    let both = || item_route("{what}", true, false);
+    for routes in [
+        vec![both(), strict(), close.clone()],
+        vec![strict(), both(), close.clone()],
+    ] {
+        let mut g = gate();
+        g.begin(call(Credential::Factory, routes, 3), soon(), None)
+            .unwrap();
+        g.wire_mut()
+            .script
+            .push_back(Err(Fault::Timeout(Sent::Maybe)));
+        assert_eq!(g.request(unlock("5")), Err(Error::Timeout(WSent::Maybe)));
+        assert_eq!(refused(g.request(what("5", "unlock"))), Rule::Writes);
+        g.wire_mut()
+            .script
+            .push_back(redirect_to("/spaces/acme/widgets/items/5/unlock"));
+        let shut = get("/spaces/{space}/{project}/close/{item}", &[("item", "6")]);
+        assert_eq!(after_send(g.request(shut)), Rule::Writes);
+        let unlocks = g
+            .wire()
+            .seen
+            .iter()
+            .filter(|w| w.url.ends_with("/items/5/unlock"))
+            .count();
+        assert_eq!(unlocks, 1, "the path that may be done is sent once");
+    }
+}
+
+#[test]
 fn a_chain_of_write_redirects_never_passes_the_write_cap() {
     let limits = Limits {
         pass: 6,
