@@ -46,13 +46,14 @@
 # asked of a person in the pull request.
 # A preview's state named after a property every object has no longer
 # reads as its label: the previews model checks the state is its own
-# (#4356), which raises the dashboard's script from 85587 to 85608.
+# (#4356), which raises the dashboard's script from 85587 to 85608 and
+# the previews island from 4073 to 4106.
 page dashboard 85608 31182
 page manual 0 23627
 island factory/tehas-factory-console 4156
 island factory/parts 847
 island factory/tehas-factory-issues 3725
-island factory/tehas-factory-previews 4073
+island factory/tehas-factory-previews 4106
 island factory/tehas-factory-readonly 2877
 island factory/tehas-factory-state 3008
 library solid 124278
