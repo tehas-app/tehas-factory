@@ -27,6 +27,13 @@ fn scaps() -> String {
     read(sx().join("capabilities.json"))
 }
 
+/// The --capabilities answer of the v1.0.0 release (a4e3a72), made by its
+/// buildCapabilities: `work` takes the lean flags there, and the classic
+/// driver is `work-classic`.
+fn rcaps() -> String {
+    read(fixture("headless-1.0.0").join("capabilities.json"))
+}
+
 /// `caps unsupported <flags> <names> <features>` of an answer.
 fn unsupported(answer: &str, flags: &str, names: &str, features: &str) -> Out {
     exec(
@@ -71,16 +78,27 @@ fn beside(t: &TestDir) -> PathBuf {
 }
 
 #[test]
-fn the_runner_of_v0140_on_result_schema_5_supports_what_tehas_gives_a_cycle() {
+fn the_runner_of_v100_supports_what_tehas_gives_a_classic_cycle() {
     let given = format!("{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
+    let flags = "--timeout 360 --json --restart --continue-pr".to_string();
+    assert_eq!(unsupported(&rcaps(), &flags, &given, "").out, "");
+}
+
+#[test]
+fn a_runner_before_workclassic_is_refused_every_classic_flag() {
     let flags = "--timeout 360 --json --restart".to_string();
-    assert_eq!(unsupported(&scaps(), &flags, &given, "").out, "");
+    assert_eq!(
+        unsupported(&scaps(), &flags, "", "").out,
+        "the flag --timeout
+the flag --json
+the flag --restart"
+    );
 }
 
 #[test]
 fn the_result_schema_the_bash_reads_is_the_one_tehascycle_takes() {
     let answer = edit(
-        &scaps(),
+        &rcaps(),
         "/contracts/resultSchema/version",
         Some(&RESULT.to_string()),
     );
@@ -92,13 +110,12 @@ fn a_runner_on_result_schema_3_is_refused_for_that_alone() {
     // These runners came before the suite tier and its bound.
     let old_given = GIVEN.replacen(" PI_ENSEMBLE_VERIFY_SUITE_TIMEOUT_MS", "", 1);
     let names = format!("{old_given} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
-    let flags = "--timeout 360 --json --restart".to_string();
     assert_eq!(
-        unsupported(&caps(), &flags, &names, "").out,
+        unsupported(&caps(), "", &names, "").out,
         "result schema version 3, not 5"
     );
     assert_eq!(
-        unsupported(&ncaps(), &flags, &names, "").out,
+        unsupported(&ncaps(), "", &names, "").out,
         "result schema version 3, not 5"
     );
 }
@@ -106,7 +123,7 @@ fn a_runner_on_result_schema_3_is_refused_for_that_alone() {
 #[test]
 fn a_roles_model_and_provider_are_inputs_of_their_family() {
     let names = "PI_ENSEMBLE_MODEL_DEVELOPER PI_ENSEMBLE_PROVIDER_CODE_REVIEW_SPECIALIST";
-    assert_eq!(unsupported(&scaps(), PIRUKAS_JSON, names, "").out, "");
+    assert_eq!(unsupported(&rcaps(), PIRUKAS_JSON, names, "").out, "");
 }
 
 #[test]
@@ -114,7 +131,7 @@ fn a_name_the_build_does_not_read_one_it_sets_on_its_own_children_and_one_of_its
 ) {
     let names = "PI_ENSEMBLE_NOT_A_LEVER PI_ENSEMBLE_SUBAGENT_MODE PI_ENSEMBLE_NO_SSH";
     assert_eq!(
-        unsupported(&scaps(), PIRUKAS_JSON, names, "").out,
+        unsupported(&rcaps(), PIRUKAS_JSON, names, "").out,
         "the input PI_ENSEMBLE_NOT_A_LEVER
 the input PI_ENSEMBLE_SUBAGENT_MODE
 the input PI_ENSEMBLE_NO_SSH"
@@ -125,7 +142,7 @@ the input PI_ENSEMBLE_NO_SSH"
 fn only_the_flags_are_checked_not_their_values() {
     let flags = "--timeout 360 --json --bogus".to_string();
     assert_eq!(
-        unsupported(&scaps(), &flags, "", "").out,
+        unsupported(&rcaps(), &flags, "", "").out,
         "the flag --bogus"
     );
 }
@@ -175,17 +192,17 @@ fn what_is_said_of_the_answer_is_plain_characters() {
 #[test]
 fn a_family_that_lists_its_members_takes_only_those() {
     let names = "PI_ENSEMBLE_MODEL_DEVELOPER PI_ENSEMBLE_PROVIDER_CODE_REVIEW_SPECIALIST PI_ENSEMBLE_MODEL_LENS_SECURITY PI_ENSEMBLE_TOKEN_BUDGET_OPS";
-    assert_eq!(unsupported(&scaps(), PIRUKAS_JSON, names, "").out, "");
+    assert_eq!(unsupported(&rcaps(), PIRUKAS_JSON, names, "").out, "");
     let names =
         "PI_ENSEMBLE_MODEL_REVIEWER PI_ENSEMBLE_MODEL_LENS_STYLE PI_ENSEMBLE_MODEL_DEVELOPERX";
     assert_eq!(
-        unsupported(&scaps(), PIRUKAS_JSON, names, "").out,
+        unsupported(&rcaps(), PIRUKAS_JSON, names, "").out,
         "the input PI_ENSEMBLE_MODEL_REVIEWER
 the input PI_ENSEMBLE_MODEL_LENS_STYLE
 the input PI_ENSEMBLE_MODEL_DEVELOPERX"
     );
     // A family that lists no members, as v0.12.80's did: any name characters.
-    let s = scaps();
+    let s = rcaps();
     let at = input_at(&s, "PI_ENSEMBLE_MODEL_<ROLE>");
     let answer = edit(&s, &format!("{at}/members"), None);
     assert_eq!(
@@ -293,7 +310,7 @@ fn a_name_that_is_no_feature_name_is_off_with_status_1_and_names_no_file() {
 #[test]
 fn the_features_this_command_relies_on_are_checked_and_only_those_asked_for() {
     let asked = "handoffChannel cycleDeadline restartClearsAttention";
-    let s = scaps();
+    let s = rcaps();
     assert_eq!(unsupported(&s, PIRUKAS_JSON, "", asked).out, "");
     let mut answer = edit(&s, "/features/handoffChannel", None);
     answer = edit(&answer, "/features/cycleDeadline", Some(r#""yes""#));

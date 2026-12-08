@@ -79,7 +79,7 @@ t_cycle || t_bad "no tehas-cycle: $t_cycle_why"
 T_ENV_ALWAYS+=("TEHAS_CONSOLE=$T_CONSOLE" "TEHAS_CYCLE_BIN=$T_CYCLE")
 uid=$(id -u)
 # pi-rukas's newest release tag, so the build asks no network.
-t_stub git 'printf "%s\trefs/tags/v0.16.80\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+t_stub git 'printf "%s\trefs/tags/v1.0.80\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 t_stub docker 'case "$1" in
   build)
     # The base is built from a tree on standard input.
@@ -121,7 +121,7 @@ t_stub docker 'case "$1" in
         exit 0
       fi
     done
-    if [ -n "${CAPS:-}" ]; then echo "$CAPS"; else cat "$T_ROOT/test/fixtures/headless-c5ddc0a/capabilities.json"; fi ;;
+    if [ -n "${CAPS:-}" ]; then echo "$CAPS"; else cat "$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json"; fi ;;
 esac'
 # Six builds before this one, oldest first; the last also had the uid tag, which
 # the build moves. A build stages beside itself: the host's copy, not the tree's.

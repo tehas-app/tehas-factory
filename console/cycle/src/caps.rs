@@ -441,7 +441,7 @@ mod tests {
     fn fixture() -> String {
         std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../test/fixtures/headless-c5ddc0a/capabilities.json"
+            "/../../test/fixtures/headless-1.0.0/capabilities.json"
         ))
         .unwrap()
     }
@@ -452,8 +452,8 @@ mod tests {
         assert_eq!(
             unsupported(
                 &caps,
-                "work",
-                "--timeout 360 --json --restart",
+                Driver::Classic.verb(),
+                "--timeout 360 --json --restart --continue-pr",
                 "PI_ENSEMBLE_SUBAGENT_MODEL PI_ENSEMBLE_MODEL_DEVELOPER",
                 "handoffChannel"
             )
@@ -462,6 +462,21 @@ mod tests {
         );
         assert!(reads_images(&caps));
         assert_eq!(mode(&caps, "planTurns", None), ("native", 0));
+    }
+
+    #[test]
+    fn bare_work_of_the_1_0_runner_is_lean_and_refuses_the_classic_flags() {
+        assert_eq!(
+            unsupported(
+                &fixture(),
+                "work",
+                "--timeout 360 --json --restart --continue-pr",
+                "",
+                ""
+            )
+            .unwrap(),
+            "the flag --restart\nthe flag --continue-pr\n"
+        );
     }
 
     #[test]
@@ -540,7 +555,7 @@ mod tests {
     #[test]
     fn work_lean_is_asked_its_own_flags_and_its_result_schema() {
         let a = with(
-            r#""verbs":{"work":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
+            r#""verbs":{"work-classic":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
             "features":{"workLeanResultSchema":5,"leanHandoffHost":true}"#,
         );
         assert_eq!(
@@ -559,14 +574,14 @@ mod tests {
             "the flag --restart\n"
         );
         let old = with(
-            r#""verbs":{"work":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
+            r#""verbs":{"work-classic":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
         );
         assert_eq!(
             unsupported(&old, "work-lean", "--timeout 360 --json", "", "leanDeadline").unwrap(),
             "the feature workLeanResultSchema 5\nthe flag --timeout\nthe flag --json\nthe feature leanDeadline\n"
         );
         assert_eq!(
-            unsupported(&old, "work", "--timeout 360 --json", "", "").unwrap(),
+            unsupported(&old, Driver::Classic.verb(), "--timeout 360 --json", "", "").unwrap(),
             ""
         );
     }

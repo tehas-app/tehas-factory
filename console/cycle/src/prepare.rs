@@ -2054,7 +2054,14 @@ mod tests {
         let tag = "tehas-sandbox:latest";
         // The image is the word before the runner, as the table of runs reads it.
         let image = |seen: &Seen| {
-            let words = run_words(&r, &json!({}), &[], "cid", &run_image(seen, tag), "work");
+            let words = run_words(
+                &r,
+                &json!({}),
+                &[],
+                "cid",
+                &run_image(seen, tag),
+                Driver::Classic.verb(),
+            );
             let at = words.iter().position(|w| w == sandbox::RUNNER).unwrap();
             (words[at - 1].clone(), words)
         };

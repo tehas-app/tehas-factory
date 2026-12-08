@@ -148,7 +148,10 @@ fn verb_line(w: &World) -> String {
 }
 
 fn classic(w: &World, more: &str) -> String {
-    format!("{} {RUNNER} work 7 --timeout 360 --json {more}", w.image)
+    format!(
+        "{} {RUNNER} work-classic 7 --timeout 360 --json {more}",
+        w.image
+    )
 }
 
 fn lean(w: &World) -> String {
@@ -307,7 +310,7 @@ fn the_image_and_the_working_directory_come_from_the_settings() {
     let (w, _) = ran("image");
     has(
         &w.cycle_args().join(" "),
-        &format!("{} {RUNNER} work 7 --timeout 360 --json", w.image),
+        &format!("{} {RUNNER} work-classic 7 --timeout 360 --json", w.image),
     );
     assert_eq!(w.after("-w"), [w.inside.to_string_lossy().into_owned()]);
 }
