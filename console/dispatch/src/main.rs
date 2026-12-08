@@ -445,6 +445,13 @@ mod tests {
         Arc::new(AtomicU64::new(0))
     }
 
+    /// A home with no state files, never made on the disk: `site` asks the
+    /// home for the bot's login and id, and a home that is not there
+    /// answers the defaults and writes nothing.
+    fn no_home() -> PathBuf {
+        std::env::temp_dir().join(format!("ds-{}-nohome", std::process::id()))
+    }
+
     /// The maker the adapter branch must never run: a site of the
     /// repository, its gh runner included, is the built-in branch's own.
     fn no_site() -> tehas_github::GitHubSite {
@@ -699,7 +706,7 @@ mod tests {
     fn the_built_in_maker_counts_only_calls_that_run() {
         let counted = calls();
         let _made = site(
-            &temp("home"),
+            &no_home(),
             REPO,
             tehas_github::host_gh(),
             None,
