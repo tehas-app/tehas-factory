@@ -658,7 +658,7 @@ t_console_source() {
   local member from=${2:-$T_ROOT}
   mkdir -p "$1/console"
   cp -R "$from/console/Cargo.toml" "$from/console/Cargo.lock" "$from/console/src" "$1/console/"
-  for member in adapter-api analytics attach core cycle describe dispatch front github host-feed items mcp mesh-feed operator ops plugin plugin-api plugin-gate ports store wiki-collect wiki-render xtask; do
+  for member in adapter adapter-api analytics attach core cycle describe dispatch front github host-feed items mcp mesh-feed operator ops plugin plugin-api plugin-gate ports store wiki-collect wiki-render xtask; do
     mkdir -p "$1/console/$member"
     cp -R "$from/console/$member/Cargo.toml" "$from/console/$member/src" "$1/console/$member/"
     [ ! -d "$from/console/$member/assets" ] || cp -R "$from/console/$member/assets" "$1/console/$member/"

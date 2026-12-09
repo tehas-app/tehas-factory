@@ -635,6 +635,13 @@ impl Given for Host {
     fn files(&mut self) -> &mut Files {
         &mut self.files
     }
+
+    /// The host the ports' fake answers its remotes of: the one host the
+    /// laws' remotes name, so a remote of it crosses and one of another
+    /// host is refused (10.7).
+    fn remote_hosts(&self) -> Vec<String> {
+        vec!["fake.test".to_string()]
+    }
 }
 
 /// The most bytes the probe host reads of a file at once: small, so a
