@@ -265,20 +265,22 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
 
 /// The menu's entry of a ready plugin: its name and label, and each view
 /// granted, v1's `view` as the view `view` at its folder `/`. A plugin is
-/// considered only when granted `menu` or the bare v1 word `view`; a
-/// `view:<id>` alone never lists, and no entry comes of a plugin with
-/// neither, `menu` included, when no view is granted.
+/// considered only when granted `menu` or the bare v1 word `view`; the
+/// bare word brings v1's view only, in place of a panel, and a
+/// `view:<id>` is listed only when `menu` is granted, so no entry comes
+/// of a plugin with neither, `menu` included, when no view is granted.
 fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_json::Value> {
     use tehas_core::plugin::manifest::Open;
     if !(caps.contains(&Cap::Menu) || caps.contains(&Cap::View)) {
         return None;
     }
+    let menu = caps.contains(&Cap::Menu);
     let mut views = Vec::new();
     if let (Some(label), true) = (&shown.panel, caps.contains(&Cap::View)) {
         views.push(serde_json::json!({"id": "view", "label": label, "url": base, "open": "dock"}));
     }
     for v in &shown.views {
-        if caps.contains(&Cap::ViewOf(v.id.clone())) {
+        if menu && caps.contains(&Cap::ViewOf(v.id.clone())) {
             let open = match v.open {
                 Open::Dock => "dock",
                 // A menu opens a view in the dock or a new tab only, so a
@@ -298,7 +300,8 @@ fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_j
 }
 
 /// `live/plugins.json`: each ready plugin granted `menu` or the bare v1
-/// word `view`, with its granted views, or no file when there are none.
+/// word `view`, with the views the menu lists, or no file when there are
+/// none.
 /// Written whole through a new file and a rename, so the front pages
 /// never read half of it.
 fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {

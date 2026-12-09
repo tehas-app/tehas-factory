@@ -592,9 +592,9 @@ app's key, or, for an app made before, from `tehas setup --app-client-id <id>
 --app-secret-file <file>` ([A GitHub App](/github-app#the-client-for-the-plugins-sign-in)).
 
 `tehas update` lists each view in the plugins menu: a ready plugin granted
-`menu`, or the bare v1 word `view`, is listed with each view it is
-granted, and a `view:<id>` granted without `menu` is still served behind
-the sign-in but is not in the menu. v1's `view`: for each plugin that is
+`menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters
+the menu only when `menu` is granted. Granted without `menu` it is still
+served behind the sign-in but is not listed. v1's `view`: for each plugin that is
 ready at its pin, has `view` granted and a `view` in its manifest, it
 lists the view `view` in `live/plugins.json` with the manifest's
 `view.label` and the URL
