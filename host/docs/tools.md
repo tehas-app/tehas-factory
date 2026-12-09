@@ -119,6 +119,11 @@ and the parts' commands. The rule is in
 `docs/specs/2026-11-21-part-commands.md` of the platform repository, and
 [the contract](/contract#the-commands-of-other-parts) keeps it through 2.x.
 
+Each release also carries its plugin lists as assets of their own,
+`plugins-default` and `plugins-blessed`, the release's default vetted
+entries (`api/plugins-default`) and its blessed list
+(`api/plugins-blessed`), each with a `.minisig` signed with the release key.
+
 ## Instance settings
 
 Set in `instance.env` in the instance directory. `instances/example/instance.env`
