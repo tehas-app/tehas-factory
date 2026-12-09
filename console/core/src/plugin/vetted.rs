@@ -869,8 +869,8 @@ impl Blessing {
 /// for others the newest vetted entry of the list that is not revoked,
 /// fits the grants the factory gave and whose world the host supports.
 /// `blessed` is what a [`Blessing`] answers for the plugin's repository,
-/// by its immutable id; build the case with [`WhichCase::with_blessing`]
-/// rather than setting it by hand. `revoked` is the accepted record's
+/// by its immutable id; [`WhichCase::with_blessing`] is the type's only
+/// constructor outside this module. `revoked` is the accepted record's
 /// revocation answer. A revoked adapter falls back to the newest
 /// non-revoked entry the host has, the release's default included, and
 /// holds only when there is none.
@@ -879,9 +879,10 @@ pub struct WhichCase<'a> {
     pub defaults: &'a Defaults,
     pub plugin: &'a str,
     /// What a [`Blessing`] answers for the plugin's repository, by its
-    /// immutable id. [`WhichCase::with_blessing`] sets it; nothing else
-    /// should answer blessed for the gate path.
-    pub blessed: bool,
+    /// immutable id. Private on purpose: [`WhichCase::with_blessing`]
+    /// is the only thing that sets it, so the gate path's blessed
+    /// answer has one source.
+    blessed: bool,
     pub pins: &'a BTreeMap<String, Option<Pin>>,
     /// The grants the factory gave (part 4).
     pub grants_given: &'a [String],
