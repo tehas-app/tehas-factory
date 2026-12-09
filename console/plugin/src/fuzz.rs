@@ -31,7 +31,7 @@ pub fn gate_paths(bytes: &[u8]) {
             Route::File(parts) => {
                 assert_eq!(parts, p.0, "a file route lost its parts");
                 assert!(
-                    p.0.first().map_or(true, |first| !first.starts_with('_')),
+                    p.0.first().is_none_or(|first| !first.starts_with('_')),
                     "a gate name read as a file: {text:?}"
                 );
             }
