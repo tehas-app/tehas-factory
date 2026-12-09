@@ -6,6 +6,11 @@
 //! in `flags` as false and not in `features`. Promoting one to shipped only
 //! adds.
 //!
+//! A shipped feature may be held: its word is in `features` and its settings
+//! are public, but a release refuses its switch set to on, with 78 and a
+//! reason that says the release does not turn it on, and holds it off. Its
+//! own settings are checked by their rules and do nothing. Plugins is held.
+//!
 //! A test turns a building feature on by naming it in [`TEST_VAR`], in the
 //! environment it starts a program with. A build with debug assertions, the
 //! tests', reads it, and so does a lab build, which `install.sh --lab-build`
@@ -63,10 +68,11 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
-    // docs/specs/2026-11-21-plugins.md: the gate's program and unit.
+    // docs/specs/2026-11-21-plugins.md: the gate's program and unit. Held
+    // off on a release (HELD).
     Feature {
         name: "plugins",
-        stage: Stage::Building,
+        stage: Stage::Shipped,
         setting: "TEHAS_PLUGIN",
         shape: Shape::Switch,
         settings: &[
@@ -86,12 +92,12 @@ pub const FEATURES: &[Feature] = &[
     // Its selector takes no value yet (settings/rules.rs).
     Feature {
         name: "adapter",
-        stage: Stage::Building,
+        stage: Stage::Shipped,
         setting: "TEHAS_ADAPTER",
         shape: Shape::Selector,
         settings: &[],
         since: "v2.0.0-beta.1",
-        programs: &[],
+        programs: &["tehas-adapter"],
         units: &[],
     },
     // The adapter's upstream, its pinning and its egress refusals, and each
@@ -201,8 +207,22 @@ fn reads(debug: bool, marker: Option<&str>) -> bool {
     debug || lab_marker(marker)
 }
 
+/// The shipped features a release holds off: only a test that names one
+/// in [`TEST_VAR`] turns it on.
+const HELD: &[&str] = &["plugins"];
+
 fn find(name: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.name == name)
+}
+
+fn held(feature: &Feature) -> bool {
+    HELD.contains(&feature.name)
+}
+
+/// Whether a release turns the feature on when its setting asks: shipped
+/// and not held.
+fn released(feature: &Feature) -> bool {
+    feature.stage == Stage::Shipped && !held(feature)
 }
 
 fn usable(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
@@ -211,7 +231,7 @@ fn usable(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
 
 /// `tested` is whether this build reads [`TEST_VAR`].
 fn usable_in(feature: &Feature, get: &dyn Fn(&str) -> String, tested: bool) -> bool {
-    feature.stage == Stage::Shipped
+    released(feature)
         || tested
             && get(TEST_VAR)
                 .split_whitespace()
@@ -229,7 +249,8 @@ fn turned_on(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
 }
 
 /// Whether the line `value` of a feature's setting asks for it while it is
-/// still being built: a switch set to on, or a selector given any value.
+/// still being built or held: a switch set to on, or a selector given any
+/// value.
 fn asks(feature: &Feature, value: &str) -> bool {
     match feature.shape {
         Shape::Switch => switch(value) == Some(true),
@@ -237,9 +258,21 @@ fn asks(feature: &Feature, value: &str) -> bool {
     }
 }
 
-/// The reason the load gives for a building feature's setting `asks`, without
-/// the file.
+/// The reason the load gives for a building or held feature's setting
+/// `asks`, without the file.
 fn asked(feature: &Feature) -> String {
+    if feature.stage == Stage::Shipped {
+        return match feature.shape {
+            Shape::Switch => format!(
+                "{} is on and this release does not turn {} on: set it to off or take the line out",
+                feature.setting, feature.name
+            ),
+            Shape::Selector => format!(
+                "{} is set and this release does not turn {} on: take the line out",
+                feature.setting, feature.name
+            ),
+        };
+    }
     match feature.shape {
         Shape::Switch => format!(
             "{} is on and {} is still being built in this release: set it to off or take the line out",
@@ -318,8 +351,8 @@ pub fn building_setting(name: &str) -> bool {
         .any(|f| f.setting == name || f.settings.contains(&name))
 }
 
-/// A building feature's switch set to on, or its selector given a value, as
-/// the load refuses it. Err is the reason, without the file.
+/// A building or held feature's switch set to on, or its selector given a
+/// value, as the load refuses it. Err is the reason, without the file.
 pub fn refuse_building(get: &dyn Fn(&str) -> String) -> Result<(), String> {
     match FEATURES
         .iter()
@@ -336,11 +369,26 @@ pub fn refuse_building(get: &dyn Fn(&str) -> String) -> Result<(), String> {
 /// the name a value; for a family's row (`rules::FAMILY`), by one of the
 /// real names the instance set, so the refusal names the line the instance
 /// has, as the update's list does. Err is the reason, without the file.
+/// A held feature's own settings are not refused: their rules check them.
 pub fn refuse_building_settings(
     set: &dyn Fn(&str) -> Option<String>,
     get: &dyn Fn(&str) -> String,
 ) -> Result<(), String> {
-    for f in FEATURES.iter().filter(|f| !usable(f, get)) {
+    refuse_settings_of(FEATURES, set, get, reads_test_var())
+}
+
+/// [`refuse_building_settings`] over `features`; `tested` is whether this
+/// build reads [`TEST_VAR`].
+fn refuse_settings_of(
+    features: &[Feature],
+    set: &dyn Fn(&str) -> Option<String>,
+    get: &dyn Fn(&str) -> String,
+    tested: bool,
+) -> Result<(), String> {
+    let building = features
+        .iter()
+        .filter(|f| f.stage == Stage::Building && !usable_in(f, get, tested));
+    for f in building {
         if let Some(name) = f.settings.iter().find_map(|row| set(row)) {
             return Err(format!(
                 "{name} is set and {} is still being built in this release: take the line out",
@@ -352,14 +400,26 @@ pub fn refuse_building_settings(
 }
 
 /// Every line of `text`, a file named `file`, that the load refuses for a
-/// feature still being built: its switch set on, or one of its own settings
-/// given a value. One line each, as the load words it, so an update names them
-/// all at once.
+/// feature still being built or held: its switch set on, or one of a
+/// building feature's own settings given a value. One line each, as the load
+/// words it, so an update names them all at once.
 pub fn found_in(text: &[u8], file: &str) -> Vec<String> {
     found_in_with(text, file, &env)
 }
 
 fn found_in_with(text: &[u8], file: &str, get: &dyn Fn(&str) -> String) -> Vec<String> {
+    found_in_of(FEATURES, text, file, get, reads_test_var())
+}
+
+/// [`found_in`] over `features`; `tested` is whether this build reads
+/// [`TEST_VAR`].
+fn found_in_of(
+    features: &[Feature],
+    text: &[u8],
+    file: &str,
+    get: &dyn Fn(&str) -> String,
+    tested: bool,
+) -> Vec<String> {
     let value = |name: &str| crate::settings::renamed::value_in(text, name).unwrap_or_default();
     // A family's row stands for each name of it the file sets.
     let names = |row: &str| -> Vec<String> {
@@ -380,9 +440,12 @@ fn found_in_with(text: &[u8], file: &str, get: &dyn Fn(&str) -> String) -> Vec<S
         names
     };
     let mut found = Vec::new();
-    for f in FEATURES.iter().filter(|f| !usable(f, get)) {
+    for f in features.iter().filter(|f| !usable_in(f, get, tested)) {
         if asks(f, &value(f.setting)) {
             found.push(format!("{} (see {file})", asked(f)));
+        }
+        if f.stage == Stage::Shipped {
+            continue;
         }
         let set = f.settings.iter().flat_map(|row| names(row));
         for name in set.filter(|n| !value(n).is_empty()) {
@@ -406,6 +469,10 @@ pub fn needs(name: &str, what: &str, get: &dyn Fn(&str) -> String) -> Result<(),
     };
     if on_in(name, get) {
         Ok(())
+    } else if !usable(f, get) && f.stage == Stage::Shipped {
+        Err(format!(
+            "{what} needs the feature {name}, and this release does not turn {name} on"
+        ))
     } else if !usable(f, get) {
         Err(format!(
             "{what} needs the feature {name}, and {name} is still being built in this release"
@@ -430,7 +497,8 @@ pub struct Tested {
     pub lab: bool,
     /// Whether it is set and not blank.
     pub set: bool,
-    /// The building features it names, in the registry's order.
+    /// The features it names that a release does not turn on, building or
+    /// held, in the registry's order.
     pub features: Vec<&'static str>,
 }
 
@@ -452,7 +520,7 @@ pub fn test_features_in(get: &dyn Fn(&str) -> String, read: bool, lab: bool) -> 
     }
     let features = FEATURES
         .iter()
-        .filter(|f| f.stage == Stage::Building && value.split_whitespace().any(|w| w == f.name))
+        .filter(|f| !released(f) && value.split_whitespace().any(|w| w == f.name))
         .map(|f| f.name)
         .collect();
     Some(Tested {
@@ -715,6 +783,37 @@ mod tests {
     }
 
     #[test]
+    fn a_building_copy_of_plugins_refuses_its_switch_and_every_own_setting() {
+        let copy = [building_plugins()];
+        let none = vars(&[]);
+        for setting in copy[0].settings {
+            let real = if setting.ends_with(crate::settings::rules::FAMILY) {
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN"
+            } else {
+                setting
+            };
+            let set = |n: &str| (n == *setting).then(|| real.to_string());
+            assert_eq!(
+                refuse_settings_of(&copy, &set, &none, true),
+                Err(format!("{real} is set and plugins is still being built in this release: take the line out"))
+            );
+            let tested = vars(&[(TEST_VAR, "plugins")]);
+            assert_eq!(refuse_settings_of(&copy, &set, &tested, true), Ok(()));
+            assert!(refuse_settings_of(&copy, &set, &tested, false).is_err());
+        }
+        let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_PLUGIN=on\nTEHAS_PLUGIN_GRANTS_FLOORPLAN='0123 view'\nTEHAS_PLUGIN_GRANTS_B=\nTEHAS_PLUGIN_GRANTS_=x\n# TEHAS_PLUGIN_GRANTS_C=x\n";
+        assert_eq!(
+            found_in_of(&copy, text, "/i/instance.env", &none, true),
+            [
+                "TEHAS_PLUGIN is on and plugins is still being built in this release: set it to off or take the line out (see /i/instance.env)",
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN is set and plugins is still being built in this release: take the line out (see /i/instance.env)",
+            ]
+        );
+        let tested = vars(&[(TEST_VAR, "plugins")]);
+        assert!(found_in_of(&copy, text, "/i/instance.env", &tested, true).is_empty());
+    }
+
+    #[test]
     fn the_adapter_is_shipped_and_its_selector_takes_no_value() {
         let name = "adapter";
         let adapter = find(name).unwrap();
@@ -841,7 +940,8 @@ mod tests {
             // A test that can turn the feature on may set its settings.
             assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
         }
-        assert_eq!(installs_in(&tested), (vec![], vec![]));
+        // It installs nothing beside what is installed without it.
+        assert_eq!(installs_in(&tested), installs_in(&vars(&[])));
     }
 
     #[test]
@@ -863,7 +963,8 @@ mod tests {
         let tested = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, name)]);
         assert!(on_in(name, &tested));
         assert_eq!(refuse_building(&tested), Ok(()));
-        assert_eq!(installs_in(&tested), (vec![], vec![]));
+        // It installs nothing beside what is installed without it.
+        assert_eq!(installs_in(&tested), installs_in(&vars(&[])));
     }
 
     #[test]
@@ -901,7 +1002,8 @@ mod tests {
             needs(name, "tehas remote", &vars(&[])),
             Err("tehas remote needs the feature remote-runner, and remote-runner is still being built in this release".to_string())
         );
-        assert_eq!(installs_in(&tested), (vec![], vec![]));
+        // It installs nothing beside what is installed without it.
+        assert_eq!(installs_in(&tested), installs_in(&vars(&[])));
     }
 
     #[test]

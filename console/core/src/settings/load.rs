@@ -443,7 +443,7 @@ fn scan(text: &[u8], file: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The test variables turn on a feature still being built, or keep the
+/// The test variables turn on a feature still being built or held, or keep the
 /// callers on the gh stub. A test sets them in the environment it starts a
 /// program with; a factory's files may not.
 fn test_only(vars: &Vars, host: &dyn Host, instance: &[u8], file: &str) -> Result<(), String> {
