@@ -549,9 +549,10 @@ mod tests {
         };
         let made = Cell::new(0);
         let w = world();
+        let home = installed();
         let (ports, signins) = gate_wiring(
             &found,
-            &installed(),
+            &home,
             || {
                 made.set(made.get() + 1);
                 Ports::new(Arc::new(FakeSite::new(&w)))
@@ -569,6 +570,7 @@ mod tests {
         );
         assert_eq!(ports.public(), Ok(true));
         assert!(signins.handle().is_ok(), "the built-in handles stand");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A client for people trading through a test's fake: what the
@@ -583,9 +585,10 @@ mod tests {
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
         let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
+        let home = installed();
         let (ports, _) = gate_wiring(
             &found,
-            &installed(),
+            &home,
             || unreachable!("the adapter branch builds no site, gh shim included"),
             || exchange_of(&w),
         )
@@ -595,6 +598,7 @@ mod tests {
         // Reads crossed the socket, and the gate wrote nothing.
         assert!(w.sent() > 0);
         assert!(w.wrote().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -765,9 +769,10 @@ mod tests {
         let exchange = World::new()
             .with_account("alice", AccountKind::Person, Standing::Write)
             .sign_in("c0de", "alice");
+        let home = installed();
         let (ports, signins) = gate_wiring(
             &found,
-            &installed(),
+            &home,
             || unreachable!("the adapter branch builds no site, gh included"),
             || exchange_of(&exchange),
         )
@@ -798,6 +803,7 @@ mod tests {
             again.signed_in(&SignInCode::new("c0de")),
             Err(Outcome::Refused(Refusal::Invalid))
         ));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -823,7 +829,8 @@ mod tests {
         // An adapter-branch wiring whose exchange holds no client for
         // people makes no handle: the sign-in preflight stops the gate
         // with 78 before it listens, and never half signs anyone in.
-        let (_, signins) = gate_wiring(&found, &installed(), no_site, || {
+        let home = installed();
+        let (_, signins) = gate_wiring(&found, &home, no_site, || {
             let make: tehas_github::MakeRunner =
                 Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
             let site =
@@ -837,5 +844,6 @@ mod tests {
             signins.handle().is_err(),
             "no client for people is no sign-in"
         );
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

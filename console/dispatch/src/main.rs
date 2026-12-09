@@ -578,7 +578,8 @@ mod tests {
             asked.lock().unwrap().push(name.to_string());
             (name == tehas_core::features::GH_STUB_VAR).then(|| "1".to_string())
         };
-        preflight(&found, &installed()).expect("the direct path needs no operator");
+        let home = installed();
+        preflight(&found, &home).expect("the direct path needs no operator");
         // The only question was the stub's. Neither the selector nor the
         // operator's socket directory is named, so the direct path goes
         // looking for no host.
@@ -586,6 +587,7 @@ mod tests {
             *asked.lock().unwrap(),
             vec![tehas_core::features::GH_STUB_VAR.to_string()]
         );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The one test that takes the adapter branch: the operator's site it
@@ -597,7 +599,8 @@ mod tests {
         let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
         let (name, dir) = served.env();
         let found = lookup(&on(&[(name, dir.to_str().unwrap())]));
-        preflight(&found, &installed()).expect("the operator answers");
+        let home = installed();
+        preflight(&found, &home).expect("the operator answers");
         assert!(OPERATOR.get().is_some(), "the preflight kept the site");
         // The realms came from the question on the bare connection.
         assert!(!poll_site(no_site).realms().is_empty());
@@ -647,6 +650,7 @@ mod tests {
         // alone, for the poll asked no write of its own.
         assert!(world.wrote().is_empty(), "{:?}", world.wrote());
         drop(served);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

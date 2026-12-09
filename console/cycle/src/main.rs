@@ -1370,12 +1370,14 @@ mod tests {
             ASKED.lock().unwrap().push(name.to_string());
             (name == stub).then(|| "1".to_string())
         };
-        preflight(&found, &installed()).expect("the direct path needs no adapter");
+        let home = installed();
+        preflight(&found, &home).expect("the direct path needs no adapter");
         // The one question the environment was asked was the stub: the
         // direct path looks for no socket directory of the operator,
         // and keeps no site: the wiring builds its own.
         assert_eq!(*ASKED.lock().unwrap(), vec![stub.to_string()]);
         assert!(super::OPERATOR.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -1391,9 +1393,10 @@ mod tests {
         w.push("finish/issue-7", "the work", "millwright");
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
+        let installed_home = installed();
         preflight(
             &lookup(&[NAMED, (name, dir.to_str().unwrap())]),
-            &installed(),
+            &installed_home,
         )
         .expect("the operator answers");
         // The realms came from the preflight on the bare connection.
@@ -1446,6 +1449,7 @@ mod tests {
         clear();
         drop(served);
         let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&installed_home);
     }
 
     #[test]
@@ -1539,9 +1543,10 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
+        let installed_home = installed();
         preflight(
             &lookup(&[NAMED, (name, dir.to_str().unwrap())]),
-            &installed(),
+            &installed_home,
         )
         .expect("the operator answers");
         // A recording site in the caller's place, so the handles the wiring
@@ -1596,5 +1601,6 @@ mod tests {
         clear();
         drop(served);
         let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&installed_home);
     }
 }

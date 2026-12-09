@@ -634,6 +634,7 @@ mod tests {
             (Linker::of(links, Some(REPO)).issue(7),),
             (Some("https://github.com/acme/widget/issues/7".to_string()),)
         );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -707,6 +708,7 @@ mod tests {
         assert_eq!(handles(REPO), vec!["code-host"]);
         assert!(w.wrote().is_empty());
         drop(served);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
