@@ -61,6 +61,10 @@ pub struct Feature {
 /// program: a release packs it there and install.sh puts it there.
 pub const ADAPTER_COMPONENT: &str = "adapter/adapter.wasm";
 
+/// Why an install from a checkout leaves the adapter out while it is on, as
+/// install, status and health say it.
+pub const ADAPTER_LEFT_OUT: &str = "tehas-adapter is not installed: the adapter is on, but this tree carries no adapter component, which only a release carries";
+
 pub const FEATURES: &[Feature] = &[
     Feature {
         name: "lean",

@@ -2,7 +2,7 @@
 //!
 //!   console update keeps <home> <work dir>
 //!   console update units
-//!   console update featured
+//!   console update featured <root>
 //!   console update login <root> <login command> <marker>
 //!
 //! `keeps` moves each planning session's kept directory, an older tehas's
@@ -19,11 +19,13 @@
 //! environment. Exit 0, 64 usage.
 //!
 //! `featured` prints what the features that are on install besides the rest
-//! (core/src/features.rs), one per line: `program <name>` for a program of the
-//! workspace, `file <path>` for a file a release carries beside one, its path
-//! under the tree and under the home alike, `unit <name>` for a unit of
-//! host/systemd. It reads the settings
-//! from its environment. Exit 0, 64 usage.
+//! (core/src/features.rs) from the tree at `<root>`, one per line: `program
+//! <name>` for a program of the workspace, `file <path>` for a file a release
+//! carries beside one, its path under the tree and under the home alike,
+//! `unit <name>` for a unit of host/systemd, and `refused <feature> <reason>`
+//! for a feature that is on and that the tree cannot install: the adapter,
+//! whose component only a release carries. It reads the settings from its
+//! environment. Exit 0, 64 usage.
 //!
 //! `login` compares the command root installed for the other accounts,
 //! `<login command>` (/usr/local/bin/tehas), with `<root>/host/login/tehas`.
@@ -164,26 +166,34 @@ pub fn units_verb(given: &[String]) -> u8 {
 }
 
 pub fn featured_verb(given: &[String]) -> u8 {
-    if !given.is_empty() {
-        tell("console update featured: usage: (no arguments)");
+    let [root] = given else {
+        tell("console update featured: usage: <root>");
         return 64;
-    }
-    for line in featured(&|name| env::var(name).unwrap_or_default()) {
+    };
+    for line in featured(Path::new(root), &|name| env::var(name).unwrap_or_default()) {
         say(&line);
     }
     0
 }
 
-fn featured(get: &dyn Fn(&str) -> String) -> Vec<String> {
-    let (programs, units) = features::installs_in(get);
+fn featured(root: &Path, get: &dyn Fn(&str) -> String) -> Vec<String> {
+    let (mut programs, units) = features::installs_in(get);
+    let component = Path::new("libexec").join(features::ADAPTER_COMPONENT);
+    // Only a release carries the adapter's component: a checkout builds none.
+    let refused = programs.contains(&"tehas-adapter") && !root.join(&component).is_file();
+    if refused {
+        programs.retain(|p| *p != "tehas-adapter");
+    }
     // The adapter host reads its component beside it.
     let files = programs
         .contains(&"tehas-adapter")
-        .then(|| format!("file libexec/{}", features::ADAPTER_COMPONENT));
+        .then(|| format!("file {}", component.display()));
+    let refusals = refused.then(|| format!("refused adapter {}", features::ADAPTER_LEFT_OUT));
     let programs = programs.iter().map(|p| format!("program {p}"));
     programs
         .chain(files)
         .chain(units.into_iter().map(|u| format!("unit {u}")))
+        .chain(refusals)
         .collect()
 }
 
@@ -403,52 +413,112 @@ mod tests {
         assert_eq!(units(&on), format!("{base} tehas-plugin-gate.service"));
     }
 
+    fn get(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> String {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_default()
+        }
+    }
+
+    /// A tree as a release unpacks it: the adapter's component in libexec/.
+    fn release_tree(name: &str) -> super::super::testing::Dir {
+        let d = dir(name);
+        d.file(Path::new("libexec").join(features::ADAPTER_COMPONENT), "wasm");
+        d
+    }
+
+    fn refused() -> String {
+        format!("refused adapter {}", features::ADAPTER_LEFT_OUT)
+    }
+
     #[test]
     fn featured_names_the_programs_and_units_of_the_features_that_are_on() {
-        let get = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(k, _)| *k == name)
-                    .map(|(_, v)| v.to_string())
-                    .unwrap_or_default()
-            }
-        };
-        let none: [&str; 0] = [];
-        assert_eq!(featured(&get(&[])), none);
+        let tree = release_tree("featured-release");
+        let root = tree.0.path();
+        let adapter = ["program tehas-adapter", "file libexec/adapter/adapter.wasm"];
+        // The adapter is on with its selector unset: its host is installed
+        // and its component beside it.
+        assert_eq!(featured(root, &get(&[])), adapter);
         // Outsource was dropped in 2.0: its switch installs nothing.
         assert_eq!(
-            featured(&get(&[
-                ("TEHAS_OUTSOURCE", "on"),
-                ("TEHAS_TEST_FEATURES", "outsource")
-            ])),
-            none
+            featured(
+                root,
+                &get(&[
+                    ("TEHAS_OUTSOURCE", "on"),
+                    ("TEHAS_TEST_FEATURES", "outsource")
+                ])
+            ),
+            adapter
         );
         // On, the gate's program and unit are installed.
         assert_eq!(
-            featured(&get(&[
-                ("TEHAS_PLUGIN", "on"),
-                ("TEHAS_TEST_FEATURES", "plugins")
-            ])),
+            featured(
+                root,
+                &get(&[
+                    ("TEHAS_PLUGIN", "on"),
+                    ("TEHAS_TEST_FEATURES", "plugins")
+                ])
+            ),
             [
                 "program tehas-plugin-gate",
+                "program tehas-adapter",
+                "file libexec/adapter/adapter.wasm",
                 "unit tehas-plugin-gate.service"
             ]
         );
-        // On, the adapter host is installed and its component beside it.
+    }
+
+    #[test]
+    fn a_checkout_leaves_the_adapter_out_with_its_reason_and_installs_the_rest() {
+        let tree = dir("featured-checkout");
+        tree.file("libexec/console", "");
+        let root = tree.0.path();
+        for set in [&[][..], &[("TEHAS_ADAPTER", "")][..]] {
+            let pairs: &'static [(&'static str, &'static str)] = set;
+            assert_eq!(featured(root, &get(pairs)), [refused()], "{set:?}");
+        }
         assert_eq!(
-            featured(&get(&[
-                ("TEHAS_ADAPTER", "on"),
-                ("TEHAS_TEST_FEATURES", "adapter")
-            ])),
-            ["program tehas-adapter", "file libexec/adapter/adapter.wasm"]
+            featured(
+                root,
+                &get(&[
+                    ("TEHAS_PLUGIN", "on"),
+                    ("TEHAS_TEST_FEATURES", "plugins")
+                ])
+            ),
+            [
+                "program tehas-plugin-gate".to_string(),
+                "unit tehas-plugin-gate.service".to_string(),
+                refused()
+            ]
         );
-        assert_eq!(featured_verb(&["x".to_string()]), 64);
+    }
+
+    #[test]
+    fn a_release_tree_installs_the_adapter_and_its_component() {
+        let tree = release_tree("featured-release-empty");
+        for set in [&[][..], &[("TEHAS_ADAPTER", "")][..]] {
+            let pairs: &'static [(&'static str, &'static str)] = set;
+            assert_eq!(
+                featured(tree.0.path(), &get(pairs)),
+                ["program tehas-adapter", "file libexec/adapter/adapter.wasm"],
+                "{set:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn featured_takes_the_root_and_nothing_else() {
+        assert_eq!(featured_verb(&[]), 64);
+        assert_eq!(featured_verb(&["a".to_string(), "b".to_string()]), 64);
     }
 
     #[test]
     fn an_install_switches_no_building_feature_on_whatever_its_settings_say() {
         use tehas_core::features::{Stage, FEATURES};
+        let tree = dir("featured-building");
         for value in ["on", "1"] {
             let get = |name: &str| {
                 let building = FEATURES.iter().filter(|f| f.stage == Stage::Building);
@@ -460,8 +530,10 @@ mod tests {
                     String::new()
                 }
             };
-            let installed = featured(&get);
-            assert!(installed.is_empty(), "{value}: {installed:?}");
+            // Only the adapter, shipped and on, is named: left out of a
+            // checkout.
+            let installed = featured(tree.0.path(), &get);
+            assert_eq!(installed, [refused()], "{value}");
             let units = first_units(|name| Some(get(name)));
             assert_eq!(units, ["tehas-dispatch.timer", "tehas-dispatch.path"]);
         }
