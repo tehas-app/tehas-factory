@@ -537,7 +537,7 @@ fn search_for(q: impl serde::Serialize) -> Result<(), Rule> {
 
 /// The search strings that ask another repository's issues, or more than
 /// this one's, or that the host cannot read as one repository's.
-const WIDER: [&str; 63] = [
+const WIDER: [&str; 65] = [
     "repo:evil/secrets is:issue",
     "is:issue repo:evil/secrets",
     "repo:acme/widgets-evil is:issue",
@@ -601,6 +601,8 @@ const WIDER: [&str; 63] = [
     "repo:acme/widgets <x",
     "repo:acme/widgets x>",
     "repo:acme/widgets 'x'",
+    "repo:acme/widgets \"a\\b\"",
+    "repo:acme/widgets a\\b",
 ];
 
 /// Texts that search with anything but one variable as the `query` of

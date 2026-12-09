@@ -762,7 +762,7 @@ mod tests {
 
     /// The search strings that ask another repository's issues, or more
     /// than this one's, or that the gate cannot read as one repository's.
-    const WIDER: [&str; 63] = [
+    const WIDER: [&str; 65] = [
         "repo:evil/secrets is:issue",
         "is:issue repo:evil/secrets",
         "repo:acme/widgets-evil is:issue",
@@ -826,6 +826,8 @@ mod tests {
         "repo:acme/widgets <x",
         "repo:acme/widgets x>",
         "repo:acme/widgets 'x'",
+        "repo:acme/widgets \"a\\b\"",
+        "repo:acme/widgets a\\b",
     ];
 
     const SEARCH_REFUSED: Option<&str> = Some("a GraphQL search of another repository");
@@ -1267,6 +1269,16 @@ mod tests {
                 "x",
             ],
             &["label", "create", "x", "--repo", "acme/widgets", "-S", "x"],
+            &[
+                "label",
+                "create",
+                "x",
+                "--repo",
+                "acme/widgets",
+                "-fR",
+                "evil/secrets",
+            ],
+            &["label", "create", "x", "--repo", "acme/widgets", "-fS", "x"],
             &["graphql"],
             &[],
         ] {
