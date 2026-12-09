@@ -729,6 +729,268 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
     assert_eq!(out, Err(HoldReason::NoEntry));
 }
 
+// ---- the blessed source, and the seam that asks it ----
+
+/// The immutable id of the plugin repository, as `api/plugins-blessed`
+/// would name it.
+const BLESSED_ID: &str = "R_kgDO9876";
+
+/// The list of one plugin whose vetted entry carries the blessed mark,
+/// with the release default of the same entry: what a first-party
+/// blessed plugin looks like to the host.
+fn blessed_fixture() -> (VettedList, Defaults) {
+    let marked = entry_json(COMMIT, &["view", "menu"], &plugin_world())
+        .replace("\"blessed\":false", "\"blessed\":true");
+    let list = parse(
+        list_json(
+            8,
+            "2026-12-31T00:00:00Z",
+            &[row_json("review", "vetted", Some(&marked))],
+        )
+        .as_bytes(),
+    )
+    .expect("fixture");
+    let defaults = Defaults {
+        api: 1,
+        entries: vec![DefaultEntry {
+            plugin: "review".to_string(),
+            list_serial: 8,
+            entry: list.plugins[0].vetted.clone().expect("vetted"),
+        }],
+    };
+    (list, defaults)
+}
+
+fn grants_view_menu() -> Vec<String> {
+    vec!["view".to_string(), "menu".to_string()]
+}
+
+/// The gate path's one call, through the seam: the case comes from the
+/// source, never from a written `blessed`.
+fn run_at_seam(
+    list: &VettedList,
+    defaults: &Defaults,
+    plugin: &str,
+    repository_id: Option<&str>,
+    blessing: &Blessing,
+) -> Result<Running, HoldReason> {
+    let pins = pins_empty();
+    let grants = grants_view_menu();
+    let case = WhichCase::with_blessing(
+        list,
+        defaults,
+        plugin,
+        repository_id,
+        &pins,
+        &grants,
+        blessing,
+    );
+    which_entry(&case, &no_revocations, &supports_all)
+}
+
+#[test]
+fn blessed_only_for_a_listed_immutable_id() {
+    let (list, defaults) = blessed_fixture();
+    let blessing =
+        Blessing::from_list(&format!("# the release's list\n\n{BLESSED_ID}\n")).expect("fixture");
+    let pins = pins_empty();
+    let grants = grants_view_menu();
+    let case = WhichCase::with_blessing(
+        &list,
+        &defaults,
+        "review",
+        Some(BLESSED_ID),
+        &pins,
+        &grants,
+        &blessing,
+    );
+    assert!(case.blessed, "the seam answers from the source");
+    // The named repository runs the blessed path: the release default,
+    // and its list entry never replaces it on its own.
+    let run = run_at_seam(&list, &defaults, "review", Some(BLESSED_ID), &blessing)
+        .expect("the default runs");
+    assert_eq!(run.source, EntrySource::ReleaseDefault);
+    // The id of another repository: the mark is taken for nobody, the
+    // ordinary path answers and runs the list entry.
+    let run = run_at_seam(&list, &defaults, "review", Some("R_other"), &blessing)
+        .expect("the list entry runs");
+    assert_eq!(run.source, EntrySource::List);
+    // No id known is the same answer: fail closed.
+    let run =
+        run_at_seam(&list, &defaults, "review", None, &blessing).expect("the list entry runs");
+    assert_eq!(run.source, EntrySource::List);
+}
+
+#[test]
+fn a_renamed_or_moved_repository_keeps_its_id_and_stays_blessed() {
+    // The file names ids, never owner and name: the entry carries
+    // another owner and name under the same id, and the answer does
+    // not move.
+    let marked = entry_json(COMMIT, &["view", "menu"], &plugin_world())
+        .replace("\"blessed\":false", "\"blessed\":true")
+        .replace(
+            "tehas-app/tehas-plugin-review",
+            "someone-else/plugin-review",
+        );
+    let list = parse(
+        list_json(
+            8,
+            "2026-12-31T00:00:00Z",
+            &[row_json("review", "vetted", Some(&marked))],
+        )
+        .as_bytes(),
+    )
+    .expect("fixture");
+    let defaults = Defaults {
+        api: 1,
+        entries: vec![DefaultEntry {
+            plugin: "review".to_string(),
+            list_serial: 8,
+            entry: list.plugins[0].vetted.clone().expect("vetted"),
+        }],
+    };
+    let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    let run = run_at_seam(&list, &defaults, "review", Some(BLESSED_ID), &blessing)
+        .expect("the renamed repository still runs its default");
+    assert_eq!(run.source, EntrySource::ReleaseDefault);
+}
+
+#[test]
+fn an_unmarked_entry_is_never_blessed_however_the_file_names_it() {
+    let list = parse(&fixture_list(8)).expect("fixture");
+    let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    // review-old is unmarked; the file names an id all the same.
+    let run = run_at_seam(
+        &list,
+        &defaults_none(),
+        "review-old",
+        Some(BLESSED_ID),
+        &blessing,
+    )
+    .expect("the list entry runs");
+    assert_eq!(run.source, EntrySource::List);
+    let pins = pins_empty();
+    let grants = vec!["view".to_string()];
+    let no_defaults = defaults_none();
+    let case = WhichCase::with_blessing(
+        &list,
+        &no_defaults,
+        "review-old",
+        Some(BLESSED_ID),
+        &pins,
+        &grants,
+        &blessing,
+    );
+    assert!(!case.blessed);
+}
+
+#[test]
+fn entries_that_disagree_on_the_mark_bless_nothing() {
+    let (marked_list, marked_defaults) = blessed_fixture();
+    let unmarked = parse(&fixture_list(8)).expect("fixture");
+    let unmarked_entry = unmarked.plugins[0].vetted.clone().expect("vetted");
+    let unmarked_defaults = Defaults {
+        api: 1,
+        entries: vec![DefaultEntry {
+            plugin: "review".to_string(),
+            list_serial: 8,
+            entry: unmarked_entry,
+        }],
+    };
+    let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    let pins = pins_empty();
+    let grants = grants_view_menu();
+    let case = WhichCase::with_blessing(
+        &unmarked,
+        &marked_defaults,
+        "review",
+        Some(BLESSED_ID),
+        &pins,
+        &grants,
+        &blessing,
+    );
+    assert!(!case.blessed, "the list says no, the default says yes");
+    let case = WhichCase::with_blessing(
+        &marked_list,
+        &unmarked_defaults,
+        "review",
+        Some(BLESSED_ID),
+        &pins,
+        &grants,
+        &blessing,
+    );
+    assert!(!case.blessed, "the list says yes, the default says no");
+}
+
+#[test]
+fn an_absent_file_blesses_nobody() {
+    let (list, defaults) = blessed_fixture();
+    // The host with no gate file holds none: the marked entry blesses
+    // nothing on its own.
+    let run = run_at_seam(
+        &list,
+        &defaults,
+        "review",
+        Some(BLESSED_ID),
+        &Blessing::none(),
+    )
+    .expect("the list entry runs, not blessed");
+    assert_eq!(run.source, EntrySource::List);
+    // An empty file says the same as an absent one, and parses.
+    let empty = Blessing::from_list("").expect("an empty file parses");
+    assert!(!empty.names(BLESSED_ID));
+}
+
+#[test]
+fn a_malformed_file_refuses_the_file_whole() {
+    // A bad line below good ids refuses the whole file, naming the
+    // line, so the edge holds none and nothing above it blesses.
+    let text = format!("{BLESSED_ID}\n# a comment\nR kg DO own ed\n");
+    let err = Blessing::from_list(&text).expect_err("a space is no id");
+    assert!(err.contains("line 3"), "{err}");
+    for bad in ["owner/name", "R_kg/DO", "R_kg;DO", &"a".repeat(65)] {
+        assert!(
+            Blessing::from_list(bad).is_err(),
+            "the file names {bad} as a blessed repository"
+        );
+    }
+}
+
+#[test]
+fn a_byte_order_mark_at_the_start_refuses_the_file_by_name() {
+    // A release file saved with a byte order mark blesses nobody, and
+    // the refusal names the mark, so it does not fail in silence.
+    let err = Blessing::from_list(&format!("\u{feff}{BLESSED_ID}\n"))
+        .expect_err("a byte order mark refuses the file");
+    assert!(err.contains("byte order mark"), "{err}");
+}
+
+#[test]
+fn a_line_padded_with_other_whitespace_is_malformed() {
+    // The reader trims ASCII whitespace only: any other whitespace is
+    // content, and content that is no id refuses the file whole. A
+    // padded id blesses nobody rather than blessing a near miss.
+    for bad in [
+        format!("{BLESSED_ID}\u{a0}"),
+        format!("\u{2003}{BLESSED_ID}"),
+        "R\u{a0}other".to_string(),
+    ] {
+        assert!(
+            Blessing::from_list(&bad).is_err(),
+            "the file names {bad:?} as a blessed repository"
+        );
+    }
+}
+
+#[test]
+fn the_reader_keeps_one_id_per_line_and_skips_comments_and_blanks() {
+    let text = format!("# the release's blessed list\n\n  \n# another comment\n{BLESSED_ID}\nR_other\n{BLESSED_ID}\n");
+    let blessing = Blessing::from_list(&text).expect("the fixture file");
+    assert!(blessing.names(BLESSED_ID));
+    assert!(blessing.names("R_other"));
+    assert!(!blessing.names("R_missing"));
+}
+
 // ---- turning one of our own plugins on gives its vetted grants ----
 
 fn entry_of(grants: &[&str]) -> (VettedList, Entry) {

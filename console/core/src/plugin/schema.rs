@@ -251,7 +251,7 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
         "https://github.com/tehas-app/tehas-factory/api/plugin.schema.json"
     );
     closed(&s);
-    for name in ["sample", "empty", "refused", "ready"] {
+    for name in ["sample", "empty", "refused", "ready", "off"] {
         assert!(fits(&api(&format!("plugin.{name}.json")), &s), "{name}");
     }
     let mut built = api("plugin.ready.json");
