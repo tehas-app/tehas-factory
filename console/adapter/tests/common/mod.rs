@@ -152,7 +152,7 @@ pub enum Kind {
     /// bound summed over all of them: the limiter refuses the second
     /// growth, and the export traps where it asked.
     Grow,
-    /// The named export loops: `open` the tickets maker, `meter` the
+    /// The named export loops: `open` the tickets maker, `mark-name` the
     /// site's, `propose` the write's, `dtor` the tickets destructor.
     LoopIn(&'static str),
     /// `[method]code-host.remote` answers this text.
@@ -367,7 +367,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         }
         let loop_export = match kind {
             Kind::LoopIn("open") => f.name == "[static]tickets.open",
-            Kind::LoopIn("meter") => f.name == "meter",
+            Kind::LoopIn("mark-name") => f.name == "mark-name",
             Kind::LoopIn("propose") => f.name == "[method]code-host-writes.propose",
             Kind::LoopIn("board-open") => f.name == "[static]board.open",
             Kind::GrowBoard => f.name == "[static]board.open",

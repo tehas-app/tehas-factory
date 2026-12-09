@@ -199,7 +199,6 @@ fn every_entry_that_lets_guest_code_run_is_armed() {
     // and the cap.
     for (kind, entry) in [
         (Kind::LoopIn("open"), "open"),
-        (Kind::LoopIn("meter"), "meter"),
         (Kind::Loop, "list"),
         (Kind::LoopIn("propose"), "propose"),
     ] {
@@ -217,14 +216,6 @@ fn every_entry_that_lets_guest_code_run_is_armed() {
                 let got = view.tickets(&full(), C);
                 let took = at.elapsed();
                 assert_eq!(got.err(), Some(TIMEOUT), "{entry} answers the timeout");
-                assert!(took < cut, "{entry} ran past its bound: {took:?}");
-            }
-            "meter" => {
-                let held = plain.tickets(&full(), C).expect("the maker answers");
-                drop(held);
-                let at = Instant::now();
-                view.meter(); // the meter loops: only the bound ends it
-                let took = at.elapsed();
                 assert!(took < cut, "{entry} ran past its bound: {took:?}");
             }
             "list" => {
@@ -279,6 +270,26 @@ fn the_making_of_an_instance_is_armed() {
     assert!(
         took >= Duration::from_secs(25) && took < Duration::from_secs(60),
         "the making ran to the cap of a call and no further: {took:?}"
+    );
+}
+
+#[test]
+fn the_site_its_own_call_is_armed() {
+    // The site's own export runs as any other entry: the view's call arms
+    // the pass before it enters, and the loop is cut there. The pass was
+    // last armed by the making, at the cap of a call (some 29 seconds):
+    // taken that arm, the call would run on it and the time would show
+    // it. In process, not over the wire: the served site calls the export
+    // under the connection's own view, and the frame's time reaches the
+    // pre-check and the opening, not the export.
+    let (_engine, adapter) = shim(ShimData::new(), Kind::LoopIn("mark-name"));
+    let view = adapter.until(At::new(secs() + 2));
+    let at = Instant::now();
+    let _name = view.mark_name(&p::Mark::Epic); // the export loops: the bound ends it
+    let took = at.elapsed();
+    assert!(
+        took < Duration::from_secs(10),
+        "the site call ran to its bound and no further: {took:?}"
     );
 }
 
