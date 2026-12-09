@@ -918,7 +918,10 @@ fn diff_clone(settings: &[(&str, &str)]) -> (Clone, String, String) {
     git(at, &["commit", "-q", "-m", "The lockbox added"]);
     let before = git(at, &["rev-parse", "HEAD"]);
     write(&lockbox, "v", "two\n");
-    git(&lockbox, &["commit", "-q", "-a", "-m", &format!("{SECRET} subject")]);
+    git(
+        &lockbox,
+        &["commit", "-q", "-a", "-m", &format!("{SECRET} subject")],
+    );
     write(at, "secrets/k", &format!("{SECRET} two\n"));
     write(at, "kept.txt", "two\n");
     git(at, &["add", "-A"]);
