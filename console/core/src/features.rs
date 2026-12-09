@@ -37,6 +37,10 @@ pub struct Feature {
     pub units: &'static [&'static str],
 }
 
+/// Where the adapter host reads its component, under the directory of its
+/// program: a release packs it there and install.sh puts it there.
+pub const ADAPTER_COMPONENT: &str = "adapter/adapter.wasm";
+
 pub const FEATURES: &[Feature] = &[
     Feature {
         name: "lean",

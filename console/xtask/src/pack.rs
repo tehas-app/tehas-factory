@@ -52,6 +52,8 @@ pub struct Args {
     pub console: String,
     /// The path of each of PROGRAMS, empty when it was not given.
     pub programs: [String; 10],
+    /// The adapter's component, empty when it was not given.
+    pub component: String,
     pub arch: String,
     pub commit: String,
     pub rukas_commit: String,
@@ -80,6 +82,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Fail> {
         };
         match arg {
             "--console" => a.console = value("a path")?,
+            "--component" => a.component = value("a path")?,
             "--arch" => a.arch = value("x86_64 or aarch64")?,
             "--commit" => a.commit = value("a commit")?,
             "--rukas-commit" => a.rukas_commit = value("a commit")?,
@@ -181,6 +184,62 @@ pub fn pin_env(text: &str, key: &str, value: &str) -> Option<String> {
     }
     out.push_str(&format!("{key}={value}\n"));
     Some(out)
+}
+
+/// The pin of the adapter's component, in the tree.
+const PIN: &str = "api/adapter/component.pin";
+
+/// What the pin names: the github plugin's tag, the sha256 of its release
+/// asset and of the component inside it.
+#[derive(Debug, PartialEq)]
+struct Pin {
+    tag: String,
+    asset: String,
+    component: String,
+}
+
+/// The pin's text: `tag=`, `asset-sha256=` and `component-sha256=`, one
+/// line each in that order and nothing else, each hash 64 lowercase hex.
+fn component_pin(text: &str) -> Result<Pin, String> {
+    const KEYS: [&str; 3] = ["tag", "asset-sha256", "component-sha256"];
+    let Some(body) = text.strip_suffix('\n') else {
+        return Err("the last line has no newline".into());
+    };
+    let lines: Vec<&str> = body.split('\n').collect();
+    if lines.len() != KEYS.len() {
+        return Err(format!(
+            "{} lines, and a pin is three: {}",
+            lines.len(),
+            KEYS.join(", ")
+        ));
+    }
+    let mut values = [String::new(), String::new(), String::new()];
+    for ((line, key), slot) in lines.iter().zip(KEYS).zip(&mut values) {
+        let Some(value) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) else {
+            return Err(format!("{line:?} is not the {key}= line"));
+        };
+        let (ok, want) = if key == "tag" {
+            (
+                is_tag(value),
+                "a tag of the plugin, vX.Y.Z or a prerelease of one",
+            )
+        } else {
+            (
+                tehas_core::grammar::is_hex(value, 64, 64),
+                "64 lowercase hex digits",
+            )
+        };
+        if !ok {
+            return Err(format!("{key} is {value:?}, not {want}"));
+        }
+        *slot = value.to_string();
+    }
+    let [tag, asset, component] = values;
+    Ok(Pin {
+        tag,
+        asset,
+        component,
+    })
 }
 
 /// `[ -f ]`: a regular file, after links.
@@ -362,6 +421,20 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
             return fail(64, format!("not a program the pack can run: {p}"));
         }
     }
+    // The host reads its component beside it: neither goes without the other.
+    let adapter = PROGRAMS
+        .iter()
+        .zip(&a.programs)
+        .find_map(|((_, name), p)| (*name == "tehas-adapter").then_some(p.as_str()))
+        .unwrap_or_default();
+    match (adapter.is_empty(), a.component.is_empty()) {
+        (false, true) => return fail(64, "--adapter needs --component"),
+        (true, false) => return fail(64, "--component needs --adapter"),
+        _ => {}
+    }
+    if !a.component.is_empty() && !is_file(&here(&a.component)) {
+        return fail(64, format!("no component at: {}", a.component));
+    }
     // Git and a registry answer in either case; versions.env holds one shape.
     let commit = a.commit.to_lowercase();
     let rukas_commit = a.rukas_commit.to_lowercase();
@@ -426,6 +499,32 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     ] {
         if let Some(missing) = list.iter().find(|e| !ok(&at(e))) {
             return fail(1, format!("{missing} is missing from {rd}"));
+        }
+    }
+    // The component is the one the pin names, held to the adapter's world.
+    if !a.component.is_empty() {
+        let Ok(text) = fs::read_to_string(at(PIN)) else {
+            return fail(1, format!("{PIN} is missing from {rd}"));
+        };
+        let pin = component_pin(&text).or_else(|why| fail(1, format!("{rd}/{PIN}: {why}")))?;
+        let Ok(bytes) = fs::read(at(&a.component)) else {
+            return fail(1, format!("cannot read {}", a.component));
+        };
+        let hash = tehas_core::sum::sha256_hex(&bytes);
+        if hash != pin.component {
+            return fail(
+                1,
+                format!(
+                    "{}: sha256 {hash} is not the component {PIN} pins, {} of the github plugin's {}",
+                    a.component, pin.component, pin.tag
+                ),
+            );
+        }
+        if let Err(why) = crate::adapter_component::held(&root, &bytes) {
+            return fail(
+                1,
+                format!("{} is not of the adapter's world: {why}", a.component),
+            );
         }
     }
     // What is packed is the --console build, never one a run of install.sh or
@@ -534,6 +633,16 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         let to = libexec.join(dest);
         if fs::copy(at(p), &to).is_err() || !chmod_755(&to) {
             return fail(1, format!("cannot copy {p}"));
+        }
+    }
+    if !a.component.is_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let to = libexec.join(tehas_core::features::ADAPTER_COMPONENT);
+        let copied = to.parent().is_some_and(|d| fs::create_dir_all(d).is_ok())
+            && fs::copy(at(&a.component), &to).is_ok()
+            && fs::set_permissions(&to, fs::Permissions::from_mode(0o644)).is_ok();
+        if !copied {
+            return fail(1, format!("cannot copy {}", a.component));
         }
     }
 
