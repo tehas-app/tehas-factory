@@ -144,8 +144,9 @@ In order, stopping at the first step that fails:
    answers the id of `TEHAS_REPO`, and the store keeps the first id it
    is given. The adapter's writes are held to that id before anything
    is sent: the writes of a site's ticket, blueprint and code host
-   handles, the remote the code host gives for a push, and the
-   console's ticket writes. So a name that has moved to another
+   handles, the remote the code host gives for a push, the console's
+   ticket writes, and the writes and the push remote a program makes
+   through the adapter host. So a name that has moved to another
    repository writes nothing, and a write whose check GitHub cannot
    answer is refused too; every write of a pinned site is refused while
    the state store cannot say what the id on record is, and the run

@@ -130,7 +130,7 @@ fn main() {
     // now, so a host that is down, silent or unreadable stops the poll
     // before its lock, before any write and before a gh runs, with no
     // request of its own sent and no write handle asked anywhere.
-    if let Err(why) = preflight(&|name| std::env::var(name).ok()) {
+    if let Err(why) = preflight(&|name| std::env::var(name).ok(), Path::new(&home)) {
         eprintln!("tehas-dispatch: the adapter is not reachable: {why}");
         std::process::exit(78);
     }
@@ -176,14 +176,17 @@ fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
 /// connection before any handle opens: `Err` names a host that is down,
 /// silent or unreadable, and the command stops on it before the poll runs,
 /// with no request of its own sent and no write handle asked anywhere. With
-/// the setting off, the default, nothing is asked and nothing is kept.
-fn preflight(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+/// the setting off, the default, nothing is asked and nothing is kept. Its
+/// writes are pinned by the id on record under `home`, as the built-in
+/// site's are (#3437).
+fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(), String> {
     if !adapter_on(lookup) {
         return Ok(());
     }
     let site = tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::Dispatch,
+        tehas_github::project_pin(home),
     )
     .map(|site| std::sync::Arc::new(site) as std::sync::Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)?;
@@ -522,7 +525,7 @@ mod tests {
             asked.lock().unwrap().push(name.to_string());
             (name == tehas_core::features::TEST_VAR).then(|| "adapter".to_string())
         };
-        preflight(&found).expect("the built-in branch needs no operator");
+        preflight(&found, &no_home()).expect("the built-in branch needs no operator");
         // The only questions were the registry's: the feature and its
         // switch. The operator's socket directory is never named, so the
         // built-in branch goes looking for no host.
@@ -544,7 +547,7 @@ mod tests {
         let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
         let (name, dir) = served.env();
         let found = lookup(&on(&[(name, dir.to_str().unwrap())]));
-        preflight(&found).expect("the operator answers");
+        preflight(&found, &no_home()).expect("the operator answers");
         assert!(OPERATOR.get().is_some(), "the preflight kept the site");
         // The realms came from the question on the bare connection.
         assert!(!poll_site(no_site).realms().is_empty());
@@ -652,7 +655,7 @@ mod tests {
 
         // The setting is on and the operator gave no directory.
         let found = lookup(&on(&[]));
-        let Err(why) = preflight(&found) else {
+        let Err(why) = preflight(&found, &no_home()) else {
             panic!("a poll ran with no socket directory to ask");
         };
         assert!(why.contains(SOCK_DIR), "{why}");
@@ -660,7 +663,7 @@ mod tests {
         // A directory given that holds no sockets.
         let empty = temp("empty");
         let found = lookup(&on(&[(SOCK_DIR, empty.to_str().unwrap())]));
-        let Err(why) = preflight(&found) else {
+        let Err(why) = preflight(&found, &no_home()) else {
             panic!("a poll ran where nothing listens");
         };
         assert!(
@@ -671,7 +674,7 @@ mod tests {
         // A bound host that takes the bytes and answers nothing.
         let (broken, got) = broken_host();
         let found = lookup(&on(&[(SOCK_DIR, broken.to_str().unwrap())]));
-        let Err(why) = preflight(&found) else {
+        let Err(why) = preflight(&found, &no_home()) else {
             panic!("a silent host answered as an operator");
         };
         assert!(why.contains("realm"), "{why} names the refused question");

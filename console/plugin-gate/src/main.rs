@@ -138,11 +138,17 @@ fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
 /// the operator gives in the environment (10.6). The realm preflight is
 /// asked on the bare connection, before any handle opens: `Err` names a
 /// host that is down, silent or unreadable, which the caller stops on
-/// before it listens, so no byte reaches any host and no gh runs.
-fn adapter_ports(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Ports, String> {
+/// before it listens, so no byte reaches any host and no gh runs. The site
+/// is pinned by the id on record under `home`, as the built-in one is
+/// (#3437).
+fn adapter_ports(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: &std::path::Path,
+) -> Result<Ports, String> {
     tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::PluginGate,
+        tehas_github::project_pin(home),
     )
     .map(|site| Ports::new(Arc::new(site)))
     .map_err(|down| down.why)
@@ -242,11 +248,12 @@ impl Signins for AdapterSignins {
 /// host that is down stops before any file of the App's client is read.
 fn gate_wiring(
     lookup: &dyn Fn(&str) -> Option<String>,
+    home: &std::path::Path,
     built_in: impl FnOnce() -> Ports,
     exchange: impl FnOnce() -> Arc<dyn Signins>,
 ) -> Result<(Ports, Box<dyn Signins>), String> {
     if adapter_on(lookup) {
-        let ports = adapter_ports(lookup)?;
+        let ports = adapter_ports(lookup, home)?;
         let signins: Box<dyn Signins> = Box::new(AdapterSignins {
             ports: ports.clone(),
             exchange: exchange(),
@@ -332,6 +339,7 @@ fn main() {
     // gate's own there too, on a site that trades nothing else.
     let (ports, signins) = match gate_wiring(
         &|name| std::env::var(name).ok(),
+        &home,
         || {
             let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
             let client_id = client(&user_home, tehas_core::plugin::CLIENT_ID_FILE);
@@ -530,6 +538,7 @@ mod tests {
         let w = world();
         let (ports, signins) = gate_wiring(
             &found,
+            &temp("pin"),
             || {
                 made.set(made.get() + 1);
                 Ports::new(Arc::new(FakeSite::new(&w)))
@@ -566,6 +575,7 @@ mod tests {
         let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
         let (ports, _) = gate_wiring(
             &found,
+            &temp("pin"),
             || unreachable!("the adapter branch builds no site, gh shim included"),
             || exchange_of(&w),
         )
@@ -624,20 +634,20 @@ mod tests {
 
         // The setting is on and the operator gave no directory.
         let found = lookup(&adapter_pairs(&[]));
-        assert!(gate_wiring(&found, no_site, no_exchange).is_err());
+        assert!(gate_wiring(&found, &temp("pin"), no_site, no_exchange).is_err());
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, empty.to_str().unwrap())]));
-        assert!(gate_wiring(&found, no_site, no_exchange).is_err());
+        assert!(gate_wiring(&found, &temp("pin"), no_site, no_exchange).is_err());
 
         // A host bound that takes the bytes and answers nothing. It
         // records what reached it: only the realm preflight may arrive,
         // and no handle question after it.
         let (broken, got) = broken_host();
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, broken.to_str().unwrap())]));
-        let Err(why) = gate_wiring(&found, no_site, no_exchange) else {
+        let Err(why) = gate_wiring(&found, &temp("pin"), no_site, no_exchange) else {
             panic!("a silent host answered");
         };
         // The realm preflight refused it, before any handle of the gate.
@@ -697,6 +707,7 @@ mod tests {
             .sign_in("c0de", "alice");
         let (ports, signins) = gate_wiring(
             &found,
+            &temp("pin"),
             || unreachable!("the adapter branch builds no site, gh included"),
             || exchange_of(&exchange),
         )
@@ -739,7 +750,7 @@ mod tests {
 
         // The adapter's own handle still refuses the code exchange: the
         // session's secret is core's (10.1, 10.2), never the host's.
-        let mut remote = adapter_ports(&found)
+        let mut remote = adapter_ports(&found, &temp("pin"))
             .expect("the operator answers")
             .handle()
             .expect("the adapter opens an identity handle");
@@ -752,7 +763,7 @@ mod tests {
         // An adapter-branch wiring whose exchange holds no client for
         // people makes no handle: the sign-in preflight stops the gate
         // with 78 before it listens, and never half signs anyone in.
-        let (_, signins) = gate_wiring(&found, no_site, || {
+        let (_, signins) = gate_wiring(&found, &temp("pin"), no_site, || {
             let make: tehas_github::MakeRunner =
                 Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
             let site =
