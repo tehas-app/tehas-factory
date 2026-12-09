@@ -51,6 +51,10 @@ struct Inner {
 /// no token.
 const WATCHED: usize = 64;
 
+/// The least time an owed renewal answer is read for as its call ends,
+/// though it was due before: one already come in whole is read then.
+const SETTLE_FLOOR: Duration = Duration::from_millis(100);
+
 /// The handle of the call in flight.
 struct Live {
     call: u64,
@@ -241,11 +245,14 @@ impl Line {
     }
 
     /// The answer of a renewal owed, read and put aside by the time it
-    /// was due; none by then leaves the connection out of step.
+    /// was due, or within a short floor where the call ended after that,
+    /// so an answer already come is read; none by then leaves the
+    /// connection out of step.
     fn settle(&mut self) {
         if let Some((call, due)) = self.owed.take() {
+            let by = due.max(Instant::now() + SETTLE_FLOOR);
             let answered = self
-                .recv_by(due)
+                .recv_by(by)
                 .is_ok_and(|f| f.kind == Kind::Callback && f.call == call);
             self.broken |= !answered;
         }
@@ -400,17 +407,74 @@ impl Keys for Desk {
 
     fn secret_in(&self, bytes: &[u8]) -> bool {
         let now = now_secs();
-        let found = |t: &Token| {
-            let secret = t.secret.expose().as_bytes();
-            !secret.is_empty() && bytes.windows(secret.len()).any(|w| w == secret)
-        };
-        lock(&self.inner.live)
-            .as_ref()
-            .is_some_and(|l| found(&l.token))
-            || lock(&self.inner.watch)
-                .iter()
-                .any(|t| t.until.secs() > now && found(t))
+        let live = lock(&self.inner.live).as_ref().map(|l| l.token.clone());
+        let watch = lock(&self.inner.watch);
+        let secrets: Vec<&[u8]> = live
+            .iter()
+            .chain(watch.iter().filter(|t| t.until.secs() > now))
+            .map(|t| t.secret.expose().as_bytes())
+            .collect();
+        holds_any(bytes, &secrets)
     }
+}
+
+/// Whether `bytes` hold any of `secrets`, empty ones aside: one pass over
+/// `bytes` for each length the secrets have, a rolling hash of the window
+/// looked up among the hashes of all the secrets of that length at once,
+/// and a hit compared whole.
+fn holds_any(bytes: &[u8], secrets: &[&[u8]]) -> bool {
+    const BASE: u64 = 257;
+    // A window's hash is looked up only where its low bits are of a hash
+    // wanted: most windows end there.
+    const SEEN: usize = 1 << 12;
+    let hash = |s: &[u8]| {
+        s.iter().fold(0u64, |h, b| {
+            h.wrapping_mul(BASE).wrapping_add(u64::from(*b))
+        })
+    };
+    let mut lengths: Vec<usize> = secrets
+        .iter()
+        .map(|s| s.len())
+        .filter(|n| (1..=bytes.len()).contains(n))
+        .collect();
+    lengths.sort_unstable();
+    lengths.dedup();
+    for n in lengths {
+        let mut want: Vec<(u64, &[u8])> = secrets
+            .iter()
+            .filter(|s| s.len() == n)
+            .map(|s| (hash(s), *s))
+            .collect();
+        want.sort_unstable();
+        let mut seen = vec![false; SEEN];
+        for (h, _) in &want {
+            seen[*h as usize % SEEN] = true;
+        }
+        let top = (1..n).fold(1u64, |p, _| p.wrapping_mul(BASE));
+        let mut h = hash(&bytes[..n]);
+        let mut i = 0;
+        loop {
+            if seen[h as usize % SEEN] {
+                let from = want.partition_point(|(k, _)| *k < h);
+                let hit = want[from..]
+                    .iter()
+                    .take_while(|(k, _)| *k == h)
+                    .any(|(_, s)| &bytes[i..i + n] == *s);
+                if hit {
+                    return true;
+                }
+            }
+            if i + n == bytes.len() {
+                break;
+            }
+            h = h
+                .wrapping_sub(u64::from(bytes[i]).wrapping_mul(top))
+                .wrapping_mul(BASE)
+                .wrapping_add(u64::from(bytes[i + n]));
+            i += 1;
+        }
+    }
+    false
 }
 
 impl Desk {

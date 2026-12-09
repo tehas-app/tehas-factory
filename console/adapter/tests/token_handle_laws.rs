@@ -916,8 +916,8 @@ fn a_renewal_answer_that_came_in_time_is_read_though_its_call_ends_after_it_was_
     assert!(saw[0].wire.is_empty(), "nothing left past the margin");
     assert_eq!(
         saw[0].again,
-        Some((Err(Error::Unavailable(WSent::No)), Vec::new())),
-        "the call's handle went with its renewal"
+        Some((Err(Error::Timeout(WSent::No)), Vec::new())),
+        "the call's time had gone: nothing left"
     );
     raw.open(handle(2, "next", secs() + 3600));
     let end = raw.recv().expect("the next call is answered");
