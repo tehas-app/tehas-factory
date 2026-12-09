@@ -336,6 +336,24 @@ fn another_repositorys_owner_and_name_are_refused() {
     assert_eq!(sent_json(&g, 0)["variables"]["name"], "widgets");
 }
 
+/// A variable the host fills is the host's whatever its name: the adapter
+/// giving it is refused, not overwritten.
+#[test]
+fn a_variable_the_host_fills_is_never_the_adapters() {
+    let mut route = graphql(op("TicketExtras", Kind::Query, EXTRAS), false);
+    route.vars.push((s("space"), Var::Instance(s("north"))));
+    let mut g = gate();
+    g.begin(call(vec![route], 0), soon(), None).unwrap();
+    let body = r#"{"operation":"TicketExtras","variables":{"space":"south","number":7}}"#;
+    assert_eq!(refused(g.request(post(body))), Rule::Body);
+    nothing_sent(&g, Rule::Body);
+    g.request(post(
+        r#"{"operation":"TicketExtras","variables":{"number":7}}"#,
+    ))
+    .unwrap();
+    assert_eq!(sent_json(&g, 0)["variables"]["space"], "north");
+}
+
 /// The adapter never sends a document: a body that carries one, beside
 /// the name or instead of it, is refused, and so is a document of two
 /// operations, which no operation can be made of.
@@ -442,6 +460,9 @@ fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
     }
     for text in [
         "query A { a # } mutation M { x }\n }",
+        "query A { a # c\n }",
+        "query A { a(b: 1} )",
+        "query A { a(b: [1)] }",
         "query A { a } fragment F on Query { b } query A { a }",
         "query A { a } mutation A { a }",
         "query A { a ",
