@@ -49,7 +49,6 @@ into `corpora/<target>/` so CI keeps running it forever.
 
 The parsers of the adapter path (URL and path builder, header filter, the
 frame codec, the egress answer readers) have no target yet: two gates
-compete for the request path, and the note of 2026-12-07 defers them to
-the ruling that picks one. When that lands, the targets are built the
-same way, in the file that holds each parser, so a target never forks
-the parser.
+compete for the request path, and the targets wait for that path to have
+one owner. When it lands, the targets are built the same way, in the
+file that holds each parser, so a target never forks the parser.
