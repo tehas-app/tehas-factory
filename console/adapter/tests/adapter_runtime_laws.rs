@@ -6,17 +6,15 @@
 //! store's bounds cut what a component may hold, so one that grows its
 //! memories past the bound summed over all of them is trapped and
 //! answered; the place of any ended call comes back while the others
-//! still run; and a call the cut at its deadline says what it sent
-//! (10.10): nothing where the gate made no request, maybe where it did.
+//! still run; and a call cut at its deadline says what it sent (10.10):
+//! nothing where the gate made no request, maybe where it did.
 //!
 //! The components these laws run are made by the shared fixture
 //! (`common`), from the world's own WIT under `api/adapter`.
 //!
-//! Each law is proved by mutation too: with its subject taken out (the
-//! epoch off, an entry's arm taken, the summed bound let through, the
-//! place not freed, the remote check let through) the law fails at its
-//! own assertion; the mutations and their failing lines are in the
-//! report of the round, run in a scratch copy of the tree.
+//! With its subject taken out (the epoch off, an entry's arm taken, the
+//! summed bound let through, the place not freed, the remote check let
+//! through) each law fails at its own assertion.
 
 mod common;
 
