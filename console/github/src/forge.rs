@@ -220,6 +220,18 @@ impl GitHub {
         GitHub { now, ..self }
     }
 
+    /// The same adapter pinned to `id`, the project's id setup recorded
+    /// (#3437, read by [`crate::project_pin`]): its first write reads the
+    /// repository behind its name, and is refused with nothing sent where
+    /// GitHub answers another id, or the read fails or answers none
+    /// (`GitHub::confirm_here`). This is the check a write handle of a
+    /// pinned site is held to, on a handle made without a site. None,
+    /// where no id is on record, pins nothing, and every write goes as it
+    /// did before the pin.
+    pub fn with_pin(self, id: Option<tehas_ports::ProjectId>) -> GitHub {
+        GitHub { pin: id, ..self }
+    }
+
     /// The names the site gave that no mark or kind can have, each once, since the
     /// last take: for the caller to report (Decided 61).
     pub fn take_left_out(&mut self) -> Vec<String> {
