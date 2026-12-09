@@ -283,9 +283,10 @@ const COMMAND: &str = "a gh command the gate does not take";
 /// field of another repository than `repo`, or a search string
 /// ([`searched`]) that is not [`one_repository`] of `repo`, given as
 /// anything but one `-f` field; or a REST search that is not
-/// [`rest_search`]'s. An endpoint is a REST search where its path, fully
-/// decoded and each `..` taken back as a server that decodes an encoded
-/// `/` would, has a segment that [`names`] `search` and is not under
+/// [`rest_search`]'s. An endpoint's path is read fully decoded and each
+/// `..` taken back, as a server that decodes an encoded `/` would: it is
+/// the GraphQL endpoint where its last segment [`names`] it, and a REST
+/// search where a segment [`names`] `search` and it is not under
 /// `repos/`.
 ///
 /// It checks a document against the whole corpus, not against the
@@ -316,10 +317,6 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
         }
         let path = decoded(e);
         let path = path.split(['?', '#']).next().unwrap_or("");
-        let mut segments = path.trim_end_matches('/').split('/');
-        if segments.next_back() == Some("graphql") {
-            return Some("a GraphQL request at another spelling of its endpoint");
-        }
         let mut kept: Vec<&str> = Vec::new();
         for s in path.split('/') {
             match s {
@@ -329,6 +326,10 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
                 }
                 s => kept.push(s),
             }
+        }
+        let last = kept.iter().rev().find(|s| !s.is_empty());
+        if last.is_some_and(|s| names(s, "graphql")) {
+            return Some("a GraphQL request at another spelling of its endpoint");
         }
         if kept.first() == Some(&"repos") || !kept.iter().any(|s| names(s, "search")) {
             return None;
