@@ -1,10 +1,11 @@
 //! The pin of a direct handle (#3437): a handle given the id setup
 //! recorded with [`tehas_github::GitHub::with_pin`] reads the repository
 //! behind its name once, before its first write, and refuses the write
-//! with nothing sent where GitHub answers another id or where the read
-//! fails. An unpinned handle writes as it did before the pin. The check
-//! is the site's own (`GitHub::confirm_here`): a pinned handle is held to
-//! the id as a write handle of a pinned site is.
+//! with nothing sent where GitHub answers another id, where the read
+//! fails, or where the store of the record could not be read at all. An
+//! unpinned handle writes as it did before the pin. The check is the
+//! site's own (`GitHub::confirm_here`): a pinned handle is held to the id
+//! as a write handle of a pinned site is.
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
@@ -88,10 +89,12 @@ impl GhRunner for Answers {
 }
 
 /// The direct handle of the fixture project, as the console's wiring makes
-/// it, pinned to `pin` as setup recorded it (None leaves it unpinned), its
-/// runner answering the question of the name as `id` and `failed` say, and
-/// writing every call down.
-fn handle(pin: Option<&str>, id: Option<u64>, failed: bool) -> (GitHub, Calls) {
+/// it, pinned as the read of the record came back (`pin`: Ok(Some(id))
+/// where an id stands on record, Ok(None) where the store answered none,
+/// Err where it could not be read at all), its runner answering the
+/// question of the name as `id` and `failed` say, and writing every call
+/// down.
+fn handle(pin: Result<Option<&str>, &str>, id: Option<u64>, failed: bool) -> (GitHub, Calls) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let gh = GitHub::new(
         PROJECT,
@@ -101,7 +104,10 @@ fn handle(pin: Option<&str>, id: Option<u64>, failed: bool) -> (GitHub, Calls) {
             calls: Arc::clone(&calls),
         }),
     );
-    (gh.with_pin(pin.map(ProjectId::new)), calls)
+    (
+        gh.with_pin(pin.map(|id| id.map(ProjectId::new)).map_err(str::to_string)),
+        calls,
+    )
 }
 
 /// The calls a refused write may have left: the one read of the pin, and
@@ -121,7 +127,7 @@ fn a_pinned_handle_refuses_a_write_whose_id_differs_and_sends_nothing() {
     // The name stands and the id does not: the write answers
     // `Unread(Inconsistent)` and the handle asked only the read of the
     // pin, before it.
-    let (mut gh, calls) = handle(Some("999"), Some(HERE), false);
+    let (mut gh, calls) = handle(Ok(Some("999")), Some(HERE), false);
     assert_eq!(
         gh.mark(&key(7), &Mark::Epic),
         Err(Outcome::Unread(Unread::Inconsistent))
@@ -131,7 +137,7 @@ fn a_pinned_handle_refuses_a_write_whose_id_differs_and_sends_nothing() {
 
 #[test]
 fn a_pinned_handle_writes_where_the_id_stands() {
-    let (mut gh, calls) = handle(Some("7001"), Some(HERE), false);
+    let (mut gh, calls) = handle(Ok(Some("7001")), Some(HERE), false);
     assert_eq!(gh.mark(&key(7), &Mark::Epic), Ok(()));
     let calls = calls.lock().unwrap();
     assert!(is_name_of(&calls[0]), "the pin read first: {calls:?}");
@@ -145,7 +151,7 @@ fn a_pinned_handle_writes_where_the_id_stands() {
 fn a_pinned_handle_whose_read_fails_refuses_the_write_and_sends_nothing() {
     // Fail closed: a pin whose read of the repository answers nothing is
     // the write refused, and nothing but the failed read crossed.
-    let (mut gh, calls) = handle(Some("7001"), None, true);
+    let (mut gh, calls) = handle(Ok(Some("7001")), None, true);
     assert!(gh.mark(&key(7), &Mark::Epic).is_err());
     assert_only_the_pin_read(&calls);
 }
@@ -154,11 +160,50 @@ fn a_pinned_handle_whose_read_fails_refuses_the_write_and_sends_nothing() {
 fn an_unpinned_handle_writes_as_it_did_before_the_pin() {
     // With no id given the handle asks nothing of the pin: its write goes
     // as it always did.
-    let (mut gh, calls) = handle(None, Some(HERE), false);
+    let (mut gh, calls) = handle(Ok(None), Some(HERE), false);
     assert_eq!(gh.mark(&key(7), &Mark::Epic), Ok(()));
     let calls = calls.lock().unwrap();
     assert!(
         calls.iter().any(|c| !is_name_of(c)),
         "the write went: {calls:?}"
+    );
+}
+
+#[test]
+fn a_pinned_handle_refuses_every_write_from_the_answer_it_cached() {
+    // The one read answered the name under another id, and the handle
+    // keeps that answer: every later write is refused from it, asking
+    // nothing more. Without the pin the handle would learn 7001 from the
+    // same answer and write, so it is the pin that fails closed here.
+    let (mut gh, calls) = handle(Ok(Some("999")), Some(HERE), false);
+    assert_eq!(
+        gh.mark(&key(7), &Mark::Epic),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    assert_eq!(
+        gh.unmark(&key(7), &Mark::Epic),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "the answer was asked twice: {calls:?}");
+    assert!(
+        is_name_of(&calls[0]),
+        "the one call is the read of the pin: {}",
+        calls[0].join(" ")
+    );
+}
+
+#[test]
+fn a_pinned_handle_whose_store_could_not_be_read_refuses_its_writes_and_sends_nothing() {
+    // Fail closed on the record's own read: with the store unreadable the
+    // write is refused with the pin's outcome, and nothing is asked.
+    let (mut gh, calls) = handle(Err("the store did not answer"), Some(HERE), false);
+    assert_eq!(
+        gh.mark(&key(7), &Mark::Epic),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "a write crossed on an unreadable record: {calls:?}"
     );
 }

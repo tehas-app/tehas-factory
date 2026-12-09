@@ -1,11 +1,12 @@
 //! The site's pin (#3437): a site given the id setup recorded reads the
 //! repository behind its name once, before its write handle's first
 //! write, and refuses the write with nothing sent where GitHub answers
-//! another id, where the read fails, or where its answer holds no id to
-//! compare: the pin fails closed. The push remote of a pinned site's
-//! code host is a write too, and is refused the same way; a fetch remote
-//! asks nothing of the id. An unpinned site, and every other read handle
-//! of a pinned site, behave as they did before the pin.
+//! another id, where the read fails, where its answer holds no id to
+//! compare, or where the store of the record could not be read at all:
+//! the pin fails closed. The push remote of a pinned site's code host is
+//! a write too, and is refused the same way; a fetch remote asks nothing
+//! of the id. An unpinned site, and every other read handle of a pinned
+//! site, behave as they did before the pin.
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
@@ -100,10 +101,12 @@ impl GhRunner for Answers {
     }
 }
 
-/// The site of the fixture project, pinned to `pin` as setup recorded it
-/// (None leaves it unpinned), its one runner answering as `id` and
-/// `failed` say, and writing every call down.
-fn site(pin: Option<&str>, id: Option<u64>, failed: bool) -> (GitHubSite, Calls) {
+/// The site of the fixture project, pinned as the read of the record came
+/// back (`pin`: Ok(Some(id)) where an id stands on record, Ok(None) where
+/// the store answered none, Err where it could not be read at all), its
+/// one runner answering as `id` and `failed` say, and writing every call
+/// down.
+fn site(pin: Result<Option<&str>, &str>, id: Option<u64>, failed: bool) -> (GitHubSite, Calls) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&calls);
     let make: MakeRunner = Arc::new(move |_: &Actor| {
@@ -113,7 +116,8 @@ fn site(pin: Option<&str>, id: Option<u64>, failed: bool) -> (GitHubSite, Calls)
             calls: Arc::clone(&seen),
         }) as Box<dyn GhRunner>)
     });
-    let site = GitHubSite::new(PROJECT, BOT, Some(900), make).with_pin(pin.map(ProjectId::new));
+    let site = GitHubSite::new(PROJECT, BOT, Some(900), make)
+        .with_pin(pin.map(|id| id.map(ProjectId::new)).map_err(str::to_string));
     (site, calls)
 }
 
@@ -134,7 +138,7 @@ fn a_pinned_site_refuses_a_write_whose_id_differs_and_sends_nothing() {
     // The name stands and the id does not: the write answers
     // `Unread(Inconsistent)` and the handle asked only the read of the
     // pin, before it.
-    let (site, calls) = site(Some("999"), Some(HERE), false);
+    let (site, calls) = site(Ok(Some("999")), Some(HERE), false);
     let mut h = site.ticket_writes(&full(), CALLER).unwrap();
     assert_eq!(
         h.mark(&key(7), &Mark::Epic),
@@ -145,7 +149,7 @@ fn a_pinned_site_refuses_a_write_whose_id_differs_and_sends_nothing() {
 
 #[test]
 fn a_pinned_site_writes_where_the_id_stands() {
-    let (site, calls) = site(Some("7001"), Some(HERE), false);
+    let (site, calls) = site(Ok(Some("7001")), Some(HERE), false);
     let mut h = site.ticket_writes(&full(), CALLER).unwrap();
     assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
     let calls = calls.lock().unwrap();
@@ -160,7 +164,7 @@ fn a_pinned_site_writes_where_the_id_stands() {
 fn an_unpinned_site_writes_as_it_did_before_the_pin() {
     // With no id on record the site asks nothing of the pin: its write
     // goes as it always did.
-    let (site, calls) = site(None, Some(HERE), false);
+    let (site, calls) = site(Ok(None), Some(HERE), false);
     let mut h = site.ticket_writes(&full(), CALLER).unwrap();
     assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
     let calls = calls.lock().unwrap();
@@ -174,7 +178,7 @@ fn an_unpinned_site_writes_as_it_did_before_the_pin() {
 fn a_pinned_site_whose_read_fails_refuses_the_write_and_sends_nothing() {
     // Fail closed: a pin whose read of the repository answers nothing is
     // the write refused, and nothing but the failed read crossed.
-    let (site, calls) = site(Some("7001"), None, true);
+    let (site, calls) = site(Ok(Some("7001")), None, true);
     let mut h = site.ticket_writes(&full(), CALLER).unwrap();
     assert!(h.mark(&key(7), &Mark::Epic).is_err());
     assert_only_the_pin_read(&calls);
@@ -184,7 +188,7 @@ fn a_pinned_site_whose_read_fails_refuses_the_write_and_sends_nothing() {
 fn a_pinned_site_whose_answer_holds_no_id_refuses_the_write() {
     // An answer without an id to compare is no answer of the pin: the
     // write is refused too, with nothing sent.
-    let (site, calls) = site(Some("7001"), None, false);
+    let (site, calls) = site(Ok(Some("7001")), None, false);
     let mut h = site.ticket_writes(&full(), CALLER).unwrap();
     assert!(h.mark(&key(7), &Mark::Epic).is_err());
     assert_only_the_pin_read(&calls);
@@ -194,7 +198,7 @@ fn a_pinned_site_whose_answer_holds_no_id_refuses_the_write() {
 fn a_read_handle_of_a_pinned_site_asks_nothing_of_the_id() {
     // The pin guards writes alone: the read handle of a pinned site
     // never asks the question of the name.
-    let (site, calls) = site(Some("7001"), Some(HERE), false);
+    let (site, calls) = site(Ok(Some("7001")), Some(HERE), false);
     let mut h = site.tickets(&full(), CALLER).unwrap();
     let _ = h.several(&[key(7)]);
     let calls = calls.lock().unwrap();
@@ -204,8 +208,25 @@ fn a_read_handle_of_a_pinned_site_asks_nothing_of_the_id() {
     );
 }
 
+#[test]
+fn a_second_write_of_a_confirmed_handle_asks_the_pin_once() {
+    // One read per handle: the handle that wrote once asks nothing for
+    // its next write either.
+    let (site, calls) = site(Ok(Some("7001")), Some(HERE), false);
+    let mut h = site.ticket_writes(&full(), CALLER).unwrap();
+    assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
+    assert_eq!(h.unmark(&key(7), &Mark::Epic), Ok(()));
+    let asked = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| is_name_of(c))
+        .count();
+    assert_eq!(asked, 1, "the pin asked twice: {calls:?}");
+}
+
 /// The code host handle of `pin`, as the site makes it for the factory.
-fn code_host(pin: Option<&str>, id: Option<u64>) -> (Box<dyn CodeHost>, Calls) {
+fn code_host(pin: Result<Option<&str>, &str>, id: Option<u64>) -> (Box<dyn CodeHost>, Calls) {
     let (site, calls) = site(pin, id, false);
     (site.code_host(&full(), CALLER).unwrap(), calls)
 }
@@ -215,7 +236,7 @@ fn a_pinned_site_refuses_a_push_remote_whose_id_differs_and_sends_nothing() {
     // A push remote is a write of the branch to that repository: the id
     // that differs from the record is no remote given, and the only call
     // is the read of the pin.
-    let (mut h, calls) = code_host(Some("999"), Some(HERE));
+    let (mut h, calls) = code_host(Ok(Some("999")), Some(HERE));
     assert!(
         matches!(
             h.remote(Access::Push),
@@ -228,7 +249,7 @@ fn a_pinned_site_refuses_a_push_remote_whose_id_differs_and_sends_nothing() {
 
 #[test]
 fn a_pinned_site_gives_a_push_remote_where_the_id_stands() {
-    let (mut h, calls) = code_host(Some("7001"), Some(HERE));
+    let (mut h, calls) = code_host(Ok(Some("7001")), Some(HERE));
     assert!(
         h.remote(Access::Push).is_ok(),
         "the remote goes with the id"
@@ -245,7 +266,7 @@ fn an_unpinned_site_gives_a_push_remote_as_it_did_before_the_pin() {
     // No id on record compares against nothing: the confirm of the remote
     // reads the name as it did before the pin, the repository is its own,
     // and the remote stands.
-    let (mut h, calls) = code_host(None, Some(HERE));
+    let (mut h, calls) = code_host(Ok(None), Some(HERE));
     assert!(h.remote(Access::Push).is_ok());
     let calls = calls.lock().unwrap();
     assert!(
@@ -259,7 +280,7 @@ fn a_fetch_remote_asks_nothing_of_the_id_even_where_it_differs() {
     // A fetch remote carries nothing out: it confirms no repository and
     // asks nothing, as every read handle of a pinned site does. The push
     // alone is held to the id.
-    let (mut h, calls) = code_host(Some("999"), Some(HERE));
+    let (mut h, calls) = code_host(Ok(Some("999")), Some(HERE));
     assert!(
         h.remote(Access::Fetch).is_ok(),
         "the fetch remote is unaffected by the pin"
@@ -271,18 +292,34 @@ fn a_fetch_remote_asks_nothing_of_the_id_even_where_it_differs() {
 }
 
 #[test]
-fn a_second_write_of_a_confirmed_handle_asks_the_pin_once() {
-    // One read per handle: the handle that wrote once asks nothing for
-    // its next write either.
-    let (site, calls) = site(Some("7001"), Some(HERE), false);
+fn a_site_whose_store_could_not_be_read_refuses_writes_and_sends_nothing() {
+    // Fail closed on the record's own read: with the store unreadable the
+    // write is refused with the pin's outcome, and nothing at all is
+    // asked, neither of GitHub nor of the store again.
+    let (site, calls) = site(Err("the store did not answer"), Some(HERE), false);
     let mut h = site.ticket_writes(&full(), CALLER).unwrap();
-    assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
-    assert_eq!(h.unmark(&key(7), &Mark::Epic), Ok(()));
-    let asked = calls
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|c| is_name_of(c))
-        .count();
-    assert_eq!(asked, 1, "the pin asked twice: {calls:?}");
+    assert_eq!(
+        h.mark(&key(7), &Mark::Epic),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "a write crossed on an unreadable record: {calls:?}"
+    );
+}
+
+#[test]
+fn a_site_whose_store_could_not_be_read_refuses_a_push_remote_too() {
+    let (mut h, calls) = code_host(Err("the store did not answer"), Some(HERE));
+    assert!(
+        matches!(
+            h.remote(Access::Push),
+            Err(Outcome::Unread(Unread::Inconsistent))
+        ),
+        "a push remote where the pin says otherwise"
+    );
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "a remote was built on an unreadable record: {calls:?}"
+    );
 }

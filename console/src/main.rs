@@ -418,11 +418,14 @@ mod wiring {
     /// repository, so it carries the pin of the id on record (#3437,
     /// [`tehas_github::project_pin`] of the home `TEHAS_HOME` names). With
     /// no home set, or with no id on record, nothing pins it and it writes
-    /// as it did before the record.
+    /// as it did before the record. Where the store could not be read at
+    /// all, the pin refuses its writes before anything is sent.
     pub(crate) fn tickets(repo: &str, program: &str, bound: Duration) -> Box<dyn TicketWrites> {
         let runner = Box::new(Bounded::new(program, bound));
-        let pin = tehas_core::home::Home::from_env()
-            .and_then(|home| tehas_github::project_pin(home.root()));
+        let pin = match tehas_core::home::Home::from_env() {
+            Some(home) => tehas_github::project_pin(home.root()),
+            None => Ok(None),
+        };
         Box::new(tehas_github::GitHub::new(repo, runner).with_pin(pin))
     }
 
