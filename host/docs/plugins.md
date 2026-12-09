@@ -172,8 +172,10 @@ chats: [obeya, wizard]
   plugin is not refused. An empty list, `chats: []`, is refused.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
-- Any other key, a missing `description`, or an unknown chat refuses the
-  plugin at `tehas update`, and the reason names the field.
+- Any other key, a missing `description`, or a chat name off the grammar
+  refuses the plugin at `tehas update`, and the reason names the field. A
+  name on the grammar is accepted even when the host has no annex of it:
+  whether the annex exists is industry's to answer, not this check's.
 
 A chat gets only the text after the frontmatter, and the chats hold at
 most 8192 bytes of skills in all. That text holds no HTML: a `<` with a
