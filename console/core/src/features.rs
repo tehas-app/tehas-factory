@@ -691,10 +691,14 @@ mod tests {
         find(name).is_some_and(|f| usable_in(f, get, tested) && turned_on(f, get))
     }
 
+    /// The variables of a case, then whether the feature is on in a test or
+    /// lab build, and in a release.
+    type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
+
     #[test]
     fn the_adapter_is_on_only_where_a_test_names_it_with_the_selector_unset_or_empty() {
         let named = (TEST_VAR, "adapter");
-        let cases: &[(&[(&str, &str)], bool, bool)] = &[
+        let cases: &[Case] = &[
             // (variables, in a test or lab build, in a release)
             (&[], false, false),
             (&[("TEHAS_ADAPTER", "")], false, false),
