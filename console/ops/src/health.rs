@@ -107,6 +107,8 @@ struct Given {
     /// TEHAS_TEST_FEATURES when it is set or this is a lab build
     /// (tehas_core::features::test_features).
     test_features: Option<Tested>,
+    /// While the adapter is on: whether its host is installed in the home.
+    adapter: Option<bool>,
 }
 
 /// What the run reads of its environment, read once here so a case names its
@@ -120,6 +122,7 @@ struct Settings {
     manager: Option<String>,
     manager_name: Option<String>,
     tested: Option<Tested>,
+    adapter: bool,
 }
 
 impl Settings {
@@ -132,6 +135,7 @@ impl Settings {
             manager: env::var("TEHAS_MANAGER_VERSION").ok(),
             manager_name: env::var("TEHAS_MANAGER_NAME").ok(),
             tested: tested(),
+            adapter: tehas_core::features::on("adapter"),
         }
     }
 }
@@ -384,6 +388,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
         manager: settings.manager.clone(),
         manager_name: settings.manager_name.clone(),
         test_features: settings.tested.clone(),
+        adapter: adapter_installed(home, settings.adapter),
     })
 }
 
@@ -578,6 +583,7 @@ mod run_tests {
                     manager: None,
                     manager_name: None,
                     tested: None,
+                    adapter: true,
                 },
             }
         }
@@ -700,6 +706,25 @@ mod run_tests {
         fn run(&mut self) -> u8 {
             self.run_with("cpu=5,wall=30,writes=0")
         }
+    }
+
+    #[test]
+    fn the_adapter_is_on_and_said_installed_or_not_with_the_reason() {
+        let mut s = Store::new("adapter");
+        s.queue();
+        assert_eq!(s.run(), 0);
+        let reason = tehas_core::features::ADAPTER_LEFT_OUT;
+        assert_eq!(
+            s.health()["checks"]["adapter"],
+            serde_json::json!({"on": true, "installed": false, "reason": reason})
+        );
+        fs::create_dir_all(s.home.join("libexec")).unwrap();
+        fs::write(s.home.join("libexec/tehas-adapter"), "").unwrap();
+        assert_eq!(s.run(), 0);
+        assert_eq!(
+            s.health()["checks"]["adapter"],
+            serde_json::json!({"on": true, "installed": true})
+        );
     }
 
     #[test]
@@ -881,6 +906,7 @@ mod run_tests {
             manager: None,
             manager_name: None,
             tested: None,
+            adapter: true,
         };
         assert_eq!(s.run(), 0);
         let h = s.health();
@@ -955,6 +981,7 @@ pub fn main(given: &[String]) -> u8 {
     };
     let mut g = Given {
         test_features: tested(),
+        adapter: adapter_installed(home, tehas_core::features::on("adapter")),
         ..Given::default()
     };
     let mut it = rest.iter();
@@ -1157,6 +1184,28 @@ fn manager(given: Option<&str>, name: Option<&str>) -> Option<J> {
 /// TEHAS_TEST_FEATURES in this environment, as `Given` holds it.
 fn tested() -> Option<Tested> {
     tehas_core::features::test_features()
+}
+
+/// Whether the adapter host is installed in the home, while the adapter is on.
+fn adapter_installed(home: &Path, on: bool) -> Option<bool> {
+    let adapter = tehas_core::features::FEATURES
+        .iter()
+        .find(|f| f.name == "adapter")?;
+    on.then(|| {
+        adapter
+            .programs
+            .iter()
+            .all(|p| home.join("libexec").join(p).is_file())
+    })
+}
+
+/// `checks.adapter`: `{on, installed}`, and why it is not installed.
+fn adapter_check(installed: bool) -> J {
+    let mut fields = vec![("on", J::Bool(true)), ("installed", J::Bool(installed))];
+    if !installed {
+        fields.push(("reason", J::str(tehas_core::features::ADAPTER_LEFT_OUT)));
+    }
+    obj(fields)
 }
 
 /// Where the manual puts TEHAS_TEST_FEATURES on a lab host.
@@ -2197,6 +2246,10 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     // lab host, or one that kept the variable after it went back to a release.
     if let Some(t) = test_check {
         checks.push(("testFeatures", t));
+    }
+    // Only while the adapter is on, which is always on this release.
+    if let Some(installed) = g.adapter {
+        checks.push(("adapter", adapter_check(installed)));
     }
     // TEHAS_READ_ONLY (#608): said only when on, so a health file of any
     // other instance is as it was.
