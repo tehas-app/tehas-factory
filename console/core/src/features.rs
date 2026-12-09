@@ -738,7 +738,10 @@ mod tests {
         assert!(flags().contains(&("plugins", false)));
         assert_eq!(
             needs("plugins", "tehas plugin", &vars(&[("TEHAS_PLUGIN", "on")])),
-            Err("tehas plugin needs the feature plugins, and this release does not turn plugins on".to_string())
+            Err(
+                "tehas plugin needs the feature plugins, and this release does not turn plugins on"
+                    .to_string()
+            )
         );
         // Nothing of it is installed while a release holds it.
         assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).1.len(), 0);
@@ -755,7 +758,11 @@ mod tests {
                 setting
             };
             let set = |n: &str| (n == *setting).then(|| real.to_string());
-            assert_eq!(refuse_building_settings(&set, &vars(&[])), Ok(()), "{setting}");
+            assert_eq!(
+                refuse_building_settings(&set, &vars(&[])),
+                Ok(()),
+                "{setting}"
+            );
         }
         // The update names the held switch and none of its settings.
         let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_PLUGIN=on\nTEHAS_PLUGINS='floorplan'\nTEHAS_PLUGIN_GRANTS_FLOORPLAN='0123 view'\n";
@@ -824,13 +831,14 @@ mod tests {
         assert!(!building_setting("TEHAS_ADAPTER"));
         // The registry refuses no value: the rule does (settings/rules.rs).
         for value in ["on", "off", "1", "0", "builtin", "plugin:github@0123"] {
-            assert_eq!(refuse_building(&vars(&[("TEHAS_ADAPTER", value)])), Ok(()), "{value}");
+            assert_eq!(
+                refuse_building(&vars(&[("TEHAS_ADAPTER", value)])),
+                Ok(()),
+                "{value}"
+            );
         }
         assert!(found_in_with(b"TEHAS_ADAPTER=on\n", "f", &vars(&[])).is_empty());
-        assert_eq!(
-            installs_in(&vars(&[])),
-            (vec!["tehas-adapter"], vec![])
-        );
+        assert_eq!(installs_in(&vars(&[])), (vec!["tehas-adapter"], vec![]));
         assert_eq!(needs(name, "x", &vars(&[])), Ok(()));
     }
 
@@ -1144,7 +1152,10 @@ mod tests {
             );
         }
         for value in ["off", "0", ""] {
-            assert_eq!(refuse_building(&vars(&[("TEHAS_WORK_ORDERS", value)])), Ok(()));
+            assert_eq!(
+                refuse_building(&vars(&[("TEHAS_WORK_ORDERS", value)])),
+                Ok(())
+            );
         }
         let tested = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, "work-orders")]);
         assert_eq!(refuse_building(&tested), Ok(()));

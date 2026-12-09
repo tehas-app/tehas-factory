@@ -445,7 +445,8 @@ fn the_open_list_is_of_shipped_features_and_off_the_surface() {
                 let (cmd, flag) = rest.rsplit_once(' ').unwrap();
                 let mark = format!("{flag}:building={feature}");
                 assert!(
-                    rows(&pinned).any(|l| l.starts_with(&format!("{cmd} ")) && l.split_whitespace().any(|w| w == mark)),
+                    rows(&pinned).any(|l| l.starts_with(&format!("{cmd} "))
+                        && l.split_whitespace().any(|w| w == mark)),
                     "api/commands.txt marks no {mark} of {cmd}"
                 );
             }
@@ -705,7 +706,10 @@ fn a_flag_marked_with_no_building_feature_is_refused() {
 #[test]
 #[should_panic(expected = "runs is marked building=plugins, which has shipped")]
 fn the_read_refuses_a_shipped_features_mark_the_open_list_does_not_hold() {
-    commands("plugin runs --json building=plugins\n", &mut BTreeSet::new());
+    commands(
+        "plugin runs --json building=plugins\n",
+        &mut BTreeSet::new(),
+    );
 }
 
 #[test]
@@ -724,7 +728,12 @@ fn the_reads_leave_out_what_is_not_public() {
     let got: Vec<&str> = out.iter().map(String::as_str).collect();
     assert_eq!(
         got,
-        ["command plan", "command setup", "flag plan --out", "flag setup --repo"]
+        [
+            "command plan",
+            "command setup",
+            "flag plan --out",
+            "flag setup --repo"
+        ]
     );
 
     let mut out = BTreeSet::new();

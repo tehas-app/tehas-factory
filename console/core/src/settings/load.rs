@@ -1600,7 +1600,11 @@ mod tests {
                 format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product"),
                 "view",
             ),
-            ("TEHAS_PLUGIN_ACCESS", "TEHAS_PLUGIN_ACCESS=write".into(), "owner"),
+            (
+                "TEHAS_PLUGIN_ACCESS",
+                "TEHAS_PLUGIN_ACCESS=write".into(),
+                "owner",
+            ),
             (
                 "TEHAS_PLUGIN_GATE_ADDR",
                 "TEHAS_PLUGIN_GATE_ADDR=127.0.0.1:8611".into(),
@@ -1636,7 +1640,10 @@ mod tests {
         for (name, line, _) in &lines {
             let (vars, got) = run(&mut Fake::with(&[&pins, line]));
             assert_eq!(got, Ok(()), "{name}");
-            assert!(!crate::features::on_in("plugins", &|n| vars.text(n)), "{name}");
+            assert!(
+                !crate::features::on_in("plugins", &|n| vars.text(n)),
+                "{name}"
+            );
         }
         let all: Vec<&str> = lines.iter().map(|(_, l, _)| l.as_str()).collect();
         let (vars, got) = run(&mut Fake::with(&all));
