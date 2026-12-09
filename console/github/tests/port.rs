@@ -723,12 +723,12 @@ fn prepare_makes_every_label_of_the_table_and_one_that_fails_stops_none() {
     assert!(is_name_question(&asked[1]), "asked once: {}", asked[1]);
     assert_eq!(
         asked[2],
-        "label create tehas:ready --repo acme/widget --color 0e8a16 --description Tehas: eligible for dispatch (apply by hand to authorize a cycle) --force"
+        "label create tehas:ready --repo acme/widget --color=0e8a16 --description=Tehas: eligible for dispatch (apply by hand to authorize a cycle) --force"
     );
     for (call, spec) in asked[2..].iter().zip(&specs) {
         assert!(
             call.starts_with(&format!(
-                "label create {} --repo acme/widget --color ",
+                "label create {} --repo acme/widget --color=",
                 spec.name.as_str()
             )),
             "{call}"
@@ -779,7 +779,7 @@ fn ensure_mark_makes_a_projects_label_with_what_its_spec_gives() {
         asked[1..],
         [
             "label create area-ui --repo acme/widget --force",
-            "label create area-ui --repo acme/widget --color 00ff00 --description The UI --force"
+            "label create area-ui --repo acme/widget --color=00ff00 --description=The UI --force"
         ]
     );
     // A name no label of tehas can have is refused with no call.
@@ -794,6 +794,88 @@ fn ensure_mark_makes_a_projects_label_with_what_its_spec_gives() {
         Err(Outcome::Refused(Refusal::Invalid))
     );
     assert!(asked.lock().unwrap().is_empty());
+}
+
+/// Answers the question of the name as GitHub does for the fixture
+/// project and every other call with nothing, and writes down the words of
+/// each call that reaches it as gh is given them.
+struct Words(Arc<Mutex<Vec<Vec<String>>>>);
+
+impl GhRunner for Words {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(args.iter().map(|w| w.to_string()).collect());
+        Ok(if is_name_question(&args.join(" ")) {
+            HERE.to_string()
+        } else {
+            String::new()
+        })
+    }
+}
+
+/// The words of each label `ensure_mark` sends for `specs`, one handle,
+/// past the question of the name.
+fn label_words(specs: &[MarkSpec]) -> Vec<Vec<String>> {
+    let words = Arc::default();
+    let mut gh = GitHub::new("acme/widget", Box::new(Words(Arc::clone(&words))));
+    for spec in specs {
+        assert_eq!(gh.ensure_mark(spec), Ok(()), "{}", spec.name.as_str());
+    }
+    let sent = words.lock().unwrap().split_off(1);
+    sent
+}
+
+/// Each label of the table passes the check of gh's words and reaches gh,
+/// its colour and text each joined to its flag.
+#[test]
+fn every_label_of_the_table_reaches_gh_as_ensure_mark_builds_it() {
+    let specs = table::specs();
+    let sent = label_words(&specs);
+    assert_eq!(sent.len(), specs.len());
+    for (spec, words) in specs.iter().zip(&sent) {
+        let mut want = vec![
+            "label".to_string(),
+            "create".to_string(),
+            spec.name.as_str().to_string(),
+            "--repo".to_string(),
+            "acme/widget".to_string(),
+        ];
+        want.extend(
+            spec.colour
+                .iter()
+                .map(|c| format!("--color={}", c.as_str())),
+        );
+        want.extend(spec.about.iter().map(|a| format!("--description={a}")));
+        want.push("--force".to_string());
+        assert_eq!(words, &want);
+    }
+}
+
+/// A text that starts with a dash is sent: gh is given it joined to its
+/// flag, so no word of it reads as a flag of its own.
+#[test]
+fn a_label_text_that_starts_with_a_dash_is_sent_joined_to_its_flag() {
+    let spec = MarkSpec {
+        name: MarkName::new("area-test").unwrap(),
+        colour: Some(Colour::new("00ff00").unwrap()),
+        about: Some("-x marks a test".to_string()),
+    };
+    let sent = label_words(&[spec]);
+    assert_eq!(
+        sent,
+        [[
+            "label",
+            "create",
+            "area-test",
+            "--repo",
+            "acme/widget",
+            "--color=00ff00",
+            "--description=-x marks a test",
+            "--force",
+        ]]
+    );
 }
 
 #[test]

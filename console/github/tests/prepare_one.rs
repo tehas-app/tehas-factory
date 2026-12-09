@@ -154,8 +154,8 @@ fn prepare(state: &str) -> (Did, Vec<&'static str>) {
 
 /// The one write `prepare` sends for the mark, from its row of the table.
 fn the_write() -> String {
-    "label create tehas:millwright-escalated --repo acme/widget --color c5def5 \
-     --description Tehas: the millwright left this issue to a person --force"
+    "label create tehas:millwright-escalated --repo acme/widget --color=c5def5 \
+     --description=Tehas: the millwright left this issue to a person --force"
         .to_string()
 }
 
