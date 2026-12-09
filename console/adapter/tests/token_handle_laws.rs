@@ -27,7 +27,7 @@ use tehas_adapter_api::http::wire::{Fault, Incoming, Keys, Outgoing, Wire};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator;
-use tehas_adapter_api::site::{AdapterSite, Keyring};
+use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, At, Secret, Site, Token};
@@ -280,7 +280,7 @@ impl Site for Probe {
     }
 }
 
-/// A keyring that lends its tokens in order, then none, and counts what
+/// A lender that lends its tokens in order, then none, and counts what
 /// it was asked.
 struct Lends {
     tokens: Mutex<Vec<(&'static str, i64)>>,
@@ -300,7 +300,7 @@ impl Lends {
     }
 }
 
-impl Keyring for Lends {
+impl Lender for Lends {
     fn lend(&self) -> Option<Token> {
         self.asked.fetch_add(1, Ordering::Relaxed);
         let mut tokens = self.tokens.lock().expect("one lock");
@@ -364,7 +364,7 @@ impl Rig {
     }
 
     fn caller(&self, socket: Socket, keys: &Arc<Lends>) -> AdapterSite {
-        AdapterSite::connect_lending(&self.sock, socket, keys.clone() as Arc<dyn Keyring>)
+        AdapterSite::connect_lending(&self.sock, socket, keys.clone() as Arc<dyn Lender>)
             .expect("the caller connects")
     }
 
@@ -470,7 +470,7 @@ fn renewal_over_another_callers_socket_is_refused() {
     });
     let now = secs();
     // The dispatcher's token is short: a renewal of it is due, and its
-    // keyring has a second one to give.
+    // lender has a second one to give.
     let dispatch = Lends::of(&[("d-1", now + 120), ("d-2", now + 3600)]);
     let mcp = Lends::of(&[("m-1", now + 3600)]);
     let first = rig.caller(Socket::Dispatch, &dispatch);
@@ -481,7 +481,7 @@ fn renewal_over_another_callers_socket_is_refused() {
     hold.wait();
     opens(&second);
     // A renewal question on the dispatcher's socket is answered from its
-    // keyring for the handle of its call in flight, which is the one the
+    // lender for the handle of its call in flight, which is the one the
     // dispatcher's desk would ask of: a question that reached it would
     // have lent d-2.
     assert_eq!(

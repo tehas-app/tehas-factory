@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tehas_adapter_api::caller::{Connection, End, HOST_NOT_MERGEABLE};
 use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use tehas_adapter_api::site::{AdapterSite, Keyring};
+use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_ports::Site as _;
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Secret, Sent, Token, Unread};
@@ -119,8 +119,8 @@ impl Host {
 }
 
 fn refused() -> impl FnMut(u64) -> Option<Item> {
-    // The caller mints no tokens while the keyring stays core's: the
-    // renewal question is answered refused (10.2).
+    // A caller with no lender has no token to give: the renewal question
+    // is answered refused (10.2).
     |_id: u64| None
 }
 
@@ -436,9 +436,8 @@ fn a_silent_host_is_a_timeout_and_never_an_answer() {
 
 #[test]
 fn the_token_question_answered_refused_ends_the_call_signed_out() {
-    // The caller mints no tokens while the keyring stays core's (10.4):
-    // the renewal is refused on the call's own id, and the host ends the
-    // call signed out.
+    // A caller with no lender refuses the renewal on the call's own id
+    // (10.4), and this host ends the call signed out.
     let (dir, listener) = listening("token", Socket::Dispatch);
     let mut conn = connect(&dir);
     let mut host = Host::accept(&listener);
@@ -1052,13 +1051,13 @@ fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A keyring that lends its tokens in order, and counts what it was asked.
+/// A lender that lends its tokens in order, and counts what it was asked.
 struct Lends {
     tokens: Mutex<Vec<(&'static str, i64)>>,
     asked: AtomicU32,
 }
 
-impl Keyring for Lends {
+impl Lender for Lends {
     fn lend(&self) -> Option<Token> {
         self.asked.fetch_add(1, Ordering::Relaxed);
         let mut tokens = self.tokens.lock().expect("one lock");

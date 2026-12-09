@@ -40,13 +40,13 @@ struct Inner {
     link: Mutex<Link>,
     realms: Vec<p::Realm>,
     /// Where the tokens this caller lends come from; None lends none.
-    keys: Option<Arc<dyn Keyring>>,
+    keys: Option<Arc<dyn Lender>>,
     /// The id of the next handle lent.
     lent: AtomicU64,
 }
 
 impl Inner {
-    /// A fresh handle of a token from the keyring, or None.
+    /// A fresh handle of a token from the lender, or None.
     fn lend(&self) -> Option<(u64, p::Token)> {
         let token = self.keys.as_ref()?.lend()?;
         Some((self.lent.fetch_add(1, Ordering::Relaxed), token))
@@ -330,10 +330,11 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     Some(rows)
 }
 
-/// Where a caller takes the token it lends the host with each port call:
-/// core's mint for this caller, narrowed to the instance's one repository
-/// and the caller's port set (10.4).
-pub trait Keyring: Send + Sync {
+/// Where a caller takes the token it lends the host with each port call,
+/// and the fresh one the host's renewal asks for (10.4). No program has
+/// one yet: each connects with none, and the host then sends nothing that
+/// needs the factory's token.
+pub trait Lender: Send + Sync {
     /// A token for one port call, with its expiry; None when core has none
     /// to give, and the call carries none.
     fn lend(&self) -> Option<p::Token>;
@@ -352,7 +353,7 @@ impl AdapterSite {
     pub fn connect_lending(
         sock_dir: &Path,
         socket: Socket,
-        keys: Arc<dyn Keyring>,
+        keys: Arc<dyn Lender>,
     ) -> Result<AdapterSite, Down> {
         AdapterSite::connect_with(sock_dir, socket, Some(keys))
     }
@@ -369,7 +370,7 @@ impl AdapterSite {
     fn connect_with(
         sock_dir: &Path,
         socket: Socket,
-        keys: Option<Arc<dyn Keyring>>,
+        keys: Option<Arc<dyn Lender>>,
     ) -> Result<AdapterSite, Down> {
         // The realm question is the preflight, asked on the bare
         // connection before any handle opens and before the command
