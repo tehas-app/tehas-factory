@@ -4,11 +4,12 @@
 //! profile is the one in `frame`: this end numbers its direction from 0,
 //! numbers the other's frames as they arrive, shares the calls in flight,
 //! acks every chunk, and answers the host's `callback` questions on the
-//! call's own id (10.2): today the only question is a token renewal, and
-//! a caller with nothing to renew answers refused, as honest as a silence
-//! the host reads as `SignedOut`. Nothing here invents a second protocol:
-//! what the host answers is the host's word alone, and a host that is
-//! down, silent or unreadable is never read as allow.
+//! call's own id (10.2): today the only question is a token renewal. A
+//! caller with no token to give answers refused, and the host then drops
+//! the call's handle and sends nothing that needs the token; a renewal
+//! left unanswered in time closes the connection. Nothing here invents a
+//! second protocol: what the host answers is the host's word alone, and
+//! a host that is down, silent or unreadable is never read as allow.
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -61,8 +62,8 @@ pub struct Down {
 
 /// What answers the host's `callback` question for the token handle `id`:
 /// the fresh handle's items, or nothing for the refusal (10.2). A caller
-/// that mints no tokens has nothing to give and answers the refusal; the
-/// wiring hands in the keyring's answer when 10.4's keyring reaches it.
+/// with a lender answers from it for the handle of its call in flight
+/// alone; any other handle, and a caller with no lender, is refused.
 pub type Renewer<'a> = &'a mut dyn FnMut(u64) -> Option<Item>;
 
 /// One connection to the host's socket for one caller: the frames in
@@ -251,8 +252,8 @@ impl Connection {
                 Kind::End => return Ok((read_end(&frame.body), bytes)),
                 Kind::Callback => {
                     // Today the host's only question is a token renewal
-                    // (10.2); a caller with nothing to renew refuses, and
-                    // the host ends the call `SignedOut`.
+                    // (10.2); a refusal leaves the call with no token, and
+                    // the host sends nothing that needs one.
                     let asked = frame
                         .body
                         .get("id")

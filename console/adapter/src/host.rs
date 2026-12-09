@@ -199,9 +199,9 @@ impl Data {
         site_hosts: &[String],
         desk: Desk,
     ) -> Result<Data, String> {
-        // The grant carries no origin yet: the selector brings the
-        // adapter's upstream with each call (#3338), and its hosts join
-        // here as its origins come.
+        // The grant carries no origin yet: the adapter's upstream is to
+        // come with each call once the selector brings it, and its hosts
+        // join here as its origins come.
         Data::with_wire(
             plugin,
             instance,
