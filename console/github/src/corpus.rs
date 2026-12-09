@@ -1198,6 +1198,8 @@ mod tests {
     /// A search path an encoded `/` and `..` reach from under `repos/`,
     /// or a `search` segment with more after it, is a REST search too: it
     /// is held to the rule, which takes `search/issues` spelt so alone.
+    /// The GraphQL endpoint an encoded `/` and a dot segment reach, or a
+    /// segment that starts with its name before a `;`, is its endpoint.
     #[test]
     fn a_rest_search_hidden_in_an_endpoint_is_refused() {
         for endpoint in [
@@ -1217,6 +1219,28 @@ mod tests {
                 "{endpoint}"
             );
         }
+        let inline = "query=query { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }";
+        for endpoint in [
+            "graphql%2F.",
+            "graphql%2Fx%2F..",
+            "graphql;x",
+            "graphql%3Bx",
+            "graphql%2F%2E",
+            "GraphQL%2Fx%2F%2E%2E",
+            "x%2F..%2Fgraphql%2F.",
+            "https://api.github.com/graphql%2F.",
+        ] {
+            for args in [
+                &["api", endpoint, "-f", inline][..],
+                &["api", "-X", "POST", endpoint, "-f", inline],
+            ] {
+                assert_eq!(
+                    refused(args, "acme/widgets"),
+                    Some("a GraphQL request at another spelling of its endpoint"),
+                    "{args:?}"
+                );
+            }
+        }
         for endpoint in [
             "repos/acme/widgets/collaborators/..%2F..%2Fx%3Fy/permission",
             "repos/acme/search/issues/1",
@@ -1234,6 +1258,9 @@ mod tests {
     /// `release download` and `label create`, each of the handle's
     /// repository named once. Any other command, a search flag, or another
     /// repository is refused, so no spelling of a search skips the rule.
+    /// A flag that takes a value takes the next word, a `--` too, so a
+    /// value that starts with `-` is refused: a repository flag there
+    /// would be no flag to gh.
     #[test]
     fn a_gh_command_outside_the_list_is_refused() {
         for args in [
@@ -1279,6 +1306,55 @@ mod tests {
                 "evil/secrets",
             ],
             &["label", "create", "x", "--repo", "acme/widgets", "-fS", "x"],
+            &[
+                "release",
+                "download",
+                "--pattern",
+                "--repo=acme/widgets",
+                "v1",
+            ],
+            &["release", "download", "--pattern", "--repo", "acme/widgets"],
+            &["release", "download", "--pattern", "-R", "acme/widgets"],
+            &["release", "download", "-O", "-Racme/widgets", "v1"],
+            &["release", "download", "--dir", "--repo=acme/widgets"],
+            &["release", "download", "-A", "--repo=acme/widgets"],
+            &["release", "download", "--repo=acme/widgets", "--pattern"],
+            &["label", "create", "--description", "--repo", "acme/widgets"],
+            &["label", "create", "x", "-c", "--repo=acme/widgets"],
+            &["label", "create", "x", "-fc", "--repo=acme/widgets"],
+            &["label", "create", "x", "-d", "-R", "acme/widgets"],
+            &[
+                "label",
+                "create",
+                "x",
+                "--repo",
+                "acme/widgets",
+                "--description",
+                "--",
+                "--repo",
+                "evil/secrets",
+            ],
+            &[
+                "label",
+                "create",
+                "x",
+                "--repo",
+                "acme/widgets",
+                "--color",
+                "--",
+                "--repo",
+                "evil/secrets",
+            ],
+            &[
+                "release",
+                "download",
+                "--repo",
+                "acme/widgets",
+                "--pattern",
+                "--",
+                "--repo",
+                "evil/secrets",
+            ],
             &["graphql"],
             &[],
         ] {
@@ -1309,6 +1385,30 @@ mod tests {
             &["api", "repos/acme/widgets/issues/1"],
             &["release", "download", "-Racme/widgets", "--", "v1"],
             &["release", "download", "-R", "acme/widgets", "--", "v1"],
+            &[
+                "release",
+                "download",
+                "--repo",
+                "acme/widgets",
+                "-p",
+                "a.tgz",
+                "-O",
+                "/x/y",
+                "--",
+                "v1",
+            ],
+            &[
+                "label",
+                "create",
+                "x",
+                "-c",
+                "aabbcc",
+                "-d",
+                "A cycle runs",
+                "-R",
+                "acme/widgets",
+                "-f",
+            ],
         ] {
             assert_eq!(refused(args, "acme/widgets"), None, "{args:?}");
         }
@@ -1328,6 +1428,25 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(searched(&text), Some(vec!["q".to_string()]));
         let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
+
+    /// A text of many searches, each of its own variable, is read in time
+    /// that grows with its length alone: sixteen thousand of them, about
+    /// 1 MB, within a second in a debug build.
+    #[test]
+    fn a_text_of_many_searches_of_distinct_variables_is_read_in_bounded_time() {
+        let n = 16_000;
+        let defs: Vec<String> = (0..n).map(|i| format!("$q{i}: String!")).collect();
+        let fields: String = (0..n)
+            .map(|i| format!("s{i}: search(query: $q{i}, first: 1) {{ issueCount }} "))
+            .collect();
+        let text = format!("query S({}) {{ {fields}}}", defs.join(", "));
+        let started = std::time::Instant::now();
+        let found = searched(&text).expect("searches");
+        let took = started.elapsed();
+        assert_eq!(found.len(), n);
+        assert_eq!(found[n - 1], format!("q{}", n - 1));
         assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 

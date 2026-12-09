@@ -735,6 +735,40 @@ mod tests {
         }
     }
 
+    /// A route of kind GraphQL sends a persisted operation, its text and
+    /// variables the host's: a query key in its URL is text the gate never
+    /// reads, so a route that declares one is refused at load, at the
+    /// endpoint or at a search path. The sample's, of no key, loads.
+    #[test]
+    fn a_graphql_route_that_declares_a_key_is_refused() {
+        const KEYED: &str = "a route of kind GraphQL takes no query key";
+        let keyed: &[&[(&str, &str)]] = &[
+            &[("query", "text(4096)")],
+            &[("variables", "text(4096)")],
+            &[("operationName", "text(64)")],
+            &[("number", "number")],
+        ];
+        for path in [endpoint(), "/operations".to_string()] {
+            for keys in keyed {
+                let mut t = api("adapter-routes.sample.json");
+                t["routes"][2]["path"] = json!(path);
+                t["routes"][2]["keys"] = json!(keys);
+                assert_eq!(
+                    refused(t.to_string().as_bytes()).as_deref(),
+                    Some(KEYED),
+                    "{path} {keys:?}"
+                );
+            }
+        }
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][2]["path"] = json!("/search/issues");
+        t["routes"][2]["keys"] = json!([["q", "text(256)"], ["title", "text(10)"]]);
+        assert_eq!(refused(t.to_string().as_bytes()).as_deref(), Some(KEYED));
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][2]["keys"] = json!([]);
+        assert_eq!(refused(t.to_string().as_bytes()), None);
+    }
+
     #[test]
     fn a_search_route_with_a_text_key_besides_q_is_refused() {
         let cases: &[&[(&str, &str)]] = &[
