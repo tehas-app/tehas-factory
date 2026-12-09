@@ -150,6 +150,43 @@ pub enum VerifyFailure {
 
 /// The verdict of the port: the list's bytes in, a typed answer out, with
 /// no sigstore type and no document across it (the dependency ask's seam).
+/// Only the verifier answers Accepted: an outside crate cannot build the
+/// accepted verdict itself. This does not compile, written from outside:
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::{parse, SigningIdentity, VerifyOutcome};
+/// const LIST: &[u8] =
+///     br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
+/// let list = parse(LIST).expect("the fixture parses");
+/// let signer = SigningIdentity {
+///     issuer: "https://token.actions.githubusercontent.com".to_string(),
+///     repository: "tehas-app/tehas-plugins".to_string(),
+///     repository_id: None,
+///     workflow: "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main".to_string(),
+///     source_ref: None,
+///     trigger: None,
+/// };
+/// VerifyOutcome::Accepted { list, serial: 1, signer };
+/// ```
+///
+/// The same setup, stopped short of the forbidden line, does compile:
+///
+/// ```
+/// use tehas_core::plugin::vetted::{parse, SigningIdentity};
+/// const LIST: &[u8] =
+///     br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
+/// let list = parse(LIST).expect("the fixture parses");
+/// let signer = SigningIdentity {
+///     issuer: "https://token.actions.githubusercontent.com".to_string(),
+///     repository: "tehas-app/tehas-plugins".to_string(),
+///     repository_id: None,
+///     workflow: "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main".to_string(),
+///     source_ref: None,
+///     trigger: None,
+/// };
+/// assert_eq!(list.serial, 1);
+/// assert_eq!(signer.repository, "tehas-app/tehas-plugins");
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerifyOutcome {
     /// The signature, the chain, the log entry and the identity pass, and
@@ -628,6 +665,62 @@ pub struct Active {
 }
 
 /// The accepted state: one record, written in one transaction (4.1).
+/// The record's keys are closed: only the accept rule of
+/// [`accept_candidate`] moves a record forward through `merged`, the
+/// constructors here start one, and the readers are the way in from
+/// outside. None of these compile, written from another crate:
+///
+/// Each forbidden line below sits in a snippet that is otherwise the
+/// same as the plain snippet that follows it, so a failure there is the
+/// forbidden line and nothing else.
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::{parse, AcceptedRecord, Now};
+/// const LIST: &[u8] =
+///     br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
+/// let list = parse(LIST).expect("the fixture parses");
+/// AcceptedRecord::initial().merged(&list, "d", Now(0));
+/// ```
+///
+/// ```
+/// use tehas_core::plugin::vetted::{parse, AcceptedRecord, Now};
+/// const LIST: &[u8] =
+///     br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
+/// let list = parse(LIST).expect("the fixture parses");
+/// let record = AcceptedRecord::initial();
+/// assert_eq!(list.serial, 1);
+/// assert_eq!(record.age(Now(0)), 0);
+/// ```
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let mut record = AcceptedRecord::initial();
+/// record.serial = 9;
+/// ```
+///
+/// ```
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let record = AcceptedRecord::initial();
+/// assert!(!record.is_revoked("tehas-app/tehas-plugin-review", "d"));
+/// ```
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let record = AcceptedRecord {
+///     digest: "d".repeat(64),
+///     serial: 9,
+///     expires: 0,
+///     last_fetch: 0,
+///     revocations: Vec::new(),
+///     actives: Vec::new(),
+/// };
+/// ```
+///
+/// ```
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let record = AcceptedRecord::initial();
+/// assert!(record.to_json().is_ok());
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedRecord {
     /// The digest of the accepted list's bytes, as the edge computed it.

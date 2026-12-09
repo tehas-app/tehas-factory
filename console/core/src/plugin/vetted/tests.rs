@@ -1197,6 +1197,39 @@ fn a_corrupt_record_is_rebuilt_and_approves_nothing_until_a_list_lands() {
 }
 
 #[test]
+fn a_record_with_an_unknown_key_is_corrupt() {
+    let record = record_with(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        vec![active("review", COMMIT)],
+    );
+    let text = record.to_json().expect("the record writes");
+    // The writer's own text reads back whole: the added key is the only
+    // difference in each of the three refusals below.
+    assert_eq!(
+        AcceptedRecord::from_json(&text).expect("the clean record reads"),
+        record
+    );
+    let mut top: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    top["surprise"] = serde_json::json!(true);
+    assert!(
+        AcceptedRecord::from_json(&top.to_string()).is_err(),
+        "a record with an unknown top-level key is corrupt"
+    );
+    let mut actives: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    actives["actives"][0]["surprise"] = serde_json::json!(true);
+    assert!(
+        AcceptedRecord::from_json(&actives.to_string()).is_err(),
+        "an actives row with an unknown key is corrupt"
+    );
+    let mut revocations: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    revocations["revocations"][0]["surprise"] = serde_json::json!(true);
+    assert!(
+        AcceptedRecord::from_json(&revocations.to_string()).is_err(),
+        "a revocations row with an unknown key is corrupt"
+    );
+}
+
+#[test]
 fn restore_keeps_every_accepted_revocation_across_lists() {
     let accepted = record_with(
         vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
