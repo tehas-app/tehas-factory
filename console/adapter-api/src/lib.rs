@@ -55,3 +55,20 @@ pub mod sockets;
 pub mod typed;
 
 pub use shim::Adapter;
+
+use tehas_ports::{Facts, Got, Outcome, ProjectId, Unread};
+
+/// The refusal of a write whose project's id is not the one on record
+/// (#3437), as the ports' `laws::pin` name it.
+const PIN_REFUSED: Outcome = Outcome::Unread(Unread::Inconsistent);
+
+/// The pin's one rule, held by the shim and by the caller's site alike: a
+/// write, or a push remote, goes only where the project's id `facts` give
+/// is `id`, the one on record.
+fn pin_holds(id: &ProjectId, facts: &Facts) -> Got<()> {
+    if facts.id.as_ref() == Some(id) {
+        Ok(())
+    } else {
+        Err(PIN_REFUSED)
+    }
+}

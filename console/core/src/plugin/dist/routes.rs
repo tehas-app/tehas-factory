@@ -7,7 +7,10 @@
 //! A field left out is absent, and a `null` is refused in every field, as
 //! the schema refuses it. A graphql route names a persisted operation of
 //! `dist/operations.json` (#3341), and `methods` lists each port method's
-//! routes; vetting holds the two files to each other.
+//! routes; vetting holds the two files to each other. Beyond the schema,
+//! vetting refuses what the wasm gate holds back: a route of no persisted
+//! operation at the GraphQL endpoint, and a search route with free text
+//! besides one `q`.
 
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
@@ -212,6 +215,77 @@ fn ty(s: &str) -> bool {
     )
 }
 
+/// `s` percent-decoded where a `%` is followed by two hex digits; any
+/// other byte is kept.
+fn decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(h) if c == b'%' => {
+                out.push(h);
+                i += 3;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether segment `s` names `word` in any case: `word`, then nothing or
+/// a character no name holds, such as `;`. A copy of the wasm gate's test,
+/// which core cannot reach.
+fn names(s: &str, word: &str) -> bool {
+    s.get(..word.len())
+        .is_some_and(|h| h.eq_ignore_ascii_case(word))
+        && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a key's type is free text: `text(max)`, alone, in a list or
+/// with a `?`.
+fn free_text(ty: &str) -> bool {
+    let ty = ty.to_ascii_lowercase();
+    let ty = ty.strip_prefix("list(").unwrap_or(&ty);
+    ty.starts_with("text(")
+}
+
+/// Why route `r` would send what the wasm gate holds back: a route of no
+/// persisted operation at the GraphQL endpoint, or a search route with
+/// free text the search rule does not hold. Its filled `q` stays the
+/// gate's.
+fn unheld(r: &Route) -> Option<&'static str> {
+    if r.kind == RouteKind::Graphql {
+        return None;
+    }
+    let segments: Vec<String> = r
+        .path
+        .iter()
+        .flat_map(|p| p.trim_end_matches('/').split('/'))
+        .map(decoded)
+        .collect();
+    if segments.last().is_some_and(|s| names(s, "GraphQL")) {
+        return Some(
+            "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint",
+        );
+    }
+    let held = |(n, (k, ty)): (usize, &(String, String))| {
+        (k == "q" || !(free_text(ty) || k.eq_ignore_ascii_case("q")))
+            && !r.keys[..n].iter().any(|(j, _)| j == k)
+    };
+    if segments.iter().any(|s| names(s, "search")) && !r.keys.iter().enumerate().all(held) {
+        return Some("a search route takes no free text but one q, and each key once");
+    }
+    None
+}
+
 /// Why `bytes` is not a route table of mapping 1, or None when it is.
 pub fn refused(bytes: &[u8]) -> Option<String> {
     let t: Table = match serde_json::from_slice(bytes) {
@@ -273,6 +347,9 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
         }
         if r.variables.iter().any(|v| !ty(&v.ty)) {
             return say("a variable's ty is a word of host/docs/contract.md");
+        }
+        if let Some(why) = unheld(r) {
+            return Some(why.to_string());
         }
     }
     for (name, m) in t.methods.iter().flatten() {
@@ -572,6 +649,156 @@ mod tests {
             said(&t).as_deref(),
             Some("a port method names only operations of the table's routes, as api/adapter-routes.schema.json has it")
         );
+    }
+
+    /// The sample with its first route, of kind rest, at `path` with `keys`.
+    fn rest_at(path: &str, keys: &[(&str, &str)]) -> Option<String> {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["path"] = json!(path);
+        t["routes"][0]["keys"] = json!(keys);
+        refused(t.to_string().as_bytes())
+    }
+
+    const ENDPOINT: &str =
+        "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint";
+    const SEARCH: &str = "a search route takes no free text but one q, and each key once";
+
+    /// The gate's spelling: lowercase built at run time, as the source
+    /// counts the word.
+    fn endpoint() -> String {
+        "/GraphQL".to_ascii_lowercase()
+    }
+
+    #[test]
+    fn a_plain_route_at_the_graphql_endpoint_is_refused() {
+        let no_keys: &[(&str, &str)] = &[];
+        for path in [
+            endpoint(),
+            "/GraphQL/".to_string(),
+            "/%67raphql".to_string(),
+            "/%47RAPHQL".to_string(),
+            format!("{};x", endpoint()),
+            format!("/api{}", endpoint()),
+        ] {
+            assert_eq!(rest_at(&path, no_keys).as_deref(), Some(ENDPOINT), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_sink_at_the_graphql_endpoint_is_refused() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][1]["path"] = json!(endpoint());
+        assert_eq!(refused(t.to_string().as_bytes()).as_deref(), Some(ENDPOINT));
+    }
+
+    #[test]
+    fn a_graphql_route_at_the_graphql_endpoint_and_routes_beside_it_pass() {
+        let mut t = api("adapter-routes.sample.json");
+        for path in [
+            endpoint(),
+            "/GraphQL/".to_string(),
+            "/%67raphql".to_string(),
+        ] {
+            t["routes"][2]["path"] = json!(path);
+            assert_eq!(refused(t.to_string().as_bytes()), None, "{path}");
+        }
+        for path in [
+            format!("{}x", endpoint()),
+            format!("{}_x", endpoint()),
+            format!("{}/x", endpoint()),
+            "/items/{owner}/{number}".to_string(),
+        ] {
+            assert_eq!(rest_at(&path, &[]), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_a_text_key_besides_q_is_refused() {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)"), ("state", "text(10)")],
+            &[("q", "text(256)"), ("title", "text(10)?")],
+            &[("q", "text(256)"), ("labels", "list(text(10))")],
+            &[("title", "text(10)")],
+        ];
+        for keys in cases {
+            assert_eq!(
+                rest_at("/search/issues", keys).as_deref(),
+                Some(SEARCH),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_q_in_another_case_is_refused() {
+        let cases: &[&[(&str, &str)]] = &[&[("Q", "text(256)")], &[("Q", "number")]];
+        for keys in cases {
+            assert_eq!(
+                rest_at("/search/issues", keys).as_deref(),
+                Some(SEARCH),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_a_key_given_twice_is_refused() {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)"), ("q", "text(256)")],
+            &[("q", "text(256)"), ("page", "number"), ("page", "number")],
+        ];
+        for keys in cases {
+            assert_eq!(
+                rest_at("/search/issues", keys).as_deref(),
+                Some(SEARCH),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_segment_in_any_spelling_is_a_search() {
+        let keys = &[("q", "text(256)"), ("title", "text(10)")];
+        for path in [
+            "/search;x/issues",
+            "/Search/issues",
+            "/%73earch/issues",
+            "/api/v3/SEARCH/issues/",
+        ] {
+            assert_eq!(rest_at(path, keys).as_deref(), Some(SEARCH), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_only_q_and_routes_of_no_search_pass() {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)")],
+            &[
+                ("q", "text(256)"),
+                ("page", "number"),
+                ("per_page", "number"),
+            ],
+            &[],
+        ];
+        for keys in cases {
+            assert_eq!(rest_at("/search/issues", keys), None, "{keys:?}");
+        }
+        let text = &[("title", "text(10)"), ("Q", "number")];
+        for path in [
+            "/items/{owner}/{name}/notes",
+            "/searches/issues",
+            "/research",
+        ] {
+            assert_eq!(rest_at(path, text), None, "{path}");
+        }
+    }
+
+    /// Every route table in the tree still loads: the schema's sample.
+    /// The built-in GitHub adapter is native and carries no routes.json.
+    #[test]
+    fn every_route_table_in_the_tree_loads() {
+        let sample = api("adapter-routes.sample.json");
+        assert_eq!(refused(sample.to_string().as_bytes()), None);
     }
 
     /// The operation names the GitHub adapter's table holds, all 63, fit

@@ -198,6 +198,7 @@ fn read_route() -> Route {
         body: None,
         write: false,
         idempotent: true,
+        persisted: None,
     }
 }
 
@@ -216,6 +217,7 @@ fn label_route() -> Route {
         body: Some(1024),
         write: true,
         idempotent: false,
+        persisted: None,
     }
 }
 
@@ -229,6 +231,7 @@ fn asset_route(origin: &str) -> Route {
         body: None,
         write: false,
         idempotent: true,
+        persisted: None,
     }
 }
 
@@ -681,6 +684,7 @@ fn lock_route() -> Route {
         body: None,
         write: true,
         idempotent: true,
+        persisted: None,
     }
 }
 
@@ -826,6 +830,7 @@ fn item_route(last: &str, write: bool, idempotent: bool) -> Route {
         body: None,
         write,
         idempotent,
+        persisted: None,
     }
 }
 

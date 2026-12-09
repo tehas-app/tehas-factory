@@ -84,6 +84,7 @@ fn data(seen: &Seen, pause: Duration) -> Data {
             body: None,
             write: false,
             idempotent: true,
+            persisted: None,
         }],
         writes: 0,
     };

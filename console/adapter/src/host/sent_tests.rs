@@ -85,6 +85,7 @@ fn data(case: Case) -> Data {
                 body: None,
                 write: false,
                 idempotent: true,
+                persisted: None,
             }],
             writes: 0,
         };

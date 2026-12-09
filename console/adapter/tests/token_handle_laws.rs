@@ -182,6 +182,7 @@ fn route() -> Route {
         body: None,
         write: false,
         idempotent: true,
+        persisted: None,
     }
 }
 
@@ -430,7 +431,7 @@ impl Rig {
     }
 
     fn caller(&self, socket: Socket, keys: &Arc<Lends>) -> AdapterSite {
-        AdapterSite::connect_lending(&self.sock, socket, keys.clone() as Arc<dyn Lender>)
+        AdapterSite::connect_lending(&self.sock, socket, Ok(None), keys.clone() as Arc<dyn Lender>)
             .expect("the caller connects")
     }
 
@@ -473,7 +474,7 @@ fn a_token_reaches_the_host_as_a_handle_with_its_expiry_on_each_port_call() {
     assert_eq!(saw[1].wire, [Some("tok-2".to_string())]);
     // A caller that lends nothing: the call has no token, and the gate
     // sends nothing that needs one.
-    let bare = operator::site_at(&rig.sock, Socket::Cycle);
+    let bare = operator::site_at(&rig.sock, Socket::Cycle, Ok(None));
     opens(bare.as_ref());
     let saw = rig.saw();
     assert_eq!(saw[2].token, None);

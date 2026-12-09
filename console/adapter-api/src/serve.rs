@@ -962,9 +962,11 @@ impl Served {
         (operator::SOCK_DIR, &self.dir)
     }
 
-    /// The site of `socket`'s caller here, reached as a program reaches it.
+    /// The site of `socket`'s caller here, reached as a program reaches
+    /// it, with no id on record: it pins nothing of its own, and the
+    /// served site answers its writes as it would any caller's.
     pub fn site(&self, socket: Socket) -> Arc<dyn p::Site> {
-        operator::site_at(&self.dir, socket)
+        operator::site_at(&self.dir, socket, Ok(None))
     }
 
     /// The site of `socket`'s caller, holding the served directory for as
