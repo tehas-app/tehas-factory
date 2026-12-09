@@ -6,7 +6,7 @@ exits 78.
 
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>] [--json]
-       tehas plugin skills [--chat obeya|wizard|assistant] [--json]
+       tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
@@ -24,6 +24,8 @@ its last run and the model tokens its runs used today:
   unbuilt   set, and not yet fetched at its pin
   ready     fetched and checked
   refused   it may not run, and the line says why
+  off       named on TEHAS_PLUGINS_OFF: once tehas update has applied the
+            setting the host serves nothing of it, and the line says why
 
   {"api":1,"plugins":[{"name":"floorplan","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","package_sha256":null,"vetted_serial":null,"last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0}]}
 
@@ -44,9 +46,14 @@ on this host, what changed since the pin, and the lines to write to grant
 it. It writes nothing else.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
-or of those for one chat with --chat: each skill's plugin, label, pin, id,
-what it is about, its chats, its text and the text's sha256
-(api/plugin-skills.schema.json). It reads each text again from the
+or of those for one chat with --chat. A chat is the wizard, the assistant,
+the plugin chat, or an annex by its name, on the annex name grammar of the
+plugin standard: 1 to 64 characters of lowercase letters, digits and single
+hyphens, a letter first and no hyphen last; a name off it is a bad
+argument (64), and a name on it is accepted whether or not the host has
+that annex, which industry answers. Each entry gives the skill's plugin,
+label, pin, id, what it is about, its chats, its text and the text's
+sha256 (api/plugin-skills.schema.json). It reads each text again from the
 plugin's repository at its pin, with git and nothing else. A plugin is left
 out, and the reason said, when its grants are not for the pin, its manifest
 is not the one tehas update read, a skill's file breaks its rules, or its

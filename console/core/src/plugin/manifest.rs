@@ -50,6 +50,17 @@ pub const PARTS: [&str; 2] = ["tehas", "industry"];
 const ANNEX: &str = "annex";
 /// The longest an annex name may be, by the standard's grammar (std4 §11).
 const ANNEX_NAME_MAX: usize = 64;
+/// The most keys `requires` may hold (#4495): the fixed parts `tehas` and
+/// `industry`, one need of an annex by name, and the [`ANNEX`] key of an
+/// embedded plugin's claim. The object had a cap while the parts were a
+/// closed list; naming annexes made it open, and this is the cap again, at
+/// the most keys the contract can name at once.
+const REQUIRES_KEYS_MAX: usize = 4;
+/// The fields an embedded annex plugin's manifest adds (std4 §4), read
+/// only by [`read_embedded`]: the plain read refuses them as unknown.
+const EMBEDDED_FIELDS: [&str; 2] = ["repo_id", "commit"];
+/// The longest a `repo_id` may be: one line, the bound of a word.
+const REPO_ID_MAX: usize = WORD_MAX;
 /// The most digits of a number of a version or a requirement, so each
 /// fits 32 bits.
 const DIGITS_MAX: usize = 9;
@@ -319,6 +330,19 @@ pub struct V1 {
     pub needs: Vec<Need>,
 }
 
+/// The embedded fields of an annex plugin's manifest, read under its annex
+/// by [`read_embedded`] (std4 §4): what the manifest says it was built
+/// from, shape checked and carried, never trusted. The standard is clear
+/// (§11): the host derives no standing from these; the vouching party's
+/// vouched set and the package path decide that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Embedded {
+    /// The immutable id of the repository, as the manifest states it.
+    pub repo_id: Option<String>,
+    /// The commit, 40 lowercase hex digits, as the manifest states it.
+    pub commit: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub name: String,
@@ -538,6 +562,20 @@ fn numbers(s: &str, count: usize) -> Option<Vec<u32>> {
 }
 
 /// What [`numbers`] holds each number to, in a refusal's words.
+/// Caller input as a refusal shows it: as it is when it is on its
+/// grammar, else cut to 64 characters and quoted with every character
+/// that does not print escaped (controls, C1 controls, line and paragraph
+/// separators, format characters such as bidi overrides), so a broken or
+/// hostile value cannot shape the reason.
+fn shown(text: &str, plain: bool) -> String {
+    if plain {
+        text.to_string()
+    } else {
+        let cut: String = text.chars().take(64).collect();
+        format!("\"{}\"", cut.escape_debug())
+    }
+}
+
 fn numbers_rule() -> String {
     format!("each a whole number of at most {DIGITS_MAX} digits and no leading zero")
 }
@@ -844,7 +882,49 @@ fn body(s: &str) -> Option<Body> {
 }
 
 /// Read a manifest of the plugin `name`, the name TEHAS_PLUGINS gives it.
+/// An embedded annex plugin's fields, `requires.annex`, `repo_id` and
+/// `commit`, belong inside an annex package alone, and this read refuses a
+/// manifest that names them (std4 §4, §11): only [`read_embedded`] opens
+/// them, and its caller is the package reader.
 pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
+    read_at(bytes, name, None).map(|(m, _)| m)
+}
+
+/// Read the manifest of an embedded annex plugin of the plugin `name`,
+/// under the annex `annex` at the release version `release`: the same
+/// reader, with the embedded fields open (std4 §4). The caller is the
+/// package reader, the one who checked the annex package against the
+/// annex's release key and read the plugin from its own root in the
+/// vouched package (std4 §11); this read gives that standing, it does not
+/// take it from the manifest.
+///
+/// `requires.annex` is required under the annex: the annex release rides
+/// in no other field (std4 §11). The claim is accepted only as a map with
+/// exactly one key, the name `annex` itself, to a string equal to
+/// `release`: zero keys, two, a key off the annex name grammar or naming
+/// another annex or naming a fixed part, a value that is no string or off
+/// the `<major>.<minor>` grammar, and a version unequal to the annex
+/// release are all refused, each with its own reason. `release` is held to
+/// that grammar and `annex` to the annex name grammar as caller input:
+/// off either, the read fails closed. `repo_id` and `commit` are shape
+/// checked (`commit`: 40 lowercase hex digits) and carried in the returned
+/// [`Embedded`], never trusted.
+pub fn read_embedded(
+    bytes: &[u8],
+    name: &str,
+    annex: &str,
+    release: &str,
+) -> Result<(Manifest, Embedded), Vec<String>> {
+    read_at(bytes, name, Some((annex, release)))
+}
+
+/// The read, plain (`under` none) or under an annex: `under` names the
+/// annex the manifest sits in and that annex's release version.
+fn read_at(
+    bytes: &[u8],
+    name: &str,
+    under: Option<(&str, &str)>,
+) -> Result<(Manifest, Embedded), Vec<String>> {
     if bytes.len() > BYTES_MAX {
         return Err(vec![format!("the manifest is over {BYTES_MAX} bytes")]);
     }
@@ -862,7 +942,9 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
     };
     let mut out = Refusals(Vec::new());
     for key in m.keys() {
-        if !FIELDS.contains(&key.as_str()) {
+        let known = FIELDS.contains(&key.as_str())
+            || under.is_some() && EMBEDDED_FIELDS.contains(&key.as_str());
+        if !known {
             out.say(format!("{key}: no field of manifest version 2"));
         }
     }
@@ -937,11 +1019,34 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             patch: n[2],
         })
     });
+    // The read under an annex takes the annex it reads for by name, as the
+    // package reader found it, and that annex's release. Both are caller
+    // input and both fail closed: a name off the grammar names no annex, a
+    // fixed part is never one, and a release off the schema's
+    // `<major>.<minor>` answers nothing a claim could be compared to.
+    if let Some((annex, release)) = under {
+        let named = shown(annex, is_annex_name(annex));
+        if !is_annex_name(annex) {
+            out.say(format!("read under {named}: not an annex name"));
+        } else if PARTS.contains(&annex) {
+            out.say(format!(
+                "read under {annex}: {annex} is a part, not an annex"
+            ));
+        }
+        if numbers(release, 2).is_none() {
+            out.say(format!(
+                "read under {named} at {}: not a release version, <major>.<minor>, {}",
+                shown(release, false),
+                numbers_rule()
+            ));
+        }
+    }
     // #4145: the parts a plugin needs, read in the order of PARTS and then
     // of the annex names. A part tehas cannot name is refused, so a need is
     // never passed over. #4479: an annex is named, not listed: the factory
     // holds no list of annexes, so a name is held to the grammar and its
-    // annex is checked where the need runs, in industry.
+    // annex is checked where the need runs, in industry. #4495: the object
+    // is capped by a count again, as it was while the parts were closed.
     let mut requires: Vec<Required> = Vec::new();
     match field("requires").map(|v| v.as_object()) {
         None => {}
@@ -950,8 +1055,16 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             if o.is_empty() {
                 out.say("requires: names no part, so it is left out");
             }
+            if o.len() > REQUIRES_KEYS_MAX {
+                out.say(format!(
+                    "requires: at most {REQUIRES_KEYS_MAX} keys: the parts it needs, one annex need, and the annex claim"
+                ));
+            }
+            // Under an annex the reserved word is the claim's key, checked
+            // as the claim below; read plain it is refused as a part name.
             for part in o
                 .keys()
+                .filter(|k| !(under.is_some() && *k == ANNEX))
                 .filter(|k| !PARTS.contains(&k.as_str()) && !is_annex_name(k))
             {
                 out.say(if part == ANNEX {
@@ -988,6 +1101,95 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
                         numbers_rule()
                     )),
                 }
+            }
+            // std4 §11: an embedded plugin names its annex and the annex
+            // release as a claim, one key to one string. A fixed part is
+            // never an annex, to the key or to the reader, and the value is
+            // held to the grammar the schema writes before any comparison:
+            // two equal words off it are refused, not believed. It is the
+            // shape that is checked here: standing follows the vouch,
+            // never this.
+            if let Some((annex, release)) = under {
+                if let Some(claim) = o.get(ANNEX) {
+                    match claim.as_object() {
+                        None => out.say(format!(
+                            "requires.{ANNEX}: expected one key, {}, to the release version",
+                            shown(annex, is_annex_name(annex))
+                        )),
+                        Some(keys) => {
+                            if keys.len() != 1 {
+                                out.say(format!(
+                                    "requires.{ANNEX}: expected exactly one key, {}, and there are {}",
+                                    shown(annex, is_annex_name(annex)),
+                                    keys.len()
+                                ));
+                            }
+                            for (k, v) in keys {
+                                if !is_annex_name(k) {
+                                    out.say(format!("requires.{ANNEX}.{k}: not an annex name"));
+                                } else if PARTS.contains(&k.as_str()) {
+                                    out.say(format!(
+                                        "requires.{ANNEX}.{k}: a fixed part names no annex"
+                                    ));
+                                } else if k != annex {
+                                    out.say(format!(
+                                        "requires.{ANNEX}.{k}: the plugin is read under the annex {}",
+                                        shown(annex, is_annex_name(annex))
+                                    ));
+                                }
+                                match v.as_str() {
+                                    None => out.say(format!(
+                                        "requires.{ANNEX}.{k}: expected the release version, a string"
+                                    )),
+                                    Some(s) if numbers(s, 2).is_none() => out.say(format!(
+                                        "requires.{ANNEX}.{k}: not a release version, <major>.<minor>, {}",
+                                        numbers_rule()
+                                    )),
+                                    Some(s) if s != release => out.say(format!(
+                                        "requires.{ANNEX}.{k} {v}: not the annex release {}",
+                                        shown(release, numbers(release, 2).is_some())
+                                    )),
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // std4 §11: a manifest inside an annex package carries the claim, so
+    // the read under an annex wants one: the annex release rides in no
+    // other field, and a manifest that names none states nothing it could
+    // be checked against. The shape of the claim, when it is there, is
+    // said above.
+    if under.is_some()
+        && !field("requires")
+            .and_then(Value::as_object)
+            .is_some_and(|o| o.contains_key(ANNEX))
+    {
+        out.say(format!(
+            "requires.{ANNEX}: missing: an embedded plugin names its annex release in its manifest"
+        ));
+    }
+    // The embedded fields, opened by the read under an annex alone: shape
+    // checked and carried as the manifest states them, never trusted
+    // (std4 §4). Read plain they were refused above as unknown fields.
+    let mut embedded = Embedded::default();
+    if under.is_some() {
+        embedded.repo_id = field("repo_id").and_then(|v| line(v, "repo_id", REPO_ID_MAX, &mut out));
+        // The commit an embedded plugin claims it was built from: 40
+        // lowercase hex digits (std4 §4). Shape only: what it was built
+        // from is decided by the vouched set, not by this string.
+        if let Some(v) = field("commit") {
+            let hex = |b: u8| b.is_ascii_hexdigit() && !b.is_ascii_uppercase();
+            let holds = v
+                .as_str()
+                .is_some_and(|s| s.len() == 40 && s.bytes().all(hex));
+            if holds {
+                embedded.commit = v.as_str().map(str::to_string);
+            } else {
+                out.say(format!("commit {v}: expected 40 lowercase hex digits"));
             }
         }
     }
@@ -1106,30 +1308,33 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
     }
     // Every required field was read, or a refusal was said.
     match (got_name, got_label, spec) {
-        (Some(name), Some(label), Some(spec)) => Ok(Manifest {
-            name,
-            label,
-            spec,
-            version,
-            requires,
-            kind,
-            runtime,
-            asks,
-            driver,
-            timeout,
-            actions,
-            views,
-            groups,
-            skills,
-            hooks,
-            wasm,
-            view_wasm,
-            vendor,
-            solid,
-            origins,
-            adapter,
-            v1: V1::default(),
-        }),
+        (Some(name), Some(label), Some(spec)) => Ok((
+            Manifest {
+                name,
+                label,
+                spec,
+                version,
+                requires,
+                kind,
+                runtime,
+                asks,
+                driver,
+                timeout,
+                actions,
+                views,
+                groups,
+                skills,
+                hooks,
+                wasm,
+                view_wasm,
+                vendor,
+                solid,
+                origins,
+                adapter,
+                v1: V1::default(),
+            },
+            embedded,
+        )),
         _ => Err(vec!["the manifest could not be read".to_string()]),
     }
 }
@@ -1818,8 +2023,8 @@ fn words(v: Option<&Value>, field: &str, out: &mut Refusals) -> Option<Vec<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{read, world, WORLD_LOCAL, WORLD_SCHEME};
-    use super::{Adapter, Body, Kind, Manifest, Module, Open, Runtime, V1};
+    use super::{read, read_embedded, world, WORLD_LOCAL, WORLD_SCHEME};
+    use super::{Adapter, Body, Embedded, Kind, Manifest, Module, Open, Runtime, V1};
     use crate::plugin::schema::{api, fits};
     use serde_json::{json, Map, Value};
     use std::fmt::Display;
@@ -2086,11 +2291,18 @@ mod tests {
         assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
         // Object keys arrive sorted, so the set is compared; the table's
         // order is `FIELDS`'s own claim, the schema holding the same names.
+        // The schema holds the embedded fields too: it describes the
+        // manifest inside an annex package as well, where the plain read
+        // would refuse them (std4 §4).
         let mut names: Vec<&String> = s["properties"].as_object().unwrap().keys().collect();
         names.sort();
         let mut fields: Vec<&str> = super::FIELDS.to_vec();
+        fields.extend(super::EMBEDDED_FIELDS);
         fields.sort();
-        assert_eq!(names, fields, "the fields of the table");
+        assert_eq!(
+            names, fields,
+            "the fields of the table and the embedded two"
+        );
         let req: Vec<&str> = s["required"]
             .as_array()
             .unwrap()
@@ -2149,19 +2361,47 @@ mod tests {
             s["properties"]["adapter"]["properties"]["ports"]["maxItems"],
             json!(super::PORTS_MAX)
         );
-        // #4145 and #4479: the fixed parts are the reader's, any annex is
-        // named by the grammar, and every need keeps the one grammar of
-        // `<major>.<minor>`.
-        let mut parts: Vec<&String> = s["properties"]["requires"]["properties"]
-            .as_object()
+        // #4145, #4479 and #4495: two shapes as a pair, one plain and one
+        // with the embedded claim. Both name the reader's fixed parts, hold
+        // the one grammar of `<major>.<minor>` for every need, and are
+        // capped by a count. Only the claimed shape admits the reserved
+        // word, as the claim's own key.
+        let arms = s["properties"]["requires"]["anyOf"]
+            .as_array()
             .unwrap()
-            .keys()
-            .collect();
-        parts.sort();
+            .clone();
+        assert_eq!(arms.len(), 2, "the plain shape and the claimed one");
+        let one = &arms[0]["properties"]["tehas"]["pattern"];
+        let names = &arms[0]["propertyNames"];
+        for arm in &arms {
+            assert_eq!(
+                arm["maxProperties"],
+                json!(super::REQUIRES_KEYS_MAX),
+                "the cap is the reader's"
+            );
+            assert_eq!(
+                arm["not"],
+                json!({"const": {}}),
+                "empty requires is refused"
+            );
+            assert_eq!(
+                arm["additionalProperties"]["pattern"], *one,
+                "an annex's need is written as a fixed part's"
+            );
+            for part in super::PARTS {
+                assert_eq!(arm["properties"][part]["pattern"], *one, "{part}");
+            }
+        }
+        let mut plain: Vec<&String> = arms[0]["properties"].as_object().unwrap().keys().collect();
+        plain.sort();
         let mut known = super::PARTS.to_vec();
         known.sort();
-        assert_eq!(parts, known, "the fixed parts the schema names");
-        let names = &s["properties"]["requires"]["propertyNames"];
+        assert_eq!(plain, known, "the fixed parts the plain shape names");
+        let mut claimed: Vec<&String> = arms[1]["properties"].as_object().unwrap().keys().collect();
+        claimed.sort();
+        known.push(super::ANNEX);
+        known.sort();
+        assert_eq!(claimed, known, "the claim sits beside the needs");
         for annex in ["tehas", "industry", "obeya", "bodyshop", "annex-two"] {
             assert!(fits(&json!(annex), names), "{annex}");
         }
@@ -2176,17 +2416,58 @@ mod tests {
         ] {
             assert!(!fits(&json!(not), names), "{not:?}");
         }
-        let one = &s["properties"]["requires"]["properties"]["tehas"]["pattern"];
+        // The claim, std4 §4 and §11: one key, an annex name to its release
+        // version. The reserved word names no annex, so not even as the
+        // claim's key, and the plain shape keeps the claim's key out.
+        let claim = &arms[1]["properties"][super::ANNEX];
         assert_eq!(
-            s["properties"]["requires"]["additionalProperties"]["pattern"], *one,
-            "an annex's need is written as a fixed part's"
+            claim["not"],
+            json!({"const": {}}),
+            "the claim names its annex"
         );
-        for part in super::PARTS {
-            assert_eq!(
-                s["properties"]["requires"]["properties"][part]["pattern"], *one,
-                "{part}"
-            );
+        assert_eq!(
+            claim["maxProperties"],
+            json!(1),
+            "one key: the annex's own name"
+        );
+        assert_eq!(
+            claim["propertyNames"], *names,
+            "the claim's key keeps to the annex grammar"
+        );
+        assert_eq!(claim["additionalProperties"]["pattern"], *one);
+        assert!(
+            arms[1]["propertyNames"].get("not").is_none(),
+            "the claimed shape admits the claim's own key"
+        );
+        let claim_map = |v: Value| json!({"annex": v});
+        assert!(
+            fits(&claim_map(json!({"obeya": "2.1"})), &arms[1]),
+            "a well-shaped claim fits the claimed shape"
+        );
+        assert!(
+            !fits(&claim_map(json!({"obeya": "2.1"})), &arms[0]),
+            "the plain shape refuses the claim's key"
+        );
+        for bad in [
+            json!({}),
+            json!({"obeya": "2.1", "bodyshop": "2.1"}),
+            json!({"obeya": 21}),
+            json!({"Obeya": "2.1"}),
+            json!({"annex": "2.1"}),
+            json!("2.1"),
+        ] {
+            assert!(!fits(&claim_map(bad.clone()), &arms[1]), "claim {bad}");
         }
+        // std4 §4: the embedded fields, open to the read under an annex only.
+        assert_eq!(s["properties"]["repo_id"]["minLength"], json!(1));
+        assert_eq!(
+            s["properties"]["repo_id"]["maxLength"],
+            json!(super::REPO_ID_MAX)
+        );
+        assert_eq!(
+            s["properties"]["commit"]["pattern"],
+            json!("^[0-9a-f]{40}$")
+        );
         assert_eq!(s["properties"]["groups"]["minItems"], json!(1));
         assert_eq!(
             s["properties"]["groups"]["maxItems"],
@@ -3955,6 +4236,402 @@ mod tests {
         refuses(
             &set(&bare(), "version", json!(1)),
             "version 1: not <major>.<minor>.<patch>",
+        );
+    }
+
+    /// The manifest is read under the annex `obeya` at release `2.1`, or
+    /// the test panics with every reason.
+    fn reads_under(m: &impl Display) -> (Manifest, Embedded) {
+        read_embedded(m.to_string().as_bytes(), "demo", "obeya", "2.1")
+            .unwrap_or_else(|why| panic!("{m}\nrefused: {why:?}"))
+    }
+
+    /// The manifest is refused under that annex, and one reason says `why`.
+    fn refuses_under(m: &impl Display, why: &str) -> Vec<String> {
+        let errs = read_embedded(m.to_string().as_bytes(), "demo", "obeya", "2.1")
+            .err()
+            .unwrap_or_else(|| panic!("{m}\nwas accepted"));
+        assert!(
+            errs.iter().any(|e| e.contains(why)),
+            "{m}\nno reason says {why:?} of {errs:?}"
+        );
+        errs
+    }
+
+    /// std4 §4 and §11, #4479: the embedded fields belong inside an annex
+    /// package alone. A manifest outside one is refused for naming any of
+    /// them, so its claim can never read as standing.
+    #[test]
+    fn the_plain_read_refuses_the_embedded_fields() {
+        refuses(
+            &set(&bare(), "requires", json!({"annex": {"obeya": "2.1"}})),
+            "requires.annex: not a part tehas knows: the word annex is reserved for an embedded plugin's annex claim",
+        );
+        refuses(
+            &set(&bare(), "repo_id", json!("R_kgDOH3xk7c")),
+            "repo_id: no field of manifest version 2",
+        );
+        refuses(
+            &set(&bare(), "commit", json!("a".repeat(40))),
+            "commit: no field of manifest version 2",
+        );
+    }
+
+    /// std4 §4: under its annex the claim reads beside a part need, and the
+    /// two built-from fields are carried apart from the manifest, shape
+    /// checked as the manifest states them.
+    #[test]
+    fn the_embedded_read_accepts_the_claim_and_carries_the_fields() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let m = set(
+            &set(
+                &set(
+                    &bare(),
+                    "requires",
+                    json!({"tehas": "2.1", "annex": {"obeya": "2.1"}}),
+                ),
+                "repo_id",
+                json!("R_kgDOH3xk7c"),
+            ),
+            "commit",
+            json!(commit),
+        );
+        let (m, e) = reads_under(&m);
+        let parts: Vec<&str> = m.requires.iter().map(|r| r.part.as_str()).collect();
+        assert_eq!(parts, ["tehas"], "the claim is no part need");
+        assert_eq!(
+            e,
+            Embedded {
+                repo_id: Some("R_kgDOH3xk7c".into()),
+                commit: Some(commit.into()),
+            }
+        );
+    }
+
+    /// std4 §11: the manifest under an annex carries the claim. The annex
+    /// release rides in `requires.annex` alone, so a manifest that names
+    /// none is refused, beside any part need or with no `requires` at all.
+    #[test]
+    fn the_embedded_read_refuses_a_manifest_without_the_claim() {
+        let why =
+            "requires.annex: missing: an embedded plugin names its annex release in its manifest";
+        refuses_under(&bare(), why);
+        refuses_under(&set(&bare(), "requires", json!({"tehas": "2.1"})), why);
+    }
+
+    /// std4 §11, msg 5351: the claim is one key, the annex's own name, to
+    /// that release version. Every other shape is refused, each with its
+    /// own reason, and a name off the grammar is refused as surely as a
+    /// name of another annex.
+    #[test]
+    fn the_embedded_read_refuses_every_other_claim_shape() {
+        let claim = |v: Value| set(&bare(), "requires", json!({"annex": v}));
+        refuses_under(
+            &claim(json!({})),
+            "requires.annex: expected exactly one key",
+        );
+        refuses_under(
+            &claim(json!({"obeya": "2.1", "bodyshop": "2.1"})),
+            "requires.annex: expected exactly one key",
+        );
+        refuses_under(
+            &claim(json!({"obeya": 21})),
+            "requires.annex.obeya: expected the release version, a string",
+        );
+        refuses_under(
+            &claim(json!({"Obeya": "2.1"})),
+            "requires.annex.Obeya: not an annex name",
+        );
+        refuses_under(
+            &claim(json!({"a--b": "2.1"})),
+            "requires.annex.a--b: not an annex name",
+        );
+        refuses_under(
+            &claim(json!({"bodyshop": "2.1"})),
+            "requires.annex.bodyshop: the plugin is read under the annex obeya",
+        );
+        refuses_under(
+            &claim(json!({"obeya": "3.0"})),
+            "requires.annex.obeya \"3.0\": not the annex release 2.1",
+        );
+        refuses_under(&claim(json!("2.1")), "requires.annex: expected one key");
+        refuses_under(
+            &claim(json!({"annex": "2.1"})),
+            "requires.annex.annex: not an annex name",
+        );
+    }
+
+    /// std4 §4: the built-from fields are shape checked. A claim may be
+    /// malformed, and the shape check is where that is caught.
+    #[test]
+    fn the_embedded_read_shape_checks_the_built_from_fields() {
+        refuses_under(
+            &set(&bare(), "repo_id", json!("")),
+            "repo_id: expected 1 to",
+        );
+        refuses_under(
+            &set(&bare(), "repo_id", json!("a\nb")),
+            "repo_id: a control character",
+        );
+        refuses_under(
+            &set(&bare(), "repo_id", json!("x".repeat(65))),
+            "repo_id: expected 1 to",
+        );
+        refuses_under(
+            &set(&bare(), "repo_id", json!(7)),
+            "repo_id: expected a string",
+        );
+        for bad in [
+            "A".repeat(40),
+            "a".repeat(39),
+            "a".repeat(41),
+            "g".repeat(40),
+            "ab".into(),
+            "0123456789abcdef0123456789abcdef0123456 ".into(),
+        ] {
+            refuses_under(
+                &set(&bare(), "commit", json!(bad)),
+                "expected 40 lowercase hex digits",
+            );
+        }
+        refuses_under(
+            &set(&bare(), "commit", json!(7)),
+            "expected 40 lowercase hex digits",
+        );
+    }
+
+    /// The read under an annex fails closed over an annex name off the
+    /// grammar: the caller's input is no freer than the manifest's.
+    #[test]
+    fn the_embedded_read_fails_closed_on_the_annex_name_it_is_given() {
+        let m = set(&bare(), "requires", json!({"annex": {"obeya": "2.1"}}));
+        let errs = read_embedded(m.as_bytes(), "demo", "Obeya", "2.1")
+            .expect_err("read under a name off the grammar");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("read under \"Obeya\": not an annex name")),
+            "{errs:?}"
+        );
+    }
+
+    /// Caller input off its grammar is quoted, escaped and cut in every
+    /// refusal that shows it, so a control character, a line feed or a
+    /// long text can never shape the reason.
+    #[test]
+    fn a_refusal_shows_caller_input_quoted_and_cut() {
+        let long = format!("1.1\n\u{1b}[31m{}", "x".repeat(200));
+        let wide = format!("ob\u{9b}eya{}", "y".repeat(200));
+        let one = set(&bare(), "requires", json!({"annex": {"obeya": "1.1"}}));
+        let none = set(&bare(), "requires", json!({"annex": {}}));
+        let two = set(
+            &bare(),
+            "requires",
+            json!({"annex": {"obeya": "1.1", "b": "1.1"}}),
+        );
+        let text = set(&bare(), "requires", json!({"annex": "obeya"}));
+        let odd = [
+            "1.1\u{7f}",
+            "1.1\u{85}x",
+            "1.1\u{9b}31m",
+            "1.1\u{2028}",
+            "1.1\u{2029}",
+            "1.1\u{202e}",
+        ];
+        let mut cases = vec![
+            (&one, "obeya", long.as_str()),
+            (&one, wide.as_str(), "1.1"),
+            (&one, "ob\u{1b}eya\n", "1.1"),
+            (&none, "ob\u{1b}eya\n", "1.1"),
+            (&two, "ob\u{1b}eya\n", "1.1"),
+            (&text, "ob\u{1b}eya\n", "1.1"),
+        ];
+        for r in odd {
+            cases.push((&one, "obeya", r));
+            cases.push((&one, "ob\u{9b}eya", "1.1"));
+        }
+        for (m, annex, release) in cases {
+            let errs = read_embedded(m.as_bytes(), "demo", annex, release)
+                .expect_err("caller input off its grammar");
+            for e in &errs {
+                assert!(
+                    !e.chars().any(
+                        |c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202e}')
+                    ),
+                    "a character that does not print in {e:?}"
+                );
+                // The cut: no run of the long text past 64 characters.
+                assert!(!e.contains(&"x".repeat(65)), "an uncut release {e:?}");
+                assert!(!e.contains(&"y".repeat(65)), "an uncut annex {e:?}");
+            }
+        }
+    }
+
+    /// std4 §11: the release the caller gives is its input, held to the
+    /// grammar of the schema's `<major>.<minor>` before any manifest is
+    /// believed. A release of `1.1.0`, no characters or a leading zero
+    /// stops the read, and a name of a fixed part is no annex name.
+    #[test]
+    fn the_embedded_read_fails_closed_on_the_release_it_is_given() {
+        let claim = |v: &str| set(&bare(), "requires", json!({"annex": {"obeya": v}}));
+        for (release, why) in [
+            (
+                "1.1.0",
+                "read under obeya at \"1.1.0\": not a release version",
+            ),
+            ("", "read under obeya at \"\": not a release version"),
+            (
+                "01.1",
+                "read under obeya at \"01.1\": not a release version",
+            ),
+        ] {
+            let errs = read_embedded(claim(release).as_bytes(), "demo", "obeya", release)
+                .expect_err("read at a release off the grammar");
+            assert!(
+                errs.iter().any(|e| e.contains(why)),
+                "release {release:?}: {errs:?}"
+            );
+        }
+        for part in ["tehas", "industry"] {
+            let m = set(&bare(), "requires", json!({"annex": {part: "2.1"}}));
+            let errs = read_embedded(m.as_bytes(), "demo", part, "2.1")
+                .expect_err("read under a fixed part");
+            assert!(
+                errs.iter().any(|e| e.contains(&format!(
+                    "read under {part}: {part} is a part, not an annex"
+                ))),
+                "{errs:?}"
+            );
+        }
+    }
+
+    /// std4 §11, #4479: a claim value off the `<major>.<minor>` grammar is
+    /// refused with its own reason, never only as a version unequal to the
+    /// release: `1.1.0` is no release version even where the caller gives
+    /// that same text as the annex release.
+    #[test]
+    fn the_embedded_read_refuses_a_claim_value_off_the_grammar() {
+        let claim = |v: &str| set(&bare(), "requires", json!({"annex": {"obeya": v}}));
+        let errs = read_embedded(claim("1.1.0").as_bytes(), "demo", "obeya", "1.1.0")
+            .expect_err("a claim of three numbers is no release version");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("requires.annex.obeya: not a release version")),
+            "{errs:?}"
+        );
+        refuses_under(
+            &claim("01.1"),
+            "requires.annex.obeya: not a release version",
+        );
+        refuses_under(&claim("2"), "requires.annex.obeya: not a release version");
+    }
+
+    /// std4 §11: the word `annex` is never an annex and neither is a fixed
+    /// part, so neither names the claim's one key.
+    #[test]
+    fn the_embedded_read_refuses_a_fixed_part_as_the_claims_key() {
+        for part in ["tehas", "industry"] {
+            let m = set(&bare(), "requires", json!({"annex": {part: "2.1"}}));
+            refuses_under(
+                &m,
+                &format!("requires.annex.{part}: a fixed part names no annex"),
+            );
+        }
+    }
+
+    /// The embedded fixture of `api/fixtures/manifest/embedded/` is the
+    /// manifest of an embedded annex plugin as its annex's release
+    /// workflow writes it: it reads under its annex with its claim, its
+    /// `repo_id` and its `commit`, and it fits the schema's claimed arm.
+    /// Its one counter-fixture, a manifest with no claim, is refused.
+    #[test]
+    fn the_embedded_fixture_reads_under_its_annex() {
+        let dir = format!(
+            "{}/../../api/fixtures/manifest/embedded",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(format!("{dir}/valid.json")).expect("valid.json");
+        let (m, e) = read_embedded(&bytes, "obeyapanel", "obeya", "1.1")
+            .unwrap_or_else(|w| panic!("valid.json refused: {w:?}"));
+        assert_eq!(m.name, "obeyapanel");
+        let parts: Vec<&str> = m.requires.iter().map(|r| r.part.as_str()).collect();
+        assert_eq!(parts, ["tehas"], "the claim is no part need");
+        assert_eq!(e.repo_id.as_deref(), Some("R_kgDOH3xk7c"));
+        assert_eq!(
+            e.commit.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        // The claimed arm of the schema's `requires` is the fixture's shape.
+        let s = api("plugin-manifest.schema.json");
+        let arms = s["properties"]["requires"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            fits(&v["requires"], &arms[1]),
+            "valid.json {}",
+            v["requires"]
+        );
+        // The schema's one line rule for `repo_id`, under the regex the
+        // reader's laws use: the fixture's id fits, a control and a line
+        // separator do not.
+        // The rule is a search for one forbidden character, so no anchor
+        // means one thing in one engine and another in the next.
+        let bad = regex::Regex::new(
+            s["properties"]["repo_id"]["not"]["pattern"]
+                .as_str()
+                .unwrap(),
+        )
+        .expect("the repo_id pattern compiles");
+        assert!(
+            !bad.is_match(v["repo_id"].as_str().unwrap()),
+            "valid.json repo_id"
+        );
+        assert!(bad.is_match("R_kg\u{7}DOH3xk7c"), "a control character");
+        assert!(bad.is_match("R_kg\u{2028}DOH3xk7c"), "a line separator");
+        assert!(bad.is_match("R_kg\u{85}DOH3xk7c"), "a C1 control");
+        assert!(bad.is_match("R_kgDOH3xk7c\n"), "a line feed at the end");
+        // The counter-fixture: the same manifest with the claim left out.
+        let bytes = std::fs::read(format!("{dir}/no-claim.json")).expect("no-claim.json");
+        let errs = read_embedded(&bytes, "obeyapanel", "obeya", "1.1").expect_err("no-claim.json");
+        assert!(
+            errs.iter()
+                .any(|e| e.starts_with("requires.annex: missing")),
+            "{errs:?}"
+        );
+    }
+
+    /// #4495: `requires` is capped by a count again, as it was while the
+    /// parts were a closed list. Four keys is the most the contract names
+    /// at once: the two fixed parts, one need of an annex by name, and the
+    /// embedded claim. A fifth key is refused by both reads.
+    #[test]
+    fn requires_is_capped_by_a_count() {
+        reads(&set(
+            &bare(),
+            "requires",
+            json!({"tehas": "2.1", "industry": "2.1", "obeya": "1.1", "bodyshop": "0.4"}),
+        ));
+        refuses(
+            &set(
+                &bare(),
+                "requires",
+                json!({"tehas": "2.1", "industry": "2.1", "obeya": "1.1", "bodyshop": "0.4", "annex-two": "1.0"}),
+            ),
+            "requires: at most 4 keys",
+        );
+        reads_under(&set(
+            &bare(),
+            "requires",
+            json!({"tehas": "2.1", "industry": "2.1", "obeya": "1.1", "annex": {"obeya": "2.1"}}),
+        ));
+        refuses_under(
+            &set(
+                &bare(),
+                "requires",
+                json!({"tehas": "2.1", "industry": "2.1", "obeya": "1.1", "bodyshop": "0.4", "annex": {"obeya": "2.1"}}),
+            ),
+            "requires: at most 4 keys",
         );
     }
 
