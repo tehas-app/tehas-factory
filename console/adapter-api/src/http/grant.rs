@@ -218,9 +218,10 @@ impl Operation {
 
 /// The type and name of the one operation `text` defines. Fragments may
 /// stand beside it; a second operation, an operation with no name, a
-/// subscription, a comment, a directive on the operation, a word outside
-/// a definition or text that does not close is the reason it defines
-/// none.
+/// subscription, a comment, a directive on the operation, variables
+/// anywhere but once after the operation's name, a list or a word
+/// outside a definition or text that does not close is the reason it
+/// defines none.
 fn defines(text: &str) -> Result<(Kind, String), &'static str> {
     const OPEN: &str = "text that does not close";
     let chars: Vec<char> = text.chars().collect();
@@ -233,6 +234,12 @@ fn defines(text: &str) -> Result<(Kind, String), &'static str> {
     // words after the last selection.
     let mut heads: Vec<String> = vec![String::new()];
     let mut open: Vec<char> = Vec::new();
+    // Whether the head at the top took its variables: nothing but its
+    // selection may follow them.
+    let mut closed = false;
+    // The last mark before this one outside whitespace: within the
+    // variables a bracket opens a list type or a default value alone.
+    let mut prev = ' ';
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -261,13 +268,41 @@ fn defines(text: &str) -> Result<(Kind, String), &'static str> {
             if open.is_empty() {
                 return Err("a word outside a definition");
             }
+            prev = '"';
             continue;
+        }
+        if open.is_empty() && closed && !c.is_whitespace() && c != '{' {
+            return Err("a word between an operation's variables and its selection");
+        }
+        let opens = match c {
+            '{' => "=",
+            '[' => ":=",
+            _ => "",
+        };
+        if open == ['('] && !opens.is_empty() && !opens.contains(prev) {
+            return Err("a selection among an operation's variables");
+        }
+        if !c.is_whitespace() {
+            prev = c;
         }
         match c {
             '#' => return Err("a comment"),
+            '(' if open.is_empty() => {
+                let head = heads.last().map_or("", String::as_str);
+                let named = matches!(
+                    head.split_whitespace().collect::<Vec<_>>().as_slice(),
+                    ["query" | "mutation", n] if name_ok(n)
+                );
+                if !named {
+                    return Err("variables that follow no operation's name");
+                }
+                open.push(c);
+            }
+            '[' if open.is_empty() => return Err("a list outside a definition"),
             '{' | '(' | '[' => {
-                if open.is_empty() && c == '{' {
+                if open.is_empty() {
                     heads.push(String::new());
+                    closed = false;
                 }
                 open.push(c);
             }
@@ -280,6 +315,7 @@ fn defines(text: &str) -> Result<(Kind, String), &'static str> {
                 if open.pop() != Some(want) {
                     return Err("a bracket closes that never opened");
                 }
+                closed |= open.is_empty() && c == ')';
             }
             _ if open.is_empty() => heads.last_mut().map_or((), |h| h.push(c)),
             _ => {}
