@@ -190,6 +190,9 @@ pub struct Operation {
     pub(crate) name: String,
     pub(crate) kind: Kind,
     pub(crate) text: String,
+    /// Its search variables, found once when it is made: None for a text
+    /// the search rule refuses, which `new` never makes.
+    pub(crate) searches: Option<Vec<String>>,
 }
 
 impl Operation {
@@ -214,13 +217,14 @@ impl Operation {
         if n != name || k != kind {
             return Err(format!("{name}: the text defines another operation"));
         }
-        if super::searched(text).is_none() {
+        let Some(searches) = super::searched(text) else {
             return Err(format!("{name}: a search whose query is not one variable"));
-        }
+        };
         Ok(Operation {
             name: name.to_string(),
             kind,
             text: text.to_string(),
+            searches: Some(searches),
         })
     }
 }

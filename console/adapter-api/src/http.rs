@@ -177,7 +177,7 @@ fn operation_body<'a>(
     {
         return Err(Rule::Body);
     }
-    let Some(searches) = searched(&op.text) else {
+    let Some(searches) = &op.searches else {
         return Err(Rule::Body);
     };
     if !searches.is_empty() {
@@ -190,7 +190,7 @@ fn operation_body<'a>(
         let (Some(owner), Some(repo)) = (held("owner"), held("name")) else {
             return Err(Rule::Body);
         };
-        for k in &searches {
+        for k in searches {
             match vars.get(k) {
                 Some(Value::String(q)) if one_repository(q, &format!("{owner}/{repo}")) => {}
                 _ => return Err(Rule::Body),
@@ -825,6 +825,7 @@ mod tests {
                     name: "S".to_string(),
                     kind: grant::Kind::Query,
                     text: text.to_string(),
+                    searches: searched(text),
                 }),
             };
             let body = br#"{"operation":"S","variables":{"q":"repo:acme/widgets"}}"#;
