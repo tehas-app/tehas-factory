@@ -1,8 +1,10 @@
 //! The feature registry: every optional feature, whether this release ships it
-//! or is still building it, and the switch that turns it on. A building
-//! feature cannot be on: the settings load refuses its switch set to on with
-//! 78, and `tehas api --json` lists it in `flags` as false and not in
-//! `features`. Promoting one to shipped only adds.
+//! or is still building it, and the setting that turns it on: a switch, or a
+//! selector, which is on unset or empty and takes no other value yet. A
+//! building feature cannot be on: the settings load refuses its switch set to
+//! on, or its selector given a value, with 78, and `tehas api --json` lists it
+//! in `flags` as false and not in `features`. Promoting one to shipped only
+//! adds.
 //!
 //! A test turns a building feature on by naming it in [`TEST_VAR`], in the
 //! environment it starts a program with. A build with debug assertions, the
@@ -19,12 +21,25 @@ pub enum Stage {
     Shipped,
 }
 
+/// How a feature's setting turns it on. Internal: not a public word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// `on` or `off` (`1` or `0`), off by default.
+    Switch,
+    /// No switch: the setting names a choice, and unset or empty is on with
+    /// the choice the release names as its default. While the feature is
+    /// building the load refuses any value; a value taken later names
+    /// another choice and never turns the feature off.
+    Selector,
+}
+
 pub struct Feature {
     /// The word of `flags`, and of `features` once shipped.
     pub name: &'static str,
     pub stage: Stage,
-    /// The instance setting that turns it on, a switch.
+    /// The instance setting that turns it on, of the feature's [`Shape`].
     pub setting: &'static str,
+    pub shape: Shape,
     /// The feature's own settings beside its switch. While it is building the
     /// load refuses a line that sets one.
     pub settings: &'static [&'static str],
@@ -42,6 +57,7 @@ pub const FEATURES: &[Feature] = &[
         name: "lean",
         stage: Stage::Building,
         setting: "TEHAS_LEAN",
+        shape: Shape::Switch,
         settings: &[],
         since: "v1.0.0-alpha.3",
         programs: &[],
@@ -52,6 +68,7 @@ pub const FEATURES: &[Feature] = &[
         name: "plugins",
         stage: Stage::Building,
         setting: "TEHAS_PLUGIN",
+        shape: Shape::Switch,
         settings: &[
             "TEHAS_PLUGINS",
             "TEHAS_PLUGINS_MAX",
@@ -64,16 +81,32 @@ pub const FEATURES: &[Feature] = &[
         programs: &["tehas-plugin-gate"],
         units: &["tehas-plugin-gate.service"],
     },
-    // The adapter of 2.1: the upstream it speaks to, its pinning and its
-    // egress refusals, and each plugin's origin. Nothing is built yet: the
-    // feature only reserves the settings, so a line of one stops every
-    // command with 78 before any call to GitHub, Docker or git.
+    // The adapter: the adapter host runs the adapter the selector names,
+    // and unset or empty names the one the release ships as its default.
+    // Its selector takes no value yet (settings/rules.rs).
     Feature {
         name: "adapter",
         stage: Stage::Building,
         setting: "TEHAS_ADAPTER",
+        shape: Shape::Selector,
+        settings: &[],
+        since: "v2.0.0-beta.1",
+        programs: &[],
+        units: &[],
+    },
+    // The adapter's upstream, its pinning and its egress refusals, and each
+    // plugin's origin: still being built when the adapter ships, and
+    // reserved under `adapter` since 2.0 (hence its since). Its selector
+    // names the upstream: unset or empty, the adapter speaks to GitHub
+    // directly. Nothing reads them yet: the feature only reserves the
+    // settings, so a line of one stops every command with 78 before any
+    // call to GitHub, Docker or git.
+    Feature {
+        name: "adapter-upstream",
+        stage: Stage::Building,
+        setting: "TEHAS_ADAPTER_UPSTREAM",
+        shape: Shape::Selector,
         settings: &[
-            "TEHAS_ADAPTER_UPSTREAM",
             "TEHAS_ADAPTER_UPSTREAM_SPKI",
             "TEHAS_ADAPTER_UPSTREAM_CERT",
             "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
@@ -92,6 +125,7 @@ pub const FEATURES: &[Feature] = &[
         name: "work-orders",
         stage: Stage::Building,
         setting: "TEHAS_WORK_ORDERS",
+        shape: Shape::Switch,
         settings: &[],
         since: "v2.1.0-alpha.3",
         programs: &[],
@@ -105,6 +139,7 @@ pub const FEATURES: &[Feature] = &[
         name: "remote-runner",
         stage: Stage::Building,
         setting: "TEHAS_REMOTE_RUNNER",
+        shape: Shape::Switch,
         settings: &[
             "TEHAS_PLACEMENT",
             "TEHAS_REMOTE_ROOM",
@@ -164,13 +199,47 @@ fn usable_in(feature: &Feature, get: &dyn Fn(&str) -> String, tested: bool) -> b
                 .any(|word| word == feature.name)
 }
 
-/// [`on`] over the variables `get` gives, for the load, which reads its own.
-pub fn on_in(name: &str, get: &dyn Fn(&str) -> String) -> bool {
-    find(name).is_some_and(|f| usable(f, get) && switch(&get(f.setting)) == Some(true))
+/// Whether the feature's setting, as `get` gives it, turns it on: a switch
+/// set to on, or a selector unset or empty.
+fn turned_on(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
+    let value = get(feature.setting);
+    match feature.shape {
+        Shape::Switch => switch(&value) == Some(true),
+        Shape::Selector => value.is_empty(),
+    }
 }
 
-/// Whether the feature is usable here and its setting says on. A name the
-/// registry does not hold is off.
+/// Whether the line `value` of a feature's setting asks for it while it is
+/// still being built: a switch set to on, or a selector given any value.
+fn asks(feature: &Feature, value: &str) -> bool {
+    match feature.shape {
+        Shape::Switch => switch(value) == Some(true),
+        Shape::Selector => !value.is_empty(),
+    }
+}
+
+/// The reason the load gives for a building feature's setting `asks`, without
+/// the file.
+fn asked(feature: &Feature) -> String {
+    match feature.shape {
+        Shape::Switch => format!(
+            "{} is on and {} is still being built in this release: set it to off or take the line out",
+            feature.setting, feature.name
+        ),
+        Shape::Selector => format!(
+            "{} is set and {} is still being built in this release: take the line out",
+            feature.setting, feature.name
+        ),
+    }
+}
+
+/// [`on`] over the variables `get` gives, for the load, which reads its own.
+pub fn on_in(name: &str, get: &dyn Fn(&str) -> String) -> bool {
+    find(name).is_some_and(|f| usable(f, get) && turned_on(f, get))
+}
+
+/// Whether the feature is usable here and its setting turns it on. A name
+/// the registry does not hold is off.
 pub fn on(name: &str) -> bool {
     on_in(name, &env)
 }
@@ -230,18 +299,16 @@ pub fn building_setting(name: &str) -> bool {
         .any(|f| f.setting == name || f.settings.contains(&name))
 }
 
-/// A building feature's switch set to on, as the load refuses it. Err is the
-/// reason, without the file.
+/// A building feature's switch set to on, or its selector given a value, as
+/// the load refuses it. Err is the reason, without the file.
 pub fn refuse_building(get: &dyn Fn(&str) -> String) -> Result<(), String> {
-    for f in FEATURES {
-        if !usable(f, get) && switch(&get(f.setting)) == Some(true) {
-            return Err(format!(
-                "{} is on and {} is still being built in this release: set it to off or take the line out",
-                f.setting, f.name
-            ));
-        }
+    match FEATURES
+        .iter()
+        .find(|f| !usable(f, get) && asks(f, &get(f.setting)))
+    {
+        Some(f) => Err(asked(f)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// A line that sets one of a building feature's own settings, as the load
@@ -295,11 +362,8 @@ fn found_in_with(text: &[u8], file: &str, get: &dyn Fn(&str) -> String) -> Vec<S
     };
     let mut found = Vec::new();
     for f in FEATURES.iter().filter(|f| !usable(f, get)) {
-        if switch(&value(f.setting)) == Some(true) {
-            found.push(format!(
-                "{} is on and {} is still being built in this release: set it to off or take the line out (see {file})",
-                f.setting, f.name
-            ));
+        if asks(f, &value(f.setting)) {
+            found.push(format!("{} (see {file})", asked(f)));
         }
         let set = f.settings.iter().flat_map(|row| names(row));
         for name in set.filter(|n| !value(n).is_empty()) {
@@ -328,10 +392,13 @@ pub fn needs(name: &str, what: &str, get: &dyn Fn(&str) -> String) -> Result<(),
             "{what} needs the feature {name}, and {name} is still being built in this release"
         ))
     } else {
-        Err(format!(
-            "{what} needs the feature {name}: set {}=on",
-            f.setting
-        ))
+        Err(match f.shape {
+            Shape::Switch => format!("{what} needs the feature {name}: set {}=on", f.setting),
+            Shape::Selector => format!(
+                "{what} needs the feature {name}: take the {} line out",
+                f.setting
+            ),
+        })
     }
 }
 
@@ -573,22 +640,119 @@ mod tests {
     }
 
     #[test]
-    fn adapter_is_building_and_refuses_every_name_it_reserves() {
+    fn adapter_is_building_and_its_selector_takes_no_value() {
         let name = "adapter";
-        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
+        let adapter = find(name).unwrap();
+        assert_eq!(adapter.stage, Stage::Building);
+        assert_eq!(adapter.shape, Shape::Selector);
+        assert_eq!(adapter.settings, &[] as &[&str]);
         assert!(!shipped().contains(&name));
-        assert!(!on_in(name, &vars(&[("TEHAS_ADAPTER", "on")])));
         assert!(flags().contains(&(name, false)));
-        assert_eq!(
-            refuse_building(&vars(&[("TEHAS_ADAPTER", "on")])),
-            Err("TEHAS_ADAPTER is on and adapter is still being built in this release: set it to off or take the line out".to_string())
-        );
-        assert_eq!(refuse_building(&vars(&[("TEHAS_ADAPTER", "off")])), Ok(()));
+        assert!(building_setting("TEHAS_ADAPTER"));
+        // A release refuses every value while the adapter is building.
+        for value in ["on", "off", "1", "0", "builtin", "plugin:github@0123"] {
+            assert_eq!(
+                refuse_building(&vars(&[("TEHAS_ADAPTER", value)])),
+                Err("TEHAS_ADAPTER is set and adapter is still being built in this release: take the line out".to_string()),
+                "{value}"
+            );
+        }
+        assert_eq!(refuse_building(&vars(&[("TEHAS_ADAPTER", "")])), Ok(()));
+        assert_eq!(refuse_building(&vars(&[])), Ok(()));
+        // A test that names it leaves no value refused here: the rule is
+        // what refuses one (settings/rules.rs).
         let tested = vars(&[("TEHAS_ADAPTER", "on"), (TEST_VAR, name)]);
-        assert!(on_in(name, &tested));
         assert_eq!(refuse_building(&tested), Ok(()));
+        // Nothing is installed for it yet.
+        assert_eq!(installs_in(&vars(&[(TEST_VAR, name)])), (vec![], vec![]));
+    }
+
+    /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.
+    fn on_with(name: &str, get: &dyn Fn(&str) -> String, tested: bool) -> bool {
+        find(name).is_some_and(|f| usable_in(f, get, tested) && turned_on(f, get))
+    }
+
+    #[test]
+    fn the_adapter_is_on_only_where_a_test_names_it_with_the_selector_unset_or_empty() {
+        let named = (TEST_VAR, "adapter");
+        let cases: &[(&[(&str, &str)], bool, bool)] = &[
+            // (variables, in a test or lab build, in a release)
+            (&[], false, false),
+            (&[("TEHAS_ADAPTER", "")], false, false),
+            (&[named], true, false),
+            (&[named, ("TEHAS_ADAPTER", "")], true, false),
+            (&[named, ("TEHAS_ADAPTER", "on")], false, false),
+            (&[named, ("TEHAS_ADAPTER", "1")], false, false),
+            (&[named, ("TEHAS_ADAPTER", "off")], false, false),
+            (&[named, ("TEHAS_ADAPTER", "0")], false, false),
+            (
+                &[named, ("TEHAS_ADAPTER", "plugin:github@0123")],
+                false,
+                false,
+            ),
+            (&[(TEST_VAR, "plugins")], false, false),
+            (&[(TEST_VAR, "adapter-upstream")], false, false),
+        ];
+        for (pairs, tested, release) in cases {
+            let get = vars(pairs);
+            assert_eq!(
+                on_with("adapter", &get, true),
+                *tested,
+                "test build {pairs:?}"
+            );
+            assert_eq!(
+                on_with("adapter", &get, false),
+                *release,
+                "release {pairs:?}"
+            );
+        }
+        assert!(on_in("adapter", &vars(&[named])));
+        assert!(!on_in("adapter", &vars(&[])));
+    }
+
+    #[test]
+    fn a_selector_feature_needs_its_line_taken_out() {
+        let tested = vars(&[(TEST_VAR, "adapter"), ("TEHAS_ADAPTER", "on")]);
+        assert_eq!(
+            needs("adapter", "the adapter host", &tested),
+            Err(
+                "the adapter host needs the feature adapter: take the TEHAS_ADAPTER line out"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            needs("adapter", "x", &vars(&[(TEST_VAR, "adapter")])),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn adapter_upstream_is_building_and_refuses_every_name_it_reserves() {
+        let name = "adapter-upstream";
+        let upstream = find(name).unwrap();
+        assert_eq!(upstream.stage, Stage::Building);
+        assert_eq!(
+            (upstream.setting, upstream.shape),
+            ("TEHAS_ADAPTER_UPSTREAM", Shape::Selector)
+        );
+        assert!(!shipped().contains(&name));
+        assert!(flags().contains(&(name, false)));
+        // Naming the adapter alone leaves its upstream building.
+        let adapter = vars(&[(TEST_VAR, "adapter")]);
+        let tested = vars(&[(TEST_VAR, name)]);
+        // Its selector, given a value, is refused naming the feature.
+        let why = "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out";
+        let at = ("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443");
+        assert!(building_setting(at.0));
+        assert_eq!(refuse_building(&vars(&[at])), Err(why.to_string()));
+        assert_eq!(
+            refuse_building(&vars(&[at, (TEST_VAR, "adapter")])),
+            Err(why.to_string())
+        );
+        assert_eq!(refuse_building(&vars(&[at, (TEST_VAR, name)])), Ok(()));
+        let empty = vars(&[("TEHAS_ADAPTER_UPSTREAM", "")]);
+        assert_eq!(refuse_building(&empty), Ok(()));
         for setting in [
-            "TEHAS_ADAPTER_UPSTREAM",
             "TEHAS_ADAPTER_UPSTREAM_SPKI",
             "TEHAS_ADAPTER_UPSTREAM_CERT",
             "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
@@ -603,14 +767,12 @@ mod tests {
                 setting
             };
             let set = |n: &str| (n == setting).then(|| real.to_string());
-            assert_eq!(
-                refuse_building_settings(&set, &vars(&[])),
-                Err(format!("{real} is set and adapter is still being built in this release: take the line out"))
-            );
+            let why = format!("{real} is set and adapter-upstream is still being built in this release: take the line out");
+            assert_eq!(refuse_building_settings(&set, &vars(&[])), Err(why.clone()));
+            assert_eq!(refuse_building_settings(&set, &adapter), Err(why));
             // A test that can turn the feature on may set its settings.
             assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
         }
-        // Nothing is installed for a feature only its settings are reserved.
         assert_eq!(installs_in(&tested), (vec![], vec![]));
     }
 
@@ -677,15 +839,30 @@ mod tests {
     #[test]
     fn every_line_of_a_reserved_adapter_setting_in_a_file_is_found() {
         let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
+        let upstream = [
+            "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
+            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
+            "TEHAS_ADAPTER_EGRESS_DENY is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
+        ];
+        assert_eq!(found_in_with(text, "/i/instance.env", &vars(&[])), upstream);
         assert_eq!(
-            found_in_with(text, "/i/instance.env", &vars(&[])),
-            [
-                "TEHAS_ADAPTER_UPSTREAM is set and adapter is still being built in this release: take the line out (see /i/instance.env)",
-                "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter is still being built in this release: take the line out (see /i/instance.env)",
-                "TEHAS_ADAPTER_EGRESS_DENY is set and adapter is still being built in this release: take the line out (see /i/instance.env)",
-            ]
+            found_in_with(text, "/i/instance.env", &vars(&[(TEST_VAR, "adapter")])),
+            upstream
         );
-        assert!(found_in_with(text, "/i/instance.env", &vars(&[(TEST_VAR, "adapter")])).is_empty());
+        assert!(found_in_with(
+            text,
+            "/i/instance.env",
+            &vars(&[(TEST_VAR, "adapter-upstream")])
+        )
+        .is_empty());
+        // A line of the adapter's selector, of any value, is found too.
+        let any = b"TEHAS_ADAPTER=on\nTEHAS_REPO=acme/widget\n";
+        assert_eq!(
+            found_in_with(any, "f", &vars(&[])),
+            ["TEHAS_ADAPTER is set and adapter is still being built in this release: take the line out (see f)"]
+        );
+        assert!(found_in_with(any, "f", &vars(&[(TEST_VAR, "adapter")])).is_empty());
+        assert!(found_in_with(b"TEHAS_ADAPTER=\n", "f", &vars(&[])).is_empty());
     }
 
     #[test]
@@ -813,19 +990,19 @@ mod tests {
                 );
             }
         }
-        // Every ruled name under a feature's switch is one of its settings.
-        // A family's row may belong to another feature: TEHAS_PLUGIN_ORIGINS_
-        // <NAME> reads the plugins' names but belongs to the adapter, which
-        // 2.1 builds the read for.
+        // Every ruled name under a feature's setting is the setting or one
+        // of the settings of a feature. A family's row may belong to another
+        // feature: TEHAS_PLUGIN_ORIGINS_<NAME> reads the plugins' names but
+        // belongs to the adapter's upstream, which 2.1 builds the read for.
         for s in crate::settings::rules::TABLE {
-            if let Some(f) = FEATURES
+            if FEATURES
                 .iter()
-                .find(|f| s.name.starts_with(&format!("{}_", f.setting)))
+                .any(|f| s.name.starts_with(&format!("{}_", f.setting)))
             {
-                let family = s.name.ends_with(crate::settings::rules::FAMILY);
                 assert!(
-                    f.settings.contains(&s.name)
-                        || (family && FEATURES.iter().any(|f| f.settings.contains(&s.name))),
+                    FEATURES
+                        .iter()
+                        .any(|f| f.setting == s.name || f.settings.contains(&s.name)),
                     "{} is not listed",
                     s.name
                 );
@@ -941,13 +1118,22 @@ mod tests {
     }
 
     #[test]
-    fn a_building_features_switch_defaults_to_off() {
+    fn a_building_features_switch_defaults_to_off_and_a_selector_to_nothing() {
+        use crate::settings::rules::When;
         for f in building() {
             let row = crate::settings::rules::TABLE
                 .iter()
                 .find(|s| s.name == f.setting)
                 .unwrap();
-            assert_eq!(row.default.and_then(switch), Some(false), "{}", f.setting);
+            match f.shape {
+                Shape::Switch => {
+                    assert_eq!(row.default.and_then(switch), Some(false), "{}", f.setting);
+                }
+                Shape::Selector => {
+                    assert_eq!(row.default, None, "{}", f.setting);
+                    assert!(row.when == When::Given, "{}", f.setting);
+                }
+            }
         }
     }
 
@@ -968,7 +1154,17 @@ mod tests {
     #[test]
     fn the_example_instance_switches_no_building_feature_on() {
         let names = building_names();
-        let switches: Vec<&str> = building().map(|f| f.setting).collect();
+        let switches: Vec<&str> = building()
+            .filter(|f| f.shape == Shape::Switch)
+            .map(|f| f.setting)
+            .collect();
+        // The adapter's selector takes no value yet: the example leaves it
+        // empty.
+        let selectors: Vec<&str> = crate::settings::rules::TABLE
+            .iter()
+            .filter(|s| matches!(s.rule, crate::settings::rules::Rule::Selector))
+            .map(|s| s.name)
+            .collect();
         for text in [
             include_str!("../../../instances/example/instance.env"),
             include_str!("../../../instances/example/optional.env"),
@@ -986,6 +1182,9 @@ mod tests {
                 assert!(commented, "the example sets {key}: {line}");
                 if switches.contains(&key) {
                     assert_eq!(switch(value), Some(false), "{line}");
+                }
+                if selectors.contains(&key) {
+                    assert_eq!(value, "", "the example gives {key} a value: {line}");
                 }
             }
         }

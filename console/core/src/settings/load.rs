@@ -1532,7 +1532,7 @@ mod tests {
         // A ruled name, a retired one, a dropped one, and a name of another
         // program's family: none of them says anything unknown.
         let mut host = Fake::with(&[
-            "TEHAS_ADAPTER=off",
+            "TEHAS_ADAPTER=",
             "TEHAS_ADAPTER_UPSTREAM=",
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=",
             "TEHAS_DISPATCHER=rust",
@@ -1596,15 +1596,37 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_settings_reserved_for_2_1_stop_a_release_load() {
-        assert_eq!(
-            refused(&["TEHAS_ADAPTER=on"]),
-            format!("TEHAS_ADAPTER is on and adapter is still being built in this release: set it to off or take the line out (see {FILE})")
-        );
-        assert_eq!(
-            refused(&["TEHAS_ADAPTER=1"]),
-            format!("TEHAS_ADAPTER is on and adapter is still being built in this release: set it to off or take the line out (see {FILE})")
-        );
+    fn the_adapter_selector_loads_only_unset_or_empty_and_names_itself() {
+        let switch = "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out";
+        let plugin = "expected no value: this release takes no plugin here yet; take the line out to run the default this release names";
+        let other = "expected no value: this release takes none yet; take the line out to run the default this release names";
+        let pin = format!("plugin:github@{PIN}");
+        for (value, why) in [
+            ("on", switch),
+            ("off", switch),
+            ("1", switch),
+            ("0", switch),
+            ("builtin", other),
+            (pin.as_str(), plugin),
+        ] {
+            let want = format!("TEHAS_ADAPTER is not valid: {why} (see {FILE})");
+            assert_eq!(refused(&[&format!("TEHAS_ADAPTER={value}")]), want);
+            // A test that names the adapter changes nothing: the rule
+            // refuses the value before the registry is asked.
+            let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
+            let line = format!("TEHAS_ADAPTER={value}");
+            let got = load(&mut vars, &mut Fake::with(&[&line]), "1000");
+            assert_eq!(got, Err(want));
+        }
+        // Unset or empty loads, and the load writes no value of its own.
+        let vars = loads(&["TEHAS_ADAPTER="]);
+        assert!(!vars.is_set("TEHAS_ADAPTER") || vars.text("TEHAS_ADAPTER").is_empty());
+        let vars = loads(&[]);
+        assert!(!vars.is_set("TEHAS_ADAPTER"));
+    }
+
+    #[test]
+    fn the_adapter_upstream_settings_stop_a_release_load_naming_their_feature() {
         for (name, value) in [
             ("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443"),
             ("TEHAS_ADAPTER_UPSTREAM_SPKI", "d6iRzK+9Y8kUY2zPp0a2rw=="),
@@ -1617,7 +1639,7 @@ mod tests {
         ] {
             assert_eq!(
                 refused(&[&format!("{name}={value}")]),
-                format!("{name} is set and adapter is still being built in this release: take the line out (see {FILE})")
+                format!("{name} is set and adapter-upstream is still being built in this release: take the line out (see {FILE})")
             );
             // A malformed value is named as such before the feature.
             let space = format!("{name}=two words");
@@ -1630,27 +1652,39 @@ mod tests {
         // has, as the update names it.
         assert_eq!(
             refused(&["TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd"]),
-            format!("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter is still being built in this release: take the line out (see {FILE})")
+            format!("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-upstream is still being built in this release: take the line out (see {FILE})")
         );
-        // Off, and lines left empty, load: the reservation asks for nothing.
-        let vars = loads(&[
-            "TEHAS_ADAPTER=off",
+        // Naming the adapter alone leaves its upstream refused.
+        let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
+        let got = load(
+            &mut vars,
+            &mut Fake::with(&["TEHAS_ADAPTER_UPSTREAM=adapter.example.org:8443"]),
+            "1000",
+        );
+        assert_eq!(
+            got,
+            Err(format!("TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see {FILE})"))
+        );
+        // Lines left empty load: the reservation asks for nothing.
+        loads(&[
+            "TEHAS_ADAPTER=",
             "TEHAS_ADAPTER_UPSTREAM=",
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=",
         ]);
-        assert_eq!(vars.text("TEHAS_ADAPTER"), "0");
     }
 
     #[test]
-    fn the_adapter_settings_load_where_a_test_turns_the_feature_on() {
-        let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
+    fn the_adapter_upstream_settings_load_where_a_test_turns_the_feature_on() {
+        let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream")]);
         let mut host = Fake::with(&[
-            "TEHAS_ADAPTER=on",
             "TEHAS_ADAPTER_UPSTREAM=adapter.example.org:8443",
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd",
         ]);
         assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
-        assert_eq!(vars.text("TEHAS_ADAPTER"), "1");
+        assert_eq!(
+            vars.text("TEHAS_ADAPTER_UPSTREAM"),
+            "adapter.example.org:8443"
+        );
     }
 
     #[test]

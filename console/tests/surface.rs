@@ -22,7 +22,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use tehas_core::features::{Feature, Stage, FEATURES};
+use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
 const BASELINE: &str = "api/surface-2.0.txt";
 
@@ -519,6 +519,7 @@ fn feature(name: &'static str, stage: Stage) -> Feature {
         name,
         stage,
         setting: "",
+        shape: Shape::Switch,
         settings: &[],
         since: "",
         programs: &[],
