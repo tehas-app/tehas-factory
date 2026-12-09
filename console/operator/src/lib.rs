@@ -13,8 +13,8 @@
 //! - `channel`: the run's `git` port, its channel to core: one request
 //!   frame out and its answer back for each call, in the codec of
 //!   `tehas_core::plugin::channel`.
-//! - `hostfns`: the `fs` and `log` host functions, each linked through
-//!   `imports` over the ports of `tehas_plugin_api`.
+//! - `hostfns`: the `fs`, `log` and `git` host functions, each linked
+//!   through `imports` over the ports of `tehas_plugin_api`.
 //! - `slots`: the cap on runs at once.
 //! - `run`: the operator itself, one store and one instance for each run,
 //!   and the exports a run's body calls.
@@ -26,8 +26,9 @@
 //!   the engine every JavaScript of a plugin is loaded into, and part
 //!   1.1's audit of each module.
 //!
-//! The laws are in `tests/limits.rs` and `tests/fs_laws.rs` and
-//! `tests/log_laws.rs`, on WAT components, and in `tests/vet_laws.rs`.
+//! The laws are in `tests/limits.rs`, `tests/fs_laws.rs`,
+//! `tests/log_laws.rs` and `tests/git_laws.rs`, on WAT components, and in
+//! `tests/vet_laws.rs`.
 
 pub mod cases;
 mod channel;
@@ -44,7 +45,7 @@ pub mod vet;
 pub use channel::CoreChannel;
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
 pub use files::{Files, Roots, WRITE_CAP};
-pub use hostfns::{add_fs, add_log};
+pub use hostfns::{add_fs, add_git, add_log};
 pub use imports::{Imports, HOST_CALLS};
 pub use limits::{Cause, Limits, MAX_TIME, MEMORY};
 pub use lines::{Lines, LINE_MAX, TOTAL_MAX};
