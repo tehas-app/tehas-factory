@@ -485,6 +485,8 @@ fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
         "query A { a } ( subscription S { e } )",
         "query A { a } [x]",
         "query (x) A { a }",
+        "query A { a } (x)",
+        "fragment F on Query (x) { a } query A { a }",
         "",
     ] {
         assert!(
