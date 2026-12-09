@@ -414,10 +414,16 @@ mod wiring {
     }
 
     /// A tickets handle on `repo`, asking the site through `program`, each
-    /// call in `bound`.
+    /// call in `bound`: the console's one write handle of the instance's
+    /// repository, so it carries the pin of the id on record (#3437,
+    /// [`tehas_github::project_pin`] of the home `TEHAS_HOME` names). With
+    /// no home set, or with no id on record, nothing pins it and it writes
+    /// as it did before the record.
     pub(crate) fn tickets(repo: &str, program: &str, bound: Duration) -> Box<dyn TicketWrites> {
         let runner = Box::new(Bounded::new(program, bound));
-        Box::new(tehas_github::GitHub::new(repo, runner))
+        let pin = tehas_core::home::Home::from_env()
+            .and_then(|home| tehas_github::project_pin(home.root()));
+        Box::new(tehas_github::GitHub::new(repo, runner).with_pin(pin))
     }
 
     /// The handle `console update carry` reads the live pause of the old
@@ -1062,6 +1068,112 @@ mod wiring {
                 matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
                 "the update path made a handle with no home set"
             );
+        }
+
+        /// The console's one ticket write handle carries the pin of the id
+        /// on record (#3437): through `tickets`, a write of a repository
+        /// that answers another id is refused before anything is sent, and
+        /// the repository of the id on record still writes. The home goes
+        /// into the environment of a child of this test binary, as the
+        /// plan's shim test does: a process-wide set_var in the parallel
+        /// run would race any other test that reads TEHAS_HOME.
+        #[test]
+        fn the_ticket_writes_of_the_console_are_pinned_to_the_id_on_record() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wiring::tests::the_child_writes_under_a_recorded_id",
+                ])
+                .env("TEHAS_TICKETS_PIN_CHILD", "1")
+                .env_remove("TEHAS_HOME")
+                .output()
+                .unwrap();
+            // stdout pins that the filter matched a test at all: 0 passed is a
+            // green run of nothing.
+            let out = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && out.contains("1 passed"),
+                "the child did not pass: {out}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+
+        #[test]
+        fn the_child_writes_under_a_recorded_id() {
+            // Only the parent above runs it with the marker; alone it is nothing.
+            if std::env::var("TEHAS_TICKETS_PIN_CHILD").is_err() {
+                return;
+            }
+            use std::num::NonZeroU64;
+            use std::time::Duration;
+            use tehas_ports::{Mark, Outcome, TicketKey, Unread};
+            const REPO: &str = "acme/widget";
+            let key = |n| TicketKey::Number(NonZeroU64::new(n).unwrap());
+            let dir = tehas_core::testdir::TestDir::new("wiring-tickets-pin");
+            let libexec = dir.path().join("libexec");
+            std::fs::create_dir_all(&libexec).unwrap();
+            // The store of the home answers the record with an id of its own,
+            // the shape `project_pin` reads.
+            let store = libexec.join("store");
+            write_script(
+                &store,
+                "#!/bin/sh\nprintf '%s\\n' \
+                 '{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"7001\"}'\n",
+            );
+            std::env::set_var("TEHAS_HOME", dir.path());
+            // The stub that answers the question of the name with the id
+            // `TEHAS_PIN_ANSWER` holds, and writes every call's words down.
+            let asker = dir.path().join("asker");
+            write_script(
+                &asker,
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEHAS_PIN_CALL_LOG\"\n\
+                 case \"$*\" in\n\
+                 *\"databaseId nameWithOwner\"*) \
+                 printf '%s\\n' \
+                 \"{\\\"data\\\":{\\\"repository\\\":{\\\"databaseId\\\":$TEHAS_PIN_ANSWER,\
+                 \\\"nameWithOwner\\\":\\\"acme/widget\\\"}}}\" ;;\n\
+                 *) printf '%s\\n' '{}' ;;\n\
+                 esac\n",
+            );
+            let asker = asker.to_str().unwrap().to_string();
+            // The pin refuses the write of a name that moved: the handle
+            // asked only the read of the pin, and no write crossed.
+            let moved = dir.path().join("calls-moved");
+            std::env::set_var("TEHAS_PIN_CALL_LOG", &moved);
+            std::env::set_var("TEHAS_PIN_ANSWER", "999");
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20));
+            assert_eq!(
+                h.mark(&key(7), &Mark::Epic),
+                Err(Outcome::Unread(Unread::Inconsistent))
+            );
+            let calls = std::fs::read_to_string(&moved).unwrap_or_default();
+            assert_eq!(calls.lines().count(), 1, "beyond the read: {calls}");
+            assert!(
+                calls.contains("databaseId nameWithOwner"),
+                "the one call is no read of the pin: {calls}"
+            );
+            // The id on record is the id of the repository: the same handle
+            // writes, after the one read of the pin.
+            let stood = dir.path().join("calls-stood");
+            std::env::set_var("TEHAS_PIN_CALL_LOG", &stood);
+            std::env::set_var("TEHAS_PIN_ANSWER", "7001");
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20));
+            assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
+            let calls = std::fs::read_to_string(&stood).unwrap_or_default();
+            let lines: Vec<&str> = calls.lines().collect();
+            assert_eq!(lines.len(), 2, "the read and the write: {calls}");
+            assert!(
+                lines[1].contains("labels"),
+                "the second call is no write: {}",
+                lines[1]
+            );
+        }
+
+        /// A script of `text`, executable by its owner alone.
+        fn write_script(at: &std::path::Path, text: &str) {
+            std::fs::write(at, text).unwrap();
+            std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
         }
     }
 }
