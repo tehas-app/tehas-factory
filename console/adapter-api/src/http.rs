@@ -52,7 +52,6 @@ struct InFlight {
     call: Call,
     deadline: Instant,
     person: Option<Token>,
-    factory: Option<Token>,
     made: u32,
     writes: u32,
     /// The routes, by index, whose last write came back `Sent::Maybe`.
@@ -185,7 +184,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             call,
             deadline,
             person,
-            factory: None,
             made: 0,
             writes: 0,
             maybe: BTreeSet::new(),
@@ -387,16 +385,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             } else {
                 Credential::None
             };
-            let mut lent = None;
-            if kind == Credential::Factory {
-                let renew = self.limits.renew.as_secs() as i64;
-                let fresh = |t: &Token| t.until.secs() - secs() >= renew;
-                if self.keys.keeps() {
-                    lent = self.keys.factory(&f.call.method, end);
-                } else if !f.factory.as_ref().is_some_and(fresh) {
-                    f.factory = self.keys.factory(&f.call.method, end);
-                }
-            }
+            // The factory's token is the keys' to keep: the gate asks
+            // for it at each hop and holds it for that hop alone.
+            let lent = (kind == Credential::Factory)
+                .then(|| self.keys.factory(&f.call.method, end))
+                .flatten();
             // The keys may have waited on the caller for a renewal: the
             // request leaves only while its time is still left.
             if end <= Instant::now() {
@@ -406,7 +399,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let credential = match kind {
                 Credential::None => None,
                 Credential::Person => f.person.as_ref(),
-                Credential::Factory => lent.as_ref().or(f.factory.as_ref()),
+                Credential::Factory => lent.as_ref(),
             }
             .filter(|t| t.until.secs() > secs());
             if kind != Credential::None && credential.is_none() {
@@ -479,7 +472,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             if incoming.body.len() > self.limits.answer as usize {
                 return Err(Error::TooLarge);
             }
-            if self.holds_secret(&incoming) {
+            if self.holds_secret(&incoming, lent.as_ref()) {
                 self.refuse_last(Rule::Secret);
                 return Err(Error::RefusedAfterSend(Rule::Secret));
             }
@@ -608,16 +601,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
-    /// Whether an answer holds a token the gate holds, or a secret the
-    /// keys know of.
-    fn holds_secret(&self, a: &wire::Incoming) -> bool {
-        let tokens = self
-            .call
-            .as_ref()
-            .map(|f| [f.person.as_ref(), f.factory.as_ref()])
-            .into_iter()
-            .flatten()
-            .flatten();
+    /// Whether an answer holds the person's token, the factory's token
+    /// `lent` for its hop, or a secret the keys know of.
+    fn holds_secret(&self, a: &wire::Incoming, lent: Option<&Token>) -> bool {
+        let person = self.call.as_ref().and_then(|f| f.person.as_ref());
+        let tokens = [person, lent].into_iter().flatten();
         let mut texts: Vec<&[u8]> = vec![&a.body];
         texts.extend(a.headers.iter().map(|(_, v)| v.as_bytes()));
         tokens
@@ -693,7 +681,6 @@ mod tests {
             },
             deadline: Instant::now(),
             person: None,
-            factory: None,
             made,
             writes: made,
             maybe: BTreeSet::new(),

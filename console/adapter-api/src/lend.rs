@@ -321,10 +321,6 @@ impl Keys for Desk {
                 .iter()
                 .any(|t| t.until.secs() > now && found(t))
     }
-
-    fn keeps(&self) -> bool {
-        true
-    }
 }
 
 impl Desk {
