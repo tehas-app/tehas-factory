@@ -84,8 +84,10 @@
   thousand names from one specifier of 900000 characters. Each cap
   above is timed at the full size it admits and one past it, and so is
   one module that holds both the regular expression text at its cap and
-  a `let` of names in the rest; in StarlingMonkey each of those leaves
-  the engine's memory under the 128 MiB the operator gives a run. In
+  a `let` of names in the rest. In StarlingMonkey the laws hold the
+  engine's memory after each face to the 128 MiB the operator gives a
+  run; the load of a module of about a MiB of declared names passes it,
+  which is still open. In
   StarlingMonkey the loader refuses every property escape today, where
   the parse reads them. A failed law no longer leaves its temporary copy
   of the engine behind (#4481).
