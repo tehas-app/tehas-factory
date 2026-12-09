@@ -15,7 +15,10 @@
 //! make: the shim sends it through the store's `http`, the gate of the
 //! call in flight, and writes the answer into the caller's writer
 //! (`Handle::sink`). A remote crosses as its URL alone: the credential is
-//! the host's to fill (10.2). A write given files (`CodeHostWrites::propose`
+//! the host's to fill (10.2), and the URL is held to the hosts the site
+//! names before its answer leaves the host: the gate's own origin rule
+//! judges it, and a host it will not name answers the refusal outcome with
+//! nothing sent. A write given files (`CodeHostWrites::propose`
 //! and `upload`) reads each whole from the caller and checks it against
 //! its sum before the adapter is entered: a file not given whole is
 //! `Refused(Invalid)` there, and the adapter is never asked. The rest go
@@ -27,11 +30,20 @@
 //! No }` without entering the adapter, so no request leaves. A call that
 //! enters before it is bounded by it as well (`bound_pass`, the serve
 //! side's clock check, and the epoch of the adapter host, #3339): every
-//! entry bounds the pass's store to the earlier of the call's deadline
-//! and the view's, the `http` gate of the call in flight answers every
-//! request past it `timeout` with `sent no`, as the gate holds each
-//! request to the deadline it opened with, and the epoch cuts the
-//! component's run there and it answers the same timeout.
+//! entry that lets guest code run arms the store's epoch deadline and
+//! closes the blob stream on the same instant, the giving of a handle's
+//! files (`Handle::given`) and the release of a handle (`Drop`) among
+//! them, and each entry bounds the pass's store to the earlier of the
+//! call's deadline, the view's, and the cap of a served call: the bound of
+//! the poll that caused it (spec 10.9), since the units pass the poll's
+//! remaining seconds in the frame's `until`. A late call answers the
+//! timeout with `sent no` when the gate made no request in it and `sent
+//! maybe` when it did, so a retry is not risked on a call that already
+//! sent something. A request inside a call is bounded as well: the `http`
+//! gate of the call in flight answers every request past it `timeout` with
+//! `sent no`, as the gate holds each request to the deadline it opened
+//! with, and the epoch cuts the component's run there and it answers the
+//! same timeout.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -54,6 +66,7 @@ use tehas_ports::{
     TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
     WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
+use url::Url;
 use wasmtime::component::{Component, Linker, ResourceAny};
 use wasmtime::{ResourceLimiter, Store};
 
@@ -63,6 +76,7 @@ use crate::bindings::tehas::adapter::http::{self as wh, Host as Http};
 use crate::bindings::tehas::adapter::outcome as w;
 use crate::blobs::Given;
 use crate::cross::{from, to};
+use crate::http::grant;
 
 /// What a call that trapped answers. The adapter may have sent its
 /// request before it trapped, so a write is never taken as not sent.
@@ -88,6 +102,14 @@ const CUT: Outcome = Outcome::Unread(Unread::Cut);
 const TIMEOUT: Outcome = Outcome::Unavailable {
     why: Passing::Timeout,
     sent: Sent::No,
+};
+
+/// The same timeout for a call the gate had already made a request in:
+/// what left the host is known, that its answer came back is not, so a
+/// retry could double what the call was doing (10.10).
+const TIMEOUT_MAYBE: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::Maybe,
 };
 
 /// `TIMEOUT` where `until` is at or past now, by the host's clock: the
@@ -165,11 +187,17 @@ fn taken(len: usize, more: bool, window: Option<Window>) -> Got<()> {
 /// in this crate, and the host's ticker keeps to it.
 pub const TICK: Duration = Duration::from_millis(500);
 
-/// The host's own bound of one call (10.9's 20 s request cap): a call
-/// whose caller gave no deadline is still bounded, and one whose caller
-/// gave a later one is bounded by this too. The call runs to the earlier
-/// of its own time and this, in the component as in the gate.
-const CALL_CAP: i64 = 20;
+/// The margin the host keeps at each hop of a call's deadline (10.9).
+const MARGIN: i64 = 1;
+
+/// The cap of one served call, in seconds: the bound of the poll that
+/// caused it (10.9). The units pass the poll's remaining seconds in the
+/// frame's `until`, so a call whose caller gave no deadline is still
+/// bounded, and one whose caller gave a later one is bounded by this too.
+/// The call runs to the earlier of its own time and this, in the component
+/// as in the gate. One margin is spent on the way in, so the call has the
+/// rest, and a request inside it is left time enough to end before it.
+const SERVED_CALL_CAP: i64 = 30 - MARGIN;
 
 /// The wall clock, seconds since the epoch: the component keeps none
 /// (10.2, "time is call input"), so the deadline is read by the host.
@@ -180,9 +208,9 @@ fn secs() -> i64 {
 }
 
 /// The latest time the call now entering may run to: the earlier of the
-/// deadline it carries and the host's bound of one call.
+/// deadline it carries and the cap of a served call, the poll's bound.
 fn cap(until: Option<At>) -> At {
-    let host = At::new(secs().saturating_add(CALL_CAP));
+    let host = At::new(secs().saturating_add(SERVED_CALL_CAP));
     until.map_or(host, |a| a.min(host))
 }
 
@@ -404,15 +432,19 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             &String,
         ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
     ) -> Got<Handle<T>> {
-        let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until);
-        let Pass { store, world } = &mut *pass;
-        let opened = open(
-            world.tehas_adapter_site(),
-            &mut *store,
-            &to::actor(by),
-            &caller.as_str().to_string(),
-        );
+        // The lock is let go before the fault is read: `failed_at` takes
+        // it again to ask the store what the call made.
+        let opened = {
+            let mut pass = lock(&self.pass);
+            bound_pass(&mut pass, self.until);
+            let Pass { store, world } = &mut *pass;
+            open(
+                world.tehas_adapter_site(),
+                &mut *store,
+                &to::actor(by),
+                &caller.as_str().to_string(),
+            )
+        };
         match opened {
             Ok(Ok(handle)) => Ok(Handle {
                 pass: Arc::clone(&self.pass),
@@ -423,8 +455,28 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 past: Cell::new(0),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(_) => Err(TRAPPED),
+            Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
         }
+    }
+
+    /// What a site entry that gave no answer at or past the view's time
+    /// is: the ports' timeout, with nothing sent where the gate made no
+    /// request in this call and with the request maybe sent where it did,
+    /// as every handle call reads its fault (`Handle::failed_at`). Before
+    /// its time it is the adapter's own fault. The opened handle carries no
+    /// counts yet, so the fault is not counted here.
+    fn failed_at(&self, fault: &Fault) -> Outcome {
+        let (end, asked) = {
+            let pass = lock(&self.pass);
+            (
+                pass.store.data().ends_by().or(self.until),
+                pass.store.data().made_request(),
+            )
+        };
+        if past(end).is_err() {
+            return if asked { TIMEOUT_MAYBE } else { TIMEOUT };
+        }
+        fault.outcome()
     }
 }
 
@@ -596,6 +648,12 @@ struct Handle<T: 'static> {
 impl<T> Drop for Handle<T> {
     fn drop(&mut self) {
         let mut pass = lock(&self.pass);
+        // The release runs the adapter's destructor: an entry like any
+        // other, so it is armed to the same bound as the calls of its own
+        // view. The bound cannot be passed here: `bound_pass` needs the
+        // store's `Given`, which `Drop` may not name, so the epoch is
+        // armed directly.
+        pass.store.set_epoch_deadline(ticks_of(cap(self.until)));
         // A trapped instance cannot drop it; the pass ends with the
         // instance either way.
         let _ = self.handle.resource_drop(&mut pass.store);
@@ -615,17 +673,35 @@ impl<T: Given + Send + 'static> Handle<T> {
     }
 
     /// What a call that gave no answer at or past its deadline is: the
-    /// ports' timeout with nothing sent. The call entered before its time
-    /// and the epoch cut it there, and the gate answers every request
-    /// past the same time unsent, so no reader of this outcome can be
-    /// holding a request the call made. Before its time it is the
+    /// ports' timeout, with nothing sent where the gate made no request
+    /// in this call and with the request maybe sent where it did. The
+    /// call entered before its time and the epoch cut it there; a request
+    /// made before the cut left the host, and a retry of the call could
+    /// make it twice, so the answer says so. Before its time it is the
     /// adapter's own fault, counted as a trap or as an answer past
     /// `ANSWER`.
     fn failed_at(&self, fault: &Fault) -> Outcome {
-        match past(self.until) {
-            Err(o) => o,
-            Ok(()) => self.failed(fault),
+        let (end, asked) = {
+            let pass = lock(&self.pass);
+            (
+                pass.store.data().ends_by().or(self.until),
+                pass.store.data().made_request(),
+            )
+        };
+        if past(end).is_err() {
+            return if asked { TIMEOUT_MAYBE } else { TIMEOUT };
         }
+        self.failed(fault)
+    }
+
+    /// Whether a remote's text names a host this host may serve: the
+    /// gate's own origin rule, over the hosts the store names.
+    fn holds_remote(&self, text: &str) -> bool {
+        let hosts = {
+            let pass = lock(&self.pass);
+            pass.store.data().remote_hosts()
+        };
+        remote_holds(&hosts, text)
     }
 
     /// What a call that gave no answer answers; a trap, and an answer
@@ -764,7 +840,11 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// and checked against its sum, is the store's for this call alone, and
     /// the adapter reads it through `blobs` (10.2). One not given whole is
     /// `Refused(Invalid)` here, and the adapter is not asked. The files are
-    /// taken back when the call answers, or traps. It counts nothing
+    /// taken back when the call answers, or traps. An entry that lets
+    /// guest code run like any other, so it arms the pass to the call's
+    /// bound before the adapter is entered: the giving itself runs the
+    /// store's `files` and the call reads the bytes through the adapter's
+    /// `blobs`, and both are under the bound. It counts nothing
     /// itself, as `raw` counts nothing.
     fn given<W>(
         &self,
@@ -773,6 +853,7 @@ impl<T: Given + Send + 'static> Handle<T> {
         call: Call<'_, T, W>,
     ) -> Got<Result<Result<W, w::Outcome>, Fault>> {
         let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until);
         let Pass { store, world } = &mut *pass;
         store.data_mut().files().give(sums, files)?;
         let answer = call(world.tehas_adapter_site(), &mut *store, self.handle);
@@ -863,7 +944,7 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         })) {
             Ok(Ok(text)) => from::web_link(text),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(fault.outcome()),
+            Err(fault) => Err(self.0.failed_at(&fault)),
         }
     }
 
@@ -1426,7 +1507,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
             // The method answers no outcome; an answer that carries one
             // does not read.
             Ok(Err(_)) => stopped(from::MALFORMED),
-            Err(fault) => stopped(self.writes.failed(&fault)),
+            Err(fault) => stopped(self.writes.failed_at(&fault)),
         }
     }
 
@@ -1442,7 +1523,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
             // The method answers no outcome; an answer that carries one
             // does not read.
             Ok(Err(_)) => Err(Unprepared::from(from::MALFORMED)),
-            Err(fault) => Err(Unprepared::from(self.writes.failed(&fault))),
+            Err(fault) => Err(Unprepared::from(self.writes.failed_at(&fault))),
         }
     }
 
@@ -2104,6 +2185,77 @@ fn commit(text: String) -> Got<CommitId> {
     CommitId::new(text).map_err(|_| from::MALFORMED)
 }
 
+/// The authority a remote names: the host its text gives, without user
+/// info, port, path or scheme, as the three forms a {@link GitRemote}
+/// takes hold it. `None` where the text names no host the rule could
+/// judge: no host, or user info on the one form that has no user to strip.
+fn remote_authority(text: &str) -> Option<String> {
+    let (rest, colon_ends_host) = if let Some(rest) = text.strip_prefix("https://") {
+        if rest.contains('@') {
+            return None;
+        }
+        (rest, false)
+    } else if let Some(rest) = text.strip_prefix("ssh://") {
+        (
+            match rest.rsplit_once('@') {
+                Some((_, host)) => host,
+                None => rest,
+            },
+            false,
+        )
+    } else {
+        // The short `user@host:path` form: a user before the host, and a
+        // colon after it, or the text names no host.
+        (
+            match text.split_once('@') {
+                Some((user, rest))
+                    if !user.is_empty() && !user.contains(':') && rest.contains(':') =>
+                {
+                    rest
+                }
+                _ => return None,
+            },
+            true,
+        )
+    };
+    // A URL carries its port with its host: the gate's rule compares the
+    // port too, so it is kept. In the short form a colon ends the host
+    // and opens the path.
+    let ends: &[char] = if colon_ends_host {
+        &['/', '?', '#', ':']
+    } else {
+        &['/', '?', '#']
+    };
+    rest.split(ends)
+        .next()
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+}
+
+/// Whether a remote's text names a host this host may serve. Each allowed
+/// host is made an origin and asked of the gate's own rule, so a remote
+/// passes by the rule that lets a request leave the host, and a form that
+/// rule cannot name exactly (a port that is not the scheme's, an IP
+/// literal, a trailing dot) is refused with it.
+fn remote_holds(hosts: &[String], text: &str) -> bool {
+    let Some(authority) = remote_authority(text) else {
+        return false;
+    };
+    let Ok(url) = Url::parse(&format!("https://{authority}")) else {
+        return false;
+    };
+    hosts.iter().any(|host| {
+        grant::Origin::new(
+            host,
+            &format!("https://{host}"),
+            false,
+            &["GET"],
+            grant::Body::None,
+        )
+        .is_ok_and(|origin| origin.holds(&url))
+    })
+}
+
 impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         self.0.ask(
@@ -2385,13 +2537,20 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
 
     /// The URL alone crosses: the credential is the host's to fill
     /// (10.2), and no secret crosses into the adapter, so the remote
-    /// answered here holds none.
+    /// answered here holds none. The host of the URL must be one the site
+    /// names before the answer leaves the host: the credential is the
+    /// site's, and the remote is read with it, so a URL of another host
+    /// answers the refusal outcome and crosses nowhere.
     fn remote(&mut self, access: Access) -> Got<Remote> {
         let access = to::access(access);
-        self.0.ask(
+        let remote = self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_remote(s, h, access)),
             |url| from::git_remote(url).map(Remote::new),
-        )
+        )?;
+        if !self.0.holds_remote(remote.url.as_str()) {
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        Ok(remote)
     }
 }
 
@@ -2661,7 +2820,7 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
             // The method answers no outcome; an answer that carries one
             // does not read.
             Ok(Err(_)) => Err(stopped(from::MALFORMED)),
-            Err(fault) => Err(stopped(self.writes.failed(&fault))),
+            Err(fault) => Err(stopped(self.writes.failed_at(&fault))),
         }
     }
 
@@ -2711,7 +2870,7 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         )? {
             Ok(Ok(())) => Ok(()),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.writes.failed(&fault)),
+            Err(fault) => Err(self.writes.failed_at(&fault)),
         }
     }
 
@@ -2923,5 +3082,51 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
                 ))
             },
         )
+    }
+}
+
+/// The rule that holds a remote's URL to the site's hosts, on its own: the
+/// forms a remote may take, and the forms the gate's origin rule will not
+/// name, judged as the gate judges them.
+#[cfg(test)]
+mod laws {
+    use super::remote_holds;
+
+    fn hosts(names: &[&str]) -> Vec<String> {
+        names.iter().map(|h| (*h).to_string()).collect()
+    }
+
+    #[test]
+    fn a_remote_of_an_allowed_host_holds() {
+        let allowed = hosts(&["good.example"]);
+        for text in [
+            "https://good.example/tehas-app/tehas-factory.git",
+            "https://GOOD.example/tehas-app/tehas-factory.git",
+            "https://good.example:443/tehas-app/tehas-factory.git",
+            "ssh://git@good.example/tehas-app/tehas-factory.git",
+            "ssh://good.example/tehas-app/tehas-factory.git",
+            "git@good.example:tehas-app/tehas-factory.git",
+        ] {
+            assert!(remote_holds(&allowed, text), "the rule refused {text}");
+        }
+    }
+
+    #[test]
+    fn a_remote_the_gate_would_not_name_does_not_hold() {
+        let allowed = hosts(&["good.example"]);
+        for text in [
+            "https://evil.example/tehas-app/tehas-factory.git",
+            "https://user@good.example/tehas-app/tehas-factory.git",
+            "https://good.example:8443/tehas-app/tehas-factory.git",
+            "https://good.example./tehas-app/tehas-factory.git",
+            "https://192.0.2.1/tehas-app/tehas-factory.git",
+            "https://[::1]/tehas-app/tehas-factory.git",
+            "ssh://git@evil.example/tehas-app/tehas-factory.git",
+            "git@evil.example:tehas-app/tehas-factory.git",
+            "not a remote at all",
+            "",
+        ] {
+            assert!(!remote_holds(&allowed, text), "the rule let {text} through");
+        }
     }
 }

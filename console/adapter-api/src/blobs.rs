@@ -39,13 +39,38 @@ pub trait Given {
     /// The files of the write call in flight.
     fn files(&mut self) -> &mut Files;
 
-    /// The call entering the adapter now must end by `end`, the earlier
-    /// of the deadline it carries and the host's bound of one call
-    /// (10.9): the adapter's requests past it are answered unsent, as the
-    /// gate holds each one to the deadline it opened with, and its run is
-    /// cut there. The data that keeps no clock of its own (a test's) says
-    /// nothing.
+    /// The call entering the adapter now must end by `end`: the earlier
+    /// of the deadline it carries and the cap of a served call, the bound
+    /// of the poll that caused it (10.9). The adapter's requests past it
+    /// are answered unsent, as the gate holds each one to the deadline it
+    /// opened with, and its run is cut there. The data that keeps no clock
+    /// of its own (a test's) says nothing.
     fn bounded(&mut self, _end: At) {}
+
+    /// Whether the gate has made a request that left the host in the call
+    /// now in flight, counted since the call entered. A late call that
+    /// made one answers `sent maybe`, for a retry could send it again.
+    /// The data that carries no gate says nothing.
+    fn made_request(&self) -> bool {
+        false
+    }
+
+    /// The hosts a remote may name: the site's own hosts, and the hosts
+    /// of the grant's origins. A remote is read with the site's own
+    /// credential, so its URL is sent nowhere these hosts do not name.
+    /// The data that carries no grant says none.
+    fn remote_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The time the call in flight was armed to end by, as `bounded`
+    /// left it: the earlier of the deadline the call carried and the cap
+    /// of a served call. A call the epoch cut there answers the ports'
+    /// timeout at or past it, whether the deadline was the caller's own
+    /// or the cap. The data that keeps no clock of its own says nothing.
+    fn ends_by(&self) -> Option<At> {
+        None
+    }
 }
 
 /// Whether `bytes` are the file `sum` names: its length and its sha-256.
