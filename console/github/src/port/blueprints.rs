@@ -807,13 +807,23 @@ fn is_node_id(id: &str) -> bool {
 
 /// The search's question: this project's issues, each word quoted, and
 /// the state asked. A `"` is no part of a word GitHub can quote, so it
-/// splits one; the hit is still held to the word whole. Words GitHub cannot
-/// search, longer than it takes or of quotes alone, are `Refused(Invalid)`,
-/// with no request: a question with no word would read every issue.
+/// splits one; a backslash would end the quote early, and a control
+/// character or one that is neither printable ASCII nor a letter or digit
+/// may be read apart, so none of them is sent. The hit is still held to
+/// the word whole. Words GitHub cannot search, longer than it takes or
+/// of those alone, are `Refused(Invalid)`, with no request: a question
+/// with no word would read every issue.
 fn query(repo: &str, words: &[String], within: Within, open: Option<bool>) -> Got<String> {
     let quoted: Vec<String> = words
         .iter()
         .flat_map(|w| w.split('"'))
+        .map(|w| {
+            w.chars()
+                .filter(|&c| {
+                    c != '\\' && (c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric()))
+                })
+                .collect::<String>()
+        })
         .filter(|w| !w.is_empty())
         .map(|w| format!("\"{w}\""))
         .collect();
