@@ -2208,42 +2208,46 @@ fn commit(text: String) -> Got<CommitId> {
 
 /// The authority a remote names: the host its text gives, with its port
 /// and without user info, path or scheme, as the three forms a
-/// {@link GitRemote} takes hold it. The authority ends where git ends it:
-/// at the first `/`, `?` or `#` of a URL, at the first `:` of the short
-/// `user@host:path` form, and the user is taken off inside it alone.
-/// `None` where the text names no host the rule could judge: no host, a
-/// backslash anywhere (the URL reader takes it for `/`), an authority with
-/// a character outside letters, digits and `.:@_-`, or user info on the
-/// one form that has no user to strip.
+/// {@link GitRemote} takes hold it. The authority ends where the program
+/// that reads it ends it: an `https` URL at the first `/`, `?` or `#`, as
+/// curl reads it; an `ssh` URL at the first `/` alone, as git reads it,
+/// so a `?` or `#` before that is in the authority and refused; the short
+/// `user@host:path` form at the first `:`. The user is taken off at the
+/// last `@` of the authority, where ssh splits the destination git hands
+/// it. `None` where the text names no host the rule could judge: no host,
+/// a backslash anywhere (the URL reader takes it for `/`), an authority
+/// with a character outside letters, digits and `.:@_-`, an authority or
+/// host that begins with `-` (ssh would read it as an option), or user
+/// info on the one form that has no user to strip.
 fn remote_authority(text: &str) -> Option<String> {
     if text.contains('\\') {
         return None;
     }
-    let url_ends: &[char] = &['/', '?', '#'];
-    let host = if let Some(rest) = text.strip_prefix("https://") {
-        let authority = rest.split(url_ends).next()?;
-        if !authority_chars(authority) || authority.contains('@') {
+    let (authority, host) = if let Some(rest) = text.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next()?;
+        if authority.contains('@') {
             return None;
         }
-        authority
+        (authority, authority)
     } else if let Some(rest) = text.strip_prefix("ssh://") {
-        let authority = rest.split(url_ends).next()?;
-        if !authority_chars(authority) {
-            return None;
-        }
-        authority
+        let authority = rest.split('/').next()?;
+        let host = authority
             .rsplit_once('@')
-            .map_or(authority, |(_, host)| host)
+            .map_or(authority, |(_, host)| host);
+        (authority, host)
     } else {
         // The short form: a user, an `@` and the host before the first
         // colon, which opens the path.
         let (authority, path) = text.split_once(':')?;
         let (user, host) = authority.rsplit_once('@')?;
-        if !authority_chars(authority) || user.is_empty() || path.is_empty() {
+        if user.is_empty() || path.is_empty() {
             return None;
         }
-        host
+        (authority, host)
     };
+    if !authority_chars(authority) || authority.starts_with('-') || host.starts_with('-') {
+        return None;
+    }
     // A URL carries its port with its host: the gate's rule compares the
     // port too, so it is kept.
     let name = host.split(':').next().unwrap_or("");
@@ -3122,9 +3126,10 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 mod laws {
     use super::{cap, remote_holds, secs, MARGIN, POLL_BOUND, SERVED_CALL_CAP};
 
-    /// The values are written here, not read from the constants, so the
-    /// law moves only when the ruling does: a cap of the whole poll bound
-    /// leaves no margin for the way in.
+    /// The values are written here, not read from the constants, so a
+    /// change of a constant fails the law: spec 10.9 fixes the poll's
+    /// bound at 30 seconds and one margin at each hop, and a cap of the
+    /// whole poll bound leaves no margin for the way in.
     #[test]
     fn the_cap_of_a_served_call_is_the_poll_bound_less_one_margin() {
         assert_eq!(POLL_BOUND, 30, "the poll's fixed deadline (10.9)");
@@ -3190,6 +3195,20 @@ mod laws {
             "@good.example:o/p",
             "git@good.example:",
             "git@:o/p",
+            "ssh://git@good.example#@evil.example/r",
+            "ssh://git@good.example?@evil.example/r",
+            "ssh://good.example#x@evil.example/r",
+            "ssh://good.example?x@evil.example/r",
+            "ssh://-oProxyCommand=x@good.example/r",
+            "ssh://-good.example/r",
+            "ssh://git@-good.example/r",
+            "ssh://git@good.example#/r",
+            "ssh://good.example?/r",
+            "git@good.example#@evil.example:o/p",
+            "git@good.example?@evil.example:o/p",
+            "git@good.example#:o/p",
+            "git@-good.example:o/p",
+            "-git@good.example:o/p",
             "not a remote at all",
             "",
         ] {
