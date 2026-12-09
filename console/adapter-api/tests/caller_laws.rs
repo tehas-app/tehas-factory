@@ -601,7 +601,8 @@ fn both_directions_are_numbered_from_zero_and_the_calls_share_their_id() {
 fn a_site_is_built_only_over_a_host_that_names_its_realms() {
     let (dir, listener) = listening("site", Socket::Dispatch);
     let site_dir = dir.clone();
-    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+    let site =
+        std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
     let mut host = Host::accept(&listener);
     let frame = host.recv();
     assert_eq!(frame.kind, Kind::Call);
@@ -623,7 +624,8 @@ fn a_site_is_built_only_over_a_host_that_names_its_realms() {
 fn a_host_that_serves_no_realm_stops_the_site_before_any_work() {
     let (dir, listener) = listening("no-realm", Socket::Dispatch);
     let site_dir = dir.clone();
-    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+    let site =
+        std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
     let mut host = Host::accept(&listener);
     let frame = host.recv();
     host.end_ok(frame.call, Item::List(Vec::new()));
@@ -640,7 +642,8 @@ fn a_realm_answer_that_does_not_read_stops_the_site_before_any_work() {
     ] {
         let (dir, listener) = listening("unread-realm", Socket::Dispatch);
         let site_dir = dir.clone();
-        let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+        let site =
+            std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
         let mut host = Host::accept(&listener);
         let frame = host.recv();
         host.end_ok(frame.call, item.clone());
@@ -654,7 +657,8 @@ fn a_realm_answer_that_does_not_read_stops_the_site_before_any_work() {
 fn a_refused_realm_question_stops_the_site_with_the_hosts_words() {
     let (dir, listener) = listening("refused-realm", Socket::Dispatch);
     let site_dir = dir.clone();
-    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch));
+    let site =
+        std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
     let mut host = Host::accept(&listener);
     let frame = host.recv();
     host.end_outcome(
@@ -787,7 +791,8 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     let (dir, listener) = listening("again", Socket::Dispatch);
     let site_dir = dir.clone();
     let caller = std::thread::spawn(move || {
-        let site = AdapterSite::connect(&site_dir, Socket::Dispatch).expect("a realm host");
+        let site =
+            AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)).expect("a realm host");
         let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
         let mut identity = site
             .identity(&by, tehas_ports::Caller::new("test.again"))
@@ -864,8 +869,8 @@ fn a_stream_past_the_calls_limit_is_refused_too_large() {
     let (dir, listener) = listening("stream-bound", Socket::Dispatch);
     let at = dir.clone();
     let caller = std::thread::spawn(move || {
-        let site =
-            AdapterSite::connect(&at, Socket::Dispatch).expect("the host answers the realms");
+        let site = AdapterSite::connect(&at, Socket::Dispatch, Ok(None))
+            .expect("the host answers the realms");
         let mut h = site
             .code_host(
                 &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
