@@ -31,6 +31,17 @@ const WORKFLOW: &str = "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/h
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LATER: i64 = 1_800_000_000;
+/// The release every fixture entry names, unless a law bends it.
+const VERSION: &str = "1.2.0";
+
+/// The manifest's version at the fixture pin: the entries' own.
+fn manifest_version() -> Option<crate::plugin::manifest::Version> {
+    Some(crate::plugin::manifest::Version {
+        major: 1,
+        minor: 2,
+        patch: 0,
+    })
+}
 
 fn now() -> Now {
     Now(1_750_000_000)
@@ -91,7 +102,7 @@ fn entry_json_at(commit: &str, grants: &[&str], policy: &str, at: &str) -> Strin
         ""
     };
     format!(
-        "{{\"repo\":\"tehas-app/tehas-plugin-review\",\"commit\":\"{commit}\",\
+        "{{\"repo\":\"tehas-app/tehas-plugin-review\",\"commit\":\"{commit}\",\"version\":\"{VERSION}\",\
          \"dist_sha256\":\"{HASH}\",\"manifest_sha256\":\"{HASH}\"{routes},\
          \"vendor\":{{\"serde_json\":{{\"version\":\"1.0\",\"upstream\":\"github.com/serde-rs/json\",\"matches\":true}}}},\
          \"wasm\":{{\"review.wasm\":{{\"sha256\":\"{HASH}\",\"rebuilt\":true}}}},\
@@ -188,6 +199,7 @@ fn record_with(revocations: Vec<Revocation>, actives: Vec<Active>) -> AcceptedRe
         expires: LATER,
         last_fetch: now().0,
         revocations,
+        releases: Vec::new(),
         actives,
     }
 }
@@ -452,6 +464,7 @@ fn a_revoked_commit_stops_at_once_and_the_newest_survivor_runs() {
         },
         &revoked_commit,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     // The only vetted row of "review" is the revoked one: the plugin
     // holds, named. The list keeps one row per plugin; what ran before
@@ -470,6 +483,7 @@ fn a_revoked_commit_stops_at_once_and_the_newest_survivor_runs() {
         },
         &revoked_commit,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     let run = out.expect("the other plugin still runs");
     assert_eq!(run.commit, "1111111111111111111111111111111111111111");
@@ -481,6 +495,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
     let entry = |commit: &str| Entry {
         repo: "tehas-app/tehas-plugin-github".to_string(),
         commit: commit.to_string(),
+        version: VERSION.to_string(),
         dist_sha256: HASH.to_string(),
         manifest_sha256: HASH.to_string(),
         routes_sha256: Some(HASH.to_string()),
@@ -532,6 +547,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the default runs");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
@@ -549,6 +565,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         },
         &revoked_pin,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the default still runs");
     assert_eq!(run.commit, "3333333333333333333333333333333333333333");
@@ -567,6 +584,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         },
         &revoked_default,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::AllRevoked));
     // The entry shape: an adapter's default entry parses under the same
@@ -603,6 +621,7 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the pin runs");
     assert_eq!(run.source, EntrySource::AdminPin);
@@ -620,6 +639,7 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
         },
         &revoked_pin,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::NoEntry));
     // A pin the vetted entries do not name is no pin: nothing of the pin
@@ -644,6 +664,7 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::NoEntry));
 }
@@ -675,6 +696,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the narrower entry runs");
     assert_eq!(run.commit, COMMIT);
@@ -691,6 +713,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(
         out,
@@ -711,6 +734,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &|p: &Policy| p.minor > 5,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::UnsupportedWorld(plugin_world())));
     // No entry at all.
@@ -725,6 +749,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::NoEntry));
 }
@@ -785,7 +810,12 @@ fn run_at_seam(
         &grants,
         blessing,
     );
-    which_entry(&case, &no_revocations, &supports_all)
+    which_entry(
+        &case,
+        &no_revocations,
+        &supports_all,
+        &AcceptedRecord::initial(),
+    )
 }
 
 #[test]
@@ -1020,6 +1050,7 @@ fn run_of(list: &VettedList, plugin: &str, grants_given: &[String]) -> Result<Ru
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
 }
 
@@ -1265,6 +1296,7 @@ fn a_pin_equal_to_a_vetted_entry_is_approved_with_the_serial() {
             accepted: &accepted,
             candidate_digest: &"c".repeat(64),
             now: now(),
+            manifest_version: manifest_version(),
         },
     );
     assert_eq!(
@@ -1295,6 +1327,7 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
         },
     );
     assert!(matches!(
@@ -1315,6 +1348,7 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
         },
     );
     assert_eq!(
@@ -1331,6 +1365,7 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &accepted.digest,
             now: now(),
+            manifest_version: manifest_version(),
         },
     );
     assert!(matches!(out, AutoApproval::Approved { .. }));
@@ -1360,6 +1395,7 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
         },
     );
     assert_eq!(out, AutoApproval::Refused(AutoApprovalRefusal::Expired));
@@ -1378,6 +1414,7 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
         },
     );
     assert_eq!(out, AutoApproval::Refused(AutoApprovalRefusal::Revoked));
@@ -1400,6 +1437,7 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
         },
     );
     assert_eq!(
@@ -1555,4 +1593,730 @@ fn policy_words_parse_and_the_world_minor_answers() {
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0")).is_none());
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0.0.0")).is_none());
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@x.0.0")).is_none());
+}
+
+// ---- the version a vetted entry names (tehas-app/tehas-factory#4145) ----
+
+fn list_with_version(version: &str) -> String {
+    String::from_utf8(fixture_list(7)).expect("utf8").replace(
+        &format!("\"version\":\"{VERSION}\""),
+        &format!("\"version\":\"{version}\""),
+    )
+}
+
+#[test]
+fn the_entry_names_its_version_one_way() {
+    let none = String::from_utf8(fixture_list(7))
+        .expect("utf8")
+        .replace(&format!("\"version\":\"{VERSION}\","), "");
+    assert!(
+        !none.contains(&format!("\"version\":\"{VERSION}\"")),
+        "the fixture lost it"
+    );
+    let err = parse(none.as_bytes()).expect_err("an entry with no version");
+    assert!(err.contains("version"), "{err}");
+    for bad in [
+        "1.2",
+        "v1.2.0",
+        "1.2.0-rc.1",
+        "01.2.0",
+        "1.02.0",
+        "1.2.0.0",
+        "",
+    ] {
+        assert!(
+            parse(list_with_version(bad).as_bytes()).is_err(),
+            "the entry names {bad:?}"
+        );
+    }
+    for good in ["1.2.0", "0.1.0", "0.0.0", "10.20.30"] {
+        let list = parse(list_with_version(good).as_bytes()).expect(good);
+        assert_eq!(
+            list.plugins[0].vetted.as_ref().expect("vetted").version,
+            good
+        );
+    }
+}
+
+#[test]
+fn parse_defaults_refuses_a_default_entry_with_no_version() {
+    let entry = entry_json(COMMIT, &["view"], &plugin_world());
+    let text = format!(
+        "{{\"api\":1,\"entries\":[{{\"plugin\":\"review\",\"list_serial\":3,\"entry\":{entry}}}]}}"
+    );
+    assert!(parse_defaults(text.as_bytes()).is_ok());
+    let none = text.replace(&format!("\"version\":\"{VERSION}\","), "");
+    assert!(parse_defaults(none.as_bytes()).is_err());
+    let bad = text.replace(
+        &format!("\"version\":\"{VERSION}\""),
+        "\"version\":\"v1.2.0\"",
+    );
+    assert!(parse_defaults(bad.as_bytes()).is_err());
+}
+
+// ---- the schemas of api/ held to their readers ----
+
+use crate::plugin::schema::{api, closed, fits};
+use serde_json::{json, Value};
+
+/// Every object of `v` that the schema closes, by its JSON pointer: the
+/// places a key of no reader's may be added. A map's own keys are data, so
+/// the walk enters its values and never adds to the map itself.
+fn closed_objects(s: &Value, v: &Value, at: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(map) = s.get("additionalProperties").filter(|a| a.is_object()) {
+                for (k, x) in m {
+                    closed_objects(map, x, &format!("{at}/{k}"), out);
+                }
+                return;
+            }
+            out.push(at.to_string());
+            for (k, x) in m {
+                closed_objects(&s["properties"][k], x, &format!("{at}/{k}"), out);
+            }
+        }
+        Value::Array(a) => {
+            for (i, x) in a.iter().enumerate() {
+                closed_objects(&s["items"], x, &format!("{at}/{i}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The schema names the reader's fields at every level of `full`, a value
+/// with every field the reader has: the same property names, the same
+/// required set (a field is required when the reader's types refuse the
+/// value without it) and every object closed. `reads` is the reader's
+/// types alone, with no check of the values.
+fn agrees(s: &Value, full: &Value, reads: &dyn Fn(&Value) -> bool) {
+    assert!(reads(full), "the reader takes the full value");
+    assert!(fits(full, s), "the full value fits the schema");
+    walk_agrees(s, full, full, "", reads);
+}
+
+fn walk_agrees(s: &Value, v: &Value, full: &Value, at: &str, reads: &dyn Fn(&Value) -> bool) {
+    match v {
+        Value::Object(m) => {
+            if let Some(map) = s.get("additionalProperties").filter(|a| a.is_object()) {
+                assert!(s.get("properties").is_none(), "{at} is a map");
+                assert!(!m.is_empty(), "{at}: the full value fills the map");
+                for (k, x) in m {
+                    walk_agrees(map, x, full, &format!("{at}/{k}"), reads);
+                }
+                return;
+            }
+            assert_eq!(s["additionalProperties"], json!(false), "{at} is closed");
+            let mut names: Vec<&str> = s["properties"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{at} names no properties"))
+                .keys()
+                .map(String::as_str)
+                .collect();
+            names.sort();
+            let mut keys: Vec<&str> = m.keys().map(String::as_str).collect();
+            keys.sort();
+            assert_eq!(names, keys, "the fields of {at}");
+            let mut required: Vec<&str> = s["required"]
+                .as_array()
+                .map(|r| r.iter().map(|k| k.as_str().unwrap()).collect())
+                .unwrap_or_default();
+            required.sort();
+            let needed: Vec<&str> = keys
+                .iter()
+                .copied()
+                .filter(|k| {
+                    let mut less = full.clone();
+                    less.pointer_mut(at)
+                        .and_then(Value::as_object_mut)
+                        .expect("the object is there")
+                        .remove(*k);
+                    !reads(&less)
+                })
+                .collect();
+            assert_eq!(required, needed, "the required fields of {at}");
+            for (k, x) in m {
+                walk_agrees(&s["properties"][k], x, full, &format!("{at}/{k}"), reads);
+            }
+        }
+        Value::Array(a) => {
+            assert!(!a.is_empty(), "{at}: the full value fills the list");
+            for (i, x) in a.iter().enumerate() {
+                walk_agrees(&s["items"], x, full, &format!("{at}/{i}"), reads);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A list with every field the reader has, each filled: an adapter's
+/// vetted entry with its routes, origins, libraries and modules, and a
+/// refusal.
+fn full_list() -> VettedList {
+    VettedList {
+        api: 1,
+        about: Some("the vetted list".to_string()),
+        serial: 3,
+        expires: "2027-06-30T00:00:00Z".to_string(),
+        plugins: vec![Plugin {
+            name: "github".to_string(),
+            about: Some("the code host".to_string()),
+            repo: Some("https://example.com/tehas-plugin-github".to_string()),
+            asks: vec!["view".to_string()],
+            model: false,
+            needs: Needs {
+                tehas: "2.1".to_string(),
+            },
+            state: Word::Vetted,
+            vetted: Some(Entry {
+                repo: "tehas-app/tehas-plugin-github".to_string(),
+                commit: COMMIT.to_string(),
+                version: VERSION.to_string(),
+                dist_sha256: HASH.to_string(),
+                manifest_sha256: HASH.to_string(),
+                routes_sha256: Some(HASH.to_string()),
+                vendor: BTreeMap::from([(
+                    "serde_json".to_string(),
+                    Vendor {
+                        version: "1.0".to_string(),
+                        upstream: "example.com/serde-rs/json".to_string(),
+                        matches: true,
+                    },
+                )]),
+                wasm: BTreeMap::from([(
+                    "github.wasm".to_string(),
+                    Wasm {
+                        sha256: HASH.to_string(),
+                        rebuilt: true,
+                    },
+                )]),
+                origins: Some(vec![Origin {
+                    id: "api".to_string(),
+                    host: "api.example.com".to_string(),
+                    credential: true,
+                }]),
+                grants: vec!["view".to_string()],
+                policy: adapter_world(),
+                tests: "passed".to_string(),
+                blessed: true,
+                state: Word::Vetted,
+                at: "2026-12-02T00:00:00Z".to_string(),
+                by: "vet.yml".to_string(),
+                refusal: Some("kept for the record".to_string()),
+            }),
+        }],
+    }
+}
+
+#[test]
+fn the_list_schema_names_the_readers_fields() {
+    let s = api("vetted-list.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/vetted-list.schema.json"
+    );
+    closed(&s);
+    let full = serde_json::to_value(full_list()).expect("the list writes");
+    agrees(&s, &full, &|v| {
+        serde_json::from_value::<VettedList>(v.clone()).is_ok()
+    });
+    // The bounds the reader holds and the schema states.
+    let entry = &s["properties"]["plugins"]["items"]["properties"]["vetted"];
+    let manifest = api("plugin-manifest.schema.json");
+    assert_eq!(
+        entry["properties"]["version"]["pattern"], manifest["properties"]["version"]["pattern"],
+        "the entry's version is written as the manifest's"
+    );
+    assert_eq!(
+        s["properties"]["plugins"]["items"]["properties"]["name"]["maxLength"],
+        json!(super::super::NAME_MAX)
+    );
+    assert_eq!(s["properties"]["api"]["const"], json!(1));
+    assert_eq!(s["properties"]["serial"]["minimum"], json!(1));
+    assert_eq!(
+        entry["properties"]["state"]["enum"],
+        json!(["building", "vetted", "refused", "revoked"])
+    );
+    assert_eq!(entry["properties"]["tests"]["const"], json!("passed"));
+    let description = s["description"].as_str().expect("a description");
+    assert!(description.contains("frozen at 2.1"), "{description}");
+    // The version pattern takes what the reader takes, and refuses what
+    // it refuses.
+    let pattern = &entry["properties"]["version"];
+    for good in ["1.2.0", "0.1.0", "999999999.0.0"] {
+        assert!(fits(&json!(good), pattern), "{good}");
+    }
+    for bad in ["1.2", "v1.2.0", "1.2.0-rc.1", "01.2.0", "1000000000.0.0"] {
+        assert!(!fits(&json!(bad), pattern), "{bad}");
+        assert!(parse(list_with_version(bad).as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn every_list_sample_parses() {
+    let s = api("vetted-list.schema.json");
+    for name in ["sample", "revoked"] {
+        let sample = api(&format!("vetted-list.{name}.json"));
+        assert!(fits(&sample, &s), "{name} fits the schema");
+        let list =
+            parse(sample.to_string().as_bytes()).unwrap_or_else(|e| panic!("{name} parses: {e}"));
+        assert!(!list.plugins.is_empty(), "{name}");
+        let mut at = Vec::new();
+        closed_objects(&s, &sample, "", &mut at);
+        assert!(at.len() > 2, "{name}: {at:?}");
+        for pointer in at {
+            let mut more = sample.clone();
+            more.pointer_mut(&pointer)
+                .and_then(Value::as_object_mut)
+                .expect("an object")
+                .insert("unknown".to_string(), json!(true));
+            assert!(
+                parse(more.to_string().as_bytes()).is_err(),
+                "{name}: a key at {pointer:?} is refused"
+            );
+            assert!(!fits(&more, &s), "{name}: the schema refuses {pointer:?}");
+        }
+    }
+    // What each sample holds, as the brief of the shape says.
+    let sample = parse(api("vetted-list.sample.json").to_string().as_bytes()).expect("sample");
+    let states: Vec<Word> = sample.plugins.iter().map(|p| p.state).collect();
+    assert_eq!(states, [Word::Vetted, Word::Building, Word::Refused]);
+    let vetted = sample.plugins[0].vetted.as_ref().expect("vetted");
+    assert!(vetted.routes_sha256.is_none() && vetted.origins.is_none());
+    let revoked = parse(api("vetted-list.revoked.json").to_string().as_bytes()).expect("revoked");
+    assert!(revoked.plugins.iter().any(
+        |p| p.state == Word::Revoked && p.vetted.as_ref().is_some_and(|e| e.refusal.is_some())
+    ));
+    assert!(revoked.plugins.iter().any(|p| p
+        .vetted
+        .as_ref()
+        .is_some_and(|e| e.routes_sha256.is_some() && e.origins.is_some())));
+}
+
+// ---- the signers file, api/plugins-signers ----
+
+const FIXTURE_ID: &str = "R_fixture_not_a_real_id";
+
+fn signers_json() -> Value {
+    json!({
+        "api": 1,
+        "signers": [{
+            "issuer": ISSUER,
+            "repository": {"name": PRODUCER, "id": FIXTURE_ID},
+            "workflow": WORKFLOW,
+            "source_ref": "refs/heads/main",
+            "triggers": ["push", "workflow_dispatch"],
+        }]
+    })
+}
+
+fn signers_of(v: &Value) -> Result<Vec<AllowedIdentity>, String> {
+    parse_signers(v.to_string().as_bytes())
+}
+
+#[test]
+fn the_signers_schema_names_the_readers_fields() {
+    let s = api("plugins-signers.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugins-signers.schema.json"
+    );
+    closed(&s);
+    agrees(&s, &signers_json(), &|v| {
+        serde_json::from_value::<SignersFile>(v.clone()).is_ok()
+    });
+    let signer = &s["properties"]["signers"]["items"]["properties"];
+    assert_eq!(signer["issuer"]["const"], json!(SIGNER_ISSUER));
+    assert_eq!(signer["source_ref"]["const"], json!(SIGNER_SOURCE_REF));
+    assert_eq!(
+        signer["triggers"]["items"]["enum"],
+        json!([Trigger::Push.word(), Trigger::WorkflowDispatch.word()])
+    );
+    for id in [FIXTURE_ID, "R_kgDO1234", &"a".repeat(64)] {
+        assert!(
+            fits(&json!(id), &signer["repository"]["properties"]["id"]),
+            "{id}"
+        );
+    }
+    for id in ["", "owner/name", "R kg", &"a".repeat(65)] {
+        assert!(
+            !fits(&json!(id), &signer["repository"]["properties"]["id"]),
+            "{id}"
+        );
+    }
+    assert!(!fits(&json!(["pull_request"]), &signer["triggers"]));
+    let description = s["description"].as_str().expect("a description");
+    assert!(!description.contains("PLACEHOLDER"), "{description}");
+    assert!(description.contains("frozen at 2.1"), "{description}");
+}
+
+#[test]
+fn parse_signers_reads_the_sample() {
+    let sample = api("plugins-signers.sample.json");
+    assert!(fits(&sample, &api("plugins-signers.schema.json")));
+    assert_eq!(sample, signers_json(), "the sample is the fixture here");
+    assert_eq!(
+        signers_of(&sample),
+        Ok(vec![AllowedIdentity {
+            issuer: ISSUER.to_string(),
+            repository: PRODUCER.to_string(),
+            repository_id: FIXTURE_ID.to_string(),
+            workflow: WORKFLOW.to_string(),
+            source_ref: "refs/heads/main".to_string(),
+            triggers: vec![Trigger::Push, Trigger::WorkflowDispatch],
+        }])
+    );
+}
+
+#[test]
+fn parse_signers_refuses_what_names_no_signer() {
+    let set = |pointer: &str, v: Value| {
+        let mut doc = signers_json();
+        *doc.pointer_mut(pointer).expect(pointer) = v;
+        doc
+    };
+    // An unknown key at each level.
+    for pointer in ["", "/signers/0", "/signers/0/repository"] {
+        let mut doc = signers_json();
+        doc.pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .expect("an object")
+            .insert("unknown".to_string(), json!(true));
+        assert!(signers_of(&doc).is_err(), "a key at {pointer:?}");
+    }
+    // The pull request triggers, and any other word.
+    for word in ["pull_request", "pull_request_target", "schedule", ""] {
+        let doc = set("/signers/0/triggers", json!(["push", word]));
+        assert!(signers_of(&doc).is_err(), "{word}");
+    }
+    assert!(signers_of(&set("/signers/0/triggers", json!([]))).is_err());
+    assert!(signers_of(&set("/signers/0/triggers", json!(["push", "push"]))).is_err());
+    // Each field empty.
+    for pointer in [
+        "/signers/0/issuer",
+        "/signers/0/repository/name",
+        "/signers/0/repository/id",
+        "/signers/0/workflow",
+        "/signers/0/source_ref",
+    ] {
+        assert!(signers_of(&set(pointer, json!(""))).is_err(), "{pointer}");
+    }
+    // A repository id that is none.
+    for id in ["owner/name", "R kg", "R;kg", &"a".repeat(65)] {
+        let doc = set("/signers/0/repository/id", json!(id));
+        assert!(signers_of(&doc).is_err(), "{id}");
+    }
+    // A workflow that is not the producer's vet.yml at a branch.
+    for workflow in [
+        "tehas-app/tehas-plugins/.github/workflows/other.yml@refs/heads/main",
+        "tehas-app/tehas-plugins/.github/workflows/vet.yml",
+        "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/pull/1/merge",
+        "someone/else/.github/workflows/vet.yml@refs/heads/main",
+        "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/",
+    ] {
+        let doc = set("/signers/0/workflow", json!(workflow));
+        assert!(signers_of(&doc).is_err(), "{workflow}");
+    }
+    // Another issuer, another source ref, another api.
+    assert!(signers_of(&set("/signers/0/issuer", json!("https://evil.example"))).is_err());
+    assert!(signers_of(&set("/signers/0/source_ref", json!("refs/heads/topic"))).is_err());
+    assert!(signers_of(&set("/api", json!(2))).is_err());
+    // A byte order mark, named.
+    let mut bytes = "\u{feff}".as_bytes().to_vec();
+    bytes.extend(signers_json().to_string().as_bytes());
+    let err = parse_signers(&bytes).expect_err("a byte order mark");
+    assert!(err.contains("byte order mark"), "{err}");
+}
+
+#[test]
+fn an_empty_signers_list_allows_nobody() {
+    let allowed = parse_signers(b"{\"api\":1,\"signers\":[]}").expect("an empty list parses");
+    assert!(allowed.is_empty());
+    assert!(match_identity(&signer(), &allowed).is_err());
+    for trigger in ["push", "workflow_dispatch"] {
+        let s = SigningIdentity {
+            trigger: Some(trigger.to_string()),
+            ..signer()
+        };
+        assert!(match_identity(&s, &allowed).is_err());
+    }
+}
+
+// ---- the release memory (tehas-app/tehas-factory#4145) ----
+
+/// A list of one vetted plugin whose entry names `version` at `commit`
+/// with `grants`, and a revoked row of another commit beside it.
+fn release_list(serial: u64, version: &str, commit: &str, grants: &[&str]) -> VettedList {
+    let entry = entry_json(commit, grants, &plugin_world()).replace(
+        &format!("\"version\":\"{VERSION}\""),
+        &format!("\"version\":\"{version}\""),
+    );
+    let s = list_json(
+        serial,
+        "2026-12-31T00:00:00Z",
+        &[
+            row_json("review", "vetted", Some(&entry)),
+            row_json(
+                "review-old",
+                "revoked",
+                Some(&entry_json(
+                    "9999999999999999999999999999999999999999",
+                    &["view"],
+                    &plugin_world(),
+                )),
+            ),
+        ],
+    );
+    parse(s.as_bytes()).expect("the release fixture parses")
+}
+
+fn accept(record: &AcceptedRecord, list: &VettedList) -> AcceptedRecord {
+    let outcome = VerifyOutcome::Accepted {
+        list: list.clone(),
+        serial: list.serial,
+        signer: signer(),
+    };
+    accept_candidate(record, outcome, &"c".repeat(64), now()).expect("the list is accepted")
+}
+
+const OTHER: &str = "2222222222222222222222222222222222222222";
+
+#[test]
+fn moved_tag_is_refused() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    assert_eq!(first.releases.len(), 1);
+    // The same version at another commit: the tag moved.
+    let moved = release_list(9, "1.2.0", OTHER, &["view"]);
+    let entry = moved.plugins[0].vetted.clone().expect("vetted");
+    assert_eq!(
+        release_check(&first, &entry),
+        Err(ReleaseRefusal::MovedTag {
+            repo: entry.repo.clone(),
+            version: "1.2.0".to_string(),
+            was: COMMIT.to_string(),
+            now: OTHER.to_string(),
+        })
+    );
+    // The list is still accepted whole, its revocations with it.
+    let next = accept(&first, &moved);
+    assert_eq!(next.serial, 9);
+    assert!(next.is_revoked(&entry.repo, "9999999999999999999999999999999999999999"));
+    // The first binding is kept, and the moved one is not remembered.
+    assert_eq!(next.releases, first.releases);
+    assert_eq!(next.releases[0].commit, COMMIT);
+    // which_entry never returns the moved entry.
+    let out = which_entry(
+        &WhichCase {
+            list: &moved,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &next,
+    );
+    assert_eq!(out, Err(HoldReason::NoEntry));
+    // And it is not auto-approved.
+    let bytes = b"moved";
+    let fake = Fake(VerifyOutcome::Accepted {
+        list: moved.clone(),
+        serial: 9,
+        signer: signer(),
+    });
+    let pin = Pin {
+        commit: OTHER.to_string(),
+        ..pin_ok()
+    };
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: bytes,
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin,
+            accepted: &next,
+            candidate_digest: &"c".repeat(64),
+            now: now(),
+            manifest_version: manifest_version(),
+        },
+    );
+    assert!(
+        matches!(
+            out,
+            AutoApproval::Refused(AutoApprovalRefusal::Release(
+                ReleaseRefusal::MovedTag { .. }
+            ))
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn same_version_same_commit_again_is_no_move() {
+    let list = release_list(8, "1.2.0", COMMIT, &["view"]);
+    let first = accept(&record_with(Vec::new(), Vec::new()), &list);
+    assert_eq!(first.releases.len(), 1, "the release is remembered");
+    let again = accept(&first, &release_list(9, "1.2.0", COMMIT, &["view"]));
+    assert_eq!(again.releases, first.releases, "kept once");
+    let entry = list.plugins[0].vetted.clone().expect("vetted");
+    assert_eq!(release_check(&again, &entry), Ok(()));
+    let run = which_entry(
+        &WhichCase {
+            list: &list,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &again,
+    )
+    .expect("the same release runs");
+    assert_eq!(run.commit, COMMIT);
+}
+
+#[test]
+fn a_new_grant_needs_a_minor_bump() {
+    let base = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view", "menu"]),
+    );
+    let check = |version: &str, grants: &[&str]| {
+        let list = release_list(9, version, OTHER, grants);
+        release_check(&base, list.plugins[0].vetted.as_ref().expect("vetted"))
+    };
+    // A patch that asks a new grant.
+    assert_eq!(
+        check("1.2.1", &["view", "menu", "record"]),
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["record".to_string()],
+        })
+    );
+    // A minor, or a major, that asks it; a patch that asks less.
+    assert_eq!(check("1.3.0", &["view", "menu", "record"]), Ok(()));
+    assert_eq!(check("2.0.0", &["view", "menu", "record"]), Ok(()));
+    assert_eq!(check("1.2.1", &["view"]), Ok(()));
+    assert_eq!(check("1.2.1", &["view", "menu"]), Ok(()));
+    // The refused patch is not remembered, and the list still lands.
+    let grown = release_list(9, "1.2.1", OTHER, &["view", "menu", "record"]);
+    let next = accept(&base, &grown);
+    assert_eq!(next.releases, base.releases);
+    // It never runs, and is not approved.
+    let out = which_entry(
+        &WhichCase {
+            list: &grown,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string(), "menu".to_string(), "record".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &next,
+    );
+    assert_eq!(out, Err(HoldReason::NoEntry));
+    // The highest release before it on the minor is the one compared: a
+    // narrower 1.2.1 remembered, then a 1.2.2 asking menu back.
+    let narrow = accept(&base, &release_list(9, "1.2.1", OTHER, &["view"]));
+    assert_eq!(narrow.releases.len(), 2);
+    let back = release_list(
+        10,
+        "1.2.2",
+        "3333333333333333333333333333333333333333",
+        &["view", "menu"],
+    );
+    assert!(matches!(
+        release_check(&narrow, back.plugins[0].vetted.as_ref().expect("vetted")),
+        Err(ReleaseRefusal::GrantNeedsMinor { ref prior, .. }) if prior == "1.2.1"
+    ));
+}
+
+#[test]
+fn the_entry_version_is_the_manifest_version() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    let bytes = list_bytes_of(8);
+    let fake = Fake(accepted_outcome(&bytes));
+    let pin = pin_ok();
+    let case = |manifest_version| ApprovalCase {
+        list: &bytes,
+        bundle: b"b",
+        allowed: &[],
+        pin: &pin,
+        accepted: &accepted,
+        candidate_digest: "c",
+        now: now(),
+        manifest_version,
+    };
+    let other = crate::plugin::manifest::Version {
+        major: 1,
+        minor: 2,
+        patch: 1,
+    };
+    assert_eq!(
+        check_auto_approval(&fake, &case(Some(other))),
+        AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
+            entry: VERSION.to_string(),
+            manifest: Some(other),
+        })
+    );
+    assert_eq!(
+        check_auto_approval(&fake, &case(None)),
+        AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
+            entry: VERSION.to_string(),
+            manifest: None,
+        })
+    );
+    assert!(matches!(
+        check_auto_approval(&fake, &case(manifest_version())),
+        AutoApproval::Approved { serial: 8, .. }
+    ));
+}
+
+#[test]
+fn releases_are_never_dropped() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    assert_eq!(
+        first.releases,
+        vec![Release {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            commit: COMMIT.to_string(),
+            grants: vec!["view".to_string()],
+        }]
+    );
+    // A later list that drops the row keeps the release remembered.
+    let empty = parse(list_json(9, "2026-12-31T00:00:00Z", &[]).as_bytes()).expect("empty");
+    let next = accept(&first, &empty);
+    assert_eq!(next.releases, first.releases);
+    // A revoked row is no release.
+    assert!(!next.releases.iter().any(|r| r.commit.starts_with('9')));
+    // The record's JSON keeps them, and a record without them is corrupt:
+    // the field has no default.
+    let text = next.to_json().expect("writes");
+    let back = AcceptedRecord::from_json(&text).expect("reads");
+    assert_eq!(back.releases, first.releases);
+    let mut old: Value = serde_json::from_str(&text).expect("json");
+    old.as_object_mut().expect("object").remove("releases");
+    assert!(AcceptedRecord::from_json(&old.to_string()).is_err());
+    // A rebuilt or initial record starts with none.
+    assert!(AcceptedRecord::rebuilt(Vec::new()).releases.is_empty());
+    assert!(AcceptedRecord::initial().releases.is_empty());
 }
