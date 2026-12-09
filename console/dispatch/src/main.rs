@@ -179,7 +179,8 @@ fn assignee(home: &Path, repo: &str) -> Option<Result<tehas_ports::AccountId, St
             std::time::Duration::from_secs(30),
         )) as Box<dyn tehas_core::forge::GhRunner>)
     });
-    let site = tehas_github::GitHubSite::new(repo, &bot, id, make);
+    let site = tehas_github::GitHubSite::new(repo, &bot, id, make)
+        .with_pin(tehas_github::project_pin(home));
     let found = site
         .identity(&Actor::Ours(Scope::Full), Caller::new("poll"))
         .and_then(|mut i| i.account_by_login(&Login::new(login.trim())));
@@ -215,7 +216,7 @@ fn site(
         };
         Ok(Box::new(counted) as Box<dyn tehas_core::forge::GhRunner>)
     });
-    tehas_github::GitHubSite::new(repo, &login, id, make)
+    tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(tehas_github::project_pin(home))
 }
 
 /// The board the poll reads the blockers' states through, from the site.

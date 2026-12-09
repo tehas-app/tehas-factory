@@ -319,9 +319,14 @@ fn links_of(lookup: &dyn Fn(&str) -> Option<String>, built_in: Links) -> Result<
 fn github_site(repo: &str) -> Option<Arc<dyn tehas_ports::Site>> {
     let make: tehas_github::MakeRunner =
         Arc::new(|_| Ok(Box::new(NoCalls) as Box<dyn tehas_core::forge::GhRunner>));
-    Some(Arc::new(tehas_github::GitHubSite::new(
-        repo, "", None, make,
-    )))
+    let site = tehas_github::GitHubSite::new(repo, "", None, make);
+    // The server writes nothing, but the site stands pinned as every other
+    // production site does, by the id on record under TEHAS_HOME (#3437).
+    let site = match tehas_core::home::Home::from_env() {
+        Some(home) => site.with_pin(tehas_github::project_pin(home.root())),
+        None => site,
+    };
+    Some(Arc::new(site))
 }
 
 /// A runner of gh that runs none: the server links, and asks nothing.

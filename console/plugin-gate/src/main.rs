@@ -360,7 +360,8 @@ fn main() {
                     id: client_id,
                     secret: tehas_ports::Secret::new(client_secret),
                     callback,
-                });
+                })
+                .with_pin(tehas_github::project_pin(&home));
             Ports::new(Arc::new(site))
         },
         || {
@@ -380,7 +381,8 @@ fn main() {
                     id: client_id,
                     secret: tehas_ports::Secret::new(client_secret),
                     callback,
-                });
+                })
+                .with_pin(tehas_github::project_pin(&home));
             Arc::new(Exchange {
                 site: Arc::new(site),
             })

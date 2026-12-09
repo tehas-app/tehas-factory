@@ -521,7 +521,8 @@ fn writes(
                 tehas_ports::Refusal::Unsupported,
             ))
     });
-    let site = tehas_github::GitHubSite::new(repo, &login, id, make);
+    let site = tehas_github::GitHubSite::new(repo, &login, id, make)
+        .with_pin(tehas_github::project_pin(home));
     let writes = site.blueprint_writes(
         &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
         tehas_ports::Caller::new("relay"),
@@ -545,8 +546,9 @@ fn finish_ports(
     });
     // The list of open pull requests is vouched by the run's own accounts,
     // the ids under --home, never by TEHAS_HOME's.
-    let site =
-        tehas_github::GitHubSite::new(repo, &login, id, make).with_accounts(accounts.clone());
+    let site = tehas_github::GitHubSite::new(repo, &login, id, make)
+        .with_accounts(accounts.clone())
+        .with_pin(tehas_github::project_pin(home));
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
         code_host: site.code_host(&by, c)?,
@@ -572,7 +574,7 @@ fn host_site(
         b.grace = grace;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
-    tehas_github::GitHubSite::new(repo, &login, id, make)
+    tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(tehas_github::project_pin(home))
 }
 
 /// The handles a cycle's report writes through, from the GitHub adapter, its

@@ -481,7 +481,8 @@ mod wiring {
             Ok(Box::new(Bounded::new(program.clone(), bound))
                 as Box<dyn tehas_core::forge::GhRunner>)
         });
-        let site = tehas_github::GitHubSite::new(repo, &login, id, make);
+        let site = tehas_github::GitHubSite::new(repo, &login, id, make)
+            .with_pin(tehas_github::project_pin(home));
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
@@ -518,7 +519,8 @@ mod wiring {
         use tehas_ports::{Actor, Caller, Scope, Site};
         let (login, id) = tehas_core::accounts::bot(home);
         let site =
-            tehas_github::GitHubSite::new(repo, &login, id, gh_make(tehas_core::call::GH_BOUND));
+            tehas_github::GitHubSite::new(repo, &login, id, gh_make(tehas_core::call::GH_BOUND))
+                .with_pin(tehas_github::project_pin(home));
         site.code_host(&Actor::Ours(Scope::Full), Caller::new("preview"))
             .ok()
     }
