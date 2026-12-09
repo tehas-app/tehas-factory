@@ -193,6 +193,9 @@ fn promisor(c: &Path, url: &str) {
     git(c, &["config", "extensions.partialClone", "origin"]);
     git(c, &["config", "remote.origin.url", url]);
     git(c, &["config", "remote.origin.promisor", "true"]);
+    // git asks for the credential before it connects, so a helper or an
+    // askPass the pins miss runs though the address never resolves.
+    git(c, &["config", "http.proactiveAuth", "basic"]);
 }
 
 fn info_attributes(c: &Path, text: &str) {
