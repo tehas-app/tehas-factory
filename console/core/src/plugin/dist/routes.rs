@@ -575,10 +575,10 @@ mod tests {
     }
 
     /// The sample with its first route, of kind rest, at `path` with `keys`.
-    fn rest_at(path: &str, keys: Value) -> Option<String> {
+    fn rest_at(path: &str, keys: &[(&str, &str)]) -> Option<String> {
         let mut t = api("adapter-routes.sample.json");
         t["routes"][0]["path"] = json!(path);
-        t["routes"][0]["keys"] = keys;
+        t["routes"][0]["keys"] = json!(keys);
         refused(t.to_string().as_bytes())
     }
 
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn a_plain_route_at_the_graphql_endpoint_is_refused() {
-        let no_keys = json!([]);
+        let no_keys: &[(&str, &str)] = &[];
         for path in [
             endpoint(),
             "/GraphQL/".to_string(),
@@ -603,11 +603,7 @@ mod tests {
             format!("{};x", endpoint()),
             format!("/api{}", endpoint()),
         ] {
-            assert_eq!(
-                rest_at(&path, no_keys.clone()).as_deref(),
-                Some(ENDPOINT),
-                "{path}"
-            );
+            assert_eq!(rest_at(&path, no_keys).as_deref(), Some(ENDPOINT), "{path}");
         }
     }
 
@@ -635,88 +631,88 @@ mod tests {
             format!("{}/x", endpoint()),
             "/items/{owner}/{number}".to_string(),
         ] {
-            assert_eq!(rest_at(&path, json!([])), None, "{path}");
+            assert_eq!(rest_at(&path, &[]), None, "{path}");
         }
     }
 
     #[test]
     fn a_search_route_with_a_text_key_besides_q_is_refused() {
-        for keys in [
-            json!([["q", "text(256)"], ["state", "text(10)"]]),
-            json!([["q", "text(256)"], ["title", "text(10)?"]]),
-            json!([["q", "text(256)"], ["labels", "list(text(10))"]]),
-            json!([["title", "text(10)"]]),
-        ] {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)"), ("state", "text(10)")],
+            &[("q", "text(256)"), ("title", "text(10)?")],
+            &[("q", "text(256)"), ("labels", "list(text(10))")],
+            &[("title", "text(10)")],
+        ];
+        for keys in cases {
             assert_eq!(
-                rest_at("/search/issues", keys.clone()).as_deref(),
+                rest_at("/search/issues", keys).as_deref(),
                 Some(SEARCH),
-                "{keys}"
+                "{keys:?}"
             );
         }
     }
 
     #[test]
     fn a_search_route_with_q_in_another_case_is_refused() {
-        for keys in [json!([["Q", "text(256)"]]), json!([["Q", "number"]])] {
+        let cases: &[&[(&str, &str)]] = &[&[("Q", "text(256)")], &[("Q", "number")]];
+        for keys in cases {
             assert_eq!(
-                rest_at("/search/issues", keys.clone()).as_deref(),
+                rest_at("/search/issues", keys).as_deref(),
                 Some(SEARCH),
-                "{keys}"
+                "{keys:?}"
             );
         }
     }
 
     #[test]
     fn a_search_route_with_a_key_given_twice_is_refused() {
-        for keys in [
-            json!([["q", "text(256)"], ["q", "text(256)"]]),
-            json!([["q", "text(256)"], ["page", "number"], ["page", "number"]]),
-        ] {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)"), ("q", "text(256)")],
+            &[("q", "text(256)"), ("page", "number"), ("page", "number")],
+        ];
+        for keys in cases {
             assert_eq!(
-                rest_at("/search/issues", keys.clone()).as_deref(),
+                rest_at("/search/issues", keys).as_deref(),
                 Some(SEARCH),
-                "{keys}"
+                "{keys:?}"
             );
         }
     }
 
     #[test]
     fn a_search_segment_in_any_spelling_is_a_search() {
-        let keys = json!([["q", "text(256)"], ["title", "text(10)"]]);
+        let keys = &[("q", "text(256)"), ("title", "text(10)")];
         for path in [
             "/search;x/issues",
             "/Search/issues",
             "/%73earch/issues",
             "/api/v3/SEARCH/issues/",
         ] {
-            assert_eq!(
-                rest_at(path, keys.clone()).as_deref(),
-                Some(SEARCH),
-                "{path}"
-            );
+            assert_eq!(rest_at(path, keys).as_deref(), Some(SEARCH), "{path}");
         }
     }
 
     #[test]
     fn a_search_route_with_only_q_and_routes_of_no_search_pass() {
-        for keys in [
-            json!([["q", "text(256)"]]),
-            json!([
-                ["q", "text(256)"],
-                ["page", "number"],
-                ["per_page", "number"]
-            ]),
-            json!([]),
-        ] {
-            assert_eq!(rest_at("/search/issues", keys.clone()), None, "{keys}");
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)")],
+            &[
+                ("q", "text(256)"),
+                ("page", "number"),
+                ("per_page", "number"),
+            ],
+            &[],
+        ];
+        for keys in cases {
+            assert_eq!(rest_at("/search/issues", keys), None, "{keys:?}");
         }
-        let text = json!([["title", "text(10)"], ["Q", "number"]]);
+        let text = &[("title", "text(10)"), ("Q", "number")];
         for path in [
-            "/repos/{owner}/{name}/issues",
+            "/items/{owner}/{name}/notes",
             "/searches/issues",
             "/research",
         ] {
-            assert_eq!(rest_at(path, text.clone()), None, "{path}");
+            assert_eq!(rest_at(path, text), None, "{path}");
         }
     }
 
