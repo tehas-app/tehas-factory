@@ -135,9 +135,9 @@
   modules of names and their uses measured highest, one of them filled
   to the cap of identifier tokens and one a `var` 62 blocks deep at the
   caps, three times each, each time on an engine of its own; the highest
-  measured is about 115 MiB. In StarlingMonkey the loader refuses every property escape today,
-  where the parse reads them. A failed law no longer leaves its
-  temporary copy of the engine behind (#4481).
+  measured is about 115 MiB. In StarlingMonkey the loader refuses every
+  property escape today, where the parse reads them. A failed law no
+  longer leaves its temporary copy of the engine behind (#4481).
 
 ### Adopter action
 
