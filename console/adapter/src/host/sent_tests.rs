@@ -76,6 +76,7 @@ fn data(case: Case) -> Data {
                 body: None,
                 write: false,
                 idempotent: true,
+                graphql: None,
             }],
             writes: 0,
         };

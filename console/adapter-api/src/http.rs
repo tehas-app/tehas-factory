@@ -7,14 +7,22 @@
 //! sending keep their cap (`Limits::unsent`): past it each is answered
 //! `cut`, and only the first of those is recorded, as held.
 //!
+//! On a graphql route the adapter sends no document: its body is one JSON
+//! object of an `operation`, the name of a persisted operation one of the
+//! call's routes sends, and its `variables`. The host sends the text it
+//! holds for that name, with the variables it fills (the repository)
+//! beside the adapter's, and refuses any other body before its first
+//! byte: a batch, a document, a name the call does not send, or a
+//! variable the host fills or named like a repository's locator.
+//!
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
 //! - `wire`: the gate's edges, the wire and the keys, and its records.
 //!
 //! What the gate leaves to its callers: the egress connection, its address
 //! checks and core's name resolution (10.5, 5.2); the route table read
-//! from `routes.json` and the signed entry; the persisted GraphQL
-//! operations; streamed downloads; the records' store.
+//! from `routes.json` and the signed entry, `dist/operations.json` among
+//! them; streamed downloads; the records' store.
 
 pub mod grant;
 mod rules;
@@ -28,7 +36,7 @@ use url::Url;
 
 use crate::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use crate::bindings::tehas::adapter::outcome as w;
-use grant::{Body, Call, Credential, Grant, Limits, Route};
+use grant::{Body, Call, Credential, Grant, Limits, Route, Var};
 use wire::{Decision, Fault, Keys, Outgoing, Record, Wire};
 
 /// The request gate of one adapter instance, for one pass.
@@ -124,6 +132,74 @@ struct Built {
 }
 
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
+
+/// The graphql route of `routes` a request's `body` names, and the body
+/// the host sends for it: the route's operation, its text and name, and
+/// the adapter's variables with the route's own beside them. The adapter's
+/// body is one JSON object of `operation`, a string, and `variables`, an
+/// object, which may be left out. `Body` for any other: none, an array (a
+/// batch), a document, a field besides those two, a variable the host
+/// fills or one named like a repository's locator. `Route` for a name no
+/// route of `routes` sends.
+fn persisted<'a>(
+    mut routes: impl Iterator<Item = &'a Route>,
+    body: Option<&[u8]>,
+) -> Result<(&'a Route, Vec<u8>), Rule> {
+    use serde_json::Value;
+    let Some(Value::Object(mut top)) = body.and_then(|b| serde_json::from_slice(b).ok()) else {
+        return Err(Rule::Body);
+    };
+    let Some(Value::String(name)) = top.remove("operation") else {
+        return Err(Rule::Body);
+    };
+    let mut vars = match top.remove("variables") {
+        None => serde_json::Map::new(),
+        Some(Value::Object(vars)) => vars,
+        Some(_) => return Err(Rule::Body),
+    };
+    if !top.is_empty() {
+        return Err(Rule::Body);
+    }
+    let Some((r, op)) = routes.find_map(|r| {
+        r.graphql
+            .as_ref()
+            .filter(|o| o.name == name)
+            .map(|o| (r, o))
+    }) else {
+        return Err(Rule::Route);
+    };
+    if vars
+        .keys()
+        .any(|k| locator(k) || r.vars.iter().any(|(v, _)| v == k))
+    {
+        return Err(Rule::Body);
+    }
+    for (k, v) in &r.vars {
+        let Var::Instance(v) = v else {
+            return Err(Rule::Body);
+        };
+        vars.insert(k.clone(), Value::String(v.clone()));
+    }
+    let sent = serde_json::json!({
+        "query": op.text,
+        "operationName": op.name,
+        "variables": vars,
+    });
+    serde_json::to_vec(&sent)
+        .map(|b| (r, b))
+        .map_err(|_| Rule::Body)
+}
+
+/// Whether a variable is named like a repository's locator, case and `_`
+/// aside: `owner`, `name`, `nameWithOwner`, or a name that starts `repo`.
+fn locator(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
+}
 
 impl<W: Wire, K: Keys> Gate<W, K> {
     pub fn new(
@@ -228,13 +304,22 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         if !origin.methods.contains(&req.method) {
             return refused(Rule::Method);
         }
-        let Some(route) = f
-            .call
-            .routes
-            .iter()
-            .find(|r| r.origin == req.origin && r.method == req.method && r.path == req.path)
-        else {
+        let named =
+            |r: &&Route| r.origin == req.origin && r.method == req.method && r.path == req.path;
+        let Some(route) = f.call.routes.iter().find(named) else {
             return refused(Rule::Route);
+        };
+        // A graphql path is named by the call's graphql routes alone
+        // (`Call::check`): the operation the body names picks the route.
+        let (route, body) = match &route.graphql {
+            None => (route, req.body.clone()),
+            Some(_) => {
+                let routes = f.call.routes.iter().filter(named);
+                match persisted(routes, req.body.as_deref()) {
+                    Ok((route, body)) => (route, Some(body)),
+                    Err(rule) => return refused(rule),
+                }
+            }
         };
         let Ok(path) = rules::fill(&route.path, &route.vars, &req.args) else {
             return refused(Rule::Path);
@@ -257,7 +342,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return refused(Rule::Header);
             }
         }
-        if let Some(b) = &req.body {
+        if let Some(b) = &body {
             let origin_cap = match origin.body {
                 Body::None => 0,
                 Body::Bounded(n) => n,
@@ -290,7 +375,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             hit,
             url,
             headers: req.headers.clone(),
-            body: req.body.clone(),
+            body,
         })
     }
 

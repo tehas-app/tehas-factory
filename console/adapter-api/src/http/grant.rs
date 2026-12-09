@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::rules;
@@ -174,6 +175,148 @@ pub enum Var {
     Adapter(Type),
 }
 
+/// A GraphQL operation's type. A subscription is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Query,
+    Mutation,
+}
+
+/// A persisted GraphQL operation of the adapter's vetted
+/// `dist/operations.json` (10.3): the adapter names it and gives its
+/// variables, and the host sends this text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operation {
+    pub(crate) name: String,
+    pub(crate) kind: Kind,
+    pub(crate) text: String,
+}
+
+impl Operation {
+    /// The operation `name` of `kind`, whose text `text` is and whose
+    /// sha256 `sha256` is: a text that defines exactly that one operation,
+    /// with fragments beside it alone, or the reason it is not one.
+    pub fn new(name: &str, kind: Kind, sha256: &str, text: &str) -> Result<Operation, String> {
+        let sum: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if sum != sha256 {
+            return Err(format!("{name}: the text is not of its sha256"));
+        }
+        let (k, n) = defines(text).map_err(|why| format!("{name}: {why}"))?;
+        if n != name || k != kind {
+            return Err(format!("{name}: the text defines another operation"));
+        }
+        Ok(Operation {
+            name: name.to_string(),
+            kind,
+            text: text.to_string(),
+        })
+    }
+}
+
+/// The type and name of the one operation `text` defines. Fragments may
+/// stand beside it; a second operation, an operation with no name, a
+/// subscription, a comment, a directive on the operation, a word outside
+/// a definition or text that does not close is the reason it defines
+/// none.
+fn defines(text: &str) -> Result<(Kind, String), &'static str> {
+    const OPEN: &str = "text that does not close";
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize, s: &str| {
+        s.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(i + k) == Some(&c))
+    };
+    // The words before each definition's selection at the top, and the
+    // words after the last selection.
+    let mut heads: Vec<String> = vec![String::new()];
+    let mut open: Vec<char> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            if at(i, "\"\"\"") {
+                i += 3;
+                while !at(i, "\"\"\"") {
+                    i += if at(i, "\\\"\"\"") { 4 } else { 1 };
+                    if i >= chars.len() {
+                        return Err(OPEN);
+                    }
+                }
+                i += 3;
+            } else {
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None | Some('\n' | '\r') => return Err(OPEN),
+                        Some('\\') => i += 2,
+                        Some('"') => break,
+                        Some(_) => i += 1,
+                    }
+                }
+                i += 1;
+            }
+            if open.is_empty() {
+                return Err("a word outside a definition");
+            }
+            continue;
+        }
+        match c {
+            '#' => return Err("a comment"),
+            '{' | '(' | '[' => {
+                if open.is_empty() && c == '{' {
+                    heads.push(String::new());
+                }
+                open.push(c);
+            }
+            '}' | ')' | ']' => {
+                let want = match c {
+                    '}' => '{',
+                    ')' => '(',
+                    _ => '[',
+                };
+                if open.pop() != Some(want) {
+                    return Err("a bracket closes that never opened");
+                }
+            }
+            _ if open.is_empty() => heads.last_mut().map_or((), |h| h.push(c)),
+            _ => {}
+        }
+        i += 1;
+    }
+    if !open.is_empty() {
+        return Err(OPEN);
+    }
+    let Some((after, definitions)) = heads.split_last() else {
+        return Err(OPEN);
+    };
+    if !after.trim().is_empty() {
+        return Err("a word outside a definition");
+    }
+    let mut operation = None;
+    for head in definitions {
+        let words: Vec<&str> = head.split_whitespace().collect();
+        let kind = match words.as_slice() {
+            ["fragment", f, "on", t] if name_ok(f) && *f != "on" && name_ok(t) => continue,
+            ["query", n] if name_ok(n) => (Kind::Query, n.to_string()),
+            ["mutation", n] if name_ok(n) => (Kind::Mutation, n.to_string()),
+            _ => return Err("a definition that is no named query, mutation or fragment"),
+        };
+        if operation.replace(kind).is_some() {
+            return Err("two operations");
+        }
+    }
+    operation.ok_or("no operation")
+}
+
+/// A GraphQL name: a letter or `_`, then those and digits.
+fn name_ok(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// One route of a port call: a method and a path template on an origin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
@@ -191,6 +334,11 @@ pub struct Route {
     pub write: bool,
     /// Whether sending it twice does what sending it once does.
     pub idempotent: bool,
+    /// For a graphql route, the one operation it sends: a mutation on a
+    /// write route alone, a query on a read route alone. Its path has no
+    /// variable, and its `vars` are the operation's variables the host
+    /// fills, the instance's.
+    pub graphql: Option<Operation>,
 }
 
 /// Whose credential a port call's requests carry.
@@ -222,7 +370,10 @@ impl Call {
     /// write in a call of no writes, and no two routes of one origin and
     /// method of another class (write or idempotent) that can name one
     /// path, a trailing slash read as absent and a literal in any case, so
-    /// a request is charged the same whichever route names it.
+    /// a request is charged the same whichever route names it. A graphql
+    /// route keeps the rules of one (`persisted`), and no route of no
+    /// operation names its path: a mutation and a query on one path are
+    /// two classes, so one call never mixes them.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
         for (i, r) in self.routes.iter().enumerate() {
             let at = format!("{} {} {}", self.method, r.method, r.path);
@@ -236,6 +387,9 @@ impl Call {
                 return Err(format!("{at}: not a path template"));
             }
             let names: Vec<&str> = r.path.split('/').filter_map(rules::variable).collect();
+            if let Some(op) = &r.graphql {
+                persisted(r, op, &self.routes[..i]).map_err(|why| format!("{at}: {why}"))?;
+            }
             for n in &names {
                 match r.vars.iter().find(|(k, _)| k == n).map(|(_, v)| v) {
                     None => return Err(format!("{at}: {n} has no source")),
@@ -245,7 +399,8 @@ impl Call {
                     Some(_) => {}
                 }
             }
-            if r.vars.iter().any(|(k, _)| !names.contains(&k.as_str())) {
+            let unused = r.vars.iter().any(|(k, _)| !names.contains(&k.as_str()));
+            if unused && r.graphql.is_none() {
                 return Err(format!("{at}: a source of no variable"));
             }
             if r.body.is_some() && matches!(r.method.as_str(), "GET" | "HEAD") {
@@ -269,9 +424,48 @@ impl Call {
                     p.path
                 ));
             }
+            let plain = self.routes[..i].iter().any(|p| {
+                p.origin == r.origin
+                    && p.method == r.method
+                    && p.graphql.is_some() != r.graphql.is_some()
+                    && rules::overlap(&p.path, &r.path)
+            });
+            if plain {
+                return Err(format!(
+                    "{at}: a graphql route and a route of no operation name one path"
+                ));
+            }
         }
         Ok(())
     }
+}
+
+/// Why graphql route `r` of `op` breaks the rules of one, `before` the
+/// routes of its call before it: a path with a variable, a variable the
+/// adapter fills or one filled twice, no body, a mutation on a read route
+/// or a query on a write one, or an operation a route before it sends.
+fn persisted(r: &Route, op: &Operation, before: &[Route]) -> Result<(), &'static str> {
+    if r.path.split('/').any(|s| rules::variable(s).is_some()) {
+        return Err("a graphql route's path has no variable");
+    }
+    for (n, (k, v)) in r.vars.iter().enumerate() {
+        if !matches!(v, Var::Instance(_)) || r.vars[..n].iter().any(|(j, _)| j == k) {
+            return Err("a graphql route's variables are the instance's, each once");
+        }
+    }
+    if r.body.is_none() {
+        return Err("a graphql route takes a body");
+    }
+    if r.write != (op.kind == Kind::Mutation) {
+        return Err("a mutation goes on a write route, a query on a read route");
+    }
+    if before
+        .iter()
+        .any(|p| p.graphql.as_ref().is_some_and(|o| o.name == op.name))
+    {
+        return Err("an operation sent by two routes");
+    }
+    Ok(())
 }
 
 /// The caps of 10.9, which tehas core and the plugins lead tune.
@@ -378,6 +572,7 @@ mod tests {
             body: Some(512),
             write: true,
             idempotent: true,
+            graphql: None,
         };
         let call = |r: Route, writes| Call {
             method: "m".to_string(),

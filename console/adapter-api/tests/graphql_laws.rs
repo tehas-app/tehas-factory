@@ -29,7 +29,8 @@ struct FakeWire {
 
 impl Wire for FakeWire {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
-        self.seen.push(out.body.map(<[u8]>::to_vec).unwrap_or_default());
+        self.seen
+            .push(out.body.map(<[u8]>::to_vec).unwrap_or_default());
         Ok(Incoming {
             status: 200,
             headers: vec![],
@@ -228,7 +229,10 @@ fn a_mutation_in_a_read_call_is_refused() {
     assert!(Operation::new("TicketExtras", Kind::Mutation, &sum(EXTRAS), EXTRAS).is_err());
     let mut g = gate();
     let read = call(vec![graphql(add(), true)], 0);
-    assert!(matches!(g.begin(read, soon(), None), Err(Begin::Invalid(_))));
+    assert!(matches!(
+        g.begin(read, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
     let on_a_read_route = call(vec![graphql(add(), false)], 1);
     assert!(matches!(
         g.begin(on_a_read_route, soon(), None),
@@ -265,17 +269,26 @@ fn a_call_that_mixes_a_query_and_a_mutation_on_one_path_is_refused() {
         ],
         1,
     );
-    assert!(matches!(g.begin(mixed, soon(), None), Err(Begin::Invalid(_))));
+    assert!(matches!(
+        g.begin(mixed, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
     let plain = Route {
         graphql: None,
         vars: vec![],
         ..graphql(op("TicketExtras", Kind::Query, EXTRAS), false)
     };
     let beside = call(
-        vec![graphql(op("TicketExtras", Kind::Query, EXTRAS), false), plain],
+        vec![
+            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
+            plain,
+        ],
         0,
     );
-    assert!(matches!(g.begin(beside, soon(), None), Err(Begin::Invalid(_))));
+    assert!(matches!(
+        g.begin(beside, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
     let twice = call(
         vec![
             graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
@@ -283,7 +296,10 @@ fn a_call_that_mixes_a_query_and_a_mutation_on_one_path_is_refused() {
         ],
         0,
     );
-    assert!(matches!(g.begin(twice, soon(), None), Err(Begin::Invalid(_))));
+    assert!(matches!(
+        g.begin(twice, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
     assert!(g.wire().seen.is_empty());
 }
 
@@ -404,10 +420,19 @@ fn a_subscription_is_refused() {
 #[test]
 fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
     for (name, text) in [
-        ("A", "query A { s0: issue(number: 1) @include(if: true) { n } }"),
-        ("A", "query A { ...F } fragment F on Query { viewer { login } }"),
+        (
+            "A",
+            "query A { s0: issue(number: 1) @include(if: true) { n } }",
+        ),
+        (
+            "A",
+            "query A { ...F } fragment F on Query { viewer { login } }",
+        ),
         ("A", "query A { a(b: \"{ ) } mutation M { x }\") { c } }"),
-        ("A", "query A { a(b: \"\"\" } \" mutation M { x } \"\"\") { c } }"),
+        (
+            "A",
+            "query A { a(b: \"\"\" } \" mutation M { x } \"\"\") { c } }",
+        ),
         ("A", "query A($x: [String!] = [\"a\"]) { a(x: $x) { c } }"),
     ] {
         assert!(
