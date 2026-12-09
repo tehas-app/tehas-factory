@@ -28,8 +28,8 @@ use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, Blobs, Caller, Got, Identity, Links, Login, Outcome, Refusal, SameItem,
-    SignInState, Site, Sum, Took, Unread, Whole,
+    AccountId, Actor, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
+    SameItem, SignInState, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -1046,8 +1046,16 @@ pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> A
 /// `adapter`, the host's links `links`: what the host's `Join` reads where
 /// the probe leaves the board to it (`Lie::Board`).
 pub fn linked(site: impl Site + 'static, lie: Lie, links: Arc<dyn Links>) -> Adapter<Host> {
-    made_linked(site, lie, Arc::default(), MEMORY, Kind::Forward, links)
-        .expect("the probe answers the world")
+    made_linked(
+        site,
+        lie,
+        Arc::default(),
+        MEMORY,
+        Kind::Forward,
+        links,
+        None,
+    )
+    .expect("the probe answers the world")
 }
 
 /// An adapter of one pass through the aliased probe (`aliased_tags`), its
@@ -1090,10 +1098,11 @@ pub fn made(
     memory: usize,
     kind: Kind,
 ) -> wasmtime::Result<Adapter<Host>> {
-    made_linked(site, lie, held, memory, kind, Arc::new(SameItem))
+    made_linked(site, lie, held, memory, kind, Arc::new(SameItem), None)
 }
 
-/// `made`, the host's links `links`.
+/// `made`, the host's links `links`, the writes pinned to `pin` as setup
+/// recorded it (#3437); None pins nothing.
 pub fn made_linked(
     site: impl Site + 'static,
     lie: Lie,
@@ -1101,6 +1110,7 @@ pub fn made_linked(
     memory: usize,
     kind: Kind,
     links: Arc<dyn Links>,
+    pin: Option<ProjectId>,
 ) -> wasmtime::Result<Adapter<Host>> {
     let (engine, component, name) = probe(kind);
     let mut linker = Linker::new(engine);
@@ -1117,5 +1127,20 @@ pub fn made_linked(
             files: Files::default(),
         },
     );
-    Adapter::new(store, component, &linker, links)
+    Adapter::new(store, component, &linker, links, pin)
+}
+
+/// An adapter of one pass through the probe, its writes pinned to the id
+/// on record `pin`, as setup recorded it (#3437).
+pub fn pinned(site: impl Site + 'static, lie: Lie, pin: ProjectId) -> Adapter<Host> {
+    made_linked(
+        site,
+        lie,
+        Arc::default(),
+        MEMORY,
+        Kind::Forward,
+        Arc::new(SameItem),
+        Some(pin),
+    )
+    .expect("the probe answers the world")
 }

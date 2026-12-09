@@ -484,7 +484,9 @@ pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
         &rt.engine,
         Data::new(&rt.plugin, &rt.instance, &rt.site_hosts)?,
     );
-    Adapter::new(store, component, &linker, Arc::new(SameItem))
+    // The adapter host reads no state store; the caller holds the pin over
+    // the socket.
+    Adapter::new(store, component, &linker, Arc::new(SameItem), None)
         .map_err(|why| format!("the adapter does not answer: {why}"))
 }
 
