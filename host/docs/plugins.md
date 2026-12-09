@@ -303,11 +303,13 @@ again, when a setting or the App's client files are missing.
 
 ### The plugins menu
 
-`tehas update` lists each ready plugin with a view granted in
+`tehas update` lists each ready plugin granted `menu` in
 `live/plugins.json`: its name, its label, and each of its views it is
 granted, with the view's label, its address and whether it opens in the dock
-or a new tab. v1's `view` is the view `view`, labelled from the manifest,
-and opens in the dock. A plugin that goes or is refused leaves the file.
+or a new tab. A view granted without `menu` is still served behind the
+sign-in but is not in the menu. v1's `view` is the view `view`, labelled from
+the manifest, and opens in the dock. A plugin that goes or is refused leaves
+the file.
 The front page reads the file and shows each plugin's label in the menu,
 after the host bridge's items, with its views as links under it. `live/` is
 public, so a plugin's name and labels are; what a view shows is behind the

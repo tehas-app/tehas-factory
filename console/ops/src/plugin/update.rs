@@ -5,9 +5,10 @@
 //! refused is skipped, never the update; the caller exits 1 at the end.
 //! A view not made at the pin goes, with the head its last refresh began at,
 //! so the next tick refreshes the plugin at the pin.
-//! Then the menu: each plugin ready with a view granted is listed in
-//! live/plugins.json, v1's `view` as a view that opens in the dock. With the
-//! feature off it runs nothing, and only takes the file away.
+//! Then the menu: each plugin ready with `menu` and a view granted is
+//! listed in live/plugins.json, v1's `view` as a view that opens in the
+//! dock. With the feature off it runs nothing, and only takes the file
+//! away.
 
 use super::exec::{Cmd, Exec};
 use super::prepare::{self, prepare_view, Shown};
@@ -263,9 +264,12 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
 
 /// The menu's entry of a ready plugin: its name and label, and each view
 /// granted, v1's `view` as the view `view` at its folder `/`. None when
-/// no view is granted.
+/// `menu` or every view is not granted.
 fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_json::Value> {
     use tehas_core::plugin::manifest::Open;
+    if !caps.contains(&Cap::Menu) {
+        return None;
+    }
     let mut views = Vec::new();
     if let (Some(label), true) = (&shown.panel, caps.contains(&Cap::View)) {
         views.push(serde_json::json!({"id": "view", "label": label, "url": base, "open": "dock"}));
@@ -290,9 +294,9 @@ fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_j
         .then(|| serde_json::json!({"name": name, "label": shown.label, "views": views}))
 }
 
-/// `live/plugins.json`: each ready plugin with a view granted, and its views, or
-/// no file when there are none. Written whole through a new file and a
-/// rename, so the front pages never read half of it.
+/// `live/plugins.json`: each ready plugin granted `menu` and a view, and
+/// its views, or no file when there are none. Written whole through a new
+/// file and a rename, so the front pages never read half of it.
 fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
     let file = Home::new(home).live(Live::Plugins);
     let written = if menu.is_empty() {
@@ -519,7 +523,7 @@ mod tests {
     #[test]
     fn a_granted_dock_view_is_listed_and_goes_when_the_plugin_is_refused() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
-            "asks": ["view:map"],
+            "asks": ["menu", "view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
         let (home, mut x) = good(
             "plugin-update-view",
@@ -534,7 +538,10 @@ mod tests {
         let domain = ("TEHAS_DOMAIN", "demo.example.org".to_string());
         let get = on(&[
             ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
-            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
+            (
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
+                format!("{C} menu view:map"),
+            ),
             domain.clone(),
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
@@ -552,6 +559,71 @@ mod tests {
         ]);
         assert!(step(&mut x, &home, &get).refused);
         assert_eq!(menu_file(&home), None);
+    }
+
+    /// A view granted without `menu` keeps the plugin ready and its view
+    /// served behind the sign-in; only the menu entry is withheld
+    /// (tehas-app/tehas-factory#4429, the contract and the review table
+    /// both say `menu` is what puts a plugin in the menu).
+    #[test]
+    fn a_view_granted_without_menu_is_ready_and_not_listed() {
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "asks": ["view:map"],
+            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+        let (home, mut x) = good(
+            "plugin-update-view-no-menu",
+            &[
+                ("tehas-plugin.json", m),
+                ("dist/view/map.js", "export const v = 1;\n"),
+            ],
+        );
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
+        x.on("gc --prune=now", ok(""));
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
+            ("TEHAS_DOMAIN", "demo.example.org".to_string()),
+            ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
+        ]);
+        let said = step(&mut x, &home, &get);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(menu_file(&home), None);
+    }
+
+    /// `listed` takes a plugin only with `menu` among its caps: a view
+    /// alone gives None, `menu` alone gives None, the two together give
+    /// the entry with the granted view.
+    #[test]
+    fn listed_needs_menu_granted_as_well_as_a_view() {
+        use tehas_core::plugin::manifest::{Open, View};
+        let shown = Shown {
+            label: "Floorplan".to_string(),
+            panel: None,
+            views: vec![View {
+                id: "map".to_string(),
+                entry: "dist/view/map.js".to_string(),
+                open: Open::Dock,
+                area: None,
+                group: None,
+                order: None,
+            }],
+        };
+        let base = "https://plugin-floorplan-demo.example.org";
+        let map = Cap::ViewOf("map".to_string());
+        assert_eq!(
+            listed("floorplan", &shown, std::slice::from_ref(&map), base),
+            None
+        );
+        assert_eq!(listed("floorplan", &shown, &[Cap::Menu], base), None);
+        assert_eq!(
+            listed("floorplan", &shown, &[Cap::Menu, map], base),
+            Some(serde_json::json!({
+                "name": "floorplan",
+                "label": "Floorplan",
+                "views": [{"id": "map", "label": "map", "url": format!("{base}/map"), "open": "dock"}]
+            }))
+        );
     }
 
     #[test]
@@ -616,10 +688,10 @@ mod tests {
     fn the_off_list_records_off_builds_nothing_and_the_other_name_stays_on() {
         let c2 = "1".repeat(40);
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
-            "asks": ["view:map"],
+            "asks": ["menu", "view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
         let gm = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "github", "label": "Github",
-            "asks": ["view:map"],
+            "asks": ["menu", "view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
         let view = "export const v = 1;\n";
         let (home, mut x) = good(
@@ -643,8 +715,11 @@ mod tests {
         let pins = |off: bool| {
             let mut more = vec![
                 ("TEHAS_PLUGINS", both.clone()),
-                ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
-                ("TEHAS_PLUGIN_GRANTS_GITHUB", format!("{c2} view:map")),
+                (
+                    "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
+                    format!("{C} menu view:map"),
+                ),
+                ("TEHAS_PLUGIN_GRANTS_GITHUB", format!("{c2} menu view:map")),
                 ("TEHAS_DOMAIN", "demo.example.org".to_string()),
                 ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
             ];
