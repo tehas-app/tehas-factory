@@ -91,8 +91,8 @@ fn last_of(err: &[u8]) -> String {
 /// argv wins over them. Each turns off a program a config can name, or
 /// pins what an answer is read from:
 const PINNED: [(&str, &str); 24] = [
-    // No hook, no file system monitor and no attributes file outside the
-    // repository.
+    // No hook, no file system monitor and no attributes file the config
+    // names.
     ("core.hooksPath", "/dev/null"),
     ("core.fsmonitor", "false"),
     ("core.attributesFile", "/dev/null"),
@@ -115,6 +115,8 @@ const PINNED: [(&str, &str); 24] = [
     // `protocol.allow`, so each is named.
     ("credential.helper", ""),
     ("core.sshCommand", ""),
+    // git keeps the first `core.gitProxy` it reads, the clone's own: the
+    // protocol pins keep the proxy out.
     ("core.gitProxy", "none"),
     ("protocol.allow", "never"),
     ("protocol.file.allow", "never"),

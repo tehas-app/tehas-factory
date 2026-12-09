@@ -15,8 +15,8 @@
 //! the clone itself, no config of the host or the system,
 //! `safe.directory` the clone alone, no replaced objects, and pinned over
 //! the clone's own config: no hook, pager, editor, prompt, credential
-//! helper, signature check, file system monitor, attributes file outside
-//! the clone, external diff or transport, and no lazy fetch), with no
+//! helper, signature check, file system monitor, attributes file the
+//! config names, external diff or transport, and no lazy fetch), with no
 //! external diff and no text conversion, with literal pathspecs, and
 //! with no optional lock, so an answer writes nothing to the clone.
 //! `git.status`, the one row that reads the work tree, also turns off
