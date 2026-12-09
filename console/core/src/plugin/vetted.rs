@@ -148,13 +148,62 @@ pub enum VerifyFailure {
     BundleFormat,
 }
 
+/// The verifier's answer when every check passes, sealed: the parsed
+/// list, the serial read off it and the signer whose certificate passed
+/// the identity check, in one token no code outside the verifier can
+/// build. The two constructors are the only ones: `sealed`, the adapter
+/// of `verify.rs` alone, and `for_fixture`, the fixture verifier of the
+/// tests alone. A holder reads the parts and cannot make or change one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verified {
+    list: VettedList,
+    serial: Serial,
+    signer: SigningIdentity,
+}
+
+impl Verified {
+    /// The one constructor on a release path, called only by the
+    /// adapter: the answer for bytes whose signature, chain, log entry
+    /// and identity passed. Private to the vetted module and its
+    /// children, which is the adapter and no one else.
+    #[cfg(feature = "vetted-list")]
+    fn sealed(list: VettedList, serial: Serial, signer: SigningIdentity) -> Verified {
+        Verified { list, serial, signer }
+    }
+
+    /// The one constructor in tests, used only by the Fake verifier's
+    /// fixtures: a verdict the rule can be exercised against without a
+    /// signature. Tests are a child of this module, the one place
+    /// besides the adapter a verdict is built.
+    #[cfg(test)]
+    fn for_fixture(list: VettedList, serial: Serial, signer: SigningIdentity) -> Verified {
+        Verified { list, serial, signer }
+    }
+
+    /// The parsed list the verdict carries.
+    pub fn list(&self) -> &VettedList {
+        &self.list
+    }
+
+    /// The serial the verifier read off the list.
+    pub fn serial(&self) -> Serial {
+        self.serial
+    }
+
+    /// The certificate's claims the identity check accepted.
+    pub fn signer(&self) -> &SigningIdentity {
+        &self.signer
+    }
+}
+
 /// The verdict of the port: the list's bytes in, a typed answer out, with
 /// no sigstore type and no document across it (the dependency ask's seam).
-/// Only the verifier answers Accepted: an outside crate cannot build the
-/// accepted verdict itself. This does not compile, written from outside:
+/// Only the verifier answers Accepted: the verdict rides in [`Verified`],
+/// the sealed token above, so no outside crate builds one itself. Neither
+/// of these compiles, written from another crate:
 ///
 /// ```compile_fail
-/// use tehas_core::plugin::vetted::{parse, SigningIdentity, VerifyOutcome};
+/// use tehas_core::plugin::vetted::{parse, SigningIdentity, Verified, VerifyOutcome};
 /// const LIST: &[u8] =
 ///     br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
 /// let list = parse(LIST).expect("the fixture parses");
@@ -166,10 +215,26 @@ pub enum VerifyFailure {
 ///     source_ref: None,
 ///     trigger: None,
 /// };
-/// VerifyOutcome::Accepted { list, serial: 1, signer };
+/// VerifyOutcome::Accepted(Verified { list, serial: 1, signer });
 /// ```
 ///
-/// The same setup, stopped short of the forbidden line, does compile:
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::{parse, SigningIdentity, Verified, VerifyOutcome};
+/// const LIST: &[u8] =
+///     br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
+/// let list = parse(LIST).expect("the fixture parses");
+/// let signer = SigningIdentity {
+///     issuer: "https://token.actions.githubusercontent.com".to_string(),
+///     repository: "tehas-app/tehas-plugins".to_string(),
+///     repository_id: None,
+///     workflow: "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main".to_string(),
+///     source_ref: None,
+///     trigger: None,
+/// };
+/// VerifyOutcome::Accepted(Verified::sealed(list, 1, signer));
+/// ```
+///
+/// The same setup, stopped short of the two forbidden lines, does compile:
 ///
 /// ```
 /// use tehas_core::plugin::vetted::{parse, SigningIdentity};
@@ -190,12 +255,9 @@ pub enum VerifyFailure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerifyOutcome {
     /// The signature, the chain, the log entry and the identity pass, and
-    /// the payload parsed under the list's schema.
-    Accepted {
-        list: VettedList,
-        serial: Serial,
-        signer: SigningIdentity,
-    },
+    /// the payload parsed under the list's schema. The sealed token: only
+    /// the verifier builds it.
+    Accepted(Verified),
     /// One named check failed.
     Rejected(VerifyFailure),
 }
@@ -643,6 +705,7 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
 /// One revocation the host has accepted: a repository and commit, with the
 /// reason when the list carried one (4.1: revocations merge, never drop).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Revocation {
     pub repo: String,
     pub commit: String,
@@ -654,6 +717,7 @@ pub struct Revocation {
 /// approved bytes stay on disk beside it, so an offline restart needs no
 /// fetch (4.1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Active {
     pub plugin: String,
     pub repo: String,
@@ -722,22 +786,23 @@ pub struct Active {
 /// assert!(record.to_json().is_ok());
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AcceptedRecord {
     /// The digest of the accepted list's bytes, as the edge computed it.
-    pub digest: String,
-    pub serial: Serial,
+    digest: String,
+    serial: Serial,
     /// The accepted list's expiry, seconds since the epoch.
-    pub expires: i64,
+    expires: i64,
     /// When the host last fetched and verified a list, seconds since the
     /// epoch. Zero when the record was rebuilt and none has been verified
     /// since: a rebuilt record is stale by age, as 4.1 asks.
-    pub last_fetch: i64,
+    last_fetch: i64,
     /// Every revocation the host has ever accepted, by repository and
     /// commit, merged from every list it has ever accepted.
-    pub revocations: Vec<Revocation>,
+    revocations: Vec<Revocation>,
     /// Each plugin the host runs: its active commit, hashes and the
     /// serial it was approved under.
-    pub actives: Vec<Active>,
+    actives: Vec<Active>,
 }
 
 impl AcceptedRecord {
@@ -771,8 +836,10 @@ impl AcceptedRecord {
     /// and fetch moment replace the old ones, the revocations merge (the
     /// host merges the revocations of every list it accepts, never drops
     /// one), and what runs is untouched: an accept never moves a running
-    /// plugin by itself.
-    pub fn merged(&self, list: &VettedList, digest: &str, now: Now) -> AcceptedRecord {
+    /// plugin by itself. Private to the accept rule: `accept_candidate`
+    /// is its only caller, so the merge is how a list is accepted and
+    /// nothing else is.
+    fn merged(&self, list: &VettedList, digest: &str, now: Now) -> AcceptedRecord {
         let mut revocations = self.revocations.clone();
         for p in list
             .plugins
@@ -836,14 +903,49 @@ impl AcceptedRecord {
         self.actives.iter().find(|a| a.plugin == plugin)
     }
 
+    /// The digest of the accepted list's bytes, as the edge computed it.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// The serial of the accepted list.
+    pub fn serial(&self) -> Serial {
+        self.serial
+    }
+
+    /// The accepted list's expiry, seconds since the epoch.
+    pub fn expires(&self) -> i64 {
+        self.expires
+    }
+
+    /// When the host last fetched and verified a list, seconds since the
+    /// epoch. Zero when the record was rebuilt and none has been
+    /// verified since.
+    pub fn last_fetch(&self) -> i64 {
+        self.last_fetch
+    }
+
+    /// Every revocation the host has ever accepted, by repository and
+    /// commit.
+    pub fn revocations(&self) -> &[Revocation] {
+        &self.revocations
+    }
+
+    /// Each plugin the host runs: its active commit, hashes and the
+    /// serial it was approved under.
+    pub fn actives(&self) -> &[Active] {
+        &self.actives
+    }
+
     /// The record's own JSON, the one text the store keeps for the
     /// transaction and the checksum.
     pub fn to_json(&self) -> Result<String, String> {
         serde_json::to_string(self).map_err(|e| format!("the record does not write: {e}"))
     }
 
-    /// The record back from its JSON, Err when it is corrupt: the caller
-    /// then rebuilds from the defaults (4.1).
+    /// The record back from its JSON, Err when it is corrupt: an unknown
+    /// key is corrupt as much as a missing or malformed one, and the
+    /// caller then rebuilds from the defaults (4.1).
     pub fn from_json(text: &str) -> Result<AcceptedRecord, String> {
         serde_json::from_str(text).map_err(|e| format!("the record is corrupt: {e}"))
     }
@@ -1248,10 +1350,11 @@ pub fn accept_candidate(
     digest: &str,
     now: Now,
 ) -> Result<AcceptedRecord, Discard> {
-    let (list, serial) = match outcome {
-        VerifyOutcome::Accepted { list, serial, .. } => (list, serial),
+    let verified = match outcome {
+        VerifyOutcome::Accepted(v) => v,
         VerifyOutcome::Rejected(f) => return Err(Discard::Verify(f)),
     };
+    let (list, serial) = (verified.list(), verified.serial());
     if serial != list.serial {
         return Err(Discard::Schema(format!(
             "the port answers serial {serial} for a list whose serial is {}",
@@ -1264,7 +1367,7 @@ pub fn accept_candidate(
             want: accepted.serial,
         });
     }
-    Ok(accepted.merged(&list, digest, now))
+    Ok(accepted.merged(list, digest, now))
 }
 
 /// What the host makes of a pin at `tehas update` (part 4: a pin whose
@@ -1334,10 +1437,11 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
         case.now,
     );
     let outcome = verifier.verify_candidate(list, bundle, allowed, now);
-    let (list, serial) = match outcome {
-        VerifyOutcome::Accepted { list, serial, .. } => (list, serial),
+    let verified = match outcome {
+        VerifyOutcome::Accepted(v) => v,
         VerifyOutcome::Rejected(f) => return AutoApproval::Refused(AutoApprovalRefusal::Verify(f)),
     };
+    let (list, serial) = (verified.list(), verified.serial());
     let same_list = candidate_digest == accepted.digest;
     if list.serial < accepted.serial && !same_list {
         return AutoApproval::Refused(AutoApprovalRefusal::SerialLower {

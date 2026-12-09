@@ -174,11 +174,9 @@ impl VettedListVerifier for Fake {
 }
 
 fn accepted_outcome(bytes: &[u8]) -> VerifyOutcome {
-    VerifyOutcome::Accepted {
-        list: parse(bytes).expect("the fixture parses"),
-        serial: parse(bytes).expect("the fixture parses").serial,
-        signer: signer(),
-    }
+    let list = parse(bytes).expect("the fixture parses");
+    let serial = list.serial;
+    VerifyOutcome::Accepted(Verified::for_fixture(list, serial, signer()))
 }
 
 fn record_with(revocations: Vec<Revocation>, actives: Vec<Active>) -> AcceptedRecord {
@@ -379,11 +377,11 @@ fn an_accept_keeps_what_runs_and_merges_revocations() {
             ),
         ],
     );
-    let outcome = VerifyOutcome::Accepted {
-        list: parse(s.as_bytes()).expect("fixture"),
-        serial: 8,
-        signer: signer(),
-    };
+    let outcome = VerifyOutcome::Accepted(Verified::for_fixture(
+        parse(s.as_bytes()).expect("fixture"),
+        8,
+        signer(),
+    ));
     let next = accept_candidate(&accepted, outcome, &"c".repeat(64), now())
         .expect("serial 8 is at least 7");
     assert_eq!(next.serial, 8);
@@ -1260,11 +1258,11 @@ fn restore_keeps_every_accepted_revocation_across_lists() {
             )),
         )],
     );
-    let outcome = VerifyOutcome::Accepted {
-        list: parse(s.as_bytes()).expect("fixture"),
-        serial: 10,
-        signer: signer(),
-    };
+    let outcome = VerifyOutcome::Accepted(Verified::for_fixture(
+        parse(s.as_bytes()).expect("fixture"),
+        10,
+        signer(),
+    ));
     let next = accept_candidate(&next, outcome, &"c".repeat(64), now()).expect("10 is at least 9");
     assert_eq!(next.revocations.len(), 2);
     assert!(next.is_revoked("tehas-app/tehas-plugin-review", COMMIT));
@@ -1378,11 +1376,11 @@ fn auto_approval_refuses_what_4_1_names() {
             Some(&entry_json(COMMIT, &["view", "menu"], &plugin_world())),
         )],
     );
-    let fake = Fake(VerifyOutcome::Accepted {
-        list: parse(s.as_bytes()).expect("fixture"),
-        serial: 9,
-        signer: signer(),
-    });
+    let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
+        parse(s.as_bytes()).expect("fixture"),
+        9,
+        signer(),
+    )));
     let out = check_auto_approval(
         &fake,
         &ApprovalCase {
