@@ -281,7 +281,7 @@ for a in "$@"; do
   prev=$a
 done
 case " $* " in
-  *"pi-rukas-headless work-classic "*)
+  *"pi-rukas-headless work-classic "*|*"pi-rukas-headless work-lean "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
@@ -305,16 +305,20 @@ esac"#;
 /// that ignores TERM and never ends while `$T/client-hangs` names a sleep.
 const DOCKER_HANGS: &str = r#"nap=$(cat "$T/client-hangs" 2>/dev/null)
 case "$*" in
-  *"pi-rukas-headless work-classic "*)
+  *"pi-rukas-headless work-classic "*|*"pi-rukas-headless work-lean "*)
     [ -z "$nap" ] || { echo "$$" >"$T/client-hangs.pid"; trap '' TERM; exec "$nap" 30; } ;;
 esac
 "#;
 
-/// The container of a cycle that named none: one line of progress, so the
-/// stream is not the empty one of a container that never came up.
+/// The container of a cycle that named none: one NDJSON line of its log, so
+/// the stream is not the empty one of a container that never came up, and no
+/// result: as a lean run that ended before its runner wrote one, the cycle
+/// keeps the ending of a runner that said nothing about the issue. A lean run
+/// says its steps in its log, never in a step-started line; a case that wants
+/// a step names one itself.
 const CONTAINER_DEFAULT: &str = r#"nap=$(command -pv sleep)
 progress() { printf "%s\n" "$1" >&2; }
-progress cycle
+progress '{"v":1,"kind":"log","message":"cycle"}'
 exit 0
 "#;
 
@@ -332,6 +336,10 @@ progress() { printf "%s\n" "$1" >&2; }
 #[allow(dead_code)] // each test file uses a part of this module
 /// The word the judged reads are called with.
 const GH_API: &str = "api graphql";
+
+/// The runner's machine-readable flag, named once: the tables above carry it
+/// from here.
+const JSON_FLAG: &str = "--json";
 
 /// The answers of the stub gh (stub_github). `fx/issue.json` is issue #7,
 /// `fx/events.json` its events (none is an issue nobody labelled),
@@ -937,9 +945,11 @@ impl World {
         self.fs("container.sh", format!("{CONTAINER_HEAD}{body}\n"));
     }
 
-    /// What a runner on result schema 5 answers to --capabilities, cut to
-    /// what the tests use.
-    pub fn caps_good(&self) {
+    /// The answer to --capabilities of a runner at `version`, with the verbs
+    /// and features given as JSON text, on the contracts the tests read.
+    fn caps_at(&self, version: &str, verbs: &str, features: &str) {
+        let verbs: Value = serde_json::from_str(verbs).unwrap();
+        let features: Value = serde_json::from_str(features).unwrap();
         let mut inputs: Vec<Value> = ["SANDBOX_MODE", "WORKSPACE_ROOT"]
             .iter()
             .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "sandbox"}))
@@ -967,14 +977,45 @@ impl World {
         );
         inputs.push(json!({"name": "PI_ENSEMBLE_SUBAGENT_MODE", "scope": "internal"}));
         self.set_caps(&json!({
-            "schemaVersion": 2, "version": "0.12.80", "commit": null,
+            "schemaVersion": 3, "version": version, "commit": null,
             "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
                 "ndjson": {"version": 1, "stable": {"version": 1}}},
-            "verbs": {"work-classic": {"flags": ["--restart", "--json", "--timeout"]}},
+            "verbs": verbs,
             "inputs": inputs,
-            "features": {"resultFromMemory": true, "cycleDeadline": true,
-                "handoffChannel": true, "restartClearsAttention": true}
+            "features": features
         }));
+    }
+
+    /// What a runner at pi-rukas 1.0.0 answers to --capabilities, cut to what
+    /// the tests use: the lean verb with the flags of the 1.0 answer, the
+    /// classic one kept for the cases that pin it, and the lean feature
+    /// names beside the classic ones.
+    pub fn caps_good(&self) {
+        self.caps_at(
+            "1.0.0",
+            &format!(
+                r#"{{"work-lean": {{"flags": ["{JSON_FLAG}", "--merge", "--spec-intake",
+                    "--verify-full", "--verify-test", "--verify-roster", "--test-dir",
+                    "--test-glob", "--timeout", "--unprepared"]}},
+                  "work-classic": {{"flags": ["--restart", "--continue-pr", "{JSON_FLAG}", "--timeout"]}}}}"#
+            ),
+            r#"{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true,
+                "restartClearsAttention": true, "workLeanResultSchema": 5,
+                "leanDeadline": true, "leanHandoffHost": true}"#,
+        );
+    }
+
+    /// The answer of the classic runner the cases pinned classic ask for: the
+    /// work-classic verb alone, on a version before the lean floor.
+    pub fn caps_classic(&self) {
+        self.caps_at(
+            "0.12.80",
+            &format!(
+                r#"{{"work-classic": {{"flags": ["--restart", "{JSON_FLAG}", "--timeout"]}}}}"#
+            ),
+            r#"{"resultFromMemory": true, "cycleDeadline": true,
+                "handoffChannel": true, "restartClearsAttention": true}"#,
+        );
     }
 
     /// The runner's answer to --capabilities.
@@ -1065,15 +1106,25 @@ impl World {
     // --- The instance and the environment ----------------------------------
 
     /// instance.env, as given, and the factory as its GitHub App unless the
-    /// login is kept already (t_instance).
+    /// login is kept already (t_instance). The driver of the runs is written
+    /// in too: the load gives a setting its default when the instance names
+    /// none, whatever the environment holds, so the file is where a run's
+    /// driver is truly said.
     pub fn instance(&self, lines: &[&str]) {
         let dir = self.t.join("instance");
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut text = lines.join("\n");
-        if !lines.is_empty() {
+        let kept: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| !l.starts_with("TEHAS_DRIVER="))
+            .collect();
+        let mut text = kept.join("\n");
+        if !kept.is_empty() {
             text.push('\n');
         }
+        text.push_str(&self.driver_line());
+        text.push('\n');
         fs::write(dir.join("instance.env"), text).unwrap();
         self.instance_on.set(true);
         if !Home::new(&self.home).state(State::BotLogin).exists() {
@@ -1112,11 +1163,47 @@ impl World {
     }
 
     /// A variable of every later run, as T_ENV+= is. A name given again
-    /// replaces its value.
+    /// replaces its value. Changing the driver changes the instance file too,
+    /// which is where the load reads it from.
     pub fn env(&self, k: &str, v: &str) {
-        let mut e = self.env.borrow_mut();
-        e.retain(|(n, _)| n != k);
-        e.push((k.into(), v.into()));
+        {
+            let mut e = self.env.borrow_mut();
+            e.retain(|(n, _)| n != k);
+            e.push((k.into(), v.into()));
+        }
+        if k == "TEHAS_DRIVER" {
+            self.rewrite_driver();
+        }
+    }
+
+    /// The driver of the runs, as the instance file states it: the lean
+    /// default of the harness, or classic for a case that pinned it.
+    fn driver_line(&self) -> String {
+        let held = self.env.borrow();
+        let word = held
+            .iter()
+            .find(|(n, _)| n == "TEHAS_DRIVER")
+            .map_or("lean", |(_, v)| v.as_str());
+        format!("TEHAS_DRIVER={word}")
+    }
+
+    /// The instance file, its driver line replaced by the runs' present one.
+    fn rewrite_driver(&self) {
+        let file = self.t.join("instance/instance.env");
+        let Ok(text) = fs::read_to_string(&file) else {
+            return;
+        };
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with("TEHAS_DRIVER="))
+            .collect();
+        let mut next = kept.join("\n");
+        if !kept.is_empty() {
+            next.push('\n');
+        }
+        next.push_str(&self.driver_line());
+        next.push('\n');
+        fs::write(&file, next).unwrap();
     }
 
     /// A variable of the runs taken away.
@@ -1124,10 +1211,23 @@ impl World {
         self.env.borrow_mut().retain(|(n, _)| n != k);
     }
 
-    /// The variables of the runs are those of env_ok alone: the cgroup root.
+    /// The variables of the runs are those of env_ok alone: the cgroup root
+    /// and the lean default the harness now runs by.
     pub fn env_ok(&self) {
         let root = self.t.join("cgroup").to_string_lossy().into_owned();
-        *self.env.borrow_mut() = vec![("TEHAS_CGROUP_ROOT".into(), root)];
+        *self.env.borrow_mut() = vec![
+            ("TEHAS_CGROUP_ROOT".into(), root),
+            ("TEHAS_DRIVER".into(), "lean".into()),
+        ];
+        self.rewrite_driver();
+    }
+
+    /// The whole classic arrangement for a case whose point is classic
+    /// behaviour: the caps table of the classic runner and the environment
+    /// that names it.
+    pub fn classic(&self) {
+        self.env("TEHAS_DRIVER", "classic");
+        self.caps_classic();
     }
 
     /// A variable of every run, whatever env says (T_ENV_ALWAYS).

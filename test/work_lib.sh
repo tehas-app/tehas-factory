@@ -181,7 +181,7 @@ for a in "$@"; do
   prev=$a
 done
 case " $* " in
-  *"pi-rukas-headless work-classic "*)
+  *"pi-rukas-headless work-classic "*|*"pi-rukas-headless work-lean "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
@@ -216,7 +216,7 @@ docker_hangs() {
   # shellcheck disable=SC2016  # the body is a program the stub runs, not this shell's
   t_stub docker "nap=\$(cat \"\$T/client-hangs\" 2>/dev/null)
 case \"\$*\" in
-  *\"pi-rukas-headless work-classic \"*)
+  *\"pi-rukas-headless work-classic \"*|*\"pi-rukas-headless work-lean \"*)
     [ -z \"\$nap\" ] || { echo \"\$\$\" >\"\$T/client-hangs.pid\"; trap '' TERM; exec \"\$nap\" 30; } ;;
 esac
 $DOCKER_STUB_BASE"
@@ -228,18 +228,18 @@ $DOCKER_STUB_BASE"
 # that names no container finds it, and taken away again by fresh. A case that
 # means that end names its own container and says nothing; a case that reads
 # nothing of the cycle names none and should not find one.
-container_default='nap=$(command -pv sleep)
-progress() { printf "%s\n" "$1" >&2; }
-progress cycle
-exit 0'
-printf '%s\n' "$container_default" >"$T/container-default"
+printf '%s\n' 'nap=$(command -pv sleep)' \
+  'progress() { printf "%s\n" "$1" >&2; }' \
+  'progress {"v":1,"kind":"log","message":"cycle"}' \
+  'exit 0' >"$T/container-default"
 printf '[user]\n\tname = Test Bot\n\temail = bot@example.com\n' >"$T/home/.gitconfig"
-# What a runner on result schema 4 answers to --capabilities, cut to what the
-# tests use.
-caps_good() {
-  jq -n '{schemaVersion: 2, version: "0.12.80", commit: null,
+# caps_table <version> <verbs> <features>: the answer to --capabilities of a
+# runner on the contracts the tests read.
+caps_table() {
+  jq -n --arg v "$1" --argjson verbs "$2" --argjson features "$3" \
+    '{schemaVersion: 3, version: $v, commit: null,
     contracts: {exitCodes: {version: 1}, resultSchema: {version: 5}, ndjson: {version: 1, stable: {version: 1}}},
-    verbs: {"work-classic": {flags: ["--restart", "--json", "--timeout"]}},
+    verbs: $verbs,
     inputs: ([("SANDBOX_MODE", "WORKSPACE_ROOT") | {name: "PI_ENSEMBLE_\(.)", scope: "sandbox"}]
       + [("MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS", "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS", "SUBAGENT_MODEL",
           "SUBAGENT_PROVIDER", "MODEL_<ROLE>", "PROVIDER_<ROLE>", "EXTRA_IMAGE_DIRS", "COMMENT_RETENTION",
@@ -247,7 +247,21 @@ caps_good() {
           "SPAWN_TIMEOUT_MS")
          | {name: "PI_ENSEMBLE_\(.)", scope: "cycle"}]
       + [{name: "PI_ENSEMBLE_SUBAGENT_MODE", scope: "internal"}]),
-    features: {resultFromMemory: true, cycleDeadline: true, handoffChannel: true, restartClearsAttention: true}}' >"$T/caps.json"
+    features: $features}' >"$T/caps.json"
+}
+# What a runner at pi-rukas 1.0.0 answers to --capabilities, cut to what the
+# tests use: the lean verb with the flags of the 1.0 answer, the classic one
+# kept for the cases that pin it, and the lean feature names.
+caps_good() {
+  caps_table 1.0.0 \
+    '{"work-lean": {"flags": ["--json", "--merge", "--spec-intake", "--verify-full", "--verify-test", "--verify-roster", "--test-dir", "--test-glob", "--timeout", "--unprepared"]},
+      "work-classic": {"flags": ["--restart", "--continue-pr", "--json", "--timeout"]}}' \
+    '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true, "workLeanResultSchema": 5, "leanDeadline": true, "leanHandoffHost": true}'
+}
+# The answer of the classic runner the cases pinned classic ask for.
+caps_classic() {
+  caps_table 0.12.80 '{"work-classic": {"flags": ["--restart", "--json", "--timeout"]}}' \
+    '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true}'
 }
 caps_good
 # The flag a runner that can continue a pull request adds to work.
@@ -276,7 +290,19 @@ t_stub systemctl 'cat "$T/slice.show"'
 # The kernel log, as journalctl -k -o cat prints it, from a file a case writes.
 t_stub journalctl 'cat "$T/kernel.log"'
 slice_good
-env_ok=("TEHAS_CGROUP_ROOT=$T_CGROUP")
+env_ok=("TEHAS_CGROUP_ROOT=$T_CGROUP" "TEHAS_DRIVER=lean")
+# The variables of a case that pins the classic driver.
+env_classic=("TEHAS_CGROUP_ROOT=$T_CGROUP" "TEHAS_DRIVER=classic")
+# The load gives TEHAS_DRIVER its default from the instance file: the file,
+# not the environment, says the driver of a run. The default instance names
+# lean; a case whose point is the classic runner calls pin_classic.
+T_MINIMAL+=("TEHAS_DRIVER=lean")
+instance_driver() {
+  local f=${TEHAS_INSTANCE_DIR:-$T/instance}/instance.env
+  [ -e "$f" ] || return 0
+  { grep -v '^TEHAS_DRIVER=' "$f" || true; printf 'TEHAS_DRIVER=%s\n' "$1"; } >"$f.new" && mv "$f.new" "$f"
+}
+pin_classic() { T_ENV=("${env_classic[@]}"); caps_classic; instance_driver classic; }
 
 runner=/opt/pi-rukas/bin/pi-rukas-headless
 # The arguments of the docker call that starts the cycle.
