@@ -6,7 +6,7 @@
 //! asked anything, and the run goes on (part 1.4: a spent budget fails
 //! the call, not the operator). The bytes read share one pool with the
 //! run's tokens and modules: `fs.read` reads at most what the pool has
-//! left plus one byte, and a read past the cap answers `too-large`.
+//! left plus one byte, and a read past the cap answers `budget`.
 
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -297,7 +297,7 @@ fn every_function_of_the_world_counts_against_the_cap() {
 }
 
 // The read budget (part 1.4, H3): one pool of bytes for the whole run,
-// edges at the cap, a read past it `too-large`, metadata uncharged, and
+// edges at the cap, a read past it `budget`, metadata uncharged, and
 // a refused call doing no work.
 
 fn read_law(bytes: &[u8], cap: usize) -> Result<Vec<u8>, Error> {
@@ -323,7 +323,7 @@ fn a_read_to_the_cap_is_kept_whole() {
 }
 
 #[test]
-fn a_read_past_the_cap_answers_too_large_and_the_run_goes_on() {
+fn a_read_past_the_cap_answers_budget_and_the_run_goes_on() {
     let (_keep, roots) = roots_with(&[("a", b"123456789"), ("empty", b"")]);
     let (ended, ports) = run(roots, Budget::with_read_cap(8), wide(), limits(), |e, _| {
         let answer = read(e, "/out/a");
@@ -331,7 +331,7 @@ fn a_read_past_the_cap_answers_too_large_and_the_run_goes_on() {
         Ok((answer, goes_on))
     });
     let (answer, goes_on) = ended.expect("the run ends well");
-    assert_named(&answer, "too-large");
+    assert_named(&answer, "budget");
     assert_eq!(
         goes_on, 7,
         "a read past the cap failed the call, not the run"
@@ -355,7 +355,7 @@ fn the_bytes_a_read_earned_are_spent_and_no_more_comes() {
     let (first, second, third) = ended.expect("the run ends well");
     assert_eq!(first.expect("the first read"), b"1234");
     assert_eq!(second.expect("the second read"), b"5678");
-    assert_named(&third, "too-large");
+    assert_named(&third, "budget");
 }
 
 #[test]
@@ -395,6 +395,6 @@ fn the_read_pool_is_the_runs_own_and_shared_with_its_budget() {
     });
     let (whole, again) = ended.expect("the run ends well");
     assert_eq!(whole.expect("the read"), b"12345678");
-    assert_named(&again, "too-large");
+    assert_named(&again, "budget");
     assert_eq!(pool.tokens_left(), 10, "the reads spent no tokens");
 }

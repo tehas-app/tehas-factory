@@ -13,7 +13,9 @@
 //!
 //! The port answers as the fakes of `tehas_plugin_api::fake` do, from
 //! bytes on disk instead of a map: `missing` for no file, `refused` for a
-//! directory asked as a file, `too-large` for a write over its cap.
+//! directory asked as a file, `too-large` for a write over its cap or
+//! past the `/state` total, and `budget` for a read past the run's read
+//! pool.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -273,9 +275,9 @@ impl Files {
 
 impl Fs for Files {
     fn read(&mut self, path: &RunPath) -> Result<Vec<u8>, Error> {
-        // The read cap draft: at most what the pool holds, plus one byte
-        // to learn the read is past it. Past it the call answers
-        // `too-large` and the bytes are not given; the run goes on.
+        // The read budget: at most what the pool holds, plus one byte to
+        // learn the read is past it. Past it the call answers `budget`
+        // and the bytes are not given; the run goes on.
         let Some(disk) = self
             .disk(path)
             .filter(|d| !fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()))
@@ -789,11 +791,11 @@ mod tests {
         }
     }
 
-    /// The read cap draft at the port: the pool reads to the cap whole,
-    /// the read past it is `too-large` and gives nothing, metadata is
-    /// uncharged, and the port of a run reads from the run's own pool.
+    /// The read budget at the port: the pool reads to the cap whole, the
+    /// read past it is `budget` and gives nothing, metadata is uncharged,
+    /// and the port of a run reads from the run's own pool.
     #[test]
-    fn the_read_pool_keeps_to_the_cap_and_the_read_past_it_answers_too_large() {
+    fn the_read_pool_keeps_to_the_cap_and_the_read_past_it_answers_budget() {
         let (_keep, roots) = world();
         let mut files = Files::with_budget(roots.clone(), Budget::with_read_cap(12));
         assert_eq!(
@@ -807,7 +809,8 @@ mod tests {
         );
         assert!(matches!(
             files.read(&path("/product/README")),
-            Err(Error::TooLarge(why)) if why.contains("11 bytes")
+            Err(Error::Budget(why))
+                if why.contains("read pool") && why.contains("11 bytes")
         ));
         assert_eq!(
             files.stat(&path("/product/README")).expect("the stat").kind,

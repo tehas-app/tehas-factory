@@ -21,7 +21,7 @@ pub const MODULES: u32 = 16;
 
 /// The bytes a run may read (part 1.4, H3): 256 MiB through `fs.*` now
 /// and `git.*` when that port lands, from one pool. A read past it
-/// answers `too-large`, which fails the call, not the run; a read that
+/// answers `budget`, which fails the call, not the run; a read that
 /// earns no bytes (an empty file) spends nothing.
 pub const READ_MAX: usize = 256 << 20;
 
@@ -89,8 +89,10 @@ impl Budget {
     }
 
     /// Spend `bytes` of the read pool. Ok when the pool holds them; past
-    /// it the pool is spent and the answer is `too-large`, under the same
-    /// lock, so two reads never both think they are the last one.
+    /// it the pool is spent and the answer is `budget`, under the same
+    /// lock, so two reads never both think they are the last one. The
+    /// read pool is a run budget like tokens and modules: the pool's
+    /// bytes are the budget, not a cap on one size.
     pub fn charge_read(&self, bytes: usize) -> Result<(), Error> {
         let mut spent = self.spent();
         match spent.read_bytes.checked_add(bytes) {
@@ -100,8 +102,8 @@ impl Budget {
             }
             _ => {
                 spent.read_bytes = self.read_max;
-                Err(Error::TooLarge(format!(
-                    "the run has read its budget of {} bytes",
+                Err(Error::Budget(format!(
+                    "the run's read pool of {} bytes is spent",
                     self.read_max
                 )))
             }
@@ -118,9 +120,9 @@ impl Budget {
 mod tests {
     use super::*;
 
-    /// The pool's edges, held by the law of part 1.4 and the read cap
-    /// draft: what is left reads whole, one byte past answers
-    /// `too-large`, an empty read spends nothing, and a spent pool stays
+    /// The pool's edges, held by the law of part 1.4 and the read
+    /// budget: what is left reads whole, one byte past answers
+    /// `budget`, an empty read spends nothing, and a spent pool stays
     /// spent.
     #[test]
     fn the_read_pool_keeps_to_the_cap_and_refuses_the_byte_past_it() {
@@ -132,7 +134,8 @@ mod tests {
         assert_eq!(pool.read_left(), 0);
         assert!(matches!(
             pool.charge_read(1),
-            Err(Error::TooLarge(why)) if why.contains("4 bytes")
+            Err(Error::Budget(why))
+                if why.contains("read pool") && why.contains("4 bytes")
         ));
         assert_eq!(pool.read_left(), 0, "a spent pool stayed spent");
         pool.charge_read(0)
