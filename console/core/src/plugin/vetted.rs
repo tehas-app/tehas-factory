@@ -726,8 +726,7 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
 
 /// One revocation the host has accepted: a repository and commit, with the
 /// reason when the list carried one (4.1: revocations merge, never drop).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Revocation {
     pub repo: String,
     pub commit: String,
@@ -738,8 +737,7 @@ pub struct Revocation {
 /// commit with its hashes and the serial it was approved under. The
 /// approved bytes stay on disk beside it, so an offline restart needs no
 /// fetch (4.1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Active {
     pub plugin: String,
     pub repo: String,
@@ -829,8 +827,7 @@ pub struct Active {
 /// let text = AcceptedRecord::initial().to_json().expect("the record writes");
 /// assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AcceptedRecord {
     /// The digest of the accepted list's bytes, as the edge computed it.
     digest: String,
@@ -982,16 +979,96 @@ impl AcceptedRecord {
     }
 
     /// The record's own JSON, the one text the store keeps for the
-    /// transaction and the checksum.
+    /// transaction and the checksum. The text is read back before it is
+    /// handed over: a text the reader would refuse is never written.
     pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|e| format!("the record does not write: {e}"))
+        let text =
+            serde_json::to_string(self).map_err(|e| format!("the record does not write: {e}"))?;
+        match AcceptedRecord::from_json(&text) {
+            Ok(back) if back == *self => Ok(text),
+            Ok(_) => Err("the record does not read back as written".to_string()),
+            Err(e) => Err(format!("the record does not read back: {e}")),
+        }
     }
 
     /// The record back from its JSON, Err when it is corrupt: an unknown
-    /// key is corrupt as much as a missing or malformed one, and the
-    /// caller then rebuilds from the defaults (4.1).
-    pub fn from_json(text: &str) -> Result<AcceptedRecord, String> {
-        serde_json::from_str(text).map_err(|e| format!("the record is corrupt: {e}"))
+    /// key is corrupt as much as a malformed one, and the caller then
+    /// rebuilds from the defaults (4.1). Private to this module: the text
+    /// is read through the private wire type below, so no other crate
+    /// builds a record from text.
+    fn from_json(text: &str) -> Result<AcceptedRecord, String> {
+        serde_json::from_str::<RecordWire>(text)
+            .map(RecordWire::into_record)
+            .map_err(|e| format!("the record is corrupt: {e}"))
+    }
+}
+
+/// The stored record as its text holds it, read by
+/// [`AcceptedRecord::from_json`] alone. The record and its rows derive no
+/// Deserialize of their own: this type and its two row types are private
+/// to the module, so serde builds a record nowhere else. The keys are
+/// those the record writes, and an unknown key is refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordWire {
+    digest: String,
+    serial: Serial,
+    expires: i64,
+    last_fetch: i64,
+    revocations: Vec<RevocationWire>,
+    actives: Vec<ActiveWire>,
+}
+
+/// One revocations row of the stored record.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevocationWire {
+    repo: String,
+    commit: String,
+    reason: Option<String>,
+}
+
+/// One actives row of the stored record.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveWire {
+    plugin: String,
+    repo: String,
+    commit: String,
+    dist_sha256: String,
+    routes_sha256: Option<String>,
+    approval_serial: Serial,
+}
+
+impl RecordWire {
+    fn into_record(self) -> AcceptedRecord {
+        AcceptedRecord {
+            digest: self.digest,
+            serial: self.serial,
+            expires: self.expires,
+            last_fetch: self.last_fetch,
+            revocations: self
+                .revocations
+                .into_iter()
+                .map(|r| Revocation {
+                    repo: r.repo,
+                    commit: r.commit,
+                    reason: r.reason,
+                })
+                .collect(),
+            actives: self
+                .actives
+                .into_iter()
+                .map(|a| Active {
+                    plugin: a.plugin,
+                    repo: a.repo,
+                    commit: a.commit,
+                    dist_sha256: a.dist_sha256,
+                    routes_sha256: a.routes_sha256,
+                    approval_serial: a.approval_serial,
+                })
+                .collect(),
+        }
     }
 }
 
