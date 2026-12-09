@@ -596,6 +596,82 @@ fn git_status_lists_tracked_changes_only() {
     });
 }
 
+/// Law: `git.status` lists the work tree's tracked changes against the
+/// run's commit, the commit the run reads, and not against the clone's
+/// HEAD, which can move while the run reads: with the clone's HEAD moved
+/// back to its first commit, the changes are still those against the
+/// run's second; a run that reads the first lists the changes against
+/// the first. A run's commit that is no hash, or one the clone does not
+/// hold, is never answered with the changes against the clone's HEAD.
+#[test]
+fn git_status_compares_against_the_runs_commit_not_the_clones_head() {
+    let c = moved_clone();
+    let listed = |e: &mut Probe<'_>| -> Vec<(String, &'static str)> {
+        status(e)
+            .expect("the changes")
+            .into_iter()
+            .map(|change| {
+                let kind = match change.kind {
+                    ChangeKind::Added => "added",
+                    ChangeKind::Modified => "modified",
+                    ChangeKind::Deleted => "deleted",
+                    ChangeKind::Renamed => "renamed",
+                    ChangeKind::Other => "other",
+                };
+                (change.path, kind)
+            })
+            .collect()
+    };
+    law(core(&c), |e| {
+        assert_eq!(listed(e), [("README".to_string(), "modified")]);
+        Ok(())
+    });
+    git(
+        c.dir.path(),
+        &["update-ref", "--no-deref", "HEAD", &c.second],
+    );
+    law(core_at(&c, &c.first), |e| {
+        assert_eq!(
+            listed(e),
+            [
+                ("README".to_string(), "modified"),
+                ("docs/b.md".to_string(), "added")
+            ]
+        );
+        Ok(())
+    });
+    without_the_runs_commit(&c, |e| named(&status(e)));
+}
+
+/// Law: `git.default-branch` answers the branch the clone's origin names
+/// as its own, and only that: with no origin's HEAD it answers
+/// `unavailable`, and never the branch the clone's HEAD is on, which is
+/// the clone's and not the product's.
+#[test]
+fn git_default_branch_is_the_origins_or_unavailable() {
+    let c = clone();
+    let at = c.dir.path();
+    git(at, &["checkout", "-q", "-b", "topic"]);
+    law(core(&c), |e| {
+        assert_eq!(default_branch(e), Ok("main".to_string()));
+        Ok(())
+    });
+    git(
+        at,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    );
+    assert_eq!(git(at, &["symbolic-ref", "--short", "HEAD"]), "topic");
+    law(core(&c), |e| {
+        assert_eq!(named(&default_branch(e)), "unavailable");
+        Ok(())
+    });
+    git(at, &["checkout", "-q", "--detach"]);
+    law(core(&c), |e| {
+        assert_eq!(named(&default_branch(e)), "unavailable");
+        Ok(())
+    });
+}
+
 /// Law: `git.blob` answers `missing` for a blob in the clone's objects
 /// that no commit shows at any path: an object no commit shows is not the
 /// product's, though git holds it.
