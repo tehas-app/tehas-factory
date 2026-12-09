@@ -9,7 +9,8 @@
 //! after that, a path only behind `--` or after a hash and `:`. `HEAD`,
 //! and every revision read through it (`HEAD~1`, `HEAD^2`), names the
 //! run's commit in every call, never the clone's HEAD, which can move
-//! while the run reads. git runs
+//! while the run reads; a revision that names another `HEAD`
+//! (`main-worktree/HEAD`, `ORIG_HEAD`) is refused. git runs
 //! with the settings of `crate::plugin::exec::local_git` (no config of
 //! the host or the system, `safe.directory` the clone alone, no hooks, no
 //! replaced objects), with no external diff and no text conversion, with
@@ -611,12 +612,21 @@ fn commit(clone: &Path, run: &str, rev: &str) -> Result<String, Reply> {
 /// any `~` or `^` after it, has the run's commit put in the place of its
 /// `HEAD`, so git never reads the clone's HEAD for a run. Any other
 /// revision is as it was named (a name that only begins with `HEAD`,
-/// such as `HEADER`, is a name of its own). A run's commit that is no
-/// full hash is a fault of core's own: a revision of `HEAD` is answered
+/// such as `HEADER`, is a name of its own), unless it names another
+/// `HEAD`, which is refused: git reads `main-worktree/HEAD`,
+/// `worktrees/<name>/HEAD` and the pseudo-refs such as `ORIG_HEAD` from
+/// the clone, never from the run. A run's commit that is no full hash
+/// is a fault of core's own: a revision of `HEAD` is answered
 /// unavailable, and never falls back to the clone's HEAD.
 fn at_run(rev: &str, run: &str) -> Result<String, Reply> {
     let rest = match rev.strip_prefix("HEAD") {
         Some(rest) if rest.is_empty() || rest.starts_with(['~', '^']) => rest,
+        _ if names_a_head(rev) => {
+            return Err(failure(
+                ErrorName::Refused,
+                format!("{rev}: names a HEAD that is not the run's commit"),
+            ))
+        }
         _ => return Ok(rev.to_string()),
     };
     if !carried_sha(run) {
@@ -625,6 +635,16 @@ fn at_run(rev: &str, run: &str) -> Result<String, Reply> {
         )));
     }
     Ok(format!("{run}{rest}"))
+}
+
+/// Whether a part of the name of `rev`, before any `~` or `^`, is `HEAD`
+/// or ends in `_HEAD`, in any case: a ref of the clone's own state.
+fn names_a_head(rev: &str) -> bool {
+    let name = rev.split(['~', '^']).next().unwrap_or(rev);
+    name.split('/').any(|part| {
+        let part = part.to_ascii_uppercase();
+        part == "HEAD" || part.ends_with("_HEAD")
+    })
 }
 
 fn carried_sha(text: &str) -> bool {
@@ -819,6 +839,32 @@ mod tests {
         assert_eq!(kept_sections(spaced, &anchored), spaced);
         let uneven = "diff --git a/x b/y b/z\nold mode 100644\nnew mode 100755\n";
         assert_eq!(kept_sections(uneven, &rules()), "");
+    }
+
+    #[test]
+    fn a_revision_naming_another_head_is_refused_before_git() {
+        for rev in [
+            "main-worktree/HEAD",
+            "main-worktree/HEAD~1",
+            "main-worktree/HEAD^2",
+            "worktrees/w/HEAD",
+            "ORIG_HEAD",
+            "FETCH_HEAD",
+            "main-worktree/MERGE_HEAD",
+            "origin/HEAD",
+            "refs/remotes/origin/HEAD",
+            "HEAD/x",
+            "head",
+            "Head~1",
+        ] {
+            match at_run(rev, SHA) {
+                Err(Reply::Failure(ErrorName::Refused, _)) => {}
+                other => panic!("{rev:?} answered {other:?}"),
+            }
+        }
+        for rev in ["HEADER", "ahead", "go-ahead~1", "main", "headroom"] {
+            assert_eq!(at_run(rev, SHA).ok().as_deref(), Some(rev));
+        }
     }
 
     #[test]

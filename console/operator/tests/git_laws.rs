@@ -840,6 +840,64 @@ fn git_diff_keeps_a_section_whose_hunk_lines_read_like_headers() {
     });
 }
 
+/// Law: a revision that names a `HEAD` other than the leading `HEAD`
+/// read as the run's commit (the main work tree's `main-worktree/HEAD`,
+/// another work tree's `worktrees/<name>/HEAD`, a pseudo-ref such as
+/// `ORIG_HEAD` or `FETCH_HEAD`, the origin's `origin/HEAD`), with or
+/// without a `~` or `^` after it, is refused by every row that takes a
+/// revision, and git never reads the clone's HEAD for it.
+#[test]
+fn a_revision_naming_another_head_is_refused() {
+    let c = moved_clone();
+    let at = c.dir.path();
+    git(at, &["update-ref", "ORIG_HEAD", &c.first]);
+    let fetched = format!("{}\t\tbranch 'main' of origin\n", c.first);
+    std::fs::write(at.join(".git/FETCH_HEAD"), fetched).expect("a fetch head");
+    assert_eq!(git(at, &["rev-parse", "FETCH_HEAD"]), c.first);
+    let outside = tempfile::tempdir().expect("a directory");
+    let other = outside.path().join("w");
+    git(
+        at,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            other.to_str().expect("text"),
+            &c.first,
+        ],
+    );
+    assert_eq!(git(at, &["rev-parse", "main-worktree/HEAD"]), c.first);
+    assert_eq!(git(at, &["rev-parse", "worktrees/w/HEAD"]), c.first);
+    law(core(&c), |e| {
+        for rev in [
+            "main-worktree/HEAD",
+            "main-worktree/HEAD~0",
+            "main-worktree/HEAD^1",
+            "main-worktree/ORIG_HEAD",
+            "worktrees/w/HEAD",
+            "worktrees/w/HEAD~1",
+            "ORIG_HEAD",
+            "FETCH_HEAD",
+            "MERGE_HEAD",
+            "origin/HEAD",
+            "refs/remotes/origin/HEAD",
+            "HEAD/x",
+            "head",
+        ] {
+            assert_eq!(named(&diff(e, &c.first, rev)), "refused", "{rev:?}");
+            assert_eq!(named(&show(e, rev, "README")), "refused", "{rev:?}");
+            assert_eq!(named(&tree(e, rev, "")), "refused", "{rev:?}");
+            assert_eq!(named(&is_ancestor(e, rev, "HEAD")), "refused", "{rev:?}");
+            assert_eq!(named(&log(e, rev, None, 1)), "refused", "{rev:?}");
+            assert_eq!(named(&files(e, rev)), "refused", "{rev:?}");
+        }
+        assert_eq!(show(e, "HEAD", "README"), Ok(b"hello again\n".to_vec()));
+        assert_eq!(show(e, "main", "README"), Ok(b"hello again\n".to_vec()));
+        Ok(())
+    });
+}
+
 /// Law: a `git.*` call the grants do not cover answers `not-granted`, and
 /// nothing is written to the channel.
 #[test]
