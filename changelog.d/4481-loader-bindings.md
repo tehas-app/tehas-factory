@@ -8,7 +8,17 @@
   of the loader where it reads a global, so its imports are no longer
   named in a list; the answer is the error at the position of the reach.
   The optional call `eval?.()` is refused too, and the answer says it is
-  an indirect eval refused for caution.
+  an indirect eval refused for caution. The loader refuses each of these
+  reaches as well, in the module it compiles, with the parse's reason.
+- The loader now takes code compiled from strings away before a plugin's
+  module runs: the `Function` constructor, the async, generator and async
+  generator function constructors, reached as globals or as the
+  `constructor` of any function, and `eval` each throw "code compiled
+  from a string at run time, which the engine refuses", and a plugin
+  cannot put them back. Before, a plugin could build a string that the
+  engine's own `import()` compiled into a reach of any interface of the
+  world, which the parse's list did not name. The host's check of each
+  call against the plugin's grants stood behind it then and still does.
 - The parse and the loader now read a plugin module one way. The loader
   writes the code that imports the module's interfaces and binds its
   exports from the parser's own tree of the module, with every name
@@ -51,29 +61,41 @@
     regular expression literals with the flag `u` or `v`;
   - statements nested more than 64 deep, nested blocks and labels among
     them, or classes nested more than 32 deep, through computed keys too;
+  - expressions nested more than 256 levels deep, the statements and
+    classes around them counted: parentheses, brackets, braces and
+    templates, calls, chains of members and calls, conditionals, unary
+    and binary operators, arrows, functions and binding patterns each
+    count, weighted by what each costs the compile in StarlingMonkey,
+    which failed on 80 nested parentheses after the parse read them;
   - a number literal of more than 1024 UTF-16 code units, in any base, a
-    BigInt or not.
+    BigInt or not;
+  - a hashbang line at its start, which the loader's body does not hold.
   The largest regular expression text measured in real plugin and
-  library code is about 84000 code units in one file. A source nested
-  past the engine's stack is the `unnamed-import` error, never an error
-  of the engine's own. The loader also refuses a body it writes longer
-  than 32 times the module, with "a body of the loader longer than 32
-  times the module", which no source within these caps reaches: the
-  widest a module grows is an import of names of one character, about
-  15.5 times. A `let` of many names no longer takes the parser a time
-  that grows with the square of the names.
+  library code is about 84000 code units in one file, and the deepest
+  real expression counts 194. A source nested past the cap of expression
+  depth, or one that runs the parser out of stack all the same, is the
+  `unnamed-import` error, never the `syntax` error. The loader also
+  refuses a body it writes longer than 32 times the module plus 64 code
+  units, with "a body of the loader longer than 32 times the module plus
+  64 code units", which no source within these caps reaches: the widest
+  a module grows is an import of names of one character, about 15.5
+  times. A `let` of many names no longer takes the parser a time that
+  grows with the square of the names.
 - A plugin file is also refused, in the same way, when it holds more
   than 8192 declared names, more than 18432 identifier tokens or more
   than 8192 statements. Declared names are every name a scope declares,
   each name of a function or class expression and each specifier of an
-  export list, in every scope. Identifier tokens are the tokens the
+  export list, in every scope; a `var` counts once in each scope from its
+  block out to its function or the module, so names times depth is
+  bounded too. Identifier tokens are the tokens the
   parser reads as a name or a private name, keywords used as property
   names, as in `.catch` or `.default`, among them. Statements are every
   statement and declaration, in every scope. Without these caps the load
   of a module of about a MiB of declared names, or of uses of them, went
-  past the 128 MiB the operator gives a run. The largest admitted real
-  files measured hold 3658 names, 17776 identifier tokens and 5241
-  statements, so the cap on identifier tokens sits close over the
+  past the 128 MiB the operator gives a run, and so did a `var` of 8191
+  names 62 blocks deep. The largest admitted real files measured hold
+  3858 names, 17776 identifier tokens and 5241 statements, so the cap on
+  identifier tokens sits close over the
   largest real file. A refused file, a vendored library among them, is
   the `unnamed-import` error whose message names the cap it passed. A
   raise of a cap goes with tehas-app/tehas-factory#4537.
@@ -90,10 +112,16 @@
   indirect eval forms, `with`, computed access to the global object,
   `Reflect` and `import()` of a data URL: the sources named, not every
   source there is. Each of them that should load is pinned to load and
-  run to its end, and each whose two readings part is pinned to be
-  refused by the loader, for its reason. A second load after a script
-  replaced `JSON.stringify`, `Function` or methods of strings and arrays
-  is refused with nothing reached. Both faces answer within a fixed
+  run to its end, each that compiles a string is pinned to be refused by
+  the loader there, and each whose two readings part is pinned to be
+  refused by the loader, for its reason. A module that compiles an
+  `import()` of a world interface from a string, by each constructor and
+  indirect eval, and calls into it is refused before any call of the
+  world: in StarlingMonkey the laws log every call of the world's
+  functions, by any route, and know the engine's own module namespaces.
+  A second load after a script replaced `JSON.stringify` or methods of
+  strings and arrays is refused with nothing reached, and a script that
+  writes `Function` is refused. Both faces answer within a fixed
   bound a module of about a MiB with 8191 import declarations, a regular
   expression of 130001 alternatives that each name one group, refused,
   one of 64 named groups and fifty thousand alternatives, read, the same
@@ -103,9 +131,19 @@
   size it admits and one past it, and so is one module that holds both
   the regular expression text at its cap and a `let` of names to the cap
   of names. In StarlingMonkey the laws hold the engine's memory after
-  each face to the 128 MiB the operator gives a run, and load the three
-  modules of names and their uses measured highest three times each,
-  each time on an engine of its own; the highest measured is about 107
-  MiB. In StarlingMonkey the loader refuses every property escape today,
+  each face to the 128 MiB the operator gives a run, and load the five
+  modules of names and their uses measured highest, one of them filled
+  to the cap of identifier tokens and one a `var` 62 blocks deep at the
+  caps, three times each, each time on an engine of its own; the highest
+  measured is about 115 MiB. In StarlingMonkey the loader refuses every property escape today,
   where the parse reads them. A failed law no longer leaves its
   temporary copy of the engine behind (#4481).
+
+### Adopter action
+
+A plugin file past one of the caps is refused when it is vetted, a
+vendored library among them, and the refusal names the cap. Split the
+file, or trim what it bundles, until it fits; a raise of a cap goes with
+tehas-app/tehas-factory#4537. A plugin that builds code from a string
+at run time, with `Function`, `eval` or the like, now fails where it
+does so: ship that code as written in the module instead.
