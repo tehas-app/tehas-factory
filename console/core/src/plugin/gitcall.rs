@@ -66,7 +66,7 @@ pub fn respond(clone: &Path, run: &str, rules: &Rules, request: &Request) -> Rep
         Request::Tree { rev, path } => tree(clone, run, rules, rev, path),
         Request::Blob { sha } => blob(clone, rules, sha),
         Request::IsAncestor { ancestor, rev } => is_ancestor(clone, run, ancestor, rev),
-        Request::Status => status(clone, rules),
+        Request::Status => status(clone, run, rules),
         Request::Log { rev, path, max } => log(clone, run, rules, rev, path.as_deref(), *max),
         Request::Files { rev } => files(clone, run, rules, rev),
         // The model row is no git call: one that reached here runs no
@@ -99,32 +99,26 @@ fn head(clone: &Path, run: &str) -> Result<Answer, Reply> {
 }
 
 /// `git.default-branch`: the branch the clone's origin names as its own,
-/// or else the branch HEAD is on.
+/// and only that. A clone whose origin names none, or names one that is
+/// no plain branch, is answered unavailable, and never with the branch
+/// the clone's HEAD is on, which is the clone's and not the product's.
 fn default_branch(clone: &Path) -> Result<Answer, Reply> {
-    for (args, front) in [
-        (
-            &[
-                "symbolic-ref",
-                "--quiet",
-                "--short",
-                "refs/remotes/origin/HEAD",
-            ][..],
-            "origin/",
-        ),
-        (&["symbolic-ref", "--quiet", "--short", "HEAD"][..], ""),
-    ] {
-        if let Some(out) = ask(clone, args)? {
-            let name = String::from_utf8_lossy(&out).trim().to_string();
-            let name = name.strip_prefix(front).unwrap_or(&name).to_string();
-            if plain_rev(&name).is_ok() {
-                return Ok(Answer::Text(name));
-            }
-        }
+    let named = ask(
+        clone,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )?;
+    let name = named.map(|out| String::from_utf8_lossy(&out).trim().to_string());
+    match name.as_deref().and_then(|n| n.strip_prefix("origin/")) {
+        Some(branch) if plain_rev(branch).is_ok() => Ok(Answer::Text(branch.to_string())),
+        _ => Err(unavailable(
+            "git.default-branch: the clone's origin names no default branch",
+        )),
     }
-    Err(failure(
-        ErrorName::Missing,
-        "git.default-branch: the clone names no default branch".to_string(),
-    ))
 }
 
 /// `git.diff`: the diff of two commits, each section held to the left-out
@@ -381,19 +375,31 @@ fn is_ancestor(clone: &Path, run: &str, ancestor: &str, rev: &str) -> Result<Ans
     }
 }
 
-/// `git.status`: the clone's tracked changes against its head, the
-/// left-out ones never listed.
-fn status(clone: &Path, rules: &Rules) -> Result<Answer, Reply> {
+/// `git.status`: the work tree's tracked changes against the run's
+/// commit, the commit the run reads, and never against the clone's HEAD,
+/// which can move while the run reads; the left-out ones never listed. A
+/// file the clone does not track is never listed. A run's commit that is
+/// no full hash is answered unavailable, one the clone does not hold
+/// missing, and neither falls back to HEAD.
+fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
+    if !carried_sha(run) {
+        return Err(unavailable("git.status: the run's commit is not a hash"));
+    }
+    let run = commit(clone, run, run)?;
     let out = ask(
         clone,
         &[
             "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--name-status",
             "-z",
             "--no-renames",
-            "--untracked-files=no",
             "--ignore-submodules=all",
+            &run,
+            "--",
         ],
     )?
     .ok_or_else(|| {
@@ -402,14 +408,23 @@ fn status(clone: &Path, rules: &Rules) -> Result<Answer, Reply> {
             "git.status: the clone has no work tree".to_string(),
         )
     })?;
+    let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+    let fields = match fields.split_last() {
+        Some((last, rest)) if last.is_empty() => rest,
+        _ => return Err(unavailable("git.status: git wrote no status")),
+    };
+    if fields.len() % 2 != 0 {
+        return Err(unavailable("git.status: git wrote no status"));
+    }
     let mut changes = Vec::new();
-    for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let record = String::from_utf8_lossy(record);
-        let (code, path) = match (record.get(..2), record.get(3..)) {
-            (Some(code), Some(path)) if record.as_bytes().get(2) == Some(&b' ') => (code, path),
-            _ => return Err(unavailable("git.status: git wrote no status")),
+    for pair in fields.chunks(2) {
+        let (code, path) = (
+            String::from_utf8_lossy(pair[0]),
+            String::from_utf8_lossy(pair[1]),
+        );
+        let Some(mark) = code.chars().next().filter(|_| !path.is_empty()) else {
+            return Err(unavailable("git.status: git wrote no status"));
         };
-        let mark = code.trim_start().chars().next().unwrap_or(' ');
         let kind = match mark {
             'A' => ChangeKind::Added,
             'M' | 'T' => ChangeKind::Modified,
@@ -417,9 +432,9 @@ fn status(clone: &Path, rules: &Rules) -> Result<Answer, Reply> {
             'R' => ChangeKind::Renamed,
             _ => ChangeKind::Other,
         };
-        if shown(rules, path) {
+        if shown(rules, &path) {
             changes.push(Change {
-                path: path.to_string(),
+                path: path.into_owned(),
                 kind,
             });
         }
