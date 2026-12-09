@@ -812,7 +812,7 @@ mod tests {
             let route = Route {
                 origin: "api".to_string(),
                 method: "POST".to_string(),
-                path: "/graphql".to_string(),
+                path: "/operations".to_string(),
                 vars: vec![
                     ("owner".to_string(), Var::Instance("acme".to_string())),
                     ("name".to_string(), Var::Instance("widgets".to_string())),

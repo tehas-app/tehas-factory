@@ -877,32 +877,29 @@ mod tests {
     mod twin {
         include!("../../adapter-api/src/http/search_rule.rs");
 
-        pub(super) fn verdict(q: &str, repo: &str) -> bool {
-            one_repository(q, repo)
-        }
-
-        pub(super) fn found(text: &str) -> Option<Vec<String>> {
-            searched(text)
-        }
-    }
-
-    /// The search rule is written twice, once for each gate: the two are
-    /// the same bytes and answer every string and text alike.
-    #[test]
-    fn the_two_copies_of_the_search_rule_agree() {
-        assert_eq!(
-            include_str!("corpus/search_rule.rs"),
-            include_str!("../../adapter-api/src/http/search_rule.rs")
-        );
-        for q in WIDER.iter().chain(&OURS) {
+        /// The search rule is written twice, once for each gate: the two
+        /// are the same bytes and answer every string and text alike.
+        #[test]
+        fn the_two_copies_of_the_search_rule_agree() {
             assert_eq!(
-                one_repository(q, "acme/widgets"),
-                twin::verdict(q, "acme/widgets"),
-                "{q:?}"
+                include_str!("corpus/search_rule.rs"),
+                include_str!("../../adapter-api/src/http/search_rule.rs")
             );
-        }
-        for op in operations().expect("the corpus") {
-            assert_eq!(searched(&op.text), twin::found(&op.text), "{}", op.name);
+            for q in super::WIDER.iter().chain(&super::OURS) {
+                assert_eq!(
+                    super::one_repository(q, "acme/widgets"),
+                    one_repository(q, "acme/widgets"),
+                    "{q:?}"
+                );
+            }
+            let texts = super::operations().expect("the corpus");
+            for text in super::HIDDEN
+                .iter()
+                .copied()
+                .chain(texts.iter().map(|op| op.text.as_str()))
+            {
+                assert_eq!(super::searched(text), searched(text), "{text:?}");
+            }
         }
     }
 
@@ -1121,24 +1118,27 @@ mod tests {
         );
     }
 
+    /// Texts that search with anything but one variable as the `query` of
+    /// `search`. The adapter's laws run the same.
+    const HIDDEN: [&str; 9] = [
+        "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+        "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
+        "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+        "query S { search(type: ISSUE, query\u{feff}: \"repo:evil/secrets\", first: 5) { issueCount } }",
+        "query S { search(type: ISSUE, first: 5) { issueCount } }",
+        "query S($q: String!) { search(type: ISSUE, query: $q, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+        "query S($q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
+        "query S($q: String!) { search(type: ISSUE, query: $q, first: 5) { issueCount } a: search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+        "query S($q: String!) { a\u{a0}search(type: ISSUE, query: $q) { issueCount } }",
+    ];
+
     /// A text that searches with anything but one variable as the `query`
     /// of `search` gives the rule no string to hold: the rule refuses the
     /// text, and so does the gate. The adapter's laws run the same texts.
     #[test]
     fn a_search_given_any_way_but_one_variable_is_refused() {
-        for text in [
-            "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
-            "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
-            "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
-            "query S { search(type: ISSUE, query\u{feff}: \"repo:evil/secrets\", first: 5) { issueCount } }",
-            "query S { search(type: ISSUE, first: 5) { issueCount } }",
-            "query S($q: String!) { search(type: ISSUE, query: $q, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
-            "query S($q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
-            "query S($q: String!) { search(type: ISSUE, query: $q, first: 5) { issueCount } a: search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
-            "query S($q: String!) { a\u{a0}search(type: ISSUE, query: $q) { issueCount } }",
-        ] {
+        for text in HIDDEN {
             assert_eq!(searched(text), None, "{text:?}");
-            assert_eq!(twin::found(text), None, "{text:?}");
             let query = format!("query={text}");
             assert!(
                 refused(&["api", "graphql", "-f", &query], "acme/widgets").is_some(),
