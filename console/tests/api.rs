@@ -198,8 +198,8 @@ fn json_the_version_the_release_the_repository_and_the_features() {
             format!("{gone} null")
         );
     }
-    assert_eq!(raw(".features | last", o), "config-set");
-    assert_eq!(raw(".features | length", o), "34");
+    assert_eq!(raw(".features | last", o), "adapter");
+    assert_eq!(raw(".features | length", o), "36");
     assert_eq!(raw(r#".features | index("host-bridge-tokens")"#, o), "null");
     // Every word of features is in the manual's example and has its own
     // entry, with what it is, in the manual's row of features.

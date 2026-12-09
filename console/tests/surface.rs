@@ -1,4 +1,5 @@
-//! The public surface of 2.x, held to api/surface-2.0.txt.
+//! The public surface of 2.x, held to api/surface-2.0.txt, closed, then
+//! api/surface-2.1.txt.
 //!
 //! The surface is read from the files that already pin each part:
 //! api/commands.txt for commands and flags, api/settings-rules.json for
@@ -8,14 +9,14 @@
 //! (mcp::tools::surface) for the `tool` lines, their `arg` lines and the
 //! `answer` lines its output schemas name. What a feature still being built
 //! adds is left out (console/core/src/features.rs), unless the baseline had it
-//! before the feature became building, and so are the flags
-//! api/commands.txt marks internal and the fields host/docs/contract.md says
-//! may change.
+//! before the feature became building, and so is what [`OPEN`] lists of a
+//! shipped feature, the flags api/commands.txt marks internal and the fields
+//! host/docs/contract.md says may change.
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
-//! not fails until it is appended to the baseline. A second test holds every
-//! public command to an exit table in host/docs/contract.md.
+//! not fails until it is appended to api/surface-2.1.txt. A second test holds
+//! every public command to an exit table in host/docs/contract.md.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -23,8 +24,6 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use tehas_core::features::{Feature, Shape, Stage, FEATURES};
-
-const BASELINE: &str = "api/surface-2.0.txt";
 
 /// The baselines of 2.x in order: surface-2.0.txt is closed, and a name 2.1
 /// adds goes at the end of surface-2.1.txt.
@@ -79,21 +78,9 @@ const BUILDING_FIELDS: &[(&str, &str)] = &[
 ];
 
 /// Schemas of api/ that are a building feature's whole, with the feature:
-/// none of their fields is on the surface until it ships.
+/// none of their fields is on the surface until it ships. A shipped
+/// feature's open schemas are on [`OPEN`].
 const BUILDING_SCHEMAS: &[(&str, &str)] = &[
-    ("plugin", "plugins"),
-    ("plugin-manifest", "plugins"),
-    ("plugin-context", "plugins"),
-    ("plugin-ctx", "plugins"),
-    ("plugin-review", "plugins"),
-    ("plugin-skills", "plugins"),
-    ("plugin-test", "plugins"),
-    ("plugin-verdict", "plugins"),
-    ("plugin-view-answer", "plugins"),
-    ("plugin-view-error", "plugins"),
-    ("plugin-view-output", "plugins"),
-    ("plugin-view-press", "plugins"),
-    ("plugin-view-ready", "plugins"),
     ("remote-attempt", "remote-runner"),
     ("remote-check-in", "remote-runner"),
     ("remote-hold", "remote-runner"),
@@ -151,12 +138,19 @@ fn commands(text: &str, out: &mut BTreeSet<String>) {
 fn commands_of(text: &str, features: &[Feature], out: &mut BTreeSet<String>) {
     for line in rows(text) {
         let words: Vec<&str> = line.split_whitespace().collect();
+        let name: Vec<&str> = words
+            .iter()
+            .take_while(|w| !w.starts_with('-') && !w.contains('='))
+            .copied()
+            .collect();
+        let name = name.join(" ");
         let flags: Vec<(&str, Option<&str>)> = words
             .iter()
             .filter(|w| w.starts_with("--"))
-            .map(|w| flag_word(w, features).unwrap_or_else(|e| panic!("{e}")))
+            .map(|w| flag_word(w, &name, features).unwrap_or_else(|e| panic!("{e}")))
             .collect();
-        if words.iter().any(|w| w.starts_with("building=")) {
+        if let Some(feature) = words.iter().find_map(|w| w.strip_prefix("building=")) {
+            marked(&format!("command {name}"), feature, features).unwrap_or_else(|e| panic!("{e}"));
             continue;
         }
         let internal: Vec<&str> = words
@@ -164,12 +158,6 @@ fn commands_of(text: &str, features: &[Feature], out: &mut BTreeSet<String>) {
             .filter_map(|w| w.strip_prefix("internal="))
             .flat_map(|l| l.split(','))
             .collect();
-        let name: Vec<&str> = words
-            .iter()
-            .take_while(|w| !w.starts_with('-') && !w.contains('='))
-            .copied()
-            .collect();
-        let name = name.join(" ");
         out.insert(format!("command {name}"));
         for (flag, building) in flags {
             if building.is_none() && !internal.contains(&flag) {
@@ -179,22 +167,34 @@ fn commands_of(text: &str, features: &[Feature], out: &mut BTreeSet<String>) {
     }
 }
 
-/// A flag of a row and the feature its mark names: `--flag:building=<feature>`.
-/// A mark of no building feature is an error.
+/// A flag of the row of `command` and the feature its mark names:
+/// `--flag:building=<feature>`. A mark of no building feature is an error,
+/// unless [`OPEN`] lists the flag.
 fn flag_word<'a>(
     word: &'a str,
+    command: &str,
     features: &[Feature],
 ) -> Result<(&'a str, Option<&'a str>), String> {
     let Some((flag, name)) = word.split_once(":building=") else {
         return Ok((word, None));
     };
-    match features.iter().find(|f| f.name == name) {
-        Some(f) if f.stage == Stage::Building => Ok((flag, Some(name))),
+    marked(&format!("flag {command} {flag}"), name, features)?;
+    Ok((flag, Some(name)))
+}
+
+/// Whether the surface name `what`, marked `building=<feature>` in
+/// api/commands.txt, may be: the feature is building, or it has shipped and
+/// [`OPEN`] lists the name.
+fn marked(what: &str, feature: &str, features: &[Feature]) -> Result<(), String> {
+    let (_, word) = what.rsplit_once(' ').unwrap_or(("", what));
+    match features.iter().find(|f| f.name == feature) {
+        Some(f) if f.stage == Stage::Building => Ok(()),
+        Some(_) if OPEN.contains(&(feature, what)) => Ok(()),
         Some(_) => Err(format!(
-            "api/commands.txt: {flag} is marked building={name}, which has shipped"
+            "api/commands.txt: {word} is marked building={feature}, which has shipped"
         )),
         None => Err(format!(
-            "api/commands.txt: {flag} is marked building={name}, which is no feature"
+            "api/commands.txt: {word} is marked building={feature}, which is no feature"
         )),
     }
 }
@@ -310,9 +310,11 @@ fn surface() -> BTreeSet<String> {
         }));
     }
     for (object, schema) in schemas() {
+        let open = format!("schema {object}");
         let whole = BUILDING_SCHEMAS
             .iter()
-            .any(|(o, feature)| *o == object && building(feature));
+            .any(|(o, feature)| *o == object && building(feature))
+            || OPEN.iter().any(|(_, name)| *name == open);
         if !whole {
             fields(&object, &schema, &mut out);
         }
@@ -320,8 +322,12 @@ fn surface() -> BTreeSet<String> {
     out
 }
 
+/// The lines of every baseline, in order.
 fn baseline() -> Vec<String> {
-    rows(&read(BASELINE)).map(str::to_string).collect()
+    BASELINES
+        .iter()
+        .flat_map(|file| rows(&read(file)).map(str::to_string).collect::<Vec<_>>())
+        .collect()
 }
 
 #[test]
@@ -340,8 +346,9 @@ fn no_name_of_the_baseline_is_gone() {
         .collect();
     assert!(
         gone.is_empty(),
-        "{BASELINE}: within 2.x a public name is never removed, renamed or made \
+        "{}: within 2.x a public name is never removed, renamed or made \
          internal, and a building feature's is not public. Gone:\n{}",
+        BASELINES.join(" and "),
         gone.join("\n")
     );
 }
@@ -359,7 +366,8 @@ fn every_public_name_is_in_the_baseline() {
 /// What the gate says of public names no baseline lists.
 fn append_message(new: &[String]) -> String {
     format!(
-        "{BASELINE}: append these lines at its end:\n{}",
+        "{}: append these lines at its end:\n{}",
+        BASELINES[1],
         new.join("\n")
     )
 }
@@ -514,11 +522,11 @@ fn the_ticket_and_git_tools_are_listed_without_answer_lines() {
 fn the_baseline_lists_each_name_once() {
     let mut seen = BTreeSet::new();
     for name in baseline() {
-        assert!(seen.insert(name.clone()), "{BASELINE}: {name} twice");
+        assert!(seen.insert(name.clone()), "{name} twice in the baselines");
         let kind = name.split(' ').next().unwrap_or_default();
         assert!(
             ["command", "flag", "setting", "role", "label", "field", "tool"].contains(&kind),
-            "{BASELINE}: {name:?} is of no kind"
+            "{name:?} of the baselines is of no kind"
         );
     }
 }
@@ -528,7 +536,7 @@ fn the_status_last_lines_of_the_baseline_are_in_order() {
     // #4080: the block of status.last lines once sat out of its place in
     // the file. A line of it sits where the sorted surface puts it, so a
     // reader of the block finds every name where it expects one.
-    let lines: Vec<String> = rows(&read(BASELINE))
+    let lines: Vec<String> = rows(&read(BASELINES[0]))
         .filter(|l| l.starts_with("field status.last"))
         .map(str::to_string)
         .collect();
@@ -536,7 +544,8 @@ fn the_status_last_lines_of_the_baseline_are_in_order() {
     sorted.sort();
     assert_eq!(
         lines, sorted,
-        "{BASELINE}: a field status.last line is out of order"
+        "{}: a field status.last line is out of order",
+        BASELINES[0]
     );
     // Twelve lines, and the title of #3897 in its sorted place.
     assert_eq!(lines.len(), 13, "the block of thirteen lines is not whole");
@@ -683,14 +692,20 @@ fn an_unmarked_new_flag_is_not_in_the_baseline() {
 fn a_flag_marked_with_no_building_feature_is_refused() {
     let features = [feature("done", Stage::Shipped)];
     assert_eq!(
-        flag_word("--x:building=done", &features),
+        flag_word("--x:building=done", "status", &features),
         Err("api/commands.txt: --x is marked building=done, which has shipped".to_string())
     );
     assert_eq!(
-        flag_word("--x:building=nope", &features),
+        flag_word("--x:building=nope", "status", &features),
         Err("api/commands.txt: --x is marked building=nope, which is no feature".to_string())
     );
-    assert_eq!(flag_word("--x", &features), Ok(("--x", None)));
+    assert_eq!(flag_word("--x", "status", &features), Ok(("--x", None)));
+}
+
+#[test]
+#[should_panic(expected = "runs is marked building=plugins, which has shipped")]
+fn the_read_refuses_a_shipped_features_mark_the_open_list_does_not_hold() {
+    commands("plugin runs --json building=plugins\n", &mut BTreeSet::new());
 }
 
 #[test]
@@ -703,11 +718,14 @@ fn the_read_refuses_a_flag_of_no_feature() {
 fn the_reads_leave_out_what_is_not_public() {
     let mut out = BTreeSet::new();
     commands(
-        "# c\nplan --kind --out internal=--kind\nplugin runs --json building=plugins\n",
+        "# c\nplan --kind --out internal=--kind\nplugin --json building=plugins\nremote offers --json building=remote-runner\nsetup --repo --app-client-id:building=plugins\n",
         &mut out,
     );
     let got: Vec<&str> = out.iter().map(String::as_str).collect();
-    assert_eq!(got, ["command plan", "flag plan --out"]);
+    assert_eq!(
+        got,
+        ["command plan", "command setup", "flag plan --out", "flag setup --repo"]
+    );
 
     let mut out = BTreeSet::new();
     let schema: Value = serde_json::from_str(
@@ -726,7 +744,7 @@ fn the_reads_leave_out_what_is_not_public() {
     let mut out = BTreeSet::new();
     settings(
         r#"{"required": ["TEHAS_REPO"], "roles": ["OPS"],
-            "settings": [{"name": "TEHAS_PLUGINS"}, {"name": "TEHAS_LEAN"}],
+            "settings": [{"name": "TEHAS_PLACEMENT"}, {"name": "TEHAS_LEAN"}],
             "host": [{"name": "TEHAS_HOME"}]}"#,
         &mut out,
     );
@@ -744,7 +762,7 @@ fn a_frozen_name_is_a_baseline_line_the_product_no_longer_makes() {
         let name = line.split('\t').next().unwrap_or_default();
         assert!(
             listed.contains(name),
-            "api/frozen-2.x.txt: {name} is no line of {BASELINE}"
+            "api/frozen-2.x.txt: {name} is no line of the baselines"
         );
     }
 }
