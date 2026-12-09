@@ -9,10 +9,13 @@
 //! the unit's rendered [`LOGIN_UID`] names the login user whose callers it
 //! serves. The host asks the instance directory nothing, and the settings
 //! it holds: the unit's home hides both, so a stat of either could only
-//! ever stop the host. The three internal names below exist for
-//! a test or a development run to stand in for the bootstrap layout; the
-//! units set none of them, and the host's unit reads no environment file
-//! (10.5). The host never reads the login user's home: the settings, the
+//! ever stop the host. The four internal names below that
+//! stand in for paths ([`SOCK_DIR`], [`INSTANCE_RECORD`], [`COMPONENT`]
+//! and [`RUN`]) exist for a test or a development run to stand in for the
+//! bootstrap layout; the units set none of them, and the host's unit
+//! reads no environment file (10.5). [`LOGIN_UID`] is the fifth name and
+//! the one the unit renders in: without it the host has no callers to
+//! serve. The host never reads the login user's home: the settings, the
 //! state store and the keys live there, and the unit hides it besides.
 
 use std::os::unix::fs::MetadataExt;
