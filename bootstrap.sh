@@ -593,13 +593,17 @@ up_to_root() {
   printf '/\n'
 }
 
-# The text of one unit for the instance, from its template.
-plugin_unit_text() { # <template> <id> <instance> <login> <home>
+# The text of one unit for the instance, from its template. The adapter
+# host's units take the login uid: their unit hides the instance directory
+# the host could otherwise read it from, so the render is where the host
+# learns who its callers are.
+plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid>
   # ProtectHome= empties /home and /root; a home elsewhere gets a tmpfs of its own.
   local tmpfs="/^@HOMETMPFS@\$/d"
+  case "$6" in '' | *[!0-9]*) die "not a login uid: $6; nothing was changed" ;; esac
   case "$5" in /home/* | /root | /root/*) ;; *) tmpfs="s|^@HOMETMPFS@\$|TemporaryFileSystem=$5:ro|" ;; esac
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
-    -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" "$1"
+    -e "s|@UID@|$6|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" "$1"
 }
 
 plugin_rule_text() { # <id> <login> <instance>
@@ -823,7 +827,7 @@ plugin_apply() { # <user>
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do
     want=$(plugin_unit_path "$unit" "$id")
-    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" >"$tmp" ||
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" >"$tmp" ||
       { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
     cmp -s "$tmp" "$want" && continue
     # A unit that was there with other text is restarted, if it runs, once
