@@ -51,8 +51,9 @@ pub enum Cite {
     /// shows code: what a reply tells a person to write. The port's reader
     /// skips quotes and code, so reads no marker in it; a reader that does
     /// not skip them still finds one, so no body cites a marker until T2
-    /// moves those readers. A marker a component cannot write cites as
-    /// `""`.
+    /// moves those readers. An unknown, unreadable or bare marker, one
+    /// past its limits, or one the adapter's table cannot write cites as
+    /// `""`, and is never asked.
     Marker(Marker),
     /// A mark as the site spells it in a body, in the word the site gives
     /// for it, shown so a reader knows it for a mark. `Mark::Unknown` cites

@@ -643,8 +643,9 @@ interface outcome {
     /// shows code: what a reply tells a person to write. The port's reader
     /// skips quotes and code, so reads no marker in it; a reader that does
     /// not skip them still finds one, so no body cites a marker until T2
-    /// moves those readers. A marker a component cannot write cites as
-    /// `""`.
+    /// moves those readers. An unknown, unreadable or bare marker, one
+    /// past its limits, or one the adapter's table cannot write cites as
+    /// `""`, and is never asked.
     marker(marker),
     /// A mark as the site spells it in a body, in the word the site gives
     /// for it, shown so a reader knows it for a mark. `Mark::Unknown` cites
@@ -2691,9 +2692,10 @@ interface site {
   /// The text a person types to make a marker on this site, for
   /// terminal, log and MCP text: no handle and no request, so a caller
   /// never writes the marker's syntax itself. Not quoted, unlike
-  /// `Cite::Marker` in a body. A marker a component cannot write names
-  /// as `""`. A component that writes no marker answers an empty text
-  /// for each.
+  /// `Cite::Marker` in a body. An unknown, unreadable or bare marker,
+  /// one past its limits, or one the adapter's table cannot write names
+  /// as `""`, and is never asked. A component that writes no marker
+  /// answers an empty text for each.
   marker-text: func(marker: marker) -> string;
 
   /// Identity, for the realm of the site that made the handle.
