@@ -570,10 +570,6 @@ const NOT_INSTALLED: &[(&str, &str)] = &[
         "tehas-operator",
         "the plugins' operator, still being built: tehas plugin test finds it beside the console of a build of the workspace",
     ),
-    (
-        "tehas-adapter",
-        "the adapter host, still being built: tehas-ad-<id>'s unit of 10.5 finds it beside the console of a build of the workspace, and it reaches a host as a program of the adapter feature when that ships (#3339)",
-    ),
 ];
 
 /// Programs a release builds and carries as an asset of their own, outside
@@ -680,7 +676,8 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
         rest[..rest.find(to).unwrap_or_else(|| panic!("release.yml: {to}"))].to_string()
     };
     let mut packed = set(&["console"]);
-    let mut pack_flags = set(&["--console"]);
+    // The adapter's component is no program: it is packed beside one.
+    let mut pack_flags = set(&["--console", "--component"]);
     for (flag, name) in PROGRAMS {
         packed.insert(name.to_string());
         pack_flags.insert(flag.to_string());
@@ -720,4 +717,248 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
             assert!(flags.contains(*flag), "release.yml passes {flag} for {p}");
         }
     }
+}
+
+// The adapter's component: the one the github plugin released, pinned by
+// api/adapter/component.pin and held to the adapter's world.
+
+const OF_THE_WORLD: &str = include_str!("../../tests/fixtures/component-of-the-world.wat");
+const MISSING_HTTP: &str = include_str!("../../tests/fixtures/component-missing-http.wat");
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn pin_text(tag: &str, asset: &str, component: &str) -> String {
+    format!("tag={tag}\nasset-sha256={asset}\ncomponent-sha256={component}\n")
+}
+
+impl Tree {
+    /// The tree with the adapter's WIT, a stub adapter host and the component
+    /// of `wat` beside the console, and a pin that names its hash.
+    fn with_component(wat: &str) -> Tree {
+        let t = Tree::new();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for e in fs::read_dir(repo.join("api/adapter")).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "wit") {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                t.file(
+                    &format!("tree/api/adapter/{name}"),
+                    &fs::read_to_string(&p).unwrap(),
+                );
+            }
+        }
+        program(&t.path("tehas-adapter"), X86, "the adapter host");
+        let bytes = wat::parse_str(wat).unwrap();
+        fs::write(t.path("adapter.wasm"), &bytes).unwrap();
+        t.file(
+            "tree/api/adapter/component.pin",
+            &pin_text("v1.0.0-rc.2", &"a".repeat(64), &sha(&bytes)),
+        );
+        t
+    }
+
+    /// A pack with the adapter host and its component, and `more`.
+    fn pack_adapter(&self, more: &[&str]) -> Result<Packed, Fail> {
+        let adapter = self.path("tehas-adapter").display().to_string();
+        let component = self.path("adapter.wasm").display().to_string();
+        let mut v = vec![
+            "--adapter",
+            adapter.as_str(),
+            "--component",
+            component.as_str(),
+        ];
+        v.extend(more);
+        self.pack(&v)
+    }
+}
+
+#[test]
+fn the_pin_is_three_named_lines() {
+    let (a, c) = ("0".repeat(64), "f".repeat(64));
+    let pin = component_pin(&pin_text("v1.0.0-rc.2", &a, &c)).unwrap();
+    assert_eq!(pin.tag, "v1.0.0-rc.2");
+    assert_eq!(pin.asset, a);
+    assert_eq!(pin.component, c);
+    assert_eq!(
+        component_pin(&pin_text("v2.3.4", &a, &c)).unwrap().tag,
+        "v2.3.4"
+    );
+    let good = pin_text("v1.0.0-rc.2", &a, &c);
+    let bad: Vec<String> = vec![
+        String::new(),
+        good.trim_end().to_string(),
+        good.replace("tag=", "tag ="),
+        good.replace("tag=", "Tag="),
+        good.replace("asset-sha256", "asset"),
+        format!("{good}extra=1\n"),
+        format!("{good}\n"),
+        format!("# the pin\n{good}"),
+        good.replace('\n', "\r\n"),
+        pin_text("v1.0.0-rc.2", &c, &a)
+            .lines()
+            .rev()
+            .map(|l| format!("{l}\n"))
+            .collect(),
+        format!("{good}{}", good.lines().next().unwrap()),
+        pin_text("1.0.0-rc.2", &a, &c),
+        pin_text("v1.0.0-rc2", &a, &c),
+        pin_text("", &a, &c),
+        pin_text("v1.0.0-rc.2", &"A".repeat(64), &c),
+        pin_text("v1.0.0-rc.2", &a, &"f".repeat(63)),
+        pin_text("v1.0.0-rc.2", &a, &"f".repeat(65)),
+        pin_text("v1.0.0-rc.2", &a, &format!("{}g", "f".repeat(63))),
+        pin_text("v1.0.0-rc.2", &format!(" {}", "0".repeat(63)), &c),
+    ];
+    for text in bad {
+        let why = component_pin(&text).expect_err(&format!("{text:?} is refused"));
+        assert!(!why.is_empty(), "{text:?}");
+    }
+}
+
+#[test]
+fn the_trees_pin_reads() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = fs::read_to_string(repo.join(PIN)).unwrap();
+    let pin = component_pin(&text).unwrap();
+    assert!(is_tag(&pin.tag), "{}", pin.tag);
+}
+
+#[test]
+fn the_adapter_and_its_component_go_where_the_host_reads_them() {
+    let t = Tree::with_component(OF_THE_WORLD);
+    let p = t.pack_adapter(&[]).unwrap();
+    let list = t.listing(&p.tarball);
+    for want in [
+        "tehas-v9.9.9/libexec/tehas-adapter",
+        "tehas-v9.9.9/libexec/adapter/",
+        "tehas-v9.9.9/libexec/adapter/adapter.wasm",
+    ] {
+        assert!(list.contains(&want.to_string()), "{want} in {list:?}");
+    }
+    assert!(!list.iter().any(|f| f.ends_with("routes.json")), "{list:?}");
+    assert!(t
+        .unpacked(&p.tarball, "libexec/tehas-adapter")
+        .contains("the adapter host"));
+    let out = Command::new("tar")
+        .args([
+            "-xzOf",
+            &p.tarball,
+            "tehas-v9.9.9/libexec/adapter/adapter.wasm",
+        ])
+        .output()
+        .unwrap();
+    let pin = component_pin(&fs::read_to_string(t.path("tree").join(PIN)).unwrap()).unwrap();
+    assert_eq!(sha(&out.stdout), pin.component);
+    let out = Command::new("tar")
+        .args(["-tvzf", &p.tarball])
+        .output()
+        .unwrap();
+    let verbose = String::from_utf8(out.stdout).unwrap();
+    let line = verbose
+        .lines()
+        .find(|l| l.ends_with("libexec/adapter/adapter.wasm"))
+        .unwrap();
+    assert!(line.starts_with("-rw-r--r--"), "{line}");
+}
+
+#[test]
+fn the_adapter_and_its_component_come_together() {
+    let t = Tree::with_component(OF_THE_WORLD);
+    let adapter = t.path("tehas-adapter").display().to_string();
+    let component = t.path("adapter.wasm").display().to_string();
+    assert_eq!(
+        code(t.pack(&["--adapter", &adapter])),
+        (64, "--adapter needs --component".into())
+    );
+    assert_eq!(
+        code(t.pack(&["--component", &component])),
+        (64, "--component needs --adapter".into())
+    );
+    let nowhere = t.path("nowhere.wasm").display().to_string();
+    assert_eq!(
+        code(t.pack(&["--adapter", &adapter, "--component", &nowhere])),
+        (64, format!("no component at: {nowhere}"))
+    );
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn a_component_one_byte_off_the_pin_is_refused() {
+    let t = Tree::with_component(OF_THE_WORLD);
+    let mut bytes = fs::read(t.path("adapter.wasm")).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    fs::write(t.path("adapter.wasm"), &bytes).unwrap();
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(
+        msg.contains("is not the component api/adapter/component.pin pins"),
+        "{msg}"
+    );
+    assert!(msg.contains(&sha(&bytes)), "{msg}");
+    assert!(msg.contains("v1.0.0-rc.2"), "{msg}");
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn a_component_off_the_adapters_world_is_refused() {
+    let t = Tree::with_component(MISSING_HTTP);
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.contains("is not of the adapter's world"), "{msg}");
+    assert!(msg.contains("imports no"), "{msg}");
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn a_tree_whose_pin_is_missing_or_malformed_packs_no_component() {
+    let t = Tree::with_component(OF_THE_WORLD);
+    t.file("tree/api/adapter/component.pin", "tag=v1.0.0-rc.2\n");
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.starts_with(&format!("{}/{PIN}: ", t.root())), "{msg}");
+    fs::remove_file(t.path("tree").join(PIN)).unwrap();
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!((c, msg), (1, format!("{PIN} is missing from {}", t.root())));
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let release = fs::read_to_string(repo.join(".github/workflows/release.yml")).unwrap();
+    let name = "      - name: the adapter's component, as the github plugin released it\n";
+    let start = release
+        .find(name)
+        .expect("release.yml: the component's step");
+    let rest = &release[start + name.len()..];
+    let step = &rest[..rest.find("      - name: ").unwrap()];
+    assert!(
+        release.find(name) < release.find("      - name: pack\n"),
+        "the component is taken before the pack"
+    );
+    let at = |what: &str| {
+        step.find(what)
+            .unwrap_or_else(|| panic!("the step has {what:?}:\n{step}"))
+    };
+    assert!(step.contains(PIN), "{step}");
+    // The public URL of the pin's tag, and no token.
+    at("\"https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz\"");
+    for word in ["secrets.", "token", "TOKEN", "Authorization", "${{"] {
+        assert!(!step.contains(word), "the step names {word}:\n{step}");
+    }
+    // The asset's hash first; tar takes out the component alone.
+    assert!(at("sha256sum -c") < at("tar "), "{step}");
+    assert_eq!(step.matches("tar ").count(), 1, "{step}");
+    let tar = step.lines().find(|l| l.contains("tar ")).unwrap();
+    assert!(tar.trim_end().ends_with(" dist/wasm/adapter.wasm"), "{tar}");
+    assert!(
+        release.contains("--component \"$RUNNER_TEMP/component/dist/wasm/adapter.wasm\""),
+        "the pack is given the component the step took out"
+    );
 }
