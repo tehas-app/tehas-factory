@@ -301,7 +301,7 @@ fn every_function_of_the_world_counts_against_the_cap() {
 // a refused call doing no work.
 
 fn read_law(bytes: &[u8], cap: usize) -> Result<Vec<u8>, Error> {
-    let (_keep, roots) = roots_with(&[("a", bytes), ("empty", b"")]);
+    let (_keep, roots) = roots_with(&[("a", bytes)]);
     let (ended, _ports) = run(
         roots,
         Budget::with_read_cap(cap),
@@ -324,7 +324,7 @@ fn a_read_to_the_cap_is_kept_whole() {
 
 #[test]
 fn a_read_past_the_cap_answers_budget_and_the_run_goes_on() {
-    let (_keep, roots) = roots_with(&[("a", b"123456789"), ("empty", b"")]);
+    let (_keep, roots) = roots_with(&[("a", b"123456789")]);
     let (ended, ports) = run(roots, Budget::with_read_cap(8), wide(), limits(), |e, _| {
         let answer = read(e, "/out/a");
         let goes_on = after(e);
@@ -344,18 +344,24 @@ fn the_bytes_a_read_earned_are_spent_and_no_more_comes() {
     // Two reads of four take the eight: the third of anything with bytes
     // is past the pool, while the empty file (no bytes to earn) still
     // reads.
-    let (_keep, roots) = roots_with(&[("a", b"1234"), ("b", b"5678"), ("c", b"x")]);
+    let (_keep, roots) = roots_with(&[("a", b"1234"), ("b", b"5678"), ("c", b"x"), ("empty", b"")]);
     let pool = Budget::with_read_cap(8);
     let (ended, _ports) = run(roots, pool.clone(), wide(), limits(), |e, _| {
         let first = read(e, "/out/a");
         let second = read(e, "/out/b");
         let third = read(e, "/out/c");
-        Ok((first, second, third))
+        let empty = read(e, "/out/empty");
+        Ok((first, second, third, empty))
     });
-    let (first, second, third) = ended.expect("the run ends well");
+    let (first, second, third, empty) = ended.expect("the run ends well");
     assert_eq!(first.expect("the first read"), b"1234");
     assert_eq!(second.expect("the second read"), b"5678");
     assert_named(&third, "budget");
+    assert_eq!(
+        empty.expect("the empty file still reads on a spent pool"),
+        b"",
+        "a read that earns no bytes spends nothing"
+    );
 }
 
 #[test]
