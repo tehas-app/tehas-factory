@@ -203,12 +203,27 @@ fn a_word_holding_a_backslash_or_an_unprintable_character_stays_quoted() {
         *asked.lock().unwrap(),
         [
             r#"api -X GET search/issues -f q=repo:acme/widget is:issue in:title "x" "repo:evil/secrets" "y" -f per_page=100 -f page=1"#,
-            r#"api -X GET search/issues -f q=repo:acme/widget is:issue in:title "ab" "c" -f per_page=100 -f page=1"#,
+            r#"api -X GET search/issues -f q=repo:acme/widget is:issue in:title "a" "b" "c" -f per_page=100 -f page=1"#,
         ]
     );
     assert_eq!(
         gh.search("\\ \u{feff}", Within::Titles, None, n(5)),
         Err(Outcome::Refused(Refusal::Invalid))
+    );
+}
+
+/// A word is split at a character the search does not send, as it is at
+/// a `"`: the pieces are words of the title, where the pieces joined are
+/// not, and the string the search sends still names the repository once.
+#[test]
+fn a_word_is_split_at_a_character_the_search_drops() {
+    let (mut gh, asked) = adapter();
+    let _ = gh.search("Can\u{2019}t open\u{2014}file", Within::Titles, None, n(5));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            r#"api -X GET search/issues -f q=repo:acme/widget is:issue in:title "can" "t" "open" "file" -f per_page=100 -f page=1"#
+        ]
     );
 }
 

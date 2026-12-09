@@ -5,12 +5,13 @@
 //! function on a wire held in memory, so what reaches the wire is what the
 //! gate sent, and a refused request leaves nothing on it.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use tehas_adapter_api::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use tehas_adapter_api::http::grant::{
-    Body, Call, Credential, Grant, Kind, Limits, Operation, Origin, Route, Var,
+    Body, Call, Credential, Grant, Kind, Limits, Operation, Origin, Route, Type, Var,
 };
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
@@ -25,18 +26,23 @@ const LABEL_ADD: &str = "mutation LabelAdd($labelable: ID!, $labels: [ID!]!) { a
 #[derive(Default)]
 struct FakeWire {
     seen: Vec<Vec<u8>>,
+    /// The URL of each request sent.
+    urls: Vec<String>,
+    /// The answers given before the plain one, in order.
+    script: VecDeque<Incoming>,
 }
 
 impl Wire for FakeWire {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.seen
             .push(out.body.map(<[u8]>::to_vec).unwrap_or_default());
-        Ok(Incoming {
+        self.urls.push(out.url.to_string());
+        Ok(self.script.pop_front().unwrap_or(Incoming {
             status: 200,
             headers: vec![],
             body: b"{\"data\":{}}".to_vec(),
             peer: None,
-        })
+        }))
     }
 }
 
@@ -496,6 +502,11 @@ fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
     }
 }
 
+/// Our repository's search, its quoted words of letters beyond ASCII and
+/// of ASCII marks that are refused outside quotes.
+const OURS_ABROAD: &str =
+    "repo:acme/widgets is:issue in:title \"h\u{e9}llo\" \"\u{65e5}\u{672c}\" \"don't\" \"a<b>c|[d]\"";
+
 const SEARCH: &str = "query SearchIssues($q: String!, $first: Int!) { hits: search(type: ISSUE, first: $first, query: $q) { issueCount } }";
 
 /// A read call of the search, on the repository `acme/widgets`.
@@ -526,7 +537,7 @@ fn search_for(q: impl serde::Serialize) -> Result<(), Rule> {
 
 /// The search strings that ask another repository's issues, or more than
 /// this one's, or that the host cannot read as one repository's.
-const WIDER: [&str; 43] = [
+const WIDER: [&str; 63] = [
     "repo:evil/secrets is:issue",
     "is:issue repo:evil/secrets",
     "repo:acme/widgets-evil is:issue",
@@ -570,13 +581,34 @@ const WIDER: [&str; 43] = [
     "repo:acme/widgets label:\"x\u{a0}repo:evil/secrets\"",
     "repo:acme/widgets \"x\u{2028}repo:evil/secrets\"",
     "repo:acme/widgets \"a\u{feff}b\"",
+    "repo:acme/widgets \"a\u{201d} repo:evil/secrets \u{201c}b\"",
+    "repo:acme/widgets \"x\u{201d} repo:evil/secrets \u{201c}y\"",
+    "repo:acme/widgets \"x\u{ff02} repo:evil/secrets \u{ff02}y\"",
+    "repo:acme/widgets \"x\u{2033} repo:evil/secrets \u{2033}y\"",
+    "repo:acme/widgets \"x\u{2019}y\"",
+    "repo:acme/widgets \"x\u{180e}repo:evil/secrets\"",
+    "repo:acme/widgets \"x\u{ad}y\"",
+    "repo:acme/widgets \"x\u{3164}y\"",
+    "repo:acme/widgets \"x\u{115f}y\"",
+    "repo:acme/widgets \"x\u{ffa0}y\"",
+    "repo:acme/widgets \"x\u{17b4}y\"",
+    "repo:acme/widgets \"x\u{e0020}y\"",
+    "repo:acme/widgets \"x\u{e0100}y\"",
+    "repo:acme/widgets |",
+    "repo:acme/widgets x|y",
+    "repo:acme/widgets [repo:evil/secrets]",
+    "repo:acme/widgets {x}",
+    "repo:acme/widgets <x",
+    "repo:acme/widgets x>",
+    "repo:acme/widgets 'x'",
 ];
 
 /// Texts that search with anything but one variable as the `query` of
 /// `search`: a string in the text, a block string, a `search` or a
 /// `query` split by a character GraphQL ignores, no `query`, two, or a
-/// variable with a default. The tehas-github gate's laws run the same.
-const HIDDEN: [&str; 8] = [
+/// variable with a default, its `$` spaced from its name or not. The
+/// tehas-github gate's laws run the same.
+const HIDDEN: [&str; 10] = [
     "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
     "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
     "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
@@ -585,6 +617,8 @@ const HIDDEN: [&str; 8] = [
     "query S($q: String!) { search(type: ISSUE, query: $q, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
     "query S($q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
     "query S($q: String!) { search(type: ISSUE, query: $q, first: 5) { issueCount } a: search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+    "query S($ q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
+    "query S($,q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
 ];
 
 /// A search whose string is not the adapter's one variable cannot be held
@@ -702,6 +736,7 @@ fn our_own_repository_in_a_search_string_passes() {
         "repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
         "repo:acme/widgets is:issue label:\"a\",\"b c\" -label:x",
         "repo:acme/widgets is:issue in:title \"repo:evil/secrets\" \"org:evil\" word",
+        OURS_ABROAD,
     ] {
         assert_eq!(search_for(serde_json::json!(q)), Ok(()), "{q}");
     }
@@ -754,4 +789,302 @@ fn every_document_of_the_github_corpus_is_an_operation_the_host_makes() {
         );
         assert!(made.is_ok(), "{name}: {made:?}");
     }
+}
+
+/// A route of no persisted operation on `path`, of `method`, taking the
+/// query keys `query` and, on a write method, a body.
+fn plain(method: &str, path: &str, query: Vec<(String, Type)>) -> Route {
+    let write = method != "GET";
+    Route {
+        origin: s("api"),
+        method: s(method),
+        path: s(path),
+        vars: vec![],
+        query,
+        body: write.then_some(4096),
+        write,
+        idempotent: !write,
+        persisted: None,
+    }
+}
+
+/// A read route that names the call's repository: the host fills its
+/// `owner` and `name`.
+fn ours() -> Route {
+    Route {
+        vars: vec![
+            (s("owner"), Var::Instance(s("acme"))),
+            (s("name"), Var::Instance(s("widgets"))),
+        ],
+        ..plain("GET", "/projects/{owner}/{name}/items", vec![])
+    }
+}
+
+/// A request on route path `path`, filled with `args`, with `query`.
+fn ask(method: &str, path: &str, args: &[(&str, &str)], query: &[(&str, &str)]) -> Outbound {
+    let pairs = |p: &[(&str, &str)]| p.iter().map(|(k, v)| (s(k), s(v))).collect();
+    Outbound {
+        origin: s("api"),
+        method: s(method),
+        path: s(path),
+        args: pairs(args),
+        query: pairs(query),
+        headers: vec![],
+        body: None,
+    }
+}
+
+/// The GraphQL endpoint takes a persisted operation's name alone: a route
+/// of no operation there, however its path is spelt, never begins, and
+/// one whose filled path lands there is refused, so a document with an
+/// inline search has no way out. A path that only starts so passes.
+#[test]
+fn a_plain_route_at_the_graphql_endpoint_is_refused() {
+    let lower = "/GraphQL".to_ascii_lowercase();
+    for path in [
+        lower.as_str(),
+        "/GraphQL",
+        "/GRAPHQL/",
+        "/api/GraphQL",
+        "/%67raphQL",
+        "/GraphQL;x",
+    ] {
+        let mut g = gate();
+        let begun = g.begin(call(vec![plain("POST", path, vec![])], 1), soon(), None);
+        assert!(matches!(begun, Err(Begin::Invalid(_))), "{path}: {begun:?}");
+    }
+    let inline = r#"{"query":"query { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }"}"#;
+    let mut filled = plain("POST", "/{x}", vec![]);
+    filled.vars = vec![(s("x"), Var::Adapter(Type::Label))];
+    let mut g = gate();
+    g.begin(call(vec![filled], 1), soon(), None).unwrap();
+    let mut req = ask("POST", "/{x}", &[("x", "GraphQL")], &[]);
+    req.body = Some(inline.as_bytes().to_vec());
+    assert_eq!(refused(g.request(req)), Rule::Route);
+    nothing_sent(&g, Rule::Route);
+    let mut g = gate();
+    g.begin(
+        call(vec![plain("POST", "/GraphQLx", vec![])], 1),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let mut req = ask("POST", "/GraphQLx", &[], &[]);
+    req.body = Some(b"{}".to_vec());
+    g.request(req).unwrap();
+    assert_eq!(g.wire().urls, ["https://api.example.com/GraphQLx"]);
+}
+
+/// The keys of the REST issue search: its string and its paging.
+fn search_keys() -> Vec<(String, Type)> {
+    vec![
+        (s("q"), Type::Text(256)),
+        (s("per_page"), Type::Number),
+        (s("page"), Type::Number),
+    ]
+}
+
+/// What the gate answers a REST search for `q` on a route at `path`, in
+/// a call that names the repository `acme/widgets`, and whether it sent
+/// it.
+fn rest_for(path: &str, q: &str) -> Result<(), Rule> {
+    let mut g = gate();
+    let routes = vec![plain("GET", path, search_keys()), ours()];
+    g.begin(call(routes, 0), soon(), None).unwrap();
+    match g.request(ask("GET", path, &[], &[("q", q), ("per_page", "100")])) {
+        Ok(_) => {
+            assert_eq!(g.wire().urls.len(), 1);
+            Ok(())
+        }
+        Err(e) => {
+            let rule = refused(Err(e));
+            nothing_sent(&g, rule);
+            Err(rule)
+        }
+    }
+}
+
+/// A REST search route is held to the search rule as a persisted search
+/// is: its `q` names the call's repository once, or it is a query
+/// refused before its first byte, however the search path is spelt.
+#[test]
+fn a_rest_search_route_holds_its_q_to_the_repository() {
+    for path in [
+        "/search/issues",
+        "/SEARCH/issues",
+        "/%73earch/issues",
+        "/search;x/issues",
+        "/api/v3/search/issues/",
+    ] {
+        assert_eq!(
+            rest_for(path, "repo:evil/secrets is:issue"),
+            Err(Rule::Query),
+            "{path}"
+        );
+        for q in WIDER {
+            assert_eq!(rest_for(path, q), Err(Rule::Query), "{path} {q:?}");
+        }
+    }
+    for q in [
+        "repo:acme/widgets is:issue",
+        "repo:Acme/Widgets is:issue is:open",
+        "repo:acme/widgets is:issue in:title \"fix\" \"label:bug\" is:open",
+        "repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
+        OURS_ABROAD,
+    ] {
+        assert_eq!(rest_for("/search/issues", q), Ok(()), "{q:?}");
+    }
+    let mut g = gate();
+    let routes = vec![plain("GET", "/search/issues", search_keys()), ours()];
+    g.begin(call(routes, 0), soon(), None).unwrap();
+    g.request(ask(
+        "GET",
+        "/search/issues",
+        &[],
+        &[("q", "repo:acme/widgets is:issue"), ("page", "2")],
+    ))
+    .unwrap();
+    assert_eq!(
+        g.wire().urls,
+        ["https://api.example.com/search/issues?q=repo%3Aacme%2Fwidgets+is%3Aissue&page=2"]
+    );
+}
+
+/// A call that names no repository, or two, cannot hold a search to one:
+/// its REST search is refused, and so is a search path a route's
+/// variable fills.
+#[test]
+fn a_rest_search_of_no_repository_or_a_filled_search_path_is_refused() {
+    let mut theirs = ours();
+    theirs.path = s("/projects/{owner}/{name}/marks");
+    theirs.vars[1] = (s("name"), Var::Instance(s("secrets")));
+    for routes in [
+        vec![plain("GET", "/search/issues", search_keys())],
+        vec![
+            plain("GET", "/search/issues", search_keys()),
+            ours(),
+            theirs,
+        ],
+    ] {
+        let mut g = gate();
+        g.begin(call(routes, 0), soon(), None).unwrap();
+        let req = ask("GET", "/search/issues", &[], &[("q", "repo:acme/widgets")]);
+        assert_eq!(refused(g.request(req)), Rule::Query);
+        nothing_sent(&g, Rule::Query);
+    }
+    let mut filled = plain("GET", "/{x}/issues", vec![(s("q"), Type::Text(256))]);
+    filled.vars = vec![(s("x"), Var::Adapter(Type::Label))];
+    let mut g = gate();
+    g.begin(call(vec![filled, ours()], 0), soon(), None)
+        .unwrap();
+    let req = ask(
+        "GET",
+        "/{x}/issues",
+        &[("x", "search")],
+        &[("q", "repo:evil/secrets")],
+    );
+    assert_eq!(refused(g.request(req)), Rule::Query);
+    nothing_sent(&g, Rule::Query);
+}
+
+/// A search route takes no key the rule cannot hold: a `q` in another
+/// form or case, a `q` twice, or any other key of free text never
+/// begins. Keys of numbers and words, beside one `q`, do.
+#[test]
+fn a_search_route_with_a_key_the_rule_cannot_hold_never_begins() {
+    let with = |extra: (&str, Type)| {
+        let mut keys = search_keys();
+        keys.push((s(extra.0), extra.1));
+        call(vec![plain("GET", "/search/issues", keys), ours()], 0)
+    };
+    for extra in [
+        ("q[]", Type::Text(256)),
+        ("q[k]", Type::Text(256)),
+        ("Q", Type::Text(256)),
+        ("q", Type::Text(256)),
+        ("q", Type::Label),
+        ("sort", Type::Text(20)),
+    ] {
+        let begun = gate().begin(with(extra), soon(), None);
+        assert!(
+            matches!(begun, Err(Begin::Invalid(_))),
+            "{extra:?}: {begun:?}"
+        );
+    }
+    assert!(gate()
+        .begin(with(("sort", Type::Label)), soon(), None)
+        .is_ok());
+}
+
+/// A redirect onto a search path is held to the rule as a request is: one
+/// whose `q` asks another repository is not followed.
+#[test]
+fn a_redirect_onto_a_search_of_another_repository_is_refused() {
+    let mut g = gate();
+    let routes = vec![plain("GET", "/search/issues", search_keys()), ours()];
+    g.begin(call(routes, 0), soon(), None).unwrap();
+    g.wire_mut().script.push_back(Incoming {
+        status: 302,
+        headers: vec![(s("Location"), s("/search/issues?q=repo%3Aevil%2Fsecrets"))],
+        body: vec![],
+        peer: None,
+    });
+    let got = g.request(ask(
+        "GET",
+        "/search/issues",
+        &[],
+        &[("q", "repo:acme/widgets")],
+    ));
+    assert!(
+        matches!(got, Err(Error::RefusedAfterSend(Rule::Redirect))),
+        "{got:?}"
+    );
+    assert_eq!(g.wire().urls.len(), 1);
+}
+
+/// A text of many searches each nested in the arguments of the one
+/// before it is made and held in time that grows with its length alone:
+/// sixteen thousand of them, about 400 KB, within a second in a debug
+/// build, where a scan per search took many.
+#[test]
+fn a_text_of_many_nested_searches_is_made_and_held_in_bounded_time() {
+    let n = 16_000;
+    let text = format!(
+        "query S($q: String!) {{ x{}{} }}",
+        "search(query: $q, a: [".repeat(n),
+        "])".repeat(n)
+    );
+    let started = Instant::now();
+    let made = Operation::new("S", Kind::Query, &sum(&text), &text).unwrap();
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        Grant::new(
+            vec![Origin::new(
+                "api",
+                "https://api.example.com",
+                true,
+                &["POST"],
+                Body::Bounded(1 << 20),
+            )
+            .unwrap()],
+            &[],
+            &[],
+        )
+        .unwrap(),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys,
+    );
+    let mut route = persisted(made, false);
+    route.body = Some(1 << 20);
+    g.begin(call(vec![route], 0), soon(), None).unwrap();
+    for _ in 0..3 {
+        g.request(post(
+            r#"{"operation":"S","variables":{"q":"repo:acme/widgets"}}"#,
+        ))
+        .unwrap();
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
 }

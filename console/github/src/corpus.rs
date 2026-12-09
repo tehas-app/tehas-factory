@@ -711,7 +711,7 @@ mod tests {
 
     /// The search strings that ask another repository's issues, or more
     /// than this one's, or that the gate cannot read as one repository's.
-    const WIDER: [&str; 43] = [
+    const WIDER: [&str; 63] = [
         "repo:evil/secrets is:issue",
         "is:issue repo:evil/secrets",
         "repo:acme/widgets-evil is:issue",
@@ -755,6 +755,26 @@ mod tests {
         "repo:acme/widgets label:\"x\u{a0}repo:evil/secrets\"",
         "repo:acme/widgets \"x\u{2028}repo:evil/secrets\"",
         "repo:acme/widgets \"a\u{feff}b\"",
+        "repo:acme/widgets \"a\u{201d} repo:evil/secrets \u{201c}b\"",
+        "repo:acme/widgets \"x\u{201d} repo:evil/secrets \u{201c}y\"",
+        "repo:acme/widgets \"x\u{ff02} repo:evil/secrets \u{ff02}y\"",
+        "repo:acme/widgets \"x\u{2033} repo:evil/secrets \u{2033}y\"",
+        "repo:acme/widgets \"x\u{2019}y\"",
+        "repo:acme/widgets \"x\u{180e}repo:evil/secrets\"",
+        "repo:acme/widgets \"x\u{ad}y\"",
+        "repo:acme/widgets \"x\u{3164}y\"",
+        "repo:acme/widgets \"x\u{115f}y\"",
+        "repo:acme/widgets \"x\u{ffa0}y\"",
+        "repo:acme/widgets \"x\u{17b4}y\"",
+        "repo:acme/widgets \"x\u{e0020}y\"",
+        "repo:acme/widgets \"x\u{e0100}y\"",
+        "repo:acme/widgets |",
+        "repo:acme/widgets x|y",
+        "repo:acme/widgets [repo:evil/secrets]",
+        "repo:acme/widgets {x}",
+        "repo:acme/widgets <x",
+        "repo:acme/widgets x>",
+        "repo:acme/widgets 'x'",
     ];
 
     const SEARCH_REFUSED: Option<&str> = Some("a GraphQL search of another repository");
@@ -851,8 +871,9 @@ mod tests {
 
     /// The search strings of our own repository the adapter's searches
     /// send.
-    const OURS: [&str; 6] = [
+    const OURS: [&str; 7] = [
         "repo:acme/widgets is:issue",
+        "repo:acme/widgets is:issue in:title \"h\u{e9}llo\" \"\u{65e5}\u{672c}\" \"don't\" \"a<b>c|[d]\"",
         "repo:Acme/Widgets is:issue is:open",
         " repo:acme/widgets  is:issue label:\"kind:bug\" sort:updated-desc ",
         "repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
@@ -1118,9 +1139,133 @@ mod tests {
         );
     }
 
+    /// A search path an encoded `/` and `..` reach from under `repos/`,
+    /// or a `search` segment with more after it, is a REST search too: it
+    /// is held to the rule, which takes `search/issues` spelt so alone.
+    #[test]
+    fn a_rest_search_hidden_in_an_endpoint_is_refused() {
+        for endpoint in [
+            "repos/..%2Fsearch%2Fissues",
+            "repos/x/..%2F..%2Fsearch/issues",
+            "repos/acme/widgets/..%2F..%2F..%2Fsearch/issues",
+            "repos/acme/widgets%2F..%2F..%2F..%2Fsearch/issues",
+            "search;x/issues",
+            "Search%3Bx/issues",
+        ] {
+            assert_eq!(
+                refused(
+                    &["api", "-X", "GET", endpoint, "-f", "q=repo:evil/secrets"],
+                    "acme/widgets"
+                ),
+                REST_REFUSED,
+                "{endpoint}"
+            );
+        }
+        for endpoint in [
+            "repos/acme/widgets/collaborators/..%2F..%2Fx%3Fy/permission",
+            "repos/acme/search/issues/1",
+            "repos/acme/searches/issues",
+        ] {
+            assert_eq!(
+                refused(&["api", endpoint], "acme/widgets"),
+                None,
+                "{endpoint}"
+            );
+        }
+    }
+
+    /// gh's words other than `api` are a short list the host sends:
+    /// `release download` and `label create`, each of the handle's
+    /// repository named once. Any other command, a search flag, or another
+    /// repository is refused, so no spelling of a search skips the rule.
+    #[test]
+    fn a_gh_command_outside_the_list_is_refused() {
+        for args in [
+            &["search", "issues", "--repo", "evil/secrets", "x"][..],
+            &["search", "issues", "repo:evil/secrets"],
+            &["issue", "list", "-R", "evil/secrets", "--search", "x"],
+            &["issue", "list", "--search", "repo:evil/secrets"],
+            &["pr", "list", "--search", "repo:evil/secrets"],
+            &["issue", "list", "-R", "acme/widgets"],
+            &["release", "view", "v1", "--repo", "acme/widgets"],
+            &["release", "download", "--repo=evil/secrets", "--", "v1"],
+            &["release", "download", "-R", "evil/secrets", "--", "v1"],
+            &["release", "download", "-Revil/secrets", "--", "v1"],
+            &["release", "download", "--repo", "evil/secrets", "--", "v1"],
+            &["release", "download", "--", "v1"],
+            &[
+                "release",
+                "download",
+                "--repo=acme/widgets",
+                "--repo=evil/secrets",
+                "--",
+                "v1",
+            ],
+            &["label", "create", "x", "--repo", "evil/secrets", "--force"],
+            &["label", "create", "x", "--force"],
+            &[
+                "label",
+                "create",
+                "x",
+                "--repo",
+                "acme/widgets",
+                "--search",
+                "x",
+            ],
+            &["label", "create", "x", "--repo", "acme/widgets", "-S", "x"],
+            &["graphql"],
+            &[],
+        ] {
+            assert!(refused(args, "acme/widgets").is_some(), "{args:?}");
+        }
+        for args in [
+            &[
+                "release",
+                "download",
+                "--repo=acme/widgets",
+                "--pattern=a.tgz",
+                "--output=/x/y",
+                "--",
+                "-R",
+            ][..],
+            &[
+                "label",
+                "create",
+                "tehas:running",
+                "--repo",
+                "acme/widgets",
+                "--color",
+                "aabbcc",
+                "--description",
+                "A cycle runs",
+                "--force",
+            ],
+            &["api", "repos/acme/widgets/issues/1"],
+        ] {
+            assert_eq!(refused(args, "acme/widgets"), None, "{args:?}");
+        }
+    }
+
+    /// A text of many searches each nested in the arguments of the one
+    /// before it is read in time that grows with its length alone: sixteen
+    /// thousand of them, about 400 KB, within a second in a debug build.
+    #[test]
+    fn a_text_of_many_nested_searches_is_read_in_bounded_time() {
+        let n = 16_000;
+        let text = format!(
+            "query S($q: String!) {{ x{}{} }}",
+            "search(query: $q, a: [".repeat(n),
+            "])".repeat(n)
+        );
+        let started = std::time::Instant::now();
+        assert_eq!(searched(&text), Some(vec!["q".to_string()]));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
+
     /// Texts that search with anything but one variable as the `query` of
     /// `search`. The adapter's laws run the same.
-    const HIDDEN: [&str; 9] = [
+    const HIDDEN: [&str; 11] = [
         "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
         "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
         "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
@@ -1130,6 +1275,8 @@ mod tests {
         "query S($q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
         "query S($q: String!) { search(type: ISSUE, query: $q, first: 5) { issueCount } a: search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
         "query S($q: String!) { a\u{a0}search(type: ISSUE, query: $q) { issueCount } }",
+        "query S($ q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
+        "query S($,q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
     ];
 
     /// A text that searches with anything but one variable as the `query`
