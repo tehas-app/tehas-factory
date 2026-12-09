@@ -267,7 +267,7 @@ fn plain_segments(path: &str) -> Vec<String> {
 fn documents(path: &str) -> bool {
     plain_segments(path.trim_end_matches('/'))
         .last()
-        .is_some_and(|s| names(s, "GraphQL"))
+        .is_some_and(|s| names(s, "graphql"))
 }
 
 /// Whether a route of `call` searches: its path reaches a search, or its

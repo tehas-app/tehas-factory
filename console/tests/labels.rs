@@ -93,7 +93,7 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
         w.gh()
             .lines()
             .filter(|l| {
-                l.split_once("--repo acme/widget ")
+                l.split_once("--repo=acme/widget ")
                     .is_some_and(|(_, rest)| rest.contains("--force"))
             })
             .count(),
@@ -102,7 +102,7 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
     has(&r.out, "made the tehas labels");
     let gh = w.gh();
     for (name, _) in &rows {
-        has(&gh, &format!("label create {name} --repo acme/widget"));
+        has(&gh, &format!("label create {name} --repo=acme/widget"));
     }
     // The question label and the planning labels among them.
     for name in [
@@ -273,7 +273,7 @@ fn a_labels_description_reaches_gh_as_one_argument_as_the_table_has_it() {
     has(
         &w.gh(),
         &format!(
-            "label create {} --repo acme/widget --color {} --description {} --force",
+            "label create {} --repo=acme/widget --color={} --description={} --force",
             cols[0], cols[1], cols[2]
         ),
     );

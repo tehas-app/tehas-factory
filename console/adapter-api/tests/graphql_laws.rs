@@ -1166,18 +1166,26 @@ fn ask(method: &str, path: &str, args: &[(&str, &str)], query: &[(&str, &str)]) 
     }
 }
 
+/// The path of the route of kind GraphQL in api/'s sample route table.
+fn endpoint() -> String {
+    let sample: serde_json::Value =
+        serde_json::from_str(include_str!("../../../api/adapter-routes.sample.json")).unwrap();
+    sample["routes"][2]["path"].as_str().unwrap().to_string()
+}
+
 /// The GraphQL endpoint takes a persisted operation's name alone: a route
 /// of no operation there, however its path is spelt, never begins, and
 /// one whose filled path lands there is refused, so a document with an
 /// inline search has no way out. A path that only starts so passes.
 #[test]
 fn a_plain_route_at_the_graphql_endpoint_is_refused() {
-    let lower = "/GraphQL".to_ascii_lowercase();
+    let endpoint = endpoint();
+    let api = format!("/api{endpoint}");
     for path in [
-        lower.as_str(),
+        endpoint.as_str(),
         "/GraphQL",
         "/GRAPHQL/",
-        "/api/GraphQL",
+        api.as_str(),
         "/%67raphQL",
         "/GraphQL;x",
     ] {
@@ -1190,21 +1198,18 @@ fn a_plain_route_at_the_graphql_endpoint_is_refused() {
     filled.vars = vec![(s("x"), Var::Adapter(Type::Label))];
     let mut g = gate();
     g.begin(call(vec![filled], 1), soon(), None).unwrap();
-    let mut req = ask("POST", "/{x}", &[("x", "GraphQL")], &[]);
+    let mut req = ask("POST", "/{x}", &[("x", &endpoint[1..])], &[]);
     req.body = Some(inline.as_bytes().to_vec());
     assert_eq!(refused(g.request(req)), Rule::Route);
     nothing_sent(&g, Rule::Route);
     let mut g = gate();
-    g.begin(
-        call(vec![plain("POST", "/GraphQLx", vec![])], 1),
-        soon(),
-        None,
-    )
-    .unwrap();
-    let mut req = ask("POST", "/GraphQLx", &[], &[]);
+    let beside = format!("{endpoint}x");
+    g.begin(call(vec![plain("POST", &beside, vec![])], 1), soon(), None)
+        .unwrap();
+    let mut req = ask("POST", &beside, &[], &[]);
     req.body = Some(b"{}".to_vec());
     g.request(req).unwrap();
-    assert_eq!(g.wire().urls, ["https://api.example.com/GraphQLx"]);
+    assert_eq!(g.wire().urls, [format!("https://api.example.com{beside}")]);
 }
 
 /// The keys of the REST issue search: its string and its paging.
@@ -1459,5 +1464,76 @@ fn a_text_of_many_nested_searches_is_made_and_held_in_bounded_time() {
         g.request(post(&named("S"))).unwrap();
     }
     let took = started.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+/// A persisted operation's route takes no query key, nor does any route
+/// at the GraphQL endpoint: a key such as `query`, `variables` or
+/// `operationName` would carry text no check has read in the URL of the
+/// operation's request. Such a call never begins, and says why. A
+/// persisted route of no key begins and sends no query string, and a
+/// query the adapter adds to one is refused before its first byte.
+#[test]
+fn a_persisted_route_with_a_query_key_never_begins() {
+    let endpoint = endpoint();
+    for key in ["query", "variables", "operationName"] {
+        for (path, why) in [
+            (
+                "/operations",
+                "a route of a persisted operation takes no query key",
+            ),
+            (
+                endpoint.as_str(),
+                "a route at the GraphQL endpoint takes no query key",
+            ),
+        ] {
+            let mut route = labels();
+            route.path = s(path);
+            route.query = vec![(s(key), Type::Text(4096))];
+            let begun = gate().begin(call(vec![route], 0), soon(), None);
+            match begun {
+                Err(Begin::Invalid(said)) => assert!(said.ends_with(why), "{key} {path}: {said}"),
+                other => panic!("{key} {path}: {other:?}"),
+            }
+        }
+    }
+    for path in ["/operations", endpoint.as_str()] {
+        let mut route = labels();
+        route.path = s(path);
+        let mut g = gate();
+        g.begin(call(vec![route], 0), soon(), None).unwrap();
+        let mut req = post(r#"{"operation":"Labels","variables":{}}"#);
+        req.path = s(path);
+        g.request(req.clone()).unwrap();
+        assert_eq!(g.wire().urls, [format!("https://api.example.com{path}")]);
+        let mut g = gate();
+        let mut route = labels();
+        route.path = s(path);
+        g.begin(call(vec![route], 0), soon(), None).unwrap();
+        req.query = vec![(
+            s("query"),
+            s("query { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }"),
+        )];
+        assert_eq!(refused(g.request(req)), Rule::Query);
+        nothing_sent(&g, Rule::Query);
+    }
+}
+
+/// A text of many searches, each of its own variable, is made and held
+/// in time that grows with its length alone: sixteen thousand of them,
+/// about 1 MB, within a second in a debug build, where a scan of the
+/// variables found per search took several.
+#[test]
+fn a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time() {
+    let n = 16_000;
+    let defs: Vec<String> = (0..n).map(|i| format!("$q{i}: String!")).collect();
+    let fields: String = (0..n)
+        .map(|i| format!("s{i}: search(query: $q{i}, first: 1) {{ issueCount }} "))
+        .collect();
+    let text = format!("query S({}) {{ {fields}}}", defs.join(", "));
+    let started = Instant::now();
+    let made = Operation::new("S", Kind::Query, &sum(&text), &text);
+    let took = started.elapsed();
+    assert!(made.is_ok());
     assert!(took < Duration::from_secs(1), "{took:?}");
 }

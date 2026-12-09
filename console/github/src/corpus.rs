@@ -283,9 +283,10 @@ const COMMAND: &str = "a gh command the gate does not take";
 /// field of another repository than `repo`, or a search string
 /// ([`searched`]) that is not [`one_repository`] of `repo`, given as
 /// anything but one `-f` field; or a REST search that is not
-/// [`rest_search`]'s. An endpoint is a REST search where its path, fully
-/// decoded and each `..` taken back as a server that decodes an encoded
-/// `/` would, has a segment that [`names`] `search` and is not under
+/// [`rest_search`]'s. An endpoint's path is read fully decoded and each
+/// `..` taken back, as a server that decodes an encoded `/` would: it is
+/// the GraphQL endpoint where its last segment [`names`] it, and a REST
+/// search where a segment [`names`] `search` and it is not under
 /// `repos/`.
 ///
 /// It checks a document against the whole corpus, not against the
@@ -316,10 +317,6 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
         }
         let path = decoded(e);
         let path = path.split(['?', '#']).next().unwrap_or("");
-        let mut segments = path.trim_end_matches('/').split('/');
-        if segments.next_back() == Some("graphql") {
-            return Some("a GraphQL request at another spelling of its endpoint");
-        }
         let mut kept: Vec<&str> = Vec::new();
         for s in path.split('/') {
             match s {
@@ -329,6 +326,10 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
                 }
                 s => kept.push(s),
             }
+        }
+        let last = kept.iter().rev().find(|s| !s.is_empty());
+        if last.is_some_and(|s| names(s, "graphql")) {
+            return Some("a GraphQL request at another spelling of its endpoint");
         }
         if kept.first() == Some(&"repos") || !kept.iter().any(|s| names(s, "search")) {
             return None;
@@ -378,12 +379,31 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
 /// The check of gh's `release download` or `label create`, `words` those
 /// after the command: None where they name `repo` once, by `--repo`,
 /// `--repo=` or `-R`, before any `--`, and no search flag. A group of
-/// short flags that holds `R` or `S` is refused rather than read.
-/// Anything else is [`COMMAND`].
+/// short flags that holds `R` or `S` is refused rather than read. gh
+/// takes the word after a flag that takes a value, or after a group of
+/// short flags whose last does, as its value, a `--` too: one that starts
+/// with `-` is refused, so no repository flag hides as a value. In a
+/// group, an earlier such flag takes the rest of the group. Anything
+/// else is [`COMMAND`].
 fn held_to(words: &[&str], repo: &str) -> Option<&'static str> {
+    const VALUED: [&str; 12] = [
+        "-p",
+        "--pattern",
+        "-O",
+        "--output",
+        "-D",
+        "--dir",
+        "-A",
+        "--archive",
+        "-c",
+        "--color",
+        "-d",
+        "--description",
+    ];
     let mut named = Vec::new();
     let mut words = words.iter();
     while let Some(&w) = words.next() {
+        let short = w.starts_with('-') && !w.starts_with("--");
         if w == "--" {
             break;
         }
@@ -391,11 +411,19 @@ fn held_to(words: &[&str], repo: &str) -> Option<&'static str> {
             named.push(words.next().copied().unwrap_or(""));
         } else if let Some(r) = w.strip_prefix("--repo=").or(w.strip_prefix("-R")) {
             named.push(r);
-        } else if w == "--search"
-            || w.starts_with("--search=")
-            || (w.starts_with('-') && !w.starts_with("--") && w.contains(['R', 'S']))
+        } else if w == "--search" || w.starts_with("--search=") || (short && w.contains(['R', 'S']))
         {
             return Some(COMMAND);
+        } else if VALUED.contains(&w)
+            || (short
+                && w[1..]
+                    .find(['p', 'O', 'D', 'A', 'c', 'd'])
+                    .is_some_and(|i| i + 2 == w.len()))
+        {
+            match words.next() {
+                Some(v) if !v.starts_with('-') => {}
+                _ => return Some(COMMAND),
+            }
         }
     }
     (named != [repo]).then_some(COMMAND)
@@ -1198,6 +1226,8 @@ mod tests {
     /// A search path an encoded `/` and `..` reach from under `repos/`,
     /// or a `search` segment with more after it, is a REST search too: it
     /// is held to the rule, which takes `search/issues` spelt so alone.
+    /// The GraphQL endpoint an encoded `/` and a dot segment reach, or a
+    /// segment that starts with its name before a `;`, is its endpoint.
     #[test]
     fn a_rest_search_hidden_in_an_endpoint_is_refused() {
         for endpoint in [
@@ -1217,6 +1247,28 @@ mod tests {
                 "{endpoint}"
             );
         }
+        let inline = "query=query { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }";
+        for endpoint in [
+            "graphql%2F.",
+            "graphql%2Fx%2F..",
+            "graphql;x",
+            "graphql%3Bx",
+            "graphql%2F%2E",
+            "GraphQL%2Fx%2F%2E%2E",
+            "x%2F..%2Fgraphql%2F.",
+            "https://api.github.com/graphql%2F.",
+        ] {
+            for args in [
+                &["api", endpoint, "-f", inline][..],
+                &["api", "-X", "POST", endpoint, "-f", inline],
+            ] {
+                assert_eq!(
+                    refused(args, "acme/widgets"),
+                    Some("a GraphQL request at another spelling of its endpoint"),
+                    "{args:?}"
+                );
+            }
+        }
         for endpoint in [
             "repos/acme/widgets/collaborators/..%2F..%2Fx%3Fy/permission",
             "repos/acme/search/issues/1",
@@ -1234,6 +1286,9 @@ mod tests {
     /// `release download` and `label create`, each of the handle's
     /// repository named once. Any other command, a search flag, or another
     /// repository is refused, so no spelling of a search skips the rule.
+    /// A flag that takes a value takes the next word, a `--` too, so a
+    /// value that starts with `-` is refused: a repository flag there
+    /// would be no flag to gh.
     #[test]
     fn a_gh_command_outside_the_list_is_refused() {
         for args in [
@@ -1279,6 +1334,55 @@ mod tests {
                 "evil/secrets",
             ],
             &["label", "create", "x", "--repo", "acme/widgets", "-fS", "x"],
+            &[
+                "release",
+                "download",
+                "--pattern",
+                "--repo=acme/widgets",
+                "v1",
+            ],
+            &["release", "download", "--pattern", "--repo", "acme/widgets"],
+            &["release", "download", "--pattern", "-R", "acme/widgets"],
+            &["release", "download", "-O", "-Racme/widgets", "v1"],
+            &["release", "download", "--dir", "--repo=acme/widgets"],
+            &["release", "download", "-A", "--repo=acme/widgets"],
+            &["release", "download", "--repo=acme/widgets", "--pattern"],
+            &["label", "create", "--description", "--repo", "acme/widgets"],
+            &["label", "create", "x", "-c", "--repo=acme/widgets"],
+            &["label", "create", "x", "-fc", "--repo=acme/widgets"],
+            &["label", "create", "x", "-d", "-R", "acme/widgets"],
+            &[
+                "label",
+                "create",
+                "x",
+                "--repo",
+                "acme/widgets",
+                "--description",
+                "--",
+                "--repo",
+                "evil/secrets",
+            ],
+            &[
+                "label",
+                "create",
+                "x",
+                "--repo",
+                "acme/widgets",
+                "--color",
+                "--",
+                "--repo",
+                "evil/secrets",
+            ],
+            &[
+                "release",
+                "download",
+                "--repo",
+                "acme/widgets",
+                "--pattern",
+                "--",
+                "--repo",
+                "evil/secrets",
+            ],
             &["graphql"],
             &[],
         ] {
@@ -1309,6 +1413,31 @@ mod tests {
             &["api", "repos/acme/widgets/issues/1"],
             &["release", "download", "-Racme/widgets", "--", "v1"],
             &["release", "download", "-R", "acme/widgets", "--", "v1"],
+            &["release", "download", "-Racme/widgets", "-pa.d", "--", "v1"],
+            &[
+                "release",
+                "download",
+                "--repo",
+                "acme/widgets",
+                "-p",
+                "a.tgz",
+                "-O",
+                "/x/y",
+                "--",
+                "v1",
+            ],
+            &[
+                "label",
+                "create",
+                "x",
+                "-c",
+                "aabbcc",
+                "-d",
+                "A cycle runs",
+                "-R",
+                "acme/widgets",
+                "-f",
+            ],
         ] {
             assert_eq!(refused(args, "acme/widgets"), None, "{args:?}");
         }
@@ -1328,6 +1457,25 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(searched(&text), Some(vec!["q".to_string()]));
         let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
+
+    /// A text of many searches, each of its own variable, is read in time
+    /// that grows with its length alone: sixteen thousand of them, about
+    /// 1 MB, within a second in a debug build.
+    #[test]
+    fn a_text_of_many_searches_of_distinct_variables_is_read_in_bounded_time() {
+        let n = 16_000;
+        let defs: Vec<String> = (0..n).map(|i| format!("$q{i}: String!")).collect();
+        let fields: String = (0..n)
+            .map(|i| format!("s{i}: search(query: $q{i}, first: 1) {{ issueCount }} "))
+            .collect();
+        let text = format!("query S({}) {{ {fields}}}", defs.join(", "));
+        let started = std::time::Instant::now();
+        let found = searched(&text).expect("searches");
+        let took = started.elapsed();
+        assert_eq!(found.len(), n);
+        assert_eq!(found[n - 1], format!("q{}", n - 1));
         assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 
