@@ -2206,63 +2206,75 @@ fn commit(text: String) -> Got<CommitId> {
     CommitId::new(text).map_err(|_| from::MALFORMED)
 }
 
-/// The authority a remote names: the host its text gives, with its port
-/// and without user info, path or scheme, as the three forms a
-/// {@link GitRemote} takes hold it. The authority ends where the program
-/// that reads it ends it: an `https` URL at the first `/`, `?` or `#`, as
-/// curl reads it; an `ssh` URL at the first `/` alone, as git reads it,
-/// so a `?` or `#` before that is in the authority and refused; the short
-/// `user@host:path` form at the first `:`. The user is taken off at the
-/// last `@` of the authority, where ssh splits the destination git hands
-/// it. `None` where the text names no host the rule could judge: no host,
-/// a backslash anywhere (the URL reader takes it for `/`), an authority
-/// with a character outside letters, digits and `.:@_-`, an authority or
-/// host that begins with `-` (ssh would read it as an option), or user
-/// info on the one form that has no user to strip.
+/// The host a remote names, with its port, read by a grammar over the
+/// whole text. Only three forms are taken:
+///
+/// - `https://HOST[:PORT]/PATH`
+/// - `ssh://[USER@]HOST[:PORT]/PATH`
+/// - `USER@HOST:PATH`, where the user tells git it is not a local path
+///
+/// A USER is letters, digits and `._-`; a HOST is letters, digits, `.` and
+/// `-` and does not begin with `.`; a PORT is one to five digits; a PATH is
+/// segments of letters, digits and `._-` joined by single `/`, with one
+/// trailing `/` allowed and no segment of dots alone. No part begins with
+/// `-`, which ssh would read as an option. Every other text is `None`:
+/// git and ssh read more of a remote than its authority (an `@[` or a
+/// percent escape in the path moves the host), so only a text that leaves
+/// them nothing to read another way is judged. That leaves one `@` at
+/// most, and only before the host.
 fn remote_authority(text: &str) -> Option<String> {
-    if text.contains('\\') {
-        return None;
-    }
-    let (authority, host) = if let Some(rest) = text.strip_prefix("https://") {
-        let authority = rest.split(['/', '?', '#']).next()?;
-        if authority.contains('@') {
-            return None;
-        }
-        (authority, authority)
+    let (authority, path) = if let Some(rest) = text.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/')?;
+        (host_port(authority)?, path)
     } else if let Some(rest) = text.strip_prefix("ssh://") {
-        let authority = rest.split('/').next()?;
-        let host = authority
-            .rsplit_once('@')
-            .map_or(authority, |(_, host)| host);
-        (authority, host)
+        let (authority, path) = rest.split_once('/')?;
+        let host = match authority.split_once('@') {
+            Some((user, host)) if remote_word(user, b"._-") => host,
+            Some(_) => return None,
+            None => authority,
+        };
+        (host_port(host)?, path)
     } else {
-        // The short form: a user, an `@` and the host before the first
-        // colon, which opens the path.
-        let (authority, path) = text.split_once(':')?;
-        let (user, host) = authority.rsplit_once('@')?;
-        if user.is_empty() || path.is_empty() {
+        let (user, rest) = text.split_once('@')?;
+        let (host, path) = rest.split_once(':')?;
+        if !remote_word(user, b"._-") || !remote_host(host) {
             return None;
         }
-        (authority, host)
+        (host.to_ascii_lowercase(), path)
     };
-    if !authority_chars(authority) || authority.starts_with('-') || host.starts_with('-') {
-        return None;
-    }
-    // A URL carries its port with its host: the gate's rule compares the
-    // port too, so it is kept.
-    let name = host.split(':').next().unwrap_or("");
-    if name.is_empty() {
-        return None;
-    }
-    Some(host.to_ascii_lowercase())
+    remote_path(path).then_some(authority)
 }
 
-/// Whether every character of a remote's authority is one a host name, a
-/// port or a plain user may hold: no percent sign, no backslash, no space.
-fn authority_chars(authority: &str) -> bool {
-    authority
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'@' | b'_' | b'-'))
+/// Whether a part of a remote is one or more letters, digits and `more`,
+/// and does not begin with `-`.
+fn remote_word(part: &str, more: &[u8]) -> bool {
+    !part.is_empty()
+        && !part.starts_with('-')
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || more.contains(&b))
+}
+
+fn remote_host(host: &str) -> bool {
+    remote_word(host, b".-") && !host.starts_with('.')
+}
+
+/// A host and its port, lower cased: the gate's rule compares the port
+/// too, so it is kept.
+fn host_port(authority: &str) -> Option<String> {
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let port_ok =
+        port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    (remote_host(host) && port_ok).then(|| authority.to_ascii_lowercase())
+}
+
+fn remote_path(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    path.split('/')
+        .all(|seg| remote_word(seg, b"._-") && seg.bytes().any(|b| b != b'.'))
 }
 
 /// Whether a remote's text names a host this host may serve. Each allowed
@@ -3152,7 +3164,7 @@ mod laws {
 
     #[test]
     fn a_remote_of_an_allowed_host_holds() {
-        let allowed = hosts(&["good.example"]);
+        let allowed = hosts(&["good.example", "github.com"]);
         for text in [
             "https://good.example/tehas-app/tehas-factory.git",
             "https://GOOD.example/tehas-app/tehas-factory.git",
@@ -3162,6 +3174,16 @@ mod laws {
             "ssh://git@GOOD.example/tehas-app/tehas-factory.git",
             "ssh://git@good.example/o/p.git",
             "git@good.example:tehas-app/tehas-factory.git",
+            "https://github.com/o/p.git",
+            "ssh://git@github.com/o/p.git",
+            "git@github.com:o/p.git",
+            "https://github.com:443/o/p.git",
+            "ssh://git@github.com:443/o/p.git",
+            "https://github.com/o/p/",
+            "ssh://git@github.com/o/p",
+            "git@github.com:p.git",
+            "git@github.com:22/r",
+            "ssh://git.user_1@github.com/o.x/p_y-z.git",
         ] {
             assert!(remote_holds(&allowed, text), "the rule refused {text}");
         }
@@ -3211,33 +3233,162 @@ mod laws {
             "-git@good.example:o/p",
             "not a remote at all",
             "",
+            // `@[` in the path: git takes the bracketed text as the host.
+            "git@good.example:o/@[evil.example]:p",
+            "ssh://git@good.example/@[evil.example]/r",
+            "ssh://git@good.example/%40%5Bevil.example%5D/r",
+            "ssh://good.example/x@[evil.example]/r",
+            "user@evil.example@good.example:o/p",
+            "ssh://user:pass@good.example/r",
+            "ssh://git@good.example:/r",
+            "ssh://git@good.example:22/r",
+            "ssh://git@[good.example]/r",
+            "git@[good.example]:o/p",
+            "good.example:o/p",
+            "https://good.example",
+            "https://good.example/",
         ] {
             assert!(!remote_holds(&allowed, text), "the rule let {text} through");
         }
     }
 
+    /// The grammar reads the host and port it holds, lower cased, and the
+    /// gate's rule judges them; a port is kept for that rule to judge.
     #[test]
-    fn a_remote_names_the_host_after_the_last_at_sign_as_ssh_does() {
+    fn a_remote_in_the_grammar_names_its_host_and_port() {
         for (text, host) in [
-            ("ssh://git@good.example@evil.example/r", "evil.example"),
-            ("ssh://user:pass@good.example/r", "good.example"),
-            ("git@good.example@evil.example:o/p", "evil.example"),
-            ("user@evil.example@good.example:o/p", "good.example"),
+            ("https://Good.Example/o/p.git", "good.example"),
+            ("https://good.example:8443/o/p.git", "good.example:8443"),
+            ("ssh://git@GOOD.example:2222/o/p", "good.example:2222"),
+            ("ssh://good.example/o/p.git/", "good.example"),
+            ("git@Good.Example:o/p.git", "good.example"),
+            ("git@good.example:22/r", "good.example"),
+            ("ssh://git@192.0.2.1/r", "192.0.2.1"),
         ] {
             assert_eq!(remote_authority(text).as_deref(), Some(host), "{text}");
         }
     }
 
+    fn none_of(rule: &str, texts: &[&str]) {
+        for text in texts {
+            assert_eq!(remote_authority(text), None, "{rule}: {text} names a host");
+        }
+    }
+
+    #[test]
+    fn a_character_outside_a_part_names_no_host() {
+        let mut texts = Vec::new();
+        for c in [
+            "@", "[", "]", "%", "?", "#", "\\", ":", "~", " ", "\t", "\n", "\u{0}", "\u{7f}", "=",
+            "+", "!", "$", "'", "\"", ";", ",", "*", "é",
+        ] {
+            texts.push(format!("https://good.example/o{c}x/p.git"));
+            texts.push(format!("https://good{c}x.example/o/p.git"));
+            texts.push(format!("ssh://git{c}x@good.example/o/p.git"));
+            texts.push(format!("ssh://git@good{c}x.example/o/p.git"));
+            texts.push(format!("ssh://git@good.example/o{c}x/p.git"));
+            texts.push(format!("git{c}x@good.example:o/p.git"));
+            texts.push(format!("git@good{c}x.example:o/p.git"));
+            texts.push(format!("git@good.example:o{c}x/p.git"));
+            texts.push(format!("git@good.example:o/p.git{c}"));
+        }
+        texts.extend(
+            [
+                "ssh://git@good.example:22x/r",
+                "ssh://git@good.example:123456/r",
+                "ssh://git@.good.example/r",
+                "git@.good.example:o/p",
+                "https://good.example/o//p.git",
+                "git@good.example:/o/p.git",
+                "git@good.example:~o/p.git",
+                "ssh://git@good.example/~o/p.git",
+                "ssh://git@good.example//o/p.git",
+                "ssh://git@[::1]/r",
+                "ssh://git@::1/r",
+                "file:///o/p.git",
+                "http://good.example/o/p.git",
+                "git://good.example/o/p.git",
+                "ssh:/good.example/o/p.git",
+                "SSH://good.example/o/p.git",
+            ]
+            .map(String::from),
+        );
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        none_of("a character outside a part", &texts);
+    }
+
+    #[test]
+    fn a_second_at_sign_names_no_host() {
+        none_of(
+            "a second at sign",
+            &[
+                "ssh://git@good.example@evil.example/r",
+                "ssh://git@good.example/@evil.example/r",
+                "ssh://good.example/x@evil.example/r",
+                "git@good.example@evil.example:o/p",
+                "user@evil.example@good.example:o/p",
+                "git@good.example:o/@evil.example",
+                "https://good.example/o/p@evil.example",
+                "git@@good.example:o/p",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_dot_dot_segment_names_no_host() {
+        none_of(
+            "a dot dot segment",
+            &[
+                "https://good.example/../p.git",
+                "https://good.example/o/..",
+                "ssh://git@good.example/o/../p.git",
+                "ssh://git@good.example/../",
+                "git@good.example:../p.git",
+                "git@good.example:o/../../p",
+                "git@good.example:./p",
+                "git@good.example:..",
+            ],
+        );
+    }
+
     #[test]
     fn a_remote_ssh_would_read_as_an_option_names_no_host() {
-        for text in [
-            "ssh://-good.example/r",
-            "ssh://git@-good.example/r",
-            "ssh://-git@good.example/r",
-            "git@-good.example:o/p",
-            "-git@good.example:o/p",
-        ] {
-            assert_eq!(remote_authority(text), None, "{text} names a host");
-        }
+        none_of(
+            "a leading dash",
+            &[
+                "https://-good.example/o/p.git",
+                "https://good.example/-o/p.git",
+                "https://good.example/o/-p.git",
+                "ssh://-good.example/r",
+                "ssh://git@-good.example/r",
+                "ssh://-git@good.example/r",
+                "ssh://git@good.example/-oProxyCommand",
+                "ssh://git@good.example/o/-p",
+                "git@-good.example:o/p",
+                "-git@good.example:o/p",
+                "git@good.example:-oProxyCommand",
+                "git@good.example:o/-p",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_percent_anywhere_names_no_host() {
+        none_of(
+            "a percent",
+            &[
+                "https://good.example/o%2Fp.git",
+                "https://good%2eexample/o/p.git",
+                "ssh://git@good.example/%40%5Bevil.example%5D/r",
+                "ssh://git@good.example%40evil.example/r",
+                "ssh://git%40good.example@evil.example/r",
+                "ssh://git@good.example%2d/r",
+                "ssh://git@good.example:22%30/r",
+                "git@good.example%40evil:o/p",
+                "git%40x@good.example:o/p",
+                "git@good.example:o/%40%5Bevil.example%5D",
+                "git@good.example:o/p%",
+            ],
+        );
     }
 }
