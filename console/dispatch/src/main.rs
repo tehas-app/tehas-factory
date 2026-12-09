@@ -12,19 +12,21 @@
 //! leaves them (tehasbot loads them), $TEHAS_HOME, and gh, systemctl, curl,
 //! docker and $TEHAS_HOME/libexec/store from the PATH and the home.
 //!
-//! The poll's ports come from the operator's adapter, over the dispatcher's
+//! The poll's ports come from the operator's adapter only when the adapter
+//! host is installed: the adapter is on, and $TEHAS_HOME/libexec/tehas-adapter
+//! is there, where install.sh puts it. Then they come over the dispatcher's
 //! own caller socket (console/adapter-api, 10.5): the realm question is
 //! asked on the bare connection before the poll runs, and a host that is
-//! down, silent or unreadable stops the command there. Only a test or lab
-//! build under TEHAS_TEST_GH_STUB keeps the built-in GitHub adapter site,
-//! on the gh of its PATH. The mark word map stays
-//! host side on both branches: the host builds it at the site open and the
+//! down, silent or unreadable stops the command there. Otherwise, and in a
+//! test or lab build that keeps the gh stub, the poll takes the direct path:
+//! the GitHub adapter site on the gh of its PATH. The mark word map stays
+//! host side on both paths: the host builds it at the site open and the
 //! poll's answers flow over the seam unchanged (#3325).
 //!
 //! Exit: poll ends as tehasbot dispatch does; 64 an argument it does not know;
 //! 78 a setting tehas_load always leaves set is not set, state/account-ids
 //! keeps a bot only under its bare name (run console ids record), or the
-//! operator's adapter cannot be reached.
+//! adapter host is installed and cannot be reached.
 //! refresh has its own text and statuses: tehas refresh --help.
 
 use serde_json::{json, Map, Value};
@@ -125,9 +127,9 @@ fn main() {
     env["libexec"] = json!(tehas_dispatch::poll::here(Path::new(&home)));
     let settings = Settings::parse(&env);
     // The branch of the poll's ports is settled here, before the poll runs
-    // and before its wiring resolves the assignee: with the adapter setting
-    // on, the operator's realm question is asked on the bare connection
-    // now, so a host that is down, silent or unreadable stops the poll
+    // and before its wiring resolves the assignee: with the adapter host
+    // installed, the operator's realm question is asked on the bare
+    // connection now, so a host that is down, silent or unreadable stops the poll
     // before its lock, before any write and before a gh runs, with no
     // request of its own sent and no write handle asked anywhere.
     if let Err(why) = preflight(&|name| std::env::var(name).ok(), Path::new(&home)) {
@@ -159,12 +161,19 @@ fn main() {
 static OPERATOR: std::sync::OnceLock<std::sync::Arc<dyn tehas_ports::Site>> =
     std::sync::OnceLock::new();
 
-/// Whether the callers take the operator's adapter: always, but in a test or
-/// lab build under `TEHAS_TEST_GH_STUB`, which keeps the built-in path on the
-/// gh of its PATH. A release never reads that variable, and the load stops
-/// a non empty `TEHAS_ADAPTER` with 78, so nothing here reads the selector.
-fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
-    !tehas_core::features::gh_stub_in(&|name| lookup(name).unwrap_or_default())
+/// Whether the poll takes the operator's adapter: only when the adapter
+/// host is installed, which is the adapter on, so that install.sh installs
+/// its program, and that program in `home`'s libexec. A release that still
+/// builds the adapter installs none, so it takes the direct path, the gh of
+/// its PATH. So does a test or lab build that keeps the gh stub. Installed,
+/// the adapter is taken even when it is not ready: the preflight stops then.
+fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
+    let get = |name: &str| lookup(name).unwrap_or_default();
+    !tehas_core::features::gh_stub_in(&get)
+        && tehas_core::features::installs_in(&get)
+            .0
+            .contains(&"tehas-adapter")
+        && home.join("libexec").join("tehas-adapter").is_file()
 }
 
 /// The poll's preflight of the adapter branch: the operator's site over the
@@ -173,11 +182,11 @@ fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
 /// connection before any handle opens: `Err` names a host that is down,
 /// silent or unreadable, and the command stops on it before the poll runs,
 /// with no request of its own sent and no write handle asked anywhere. On
-/// the gh stub of a test, nothing is asked and nothing is kept. Its writes
-/// are pinned by the id on record under `home`, as the built-in site's are
+/// the direct path, nothing is asked and nothing is kept. Its writes are
+/// pinned by the id on record under `home`, as the direct site's are
 /// (#3437).
 fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(), String> {
-    if !adapter_on(lookup) {
+    if !adapter_on(lookup, home) {
         return Ok(());
     }
     let site = tehas_adapter_api::operator::connect_with(
@@ -192,9 +201,9 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
 }
 
 /// The site the poll's handles open on: the operator's site the preflight
-/// kept on the adapter branch, and `built_in` under a test's gh stub. On the
-/// adapter branch the built-in maker never runs: no site of the repository and no
-/// runner of gh is made at all. The mark word map of `mark_of` flows over
+/// kept on the adapter branch, and `built_in` on the direct path. On the
+/// adapter branch the direct maker never runs: no site of the repository and
+/// no runner of gh is made at all. The mark word map of `mark_of` flows over
 /// the seam unchanged either way: the host builds it at the site open and
 /// answers the words as it does today (#3325).
 fn poll_site(
@@ -415,10 +424,20 @@ mod tests {
         }
     }
 
-    /// The environment of an adapter run: the pairs the case adds, and no
-    /// gh stub, so the adapter branch answers.
+    /// The environment of an adapter run: the pairs the case adds, the
+    /// adapter named so that it is on, and no gh stub.
     fn on<'a>(pairs: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-        pairs.to_vec()
+        let mut all = vec![(tehas_core::features::TEST_VAR, "adapter")];
+        all.extend_from_slice(pairs);
+        all
+    }
+
+    /// A home where install.sh put the adapter host's program.
+    fn installed() -> PathBuf {
+        let home = temp("home");
+        std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
+        std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
+        home
     }
 
     /// A temporary directory with a short name, so a socket bound under it
@@ -484,41 +503,80 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_is_on_unless_a_test_keeps_the_gh_stub() {
-        // The truth table in this (test) build: the adapter always, but
-        // under the gh stub. A release never reads the stub's variable, so
-        // there every line is on; the selector is never read, for the load
-        // stops a non empty one with 78 before any caller starts.
+    fn the_adapter_is_taken_only_where_its_host_is_installed() {
+        // The truth table in this (test) build. The adapter is taken only
+        // when it is on, so install.sh installs its program, and the
+        // program is in the home; never under the gh stub. A release
+        // builds the adapter still, installs no program for it, and so
+        // takes the direct path on every line.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
-        let cases: &[(&[(&str, &str)], bool)] = &[
-            (&[], true),
-            (&[("TEHAS_ADAPTER", "")], true),
-            (&[("TEHAS_ADAPTER", "off")], true),
-            (&[("TEHAS_ADAPTER", "0")], true),
-            (&[(named, "adapter")], true),
-            (&[(stub, "")], true),
-            (&[(stub, " ")], true),
-            (&[(stub, "1")], false),
-            (&[(stub, "1"), ("TEHAS_ADAPTER", "on")], false),
-            (&[(stub, "1"), (named, "adapter")], false),
+        let (home, bare) = (installed(), no_home());
+        let cases: &[(&[(&str, &str)], &PathBuf, bool)] = &[
+            // Still building and not named: not installed.
+            (&[], &home, false),
+            (&[("TEHAS_ADAPTER", "")], &home, false),
+            (&[(named, "adapter-upstream")], &home, false),
+            // On, but its program is not in the home.
+            (&[(named, "adapter")], &bare, false),
+            // Installed.
+            (&[(named, "adapter")], &home, true),
+            (&[(named, "adapter"), ("TEHAS_ADAPTER", "")], &home, true),
+            (&[(named, "adapter"), (stub, "")], &home, true),
+            (&[(named, "adapter"), (stub, " ")], &home, true),
+            // The selector given a value turns it off.
+            (&[(named, "adapter"), ("TEHAS_ADAPTER", "on")], &home, false),
+            // The gh stub keeps the direct path.
+            (&[(named, "adapter"), (stub, "1")], &home, false),
+            (&[(stub, "1")], &home, false),
         ];
-        for (pairs, want) in cases {
-            assert_eq!(adapter_on(&lookup(pairs)), *want, "for {pairs:?}");
+        for (pairs, at, want) in cases {
+            assert_eq!(
+                adapter_on(&lookup(pairs), at),
+                *want,
+                "for {pairs:?} at {at:?}"
+            );
         }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_adapter_not_installed_is_direct_and_one_not_ready_stops() {
+        let named = (tehas_core::features::TEST_VAR, "adapter");
+        let home = installed();
+        // Not installed: still building, or its program not in the home.
+        // The direct path needs no socket directory and keeps no site.
+        preflight(&lookup(&[]), &home).expect("not named, the direct path");
+        preflight(&lookup(&[named]), &no_home()).expect("no program, the direct path");
+        // Installed and not ready: no socket directory, or one where
+        // nothing listens. The poll stops with the reason, never direct.
+        let Err(why) = preflight(&lookup(&[named]), &home) else {
+            panic!("an installed adapter with no socket directory ran direct");
+        };
+        assert!(why.contains(SOCK_DIR), "{why}");
+        let empty = temp("empty");
+        let Err(why) = preflight(
+            &lookup(&[named, (SOCK_DIR, empty.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("an installed adapter that serves nothing ran direct");
+        };
+        assert!(why.contains(Socket::Dispatch.name()), "{why}");
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn the_gh_stub_branch_asks_the_stub_alone_and_no_socket_directory() {
         let asked = Mutex::new(Vec::new());
-        // A test keeps the gh stub, so the built-in branch answers.
+        // A test keeps the gh stub, so the direct path answers.
         let found = |name: &str| -> Option<String> {
             asked.lock().unwrap().push(name.to_string());
             (name == tehas_core::features::GH_STUB_VAR).then(|| "1".to_string())
         };
-        preflight(&found, &no_home()).expect("the built-in branch needs no operator");
+        preflight(&found, &installed()).expect("the direct path needs no operator");
         // The only question was the stub's. Neither the selector nor the
-        // operator's socket directory is named, so the built-in branch goes
+        // operator's socket directory is named, so the direct path goes
         // looking for no host.
         assert_eq!(
             *asked.lock().unwrap(),
@@ -535,7 +593,7 @@ mod tests {
         let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
         let (name, dir) = served.env();
         let found = lookup(&on(&[(name, dir.to_str().unwrap())]));
-        preflight(&found, &no_home()).expect("the operator answers");
+        preflight(&found, &installed()).expect("the operator answers");
         assert!(OPERATOR.get().is_some(), "the preflight kept the site");
         // The realms came from the question on the bare connection.
         assert!(!poll_site(no_site).realms().is_empty());
@@ -641,9 +699,10 @@ mod tests {
         let world = Arc::new(world());
         let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
 
-        // The setting is on and the operator gave no directory.
+        // Installed, and the operator gave no directory.
+        let home = installed();
         let found = lookup(&on(&[]));
-        let Err(why) = preflight(&found, &no_home()) else {
+        let Err(why) = preflight(&found, &home) else {
             panic!("a poll ran with no socket directory to ask");
         };
         assert!(why.contains(SOCK_DIR), "{why}");
@@ -651,7 +710,7 @@ mod tests {
         // A directory given that holds no sockets.
         let empty = temp("empty");
         let found = lookup(&on(&[(SOCK_DIR, empty.to_str().unwrap())]));
-        let Err(why) = preflight(&found, &no_home()) else {
+        let Err(why) = preflight(&found, &home) else {
             panic!("a poll ran where nothing listens");
         };
         assert!(
@@ -662,7 +721,7 @@ mod tests {
         // A bound host that takes the bytes and answers nothing.
         let (broken, got) = broken_host();
         let found = lookup(&on(&[(SOCK_DIR, broken.to_str().unwrap())]));
-        let Err(why) = preflight(&found, &no_home()) else {
+        let Err(why) = preflight(&found, &home) else {
             panic!("a silent host answered as an operator");
         };
         assert!(why.contains("realm"), "{why} names the refused question");
@@ -688,6 +747,7 @@ mod tests {
         assert!(world.wrote().is_empty());
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&broken);
+        let _ = std::fs::remove_dir_all(&home);
         drop(served);
     }
 
