@@ -87,11 +87,11 @@ fn grant() -> Grant {
 }
 
 /// The graphql route of `operation`, `owner` and `name` filled by the host.
-fn graphql(operation: Operation, write: bool) -> Route {
+fn persisted(operation: Operation, write: bool) -> Route {
     Route {
         origin: s("api"),
         method: s("POST"),
-        path: s("/graphql"),
+        path: s("/operations"),
         vars: vec![
             (s("owner"), Var::Instance(s("acme"))),
             (s("name"), Var::Instance(s("widgets"))),
@@ -100,7 +100,7 @@ fn graphql(operation: Operation, write: bool) -> Route {
         body: Some(4096),
         write,
         idempotent: false,
-        graphql: Some(operation),
+        persisted: Some(operation),
     }
 }
 
@@ -117,8 +117,8 @@ fn call(routes: Vec<Route>, writes: u32) -> Call {
 fn reads() -> Call {
     call(
         vec![
-            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
-            graphql(op("Labels", Kind::Query, LABELS), false),
+            persisted(op("TicketExtras", Kind::Query, EXTRAS), false),
+            persisted(op("Labels", Kind::Query, LABELS), false),
         ],
         0,
     )
@@ -143,7 +143,7 @@ fn post(body: &str) -> Outbound {
     Outbound {
         origin: s("api"),
         method: s("POST"),
-        path: s("/graphql"),
+        path: s("/operations"),
         args: vec![],
         query: vec![],
         headers: vec![(s("Content-Type"), s("application/json"))],
@@ -165,8 +165,17 @@ fn nothing_sent(g: &Gate<FakeWire, FakeKeys>, rule: Rule) {
     assert_eq!(last.decision, Decision::Refused(rule));
 }
 
-fn sent_json(g: &Gate<FakeWire, FakeKeys>, k: usize) -> serde_json::Value {
-    serde_json::from_slice(&g.wire().seen[k]).expect("a JSON body")
+/// The JSON text at `at` in the body of the `k`th request sent, `null`
+/// where it has none.
+fn sent(g: &Gate<FakeWire, FakeKeys>, k: usize, at: &str) -> String {
+    let body: serde_json::Value = serde_json::from_slice(&g.wire().seen[k]).expect("a JSON body");
+    body.pointer(at)
+        .map_or_else(|| s("null"), ToString::to_string)
+}
+
+/// `v` as JSON text.
+fn js(v: impl serde::Serialize) -> String {
+    serde_json::to_string(&v).unwrap()
 }
 
 #[test]
@@ -178,18 +187,16 @@ fn a_named_operation_goes_out_as_the_hosts_text_with_its_repository() {
     ))
     .unwrap();
     g.request(post(r#"{"operation":"Labels"}"#)).unwrap();
-    let first = sent_json(&g, 0);
-    assert_eq!(first["query"], EXTRAS);
-    assert_eq!(first["operationName"], "TicketExtras");
+    assert_eq!(sent(&g, 0, "/query"), js(EXTRAS));
+    assert_eq!(sent(&g, 0, "/operationName"), js("TicketExtras"));
     assert_eq!(
-        first["variables"],
-        serde_json::json!({"owner": "acme", "name": "widgets", "number": 7})
+        sent(&g, 0, "/variables"),
+        js(serde_json::json!({"owner": "acme", "name": "widgets", "number": 7}))
     );
-    let second = sent_json(&g, 1);
-    assert_eq!(second["query"], LABELS);
+    assert_eq!(sent(&g, 1, "/query"), js(LABELS));
     assert_eq!(
-        second["variables"],
-        serde_json::json!({"owner": "acme", "name": "widgets"})
+        sent(&g, 1, "/variables"),
+        js(serde_json::json!({"owner": "acme", "name": "widgets"}))
     );
     assert_eq!(g.wire().seen.len(), 2);
 }
@@ -228,18 +235,18 @@ fn a_mutation_in_a_read_call_is_refused() {
     assert!(Operation::new("LabelAdd", Kind::Query, &sum(LABEL_ADD), LABEL_ADD).is_err());
     assert!(Operation::new("TicketExtras", Kind::Mutation, &sum(EXTRAS), EXTRAS).is_err());
     let mut g = gate();
-    let read = call(vec![graphql(add(), true)], 0);
+    let read = call(vec![persisted(add(), true)], 0);
     assert!(matches!(
         g.begin(read, soon(), None),
         Err(Begin::Invalid(_))
     ));
-    let on_a_read_route = call(vec![graphql(add(), false)], 1);
+    let on_a_read_route = call(vec![persisted(add(), false)], 1);
     assert!(matches!(
         g.begin(on_a_read_route, soon(), None),
         Err(Begin::Invalid(_))
     ));
     let query_on_a_write_route = call(
-        vec![graphql(op("TicketExtras", Kind::Query, EXTRAS), true)],
+        vec![persisted(op("TicketExtras", Kind::Query, EXTRAS), true)],
         1,
     );
     assert!(matches!(
@@ -251,10 +258,10 @@ fn a_mutation_in_a_read_call_is_refused() {
     assert_eq!(refused(g.request(post(body))), Rule::Route);
     nothing_sent(&g, Rule::Route);
     g.end();
-    g.begin(call(vec![graphql(add(), true)], 1), soon(), None)
+    g.begin(call(vec![persisted(add(), true)], 1), soon(), None)
         .unwrap();
     g.request(post(body)).unwrap();
-    assert_eq!(sent_json(&g, 0)["query"], LABEL_ADD);
+    assert_eq!(sent(&g, 0, "/query"), js(LABEL_ADD));
 }
 
 /// A call that holds a query and a mutation on one path is refused: a
@@ -264,8 +271,8 @@ fn a_call_that_mixes_a_query_and_a_mutation_on_one_path_is_refused() {
     let mut g = gate();
     let mixed = call(
         vec![
-            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
-            graphql(op("LabelAdd", Kind::Mutation, LABEL_ADD), true),
+            persisted(op("TicketExtras", Kind::Query, EXTRAS), false),
+            persisted(op("LabelAdd", Kind::Mutation, LABEL_ADD), true),
         ],
         1,
     );
@@ -274,13 +281,13 @@ fn a_call_that_mixes_a_query_and_a_mutation_on_one_path_is_refused() {
         Err(Begin::Invalid(_))
     ));
     let plain = Route {
-        graphql: None,
+        persisted: None,
         vars: vec![],
-        ..graphql(op("TicketExtras", Kind::Query, EXTRAS), false)
+        ..persisted(op("TicketExtras", Kind::Query, EXTRAS), false)
     };
     let beside = call(
         vec![
-            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
+            persisted(op("TicketExtras", Kind::Query, EXTRAS), false),
             plain,
         ],
         0,
@@ -291,8 +298,8 @@ fn a_call_that_mixes_a_query_and_a_mutation_on_one_path_is_refused() {
     ));
     let twice = call(
         vec![
-            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
-            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
+            persisted(op("TicketExtras", Kind::Query, EXTRAS), false),
+            persisted(op("TicketExtras", Kind::Query, EXTRAS), false),
         ],
         0,
     );
@@ -332,15 +339,15 @@ fn another_repositorys_owner_and_name_are_refused() {
         r#"{"operation":"TicketExtras","variables":{"number":7}}"#,
     ))
     .unwrap();
-    assert_eq!(sent_json(&g, 0)["variables"]["owner"], "acme");
-    assert_eq!(sent_json(&g, 0)["variables"]["name"], "widgets");
+    assert_eq!(sent(&g, 0, "/variables/owner"), js("acme"));
+    assert_eq!(sent(&g, 0, "/variables/name"), js("widgets"));
 }
 
 /// A variable the host fills is the host's whatever its name: the adapter
 /// giving it is refused, not overwritten.
 #[test]
 fn a_variable_the_host_fills_is_never_the_adapters() {
-    let mut route = graphql(op("TicketExtras", Kind::Query, EXTRAS), false);
+    let mut route = persisted(op("TicketExtras", Kind::Query, EXTRAS), false);
     route.vars.push((s("space"), Var::Instance(s("north"))));
     let mut g = gate();
     g.begin(call(vec![route], 0), soon(), None).unwrap();
@@ -351,7 +358,7 @@ fn a_variable_the_host_fills_is_never_the_adapters() {
         r#"{"operation":"TicketExtras","variables":{"number":7}}"#,
     ))
     .unwrap();
-    assert_eq!(sent_json(&g, 0)["variables"]["space"], "north");
+    assert_eq!(sent(&g, 0, "/variables/space"), js("north"));
 }
 
 /// The adapter never sends a document: a body that carries one, beside

@@ -141,7 +141,7 @@ const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 /// batch), a document, a field besides those two, a variable the host
 /// fills or one named like a repository's locator. `Route` for a name no
 /// route of `routes` sends.
-fn persisted<'a>(
+fn operation_body<'a>(
     mut routes: impl Iterator<Item = &'a Route>,
     body: Option<&[u8]>,
 ) -> Result<(&'a Route, Vec<u8>), Rule> {
@@ -161,7 +161,7 @@ fn persisted<'a>(
         return Err(Rule::Body);
     }
     let Some((r, op)) = routes.find_map(|r| {
-        r.graphql
+        r.persisted
             .as_ref()
             .filter(|o| o.name == name)
             .map(|o| (r, o))
@@ -311,11 +311,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         };
         // A graphql path is named by the call's graphql routes alone
         // (`Call::check`): the operation the body names picks the route.
-        let (route, body) = match &route.graphql {
+        let (route, body) = match &route.persisted {
             None => (route, req.body.clone()),
             Some(_) => {
                 let routes = f.call.routes.iter().filter(named);
-                match persisted(routes, req.body.as_deref()) {
+                match operation_body(routes, req.body.as_deref()) {
                     Ok((route, body)) => (route, Some(body)),
                     Err(rule) => return refused(rule),
                 }

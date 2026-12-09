@@ -147,7 +147,7 @@ fn read_route() -> Route {
         body: None,
         write: false,
         idempotent: true,
-        graphql: None,
+        persisted: None,
     }
 }
 
@@ -166,7 +166,7 @@ fn label_route() -> Route {
         body: Some(1024),
         write: true,
         idempotent: false,
-        graphql: None,
+        persisted: None,
     }
 }
 
@@ -180,7 +180,7 @@ fn asset_route(origin: &str) -> Route {
         body: None,
         write: false,
         idempotent: true,
-        graphql: None,
+        persisted: None,
     }
 }
 
@@ -623,7 +623,7 @@ fn lock_route() -> Route {
         body: None,
         write: true,
         idempotent: true,
-        graphql: None,
+        persisted: None,
     }
 }
 
@@ -769,7 +769,7 @@ fn item_route(last: &str, write: bool, idempotent: bool) -> Route {
         body: None,
         write,
         idempotent,
-        graphql: None,
+        persisted: None,
     }
 }
 

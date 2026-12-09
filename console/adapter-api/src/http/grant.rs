@@ -338,7 +338,7 @@ pub struct Route {
     /// write route alone, a query on a read route alone. Its path has no
     /// variable, and its `vars` are the operation's variables the host
     /// fills, the instance's.
-    pub graphql: Option<Operation>,
+    pub persisted: Option<Operation>,
 }
 
 /// Whose credential a port call's requests carry.
@@ -370,8 +370,8 @@ impl Call {
     /// write in a call of no writes, and no two routes of one origin and
     /// method of another class (write or idempotent) that can name one
     /// path, a trailing slash read as absent and a literal in any case, so
-    /// a request is charged the same whichever route names it. A graphql
-    /// route keeps the rules of one (`persisted`), and no route of no
+    /// a request is charged the same whichever route names it. A route of a
+    /// persisted operation keeps the rules of one (`persisted_ok`), and no route of no
     /// operation names its path: a mutation and a query on one path are
     /// two classes, so one call never mixes them.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
@@ -387,8 +387,8 @@ impl Call {
                 return Err(format!("{at}: not a path template"));
             }
             let names: Vec<&str> = r.path.split('/').filter_map(rules::variable).collect();
-            if let Some(op) = &r.graphql {
-                persisted(r, op, &self.routes[..i]).map_err(|why| format!("{at}: {why}"))?;
+            if let Some(op) = &r.persisted {
+                persisted_ok(r, op, &self.routes[..i]).map_err(|why| format!("{at}: {why}"))?;
             }
             for n in &names {
                 match r.vars.iter().find(|(k, _)| k == n).map(|(_, v)| v) {
@@ -400,7 +400,7 @@ impl Call {
                 }
             }
             let unused = r.vars.iter().any(|(k, _)| !names.contains(&k.as_str()));
-            if unused && r.graphql.is_none() {
+            if unused && r.persisted.is_none() {
                 return Err(format!("{at}: a source of no variable"));
             }
             if r.body.is_some() && matches!(r.method.as_str(), "GET" | "HEAD") {
@@ -427,12 +427,12 @@ impl Call {
             let plain = self.routes[..i].iter().any(|p| {
                 p.origin == r.origin
                     && p.method == r.method
-                    && p.graphql.is_some() != r.graphql.is_some()
+                    && p.persisted.is_some() != r.persisted.is_some()
                     && rules::overlap(&p.path, &r.path)
             });
             if plain {
                 return Err(format!(
-                    "{at}: a graphql route and a route of no operation name one path"
+                    "{at}: a route of a persisted operation and a route of none name one path"
                 ));
             }
         }
@@ -444,24 +444,24 @@ impl Call {
 /// routes of its call before it: a path with a variable, a variable the
 /// adapter fills or one filled twice, no body, a mutation on a read route
 /// or a query on a write one, or an operation a route before it sends.
-fn persisted(r: &Route, op: &Operation, before: &[Route]) -> Result<(), &'static str> {
+fn persisted_ok(r: &Route, op: &Operation, before: &[Route]) -> Result<(), &'static str> {
     if r.path.split('/').any(|s| rules::variable(s).is_some()) {
-        return Err("a graphql route's path has no variable");
+        return Err("a route of a persisted operation has no path variable");
     }
     for (n, (k, v)) in r.vars.iter().enumerate() {
         if !matches!(v, Var::Instance(_)) || r.vars[..n].iter().any(|(j, _)| j == k) {
-            return Err("a graphql route's variables are the instance's, each once");
+            return Err("a persisted operation's variables are the instance's, each once");
         }
     }
     if r.body.is_none() {
-        return Err("a graphql route takes a body");
+        return Err("a route of a persisted operation takes a body");
     }
     if r.write != (op.kind == Kind::Mutation) {
         return Err("a mutation goes on a write route, a query on a read route");
     }
     if before
         .iter()
-        .any(|p| p.graphql.as_ref().is_some_and(|o| o.name == op.name))
+        .any(|p| p.persisted.as_ref().is_some_and(|o| o.name == op.name))
     {
         return Err("an operation sent by two routes");
     }
@@ -572,7 +572,7 @@ mod tests {
             body: Some(512),
             write: true,
             idempotent: true,
-            graphql: None,
+            persisted: None,
         };
         let call = |r: Route, writes| Call {
             method: "m".to_string(),
