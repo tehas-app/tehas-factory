@@ -263,7 +263,7 @@ impl Probe {
             seen: Vec::new(),
             body: self.shape.answer.to_vec(),
         };
-        let mut gate = Gate::new("p", "i", grant, Limits::default(), wire, keys);
+        let mut gate = Gate::new("p", "i", None, grant, Limits::default(), wire, keys);
         let call = Call {
             method: "tickets.open".to_string(),
             credential: Credential::Factory,

@@ -261,6 +261,7 @@ fn gate_with(limits: Limits, tokens: Vec<Token>) -> Gate<FakeWire, FakeKeys> {
     Gate::new(
         "adapter",
         "tehas-tehas",
+        None,
         grant(),
         limits,
         FakeWire::default(),
@@ -1334,6 +1335,7 @@ fn a_token_that_comes_past_the_margin_sends_nothing_and_answers_the_timeout() {
     let mut g = Gate::new(
         "adapter",
         "tehas-tehas",
+        None,
         grant(),
         Limits::default(),
         FakeWire::default(),
