@@ -12,8 +12,10 @@
 /// comment, a bracket that does not close or closes none, or outside a
 /// string a character that is neither printable ASCII nor GraphQL's
 /// whitespace, such as a byte order mark, which GraphQL skips. Its time
-/// grows with the text's length alone: each bracket's close is found in
-/// one pass, and each search reads its own arguments, not theirs.
+/// grows with the text's length alone, however many searches and search
+/// variables it holds: each bracket's close is found in one pass, each
+/// search reads its own arguments, not theirs, and a variable is looked up
+/// in a set of those found, not in their list.
 fn searched(text: &str) -> Option<Vec<String>> {
     #[derive(PartialEq)]
     enum T {
@@ -93,6 +95,7 @@ fn searched(text: &str) -> Option<Vec<String>> {
     }
     let named = |t: Option<&T>, name: &str| matches!(t, Some(T::Word(w)) if w == name);
     let mut found: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for n in 0..tokens.len() {
         if !named(tokens.get(n), "search") || tokens.get(n + 1) != Some(&T::Mark('(')) {
             continue;
@@ -111,7 +114,7 @@ fn searched(text: &str) -> Option<Vec<String>> {
         }
         match given.as_slice() {
             [Some(T::Var(v))] => {
-                if !found.contains(v) {
+                if seen.insert(v.as_str()) {
                     found.push(v.clone());
                 }
             }
@@ -121,7 +124,7 @@ fn searched(text: &str) -> Option<Vec<String>> {
     // A variable's definition is `$v:`, its type, then `=` for a default.
     for (n, t) in tokens.iter().enumerate() {
         let T::Var(v) = t else { continue };
-        if !found.contains(v) || tokens.get(n + 1) != Some(&T::Mark(':')) {
+        if !seen.contains(v.as_str()) || tokens.get(n + 1) != Some(&T::Mark(':')) {
             continue;
         }
         let after = tokens[n + 2..]
