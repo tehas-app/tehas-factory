@@ -140,7 +140,7 @@ t_contains "$(grep -A2 current_exe "$own_lib")" '.join("lib")'
 own_task=$T_ROOT/console/xtask/src/main.rs
 t_contains "$(grep -A5 current_exe "$own_task")" 'run::main(&root, paths, &me)'
 own_component=$T_ROOT/console/adapter/src/config.rs
-t_contains "$(grep -A4 component_beside "$own_component")" 'join("adapter")'
+t_contains "$(grep -A4 component_beside "$own_component")" 'join(tehas_core::features::ADAPTER_COMPONENT)'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
   grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}

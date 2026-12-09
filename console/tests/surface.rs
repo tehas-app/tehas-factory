@@ -55,10 +55,15 @@ const OPEN: &[(&str, &str)] = &[
     ("plugins", "schema plugin-test"),
     ("plugins", "schema plugin-verdict"),
     ("plugins", "schema plugin-view-answer"),
+    ("plugins", "schema plugin-view-end"),
     ("plugins", "schema plugin-view-error"),
+    ("plugins", "schema plugin-view-event"),
     ("plugins", "schema plugin-view-output"),
     ("plugins", "schema plugin-view-press"),
     ("plugins", "schema plugin-view-ready"),
+    ("plugins", "schema plugin-view-request"),
+    ("plugins", "schema plugin-view-response"),
+    ("plugins", "schema plugin-view-subscribe"),
 ];
 
 /// Fields of a building feature's `--json` output, with the feature. When the

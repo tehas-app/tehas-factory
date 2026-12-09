@@ -814,14 +814,10 @@ impl<T: Given + Send + 'static> Handle<T> {
         self.failed(fault)
     }
 
-    /// Whether a remote's text names a host this host may serve: the
-    /// gate's own origin rule, over the hosts the store names.
-    fn holds_remote(&self, text: &str) -> bool {
-        let hosts = {
-            let pass = lock(&self.pass);
-            pass.store.data().remote_hosts()
-        };
-        remote_holds(&hosts, text)
+    /// The hosts the store names, which a remote must name.
+    fn remote_hosts(&self) -> Vec<String> {
+        let pass = lock(&self.pass);
+        pass.store.data().remote_hosts()
     }
 
     /// What a call that gave no answer answers; a trap, and an answer
@@ -2717,8 +2713,13 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
             Box::new(move |g, s, h| g.code_host().call_remote(s, h, access)),
             |url| from::git_remote(url).map(Remote::new),
         )?;
-        if !self.0.holds_remote(remote.url.as_str()) {
-            return Err(refuse_remote(remote.url.as_str(), &mut std::io::stderr()));
+        let hosts = self.0.remote_hosts();
+        if !remote_holds(&hosts, remote.url.as_str()) {
+            return Err(refuse_remote(
+                &hosts,
+                remote.url.as_str(),
+                &mut std::io::stderr(),
+            ));
         }
         Ok(remote)
     }
@@ -2729,13 +2730,17 @@ const REMOTE_PORT: &str =
     "the code host remote names a port other than the default, which is not supported";
 
 /// The refusal of a remote that does not hold. A remote the grammar reads
-/// with a port other than the default is refused because an origin names
+/// with a port other than the default, which would hold on the site's
+/// hosts without it, is refused for the port alone, because an origin names
 /// no port, so the host says that on `out`; any other is refused unsaid.
-fn refuse_remote(text: &str, out: &mut dyn std::io::Write) -> Outcome {
-    let port = remote_authority(text)
-        .and_then(|authority| Url::parse(&format!("https://{authority}")).ok())
-        .and_then(|url| url.port());
-    if port.is_some() {
+fn refuse_remote(hosts: &[String], text: &str, out: &mut dyn std::io::Write) -> Outcome {
+    let port_alone = remote_authority(text).is_some_and(|authority| {
+        authority.split_once(':').is_some_and(|(host, port)| {
+            port.parse::<u32>().is_ok_and(|port| port != 443)
+                && remote_holds(hosts, &format!("https://{host}/r"))
+        })
+    });
+    if port_alone {
         let _ = writeln!(out, "tehas-adapter: {REMOTE_PORT}; the remote is refused");
     }
     Outcome::Refused(Refusal::Invalid)
@@ -3403,18 +3408,20 @@ mod laws {
         }
     }
 
-    fn refused(text: &str) -> String {
+    fn refused(hosts: &[String], text: &str) -> String {
         let mut out = Vec::new();
         assert_eq!(
-            refuse_remote(text, &mut out),
+            refuse_remote(hosts, text, &mut out),
             Outcome::Refused(Refusal::Invalid),
             "{text} is refused as invalid"
         );
         String::from_utf8(out).expect("the words are text")
     }
 
-    /// A remote on a port other than the default is refused, and the host
-    /// says why; any other refused remote is refused as before, unsaid.
+    /// A remote on a port other than the default, on a host the site
+    /// names, is refused, and the host says why; any other refused remote,
+    /// a host the site does not name with a port among them, is refused as
+    /// before, unsaid.
     #[test]
     fn a_remote_on_a_port_is_refused_with_its_reason() {
         let allowed = hosts(&["ghe.example", "github.com"]);
@@ -3422,9 +3429,10 @@ mod laws {
             "https://ghe.example:8443/o/r.git",
             "ssh://git@ghe.example:2222/o/r.git",
             "ssh://git@github.com:22/o/r",
+            "https://ghe.example:65536/o/r.git",
         ] {
             assert!(!remote_holds(&allowed, text), "the rule let {text} through");
-            let said = refused(text);
+            let said = refused(&allowed, text);
             assert!(
                 said.contains(REMOTE_PORT),
                 "the refusal of {text} says why: {said:?}"
@@ -3438,9 +3446,12 @@ mod laws {
             "https://evil.example/o/r.git",
             "git@evil.example:o/r.git",
             "https://user@ghe.example/o/r.git",
+            "https://evil.example:8443/o/r.git",
+            "ssh://git@evil.example:2222/o/r",
+            "ssh://git@evil.example:22/o/r",
         ] {
             assert!(!remote_holds(&allowed, text), "the rule let {text} through");
-            assert_eq!(refused(text), "", "{text} is refused unsaid");
+            assert_eq!(refused(&allowed, text), "", "{text} is refused unsaid");
         }
     }
 

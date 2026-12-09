@@ -57,6 +57,10 @@ pub struct Feature {
     pub units: &'static [&'static str],
 }
 
+/// Where the adapter host reads its component, under the directory of its
+/// program: a release packs it there and install.sh puts it there.
+pub const ADAPTER_COMPONENT: &str = "adapter/adapter.wasm";
+
 pub const FEATURES: &[Feature] = &[
     Feature {
         name: "lean",
@@ -89,7 +93,8 @@ pub const FEATURES: &[Feature] = &[
     },
     // The adapter: the adapter host runs the adapter the selector names,
     // and unset or empty names the one the release ships as its default.
-    // Its selector takes no value yet (settings/rules.rs).
+    // Its selector takes no value yet (settings/rules.rs). The host's
+    // program is built and a release packs it, but it has no unit yet.
     Feature {
         name: "adapter",
         stage: Stage::Shipped,
