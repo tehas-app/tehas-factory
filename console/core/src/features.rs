@@ -88,7 +88,8 @@ pub const FEATURES: &[Feature] = &[
     // The adapter: the adapter host runs the adapter the selector names,
     // and unset or empty names the one the release ships as its default.
     // Its selector takes no value yet (settings/rules.rs). The host's
-    // program is built and a release packs it, but it has no unit yet.
+    // program is built, a release packs it and install.sh installs it
+    // while the adapter is on, but it has no unit yet.
     Feature {
         name: "adapter",
         stage: Stage::Building,
@@ -96,7 +97,7 @@ pub const FEATURES: &[Feature] = &[
         shape: Shape::Selector,
         settings: &[],
         since: "v2.0.0-beta.1",
-        programs: &[],
+        programs: &["tehas-adapter"],
         units: &[],
     },
     // The adapter's upstream, its pinning and its egress refusals, and each
@@ -105,7 +106,8 @@ pub const FEATURES: &[Feature] = &[
     // names the upstream: unset or empty, the adapter speaks to GitHub
     // directly. Nothing reads them yet: the feature only reserves the
     // settings, so a line of one stops every command with 78 before any
-    // call to GitHub, Docker or git.
+    // call to GitHub, Docker or git. It has no program of its own: the
+    // adapter host is the adapter's.
     Feature {
         name: "adapter-upstream",
         stage: Stage::Building,
@@ -119,7 +121,7 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_ADAPTER_EGRESS_DENY",
         ],
         since: "v2.0.0-beta.1",
-        programs: &["tehas-adapter"],
+        programs: &[],
         units: &[],
     },
     // Work orders (#4290): the optional `workOrder` an industry gives a
@@ -687,8 +689,34 @@ mod tests {
         // what refuses one (settings/rules.rs).
         let tested = vars(&[("TEHAS_ADAPTER", "on"), (TEST_VAR, name)]);
         assert_eq!(refuse_building(&tested), Ok(()));
-        // Nothing is installed for it yet.
-        assert_eq!(installs_in(&vars(&[(TEST_VAR, name)])), (vec![], vec![]));
+        // On, the host's program is installed; it has no unit yet.
+        assert_eq!(
+            installs_in(&vars(&[(TEST_VAR, name)])),
+            (vec!["tehas-adapter"], vec![])
+        );
+    }
+
+    #[test]
+    fn the_adapter_host_program_is_the_adapters_and_not_its_upstreams() {
+        assert_eq!(find("adapter").unwrap().programs, ["tehas-adapter"]);
+        assert_eq!(find("adapter-upstream").unwrap().programs, [] as [&str; 0]);
+        // Named with the selector unset or empty, the adapter installs it.
+        for pairs in [
+            &[(TEST_VAR, "adapter")][..],
+            &[(TEST_VAR, "adapter"), ("TEHAS_ADAPTER", "")][..],
+        ] {
+            assert_eq!(
+                installs_in(&vars(pairs)),
+                (vec!["tehas-adapter"], vec![]),
+                "{pairs:?}"
+            );
+        }
+        // The selector given a value turns the adapter off: nothing for it.
+        let refused = vars(&[(TEST_VAR, "adapter"), ("TEHAS_ADAPTER", "on")]);
+        assert_eq!(installs_in(&refused), (vec![], vec![]));
+        // Naming only the upstream installs no adapter host.
+        let upstream = vars(&[(TEST_VAR, "adapter-upstream")]);
+        assert!(!installs_in(&upstream).0.contains(&"tehas-adapter"));
     }
 
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.
@@ -801,8 +829,8 @@ mod tests {
             // A test that can turn the feature on may set its settings.
             assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
         }
-        // On, the host's program is installed; it has no unit yet.
-        assert_eq!(installs_in(&tested), (vec!["tehas-adapter"], vec![]));
+        // On, it installs nothing: the host's program is the adapter's.
+        assert_eq!(installs_in(&tested), (vec![], vec![]));
     }
 
     #[test]
