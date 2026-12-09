@@ -3217,6 +3217,18 @@ mod laws {
     }
 
     #[test]
+    fn a_remote_names_the_host_after_the_last_at_sign_as_ssh_does() {
+        for (text, host) in [
+            ("ssh://git@good.example@evil.example/r", "evil.example"),
+            ("ssh://user:pass@good.example/r", "good.example"),
+            ("git@good.example@evil.example:o/p", "evil.example"),
+            ("user@evil.example@good.example:o/p", "good.example"),
+        ] {
+            assert_eq!(remote_authority(text).as_deref(), Some(host), "{text}");
+        }
+    }
+
+    #[test]
     fn a_remote_ssh_would_read_as_an_option_names_no_host() {
         for text in [
             "ssh://-good.example/r",
