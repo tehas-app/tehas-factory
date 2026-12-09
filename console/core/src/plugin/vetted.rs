@@ -851,44 +851,79 @@ pub struct RepositoryAnswer {
     id: String,
 }
 
-/// The two fields of the code host's repository answer the reader
-/// takes. Each keeps what the answer holds, `null` included, so a
-/// missing field and a field of the wrong kind are told apart, and the
-/// derived reader refuses a field named twice instead of keeping the
-/// last. Every other field of the answer is passed over.
-#[derive(Deserialize)]
-struct CodeHostRepository {
-    #[serde(default, deserialize_with = "present")]
-    node_id: Option<AnswerField>,
-    #[serde(default, deserialize_with = "present")]
-    full_name: Option<AnswerField>,
+/// The code host's answer read only to refuse a key named twice in any
+/// of its objects, at any depth, where serde_json keeps the last.
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<UniqueKeys, D::Error> {
+        d.deserialize_any(UniqueKeys)
+    }
 }
 
-/// One field of the code host's answer, as the answer holds it.
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct AnswerField {
-    value: serde_json::Value,
-}
+impl<'de> serde::de::Visitor<'de> for UniqueKeys {
+    type Value = UniqueKeys;
 
-/// A field that is there, whatever it holds.
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AnswerField>, D::Error> {
-    AnswerField::deserialize(d).map(Some)
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_unit<E>(self) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueKeys, A::Error> {
+        while seq.next_element::<UniqueKeys>()?.is_some() {}
+        Ok(UniqueKeys)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<UniqueKeys, A::Error> {
+        let mut seen = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if seen.contains(&key) {
+                return Err(serde::de::Error::custom(format!("duplicate field `{key}`")));
+            }
+            map.next_value::<UniqueKeys>()?;
+            seen.insert(key);
+        }
+        Ok(UniqueKeys)
+    }
 }
 
 impl RepositoryAnswer {
     /// Reads the code host's answer to its repository read, a JSON
     /// object, for the repository `asked`, and takes its `node_id`, the
     /// immutable id. `asked` must be one owner, one slash and one name;
-    /// the answer must be an object that names each of its fields once,
-    /// whose `node_id` is a repository id and whose `full_name`, the
+    /// the answer must be an object in which no object, at any depth,
+    /// names a key twice, whose `node_id` is a repository id and whose `full_name`, the
     /// code host's own name for the repository, is `asked` byte for
     /// byte. An answer for another name is refused, naming both
     /// spellings: that is another repository, a renamed one the code
     /// host followed to its new name, or the same name in another case,
     /// and an entry names its repository as the code host answers it.
     /// A legacy `node_id` with `=` padding is no repository id and is
-    /// refused. Anything else is refused, the reason naming the field.
+    /// refused. A key named twice is refused, naming the key. Anything
+    /// else is refused, the reason naming the field.
     /// No other field of the answer gives the id.
     pub fn from_code_host(asked: &str, answer: &str) -> Result<RepositoryAnswer, String> {
         if !is_owner_and_name(asked) {
@@ -898,12 +933,13 @@ impl RepositoryAnswer {
         }
         let value: serde_json::Value = serde_json::from_str(answer)
             .map_err(|e| format!("the code host's answer does not parse: {e}"))?;
-        if !value.is_object() {
+        let Some(fields) = value.as_object() else {
             return Err("the code host's answer is not an object".to_string());
-        }
-        let fields: CodeHostRepository = serde_json::from_str(answer)
+        };
+        // It parsed within the limits above, so only a key named twice fails here.
+        serde_json::from_str::<UniqueKeys>(answer)
             .map_err(|e| format!("the code host's answer names a field twice: {e}"))?;
-        let Some(AnswerField { value: node_id }) = fields.node_id else {
+        let Some(node_id) = fields.get("node_id") else {
             return Err("the code host's answer has no node_id".to_string());
         };
         let id = match node_id.as_str() {
@@ -914,7 +950,7 @@ impl RepositoryAnswer {
                 ))
             }
         };
-        let Some(AnswerField { value: full_name }) = fields.full_name else {
+        let Some(full_name) = fields.get("full_name") else {
             return Err("the code host's answer has no full_name".to_string());
         };
         match full_name.as_str() {

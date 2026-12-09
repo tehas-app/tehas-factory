@@ -13,9 +13,9 @@
   every entry the host holds of it carries the mark and names the
   repository the answer was asked for, and the release's blessed list
   names the id the code host answered. An entry naming one repository
-  with the id of another is not blessed, an answer that is not whole or
-  names a field twice is refused, naming the field, and a host that
-  cannot ask the code host blesses nobody. Part of
-  tehas-app/tehas-factory#4497.
+  with the id of another is not blessed, an answer that is not whole is
+  refused, naming the field, an answer in which any object names a key
+  twice is refused, naming the key, and a host that cannot ask the code
+  host blesses nobody. Part of tehas-app/tehas-factory#4497.
 
 Nothing to do for adopters: no setting changes and no command changes.

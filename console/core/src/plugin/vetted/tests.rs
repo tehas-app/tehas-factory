@@ -1191,6 +1191,62 @@ fn a_field_named_twice_in_the_code_host_answer_is_refused() {
 }
 
 #[test]
+fn any_key_named_twice_at_any_depth_is_refused_naming_it() {
+    // Keys the reader passes over are held to it too: at the top, an
+    // object named twice, and a key twice in an object nested in the
+    // answer or in an array of it.
+    let whole = format!("\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\"");
+    for (json, key) in [
+        (format!("{{\"id\":1,\"id\":2,{whole}}}"), "id"),
+        (
+            format!("{{\"owner\":{{}},{whole},\"owner\":{{}}}}"),
+            "owner",
+        ),
+        (
+            format!("{{{whole},\"owner\":{{\"login\":\"a\",\"login\":\"b\"}}}}"),
+            "login",
+        ),
+        (
+            format!("{{{whole},\"topics\":[1,{{\"k\":{{\"k\":1,\"k\":2}}}}]}}"),
+            "k",
+        ),
+    ] {
+        let err =
+            RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("a key named twice");
+        assert!(
+            err.starts_with(&format!(
+                "the code host's answer names a field twice: duplicate field `{key}`"
+            )),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn one_key_in_two_objects_is_no_key_named_twice() {
+    let json = format!(
+        "{{\"id\":1,\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\",\
+         \"owner\":{{\"id\":2,\"node_id\":\"O_x\"}},\"parent\":{{\"owner\":{{\"id\":3}}}}}}"
+    );
+    let answer = RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect("a whole answer");
+    assert_eq!(answer.id, BLESSED_ID);
+}
+
+#[test]
+fn an_answer_nested_past_the_parse_limit_is_refused() {
+    let deep = format!(
+        "{{\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\",\"x\":{}{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &deep).expect_err("too deep");
+    assert!(
+        err.starts_with("the code host's answer does not parse: recursion limit exceeded"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_legacy_padded_node_id_is_refused() {
     // The older form of a repository's node_id is base64 and may end in
     // `=` padding: it is no repository id as the blessed list holds
@@ -1207,6 +1263,17 @@ fn a_legacy_padded_node_id_is_refused() {
             format!("the code host's answer's node_id is no repository id: \"{node_id}\"")
         );
     }
+}
+
+#[test]
+fn an_unpadded_legacy_node_id_is_taken_and_blesses_only_when_listed() {
+    let legacy = "MDEwOlJlcG9zaXRvcnkxMjk2MjY5";
+    let answer =
+        RepositoryAnswer::from_code_host(REVIEW_REPO, &code_host_json(REVIEW_REPO, legacy))
+            .expect("an unpadded legacy node_id");
+    assert_eq!(answer.id, legacy);
+    let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    assert!(!blessing.names(&answer.id));
 }
 
 #[test]
