@@ -1239,6 +1239,97 @@ fn a_record_with_an_unknown_key_is_corrupt() {
     );
 }
 
+/// The record's text with one key taken out: at the top when `row` is
+/// None, else in the first row of that list.
+fn without_key(text: &str, row: Option<&str>, key: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(text).expect("the text is json");
+    let at = match row {
+        None => &mut v,
+        Some(list) => &mut v[list][0],
+    };
+    assert!(
+        at.as_object_mut()
+            .expect("the record and its rows are objects")
+            .remove(key)
+            .is_some(),
+        "the record writes {key}"
+    );
+    v.to_string()
+}
+
+fn missing_key_text() -> (AcceptedRecord, String) {
+    let record = record_with(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        vec![active("review", COMMIT)],
+    );
+    let text = record.to_json().expect("the record writes");
+    // The writer's own text reads back whole: the missing key is the only
+    // difference in each refusal below.
+    assert_eq!(
+        AcceptedRecord::from_json(&text).expect("the clean record reads"),
+        record
+    );
+    (record, text)
+}
+
+#[test]
+fn a_record_missing_a_top_level_key_is_corrupt() {
+    let (_, text) = missing_key_text();
+    for key in [
+        "digest",
+        "serial",
+        "expires",
+        "last_fetch",
+        "revocations",
+        "actives",
+    ] {
+        assert!(
+            AcceptedRecord::from_json(&without_key(&text, None, key)).is_err(),
+            "a record without {key} is corrupt"
+        );
+    }
+}
+
+#[test]
+fn a_revocations_row_missing_a_key_is_corrupt() {
+    let (_, text) = missing_key_text();
+    for key in ["repo", "commit", "reason"] {
+        assert!(
+            AcceptedRecord::from_json(&without_key(&text, Some("revocations"), key)).is_err(),
+            "a revocations row without {key} is corrupt"
+        );
+    }
+}
+
+#[test]
+fn an_actives_row_missing_a_key_is_corrupt() {
+    let (_, text) = missing_key_text();
+    for key in [
+        "plugin",
+        "repo",
+        "commit",
+        "dist_sha256",
+        "routes_sha256",
+        "approval_serial",
+    ] {
+        assert!(
+            AcceptedRecord::from_json(&without_key(&text, Some("actives"), key)).is_err(),
+            "an actives row without {key} is corrupt"
+        );
+    }
+}
+
+#[test]
+fn a_null_optional_key_still_reads() {
+    let (record, text) = missing_key_text();
+    let mut v: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    v["revocations"][0]["reason"] = serde_json::Value::Null;
+    let back = AcceptedRecord::from_json(&v.to_string()).expect("a null reason reads");
+    assert_eq!(back.revocations()[0].reason, None);
+    assert_eq!(back.actives(), record.actives());
+    assert_eq!(back.actives()[0].routes_sha256, None);
+}
+
 #[test]
 fn restore_keeps_every_accepted_revocation_across_lists() {
     let accepted = record_with(
