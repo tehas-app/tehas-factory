@@ -280,7 +280,7 @@ fn base64(s: &str) -> Option<Vec<u8>> {
         } as u32)
     };
     let bytes = s.as_bytes();
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
     }
     let pad = bytes.iter().rev().take_while(|b| **b == b'=').count();
@@ -312,13 +312,17 @@ fn is_plain(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// The files of each root by the root's name, each by its path within the
+/// root.
+type Roots<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a [u8])>>;
+
 /// The package's files under `plugin/`, by root, each by its path within
 /// the root, a root's `prototype/` left out unread. A root seen only
 /// through its prototype is still a root, and is refused for holding no
 /// manifest.
-fn folders(files: &[(String, Vec<u8>)]) -> Result<BTreeMap<&str, Vec<(&str, &[u8])>>, String> {
+fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
     let mut seen = BTreeSet::new();
-    let mut held: BTreeMap<&str, Vec<(&str, &[u8])>> = BTreeMap::new();
+    let mut held: Roots = BTreeMap::new();
     let (mut count, mut bytes) = (0usize, 0usize);
     for (path, body) in files {
         let Some(rest) = path.strip_prefix(FOLDER) else {
