@@ -1194,6 +1194,30 @@ fn tickets_a_count_it_cannot_express_is_refused() {
             b(50),
         ));
     }
+    // Unavailable passes for a refusal until tehas-app/tehas-factory#4539
+    // lands the host's persisted operation gate.
+    for w in both() {
+        let w = w
+            .ticket(1, |t| t.title("a").mark(Mark::Epic))
+            .count_unavailable_for_carrying_any();
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let any = Filter {
+            carrying_any: vec![Mark::Epic],
+            ..Filter::default()
+        };
+        ok(laws::tickets::a_count_it_cannot_express_is_refused(
+            h.as_mut(),
+            &any,
+        ));
+        assert_eq!(
+            h.count(&any),
+            Err(Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            })
+        );
+    }
     // A site that counts it breaks the law.
     for w in both() {
         let site = FakeSite::new(&w.ticket(1, |t| t.title("a").mark(Mark::Epic)));
