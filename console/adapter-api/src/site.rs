@@ -18,7 +18,7 @@
 use std::io::Read as _;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Instant;
 
 use serde::de::DeserializeOwned;
@@ -43,7 +43,13 @@ struct Inner {
     /// The project's id on record the caller's writes are held to
     /// (#3437), as `connect` was given it.
     pin: Result<Option<p::ProjectId>, String>,
+    /// Handles let go of while another call held the link: their drops
+    /// go when the link is next taken, if it is still theirs (#4447).
+    later: Mutex<Vec<Gone>>,
 }
+
+/// A handle let go of: its port, and its number on its connection.
+type Gone = (Port, Opened);
 
 /// The connection the calls ride, and which one it is. A call that leaves
 /// the connection out of step drops it; the next call connects anew, and
@@ -98,10 +104,55 @@ impl SiteView {
     }
 
     fn link(&self) -> std::sync::MutexGuard<'_, Link> {
-        self.inner
+        let mut link = self
+            .inner
             .link
             .lock()
-            .expect("one lock per connection, never held across a wait it outlives")
+            .expect("one lock per connection, never held across a wait it outlives");
+        self.send_drops(&mut link, Vec::new());
+        link
+    }
+
+    /// Let go of the handles `gone` (#4447), never waiting: on the link
+    /// now if it is free, else when it is next taken. A link another
+    /// thread holds too long for even that is left as it is.
+    fn let_go(&self, gone: Vec<Gone>) {
+        match self.inner.link.try_lock() {
+            Ok(mut link) => self.send_drops(&mut link, gone),
+            Err(TryLockError::WouldBlock) => {
+                if let Ok(mut later) = self.inner.later.try_lock() {
+                    later.extend(gone);
+                }
+            }
+            Err(TryLockError::Poisoned(_)) => {}
+        }
+    }
+
+    /// The drops of `gone` and of those let go of later, each sent only
+    /// on the connection its handle was opened on, while that connection
+    /// is up: a handle of a connection given up names nothing, so a drop
+    /// never opens a connection, and never reaches a handle of a later
+    /// one that holds the same number. A drop the socket would not take
+    /// leaves the connection to be made anew before the next call.
+    fn send_drops(&self, link: &mut Link, mut gone: Vec<Gone>) {
+        if let Ok(mut later) = self.inner.later.try_lock() {
+            gone.append(&mut later);
+        }
+        if gone.is_empty() || link.last.elapsed() > CALL_WAIT - QUIET {
+            return;
+        }
+        let generation = link.generation;
+        let Some(conn) = link.conn.as_mut() else {
+            return;
+        };
+        for (port, opened) in gone {
+            if opened.generation == generation {
+                conn.let_go(port, opened.number);
+            }
+        }
+        if conn.is_broken() {
+            link.conn = None;
+        }
     }
 
     /// One call on the link, connecting anew when an earlier call dropped
@@ -394,6 +445,7 @@ impl AdapterSite {
                     }),
                     realms,
                     pin,
+                    later: Mutex::new(Vec::new()),
                 }),
                 until: None,
             }),
@@ -746,6 +798,36 @@ impl Remote {
         ];
         let (item, _) = self.raw(true, method, entries, None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+    }
+}
+
+/// A handle let go of is let go of on the host too (#4447): its number,
+/// and the number of the code host handle it asked the pin through, are
+/// dropped there, so the host's bound counts the handles held now. A drop
+/// is no write: it asks no pin and spends nothing, and a confirmation of
+/// the pin goes with its handle.
+impl Drop for Remote {
+    fn drop(&mut self) {
+        let mut gone = Vec::new();
+        if let Ok(handle) = self.handle.get_mut() {
+            gone.push((
+                self.port,
+                Opened {
+                    generation: handle.generation,
+                    number: handle.number,
+                },
+            ));
+        }
+        if let Ok(Confirmed { ask: Some(ask), .. }) = self.confirmed.get_mut() {
+            gone.push((
+                Port::CodeHost,
+                Opened {
+                    generation: ask.generation,
+                    number: ask.number,
+                },
+            ));
+        }
+        self.view.let_go(gone);
     }
 }
 

@@ -1055,3 +1055,133 @@ fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
     assert_eq!(second, Ok(End::Answer(Item::Int(1))));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// A handle the caller lets go of (tehas-factory #4447): dropping it sends
+// one `drop` call on the link it was opened on, waits for nothing and
+// reads nothing of it; an older host that answers the word as unknown is
+// passed over, and the call after it reads its own answer.
+
+/// The site's start over the scripted host: its realm question answered.
+fn site_over(listener: &UnixListener) -> Host {
+    let mut host = Host::accept(listener);
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("code-host".to_string())]),
+    );
+    host
+}
+
+/// The handle the site asks for, opened with `number`.
+fn opened(host: &mut Host, number: i64) {
+    let open = host.recv();
+    assert_eq!(open.body.text("method"), Some("open"));
+    host.end_ok(open.call, Item::Int(number));
+}
+
+/// The drop of `number` on `port`, as it arrives.
+fn dropped(host: &mut Host, port: &str, number: i64) -> Frame {
+    let drop = host.recv();
+    assert_eq!(drop.kind, Kind::Call, "a drop rides the call frame");
+    assert_eq!(drop.body.text("method"), Some("drop"));
+    assert_eq!(drop.body.text("port"), Some(port));
+    assert_eq!(drop.body.int("handle"), Some(number));
+    drop
+}
+
+/// One meter row, so the answer the caller reads is the host's own.
+fn meter_row() -> Item {
+    Item::List(vec![Item::Map(vec![
+        ("caller".to_string(), Item::Text("test.drop".to_string())),
+        ("port".to_string(), Item::Text("identity".to_string())),
+        ("pool".to_string(), Item::Text("calls".to_string())),
+        ("calls".to_string(), Item::Int(1)),
+        ("points".to_string(), Item::Int(1)),
+    ])])
+}
+
+/// The meter question as it arrives, answered with one row.
+fn meter(host: &mut Host) {
+    let ask = host.recv();
+    assert_eq!(
+        ask.body.text("method"),
+        Some("meter"),
+        "the call after the drop, and no second drop before it"
+    );
+    host.end_ok(ask.call, meter_row());
+}
+
+#[test]
+fn dropping_a_handle_sends_one_drop_and_waits_for_nothing() {
+    let (dir, listener) = listening("drop", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site =
+            AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)).expect("a realm host");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let h = site
+            .identity(&by, tehas_ports::Caller::new("test.drop"))
+            .expect("the host opens identity");
+        drop(h);
+        site.meter()
+    });
+    let mut host = site_over(&listener);
+    opened(&mut host, 3);
+    // The drop is never answered: the caller goes on to its next call.
+    dropped(&mut host, "identity", 3);
+    meter(&mut host);
+    let rows = caller.join().expect("the caller returns");
+    assert_eq!(rows.len(), 1, "the meter's own answer was read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_older_host_answering_the_drop_unknown_is_passed_over() {
+    let (dir, listener) = listening("older", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site =
+            AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)).expect("a realm host");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let c = tehas_ports::Caller::new("test.older");
+        let first = site.identity(&by, c).expect("the host opens identity");
+        let second = site.identity(&by, c).expect("the host opens identity");
+        drop(first);
+        let one = site.meter();
+        drop(second);
+        let two = site.meter();
+        (one, two)
+    });
+    let mut host = site_over(&listener);
+    opened(&mut host, 0);
+    opened(&mut host, 1);
+    // An older host knows no such word: the method is unsupported on the
+    // handle's port, or the number unknown. Either answer comes before
+    // the next call's own.
+    let drop = dropped(&mut host, "identity", 0);
+    host.end_outcome(
+        drop.call,
+        vec![
+            ("outcome", Item::Text("refused".to_string())),
+            ("why", Item::Text("unsupported".to_string())),
+        ],
+    );
+    meter(&mut host);
+    let drop = dropped(&mut host, "identity", 1);
+    host.end_outcome(
+        drop.call,
+        vec![
+            ("outcome", Item::Text("refused".to_string())),
+            ("why", Item::Text("invalid".to_string())),
+        ],
+    );
+    meter(&mut host);
+    let (one, two) = caller.join().expect("the caller returns");
+    assert_eq!(
+        one.len(),
+        1,
+        "the call after the answered drop reads its own"
+    );
+    assert_eq!(two.len(), 1, "and so does the next, nothing broken");
+    let _ = std::fs::remove_dir_all(&dir);
+}

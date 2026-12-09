@@ -690,3 +690,45 @@ fn a_late_call_reports_whether_the_gate_sent() {
     );
     assert!(took < Duration::from_secs(8), "the loop ran on: {took:?}");
 }
+
+#[test]
+fn a_dropped_handle_frees_its_place_and_the_adapters_resource() {
+    // The host serves one connection's handles to its bound (#4447): a
+    // handle the caller lets go of is removed from the served map and
+    // its resource in the instance is released with it, the adapter's
+    // destructor run, so the next open is served on the freed place.
+    let sock = temp();
+    fs::write(sock.join("adapter.wasm"), component(Kind::Freed)).expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let rt = runtime(&cfg);
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+    let mut held = Vec::new();
+    let refused = loop {
+        match site.tickets(&full(), C) {
+            Ok(h) => held.push(h),
+            Err(o) => break o,
+        }
+        assert!(held.len() <= 64, "the host bounds the handles it serves");
+    };
+    assert_eq!(held.len(), 32, "the bound is thirty two handles held");
+    assert_eq!(
+        refused,
+        Outcome::Unavailable {
+            why: p::Passing::Server,
+            sent: p::Sent::No,
+        }
+    );
+    assert_eq!(
+        held[0].count(&p::Filter::default()),
+        Ok(0),
+        "no resource freed yet"
+    );
+    drop(held.pop());
+    let mut next = site.tickets(&full(), C).expect("the freed place is served");
+    assert_eq!(
+        next.count(&p::Filter::default()),
+        Ok(1),
+        "the adapter's own resource was released with the handle"
+    );
+}

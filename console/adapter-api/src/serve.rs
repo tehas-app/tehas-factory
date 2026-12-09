@@ -42,9 +42,13 @@ fn now_secs() -> i64 {
 /// make threads on the host without end (10.5).
 const MAX_CONNECTIONS: usize = 16;
 
-/// The handles one connection may open: past it `open` is refused, so
-/// one caller cannot hold handles on the host without end (10.5).
+/// The handles one connection may hold at once: past it `open` is
+/// refused, so one caller cannot hold handles on the host without end
+/// (10.5). A handle the caller drops frees its place (#4447).
 const MAX_HANDLES: usize = 32;
+
+/// The method word of a `call` that lets a handle go (#4447).
+const DROP: &str = "drop";
 
 /// One handle a connection opened, by its port.
 enum Open {
@@ -701,6 +705,9 @@ struct Peer<'a> {
     site: &'a dyn p::Site,
     open: HashMap<u64, Open>,
     next: u64,
+    /// Drops that came while a stream waited for its credit: they free
+    /// their handles once that call has ended, never before.
+    later: Vec<Body>,
 }
 
 impl Peer<'_> {
@@ -740,7 +747,7 @@ impl Peer<'_> {
     fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
         for chunk in bytes.chunks(frame::MAX_CHUNK) {
             while self.out.send_chunk(chunk.len()).is_err() {
-                let ack = self.recv(ANSWER_WAIT)?;
+                let ack = self.credit(call)?;
                 if ack.kind != Kind::Ack || ack.call != call {
                     return None;
                 }
@@ -750,13 +757,44 @@ impl Peer<'_> {
         }
         // The last credit is owed before the end: every chunk is acked.
         while self.out.unacked() > 0 {
-            let ack = self.recv(ANSWER_WAIT)?;
+            let ack = self.credit(call)?;
             if ack.kind != Kind::Ack || ack.call != call {
                 return None;
             }
             self.out.ack();
         }
         Some(())
+    }
+
+    /// The next frame a stream waits on for its credit: a drop that comes
+    /// first is held until the call has ended, so it cancels nothing the
+    /// call holds.
+    fn credit(&mut self, call: u64) -> Option<Frame> {
+        loop {
+            let frame = self.recv(ANSWER_WAIT)?;
+            if frame.call != call && is_drop(&frame) {
+                self.calls.close(frame.call);
+                self.later.push(frame.body);
+                continue;
+            }
+            return Some(frame);
+        }
+    }
+
+    /// A drop (#4447): the handle `handle` names on its own port is
+    /// removed, which frees its place and releases what stands behind it
+    /// (the shim's resource in the adapter host). A number this
+    /// connection does not hold, or holds on another port, is nothing.
+    /// It answers nothing either way, needs no pin and spends nothing,
+    /// and `next` moves on as ever, so no number is given twice.
+    fn let_go(&mut self, body: &Body) {
+        let port = body.text("port").and_then(Port::parse);
+        let handle = body.int("handle").and_then(|n| u64::try_from(n).ok());
+        if let (Some(port), Some(handle)) = (port, handle) {
+            if self.open.get(&handle).is_some_and(|o| o.port() == port) {
+                self.open.remove(&handle);
+            }
+        }
     }
 
     /// One call: its answer, from the site or the handle it names.
@@ -900,6 +938,7 @@ pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
         site,
         open: HashMap::new(),
         next: 0,
+        later: Vec::new(),
     };
     while let Some(frame) = peer.recv(CALL_WAIT) {
         if frame.kind != Kind::Call {
@@ -907,6 +946,12 @@ pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
             return;
         }
         let call = frame.call;
+        if is_drop(&frame) {
+            // The one call with no `end`: it is closed on this end alone.
+            peer.calls.close(call);
+            peer.let_go(&frame.body);
+            continue;
+        }
         let sent = match peer.answer(&frame.body) {
             Ok((item, bytes)) => peer.stream(call, &bytes).and_then(|()| {
                 peer.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
@@ -916,7 +961,15 @@ pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
         if sent.is_none() {
             return;
         }
+        for body in std::mem::take(&mut peer.later) {
+            peer.let_go(&body);
+        }
     }
+}
+
+/// Whether `frame` is a call that lets a handle go.
+fn is_drop(frame: &Frame) -> bool {
+    frame.kind == Kind::Call && frame.body.text("method") == Some(DROP)
 }
 
 /// The five caller sockets of one directory, each answered from one site:

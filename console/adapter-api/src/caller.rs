@@ -10,6 +10,7 @@
 //! what the host answers is the host's word alone, and a host that is
 //! down, silent or unreadable is never read as allow.
 
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -82,6 +83,10 @@ pub struct Connection {
     next_call: u64,
     now: fn() -> i64,
     broken: bool,
+    /// The drops sent and not yet passed: a host that knows the word
+    /// answers none of them, an older one answers each as unknown, and
+    /// that `end` is read past, never as a later call's own (#4447).
+    dropped: BTreeSet<u64>,
 }
 
 /// The wall clock, seconds since the epoch.
@@ -126,6 +131,7 @@ impl Connection {
             next_call: 0,
             now,
             broken: false,
+            dropped: BTreeSet::new(),
         })
     }
 
@@ -228,7 +234,48 @@ impl Connection {
         if answer.is_err() {
             self.broken = true;
         }
+        // The host answers in order: an older host's answer of a drop
+        // sent before this call came before this call's end, so a drop
+        // still waiting is one no answer will ever come for.
+        let passed: Vec<u64> = self.dropped.range(..call).copied().collect();
+        for id in passed {
+            self.dropped.remove(&id);
+            self.inflight.close(id);
+        }
         answer
+    }
+
+    /// Let go of the handle `handle` of `port`: one `call` frame whose
+    /// method is `drop`, written only if the socket takes it at once.
+    /// Nothing is waited for and nothing is read: the host answers none,
+    /// and an older host's answer of it as unknown is read past by the
+    /// next call (#4447). A frame the socket would not take whole leaves
+    /// the connection out of step, and its owner connects anew.
+    pub(crate) fn let_go(&mut self, port: Port, handle: u64) {
+        if self.broken {
+            return;
+        }
+        let call = self.next_call;
+        self.next_call += 1;
+        let body = Body::map(vec![
+            ("port".to_string(), Item::Text(port.name().to_string())),
+            ("method".to_string(), Item::Text("drop".to_string())),
+            (
+                "handle".to_string(),
+                Item::Int(i64::try_from(handle).unwrap_or(i64::MAX)),
+            ),
+        ]);
+        let frame = self.numbered(Kind::Call, call, body);
+        let encoded = frame::encode(&frame);
+        if self.stream.set_nonblocking(true).is_err() {
+            return;
+        }
+        let sent = self.put(&frame, &encoded);
+        if sent.is_err() || self.stream.set_nonblocking(false).is_err() {
+            self.broken = true;
+            return;
+        }
+        self.dropped.insert(call);
     }
 
     /// The frames of call `call` after its `call` frame went out, up to its
@@ -244,6 +291,10 @@ impl Connection {
         let mut bytes = Vec::new();
         loop {
             let frame = self.recv()?;
+            if frame.kind == Kind::End && self.dropped.remove(&frame.call) {
+                // An older host's answer of a drop: passed over.
+                continue;
+            }
             if frame.call != call {
                 return Err(broken("a frame names a call this end did not open"));
             }
