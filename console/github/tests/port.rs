@@ -723,12 +723,12 @@ fn prepare_makes_every_label_of_the_table_and_one_that_fails_stops_none() {
     assert!(is_name_question(&asked[1]), "asked once: {}", asked[1]);
     assert_eq!(
         asked[2],
-        "label create tehas:ready --repo acme/widget --color=0e8a16 --description=Tehas: eligible for dispatch (apply by hand to authorize a cycle) --force"
+        "label create tehas:ready --repo=acme/widget --color=0e8a16 --description=Tehas: eligible for dispatch (apply by hand to authorize a cycle) --force"
     );
     for (call, spec) in asked[2..].iter().zip(&specs) {
         assert!(
             call.starts_with(&format!(
-                "label create {} --repo acme/widget --color=",
+                "label create {} --repo=acme/widget --color=",
                 spec.name.as_str()
             )),
             "{call}"
@@ -778,8 +778,8 @@ fn ensure_mark_makes_a_projects_label_with_what_its_spec_gives() {
     assert_eq!(
         asked[1..],
         [
-            "label create area-ui --repo acme/widget --force",
-            "label create area-ui --repo acme/widget --color=00ff00 --description=The UI --force"
+            "label create area-ui --repo=acme/widget --force",
+            "label create area-ui --repo=acme/widget --color=00ff00 --description=The UI --force"
         ]
     );
     // A name no label of tehas can have is refused with no call.
@@ -839,8 +839,7 @@ fn every_label_of_the_table_reaches_gh_as_ensure_mark_builds_it() {
             "label".to_string(),
             "create".to_string(),
             spec.name.as_str().to_string(),
-            "--repo".to_string(),
-            "acme/widget".to_string(),
+            "--repo=acme/widget".to_string(),
         ];
         want.extend(
             spec.colour
@@ -869,8 +868,7 @@ fn a_label_text_that_starts_with_a_dash_is_sent_joined_to_its_flag() {
             "label",
             "create",
             "area-test",
-            "--repo",
-            "acme/widget",
+            "--repo=acme/widget",
             "--color=00ff00",
             "--description=-x marks a test",
             "--force",
@@ -961,7 +959,7 @@ fn a_handles_first_mark_confirms_the_repository_and_the_next_writes_ask_nothing(
         [
             "api -X POST repos/acme/widget/issues/7/labels -f labels[]=tehas:pause",
             "api -X DELETE repos/acme/widget/issues/7/labels/tehas%3Apause",
-            "label create area-ui --repo acme/widget --force",
+            "label create area-ui --repo=acme/widget --force",
         ]
     );
 }
