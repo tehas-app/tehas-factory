@@ -39,9 +39,17 @@ pub const SKILLS_MAX: usize = 8;
 pub const VIEWS_MAX: usize = 4;
 /// The most groups. The table is silent; four views need no more.
 const GROUPS_MAX: usize = 4;
-/// The parts a plugin's `requires` may name (#4145): the core, industry,
-/// and each annex industry runs. A part added here is an addition.
-pub const PARTS: [&str; 3] = ["tehas", "industry", "obeya"];
+/// The fixed parts a plugin's `requires` may name (#4145): the core and
+/// industry. The rest are annex names, by the annex name grammar below
+/// (#4479): tehas names no annex itself, and the word `annex` is reserved.
+/// A part added here is an addition.
+pub const PARTS: [&str; 2] = ["tehas", "industry"];
+/// The word an embedded annex plugin's annex claim uses within `requires`
+/// (plugin standard std4, §11). It is reserved: never a part name, never
+/// an annex name (#4479).
+const ANNEX: &str = "annex";
+/// The longest an annex name may be, by the standard's grammar (std4 §11).
+const ANNEX_NAME_MAX: usize = 64;
 /// The most digits of a number of a version or a requirement, so each
 /// fits 32 bits.
 const DIGITS_MAX: usize = 9;
@@ -65,8 +73,9 @@ pub const WORD_MAX: usize = 64;
 pub const VERSION_MAX: usize = 32;
 /// The longest line a chat shows for a skill.
 pub const ABOUT_MAX: usize = 120;
-/// The chat hosts a skill may go to.
-pub const CHATS: [&str; 4] = ["obeya", "wizard", "assistant", "plugin"];
+/// The chat hosts of the host's own parts a skill may go to. An annex's
+/// chat is named by the annex's name, by [`is_chat`] (#4479).
+pub const CHATS: [&str; 3] = ["wizard", "assistant", "plugin"];
 /// A call's seconds, of a 1.x tool.
 pub const TOOL_TIMEOUT: (u64, u64) = (1, 10);
 
@@ -188,7 +197,7 @@ impl std::fmt::Display for Version {
 /// One part a plugin needs, at the `<major>.<minor>` it needs (#4145).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Required {
-    /// One of [`PARTS`].
+    /// One of [`PARTS`], or an annex name.
     pub part: String,
     pub major: u32,
     pub minor: u32,
@@ -321,7 +330,8 @@ pub struct Manifest {
     pub spec: String,
     /// The plugin's own version line, when it names one.
     pub version: Option<Version>,
-    /// The parts it needs, in the order of [`PARTS`].
+    /// The parts it needs: the fixed parts in the order of [`PARTS`],
+    /// then the annexes, by name, sorted.
     pub requires: Vec<Required>,
     pub kind: Kind,
     pub runtime: Runtime,
@@ -532,13 +542,28 @@ fn numbers_rule() -> String {
     format!("each a whole number of at most {DIGITS_MAX} digits and no leading zero")
 }
 
-/// The words as a list a person reads: `a, b or c`.
-fn either(words: &[&str]) -> String {
-    match words.split_last() {
-        Some((last, [])) => last.to_string(),
-        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-        None => String::new(),
-    }
+/// The annex name grammar (plugin standard std4, §11): 1 to 64 characters
+/// of lowercase letters, digits and single hyphens, a letter first and no
+/// hyphen last. The word [`ANNEX`] is reserved and names no annex. The
+/// factory holds no list of annexes to check a name against: whether an
+/// annex of a name is on the host is answered where the need runs, in
+/// industry (#4479).
+fn is_annex_name(word: &str) -> bool {
+    word != ANNEX
+        && word.len() <= ANNEX_NAME_MAX
+        && word.starts_with(|c: char| c.is_ascii_lowercase())
+        && !word.ends_with('-')
+        && !word.contains("--")
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `word` names a chat host a skill may go to: one of [`CHATS`]
+/// or the name of an annex, by [`is_annex_name`] (#4479). Whether an annex
+/// of that name is on the host is what the chat host asks, not this.
+pub fn is_chat(word: &str) -> bool {
+    CHATS.contains(&word) || is_annex_name(word)
 }
 
 /// `top` or `bottom`, an area of industry's shell (tehas-industry#2227).
@@ -912,8 +937,11 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             patch: n[2],
         })
     });
-    // #4145: the parts a plugin needs, read in the order of PARTS. A part
-    // tehas does not know is refused, so a need is never passed over.
+    // #4145: the parts a plugin needs, read in the order of PARTS and then
+    // of the annex names. A part tehas cannot name is refused, so a need is
+    // never passed over. #4479: an annex is named, not listed: the factory
+    // holds no list of annexes, so a name is held to the grammar and its
+    // annex is checked where the need runs, in industry.
     let mut requires: Vec<Required> = Vec::new();
     match field("requires").map(|v| v.as_object()) {
         None => {}
@@ -922,19 +950,36 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
             if o.is_empty() {
                 out.say("requires: names no part, so it is left out");
             }
-            for part in o.keys().filter(|k| !PARTS.contains(&k.as_str())) {
-                out.say(format!(
-                    "requires.{part}: not a part tehas knows: {}",
-                    either(&PARTS)
-                ));
+            for part in o
+                .keys()
+                .filter(|k| !PARTS.contains(&k.as_str()) && !is_annex_name(k))
+            {
+                out.say(if part == ANNEX {
+                    format!(
+                        "requires.{part}: not a part tehas knows: the word {ANNEX} is reserved for an embedded plugin's annex claim"
+                    )
+                } else {
+                    format!(
+                        "requires.{part}: not a part tehas knows: tehas, industry or an annex name"
+                    )
+                });
             }
-            for part in PARTS {
-                let Some(v) = o.get(part) else {
+            let parts: Vec<String> = PARTS
+                .iter()
+                .map(|p| p.to_string())
+                .chain(
+                    o.keys()
+                        .filter(|k| !PARTS.contains(&k.as_str()) && is_annex_name(k))
+                        .cloned(),
+                )
+                .collect();
+            for part in parts {
+                let Some(v) = o.get(&part) else {
                     continue;
                 };
                 match v.as_str().and_then(|s| numbers(s, 2)) {
                     Some(n) => requires.push(Required {
-                        part: part.to_string(),
+                        part,
                         major: n[0],
                         minor: n[1],
                     }),
@@ -2104,8 +2149,9 @@ mod tests {
             s["properties"]["adapter"]["properties"]["ports"]["maxItems"],
             json!(super::PORTS_MAX)
         );
-        // #4145: the parts `requires` may name are the reader's, each
-        // with the one grammar of `<major>.<minor>`.
+        // #4145 and #4479: the fixed parts are the reader's, any annex is
+        // named by the grammar, and every need keeps the one grammar of
+        // `<major>.<minor>`.
         let mut parts: Vec<&String> = s["properties"]["requires"]["properties"]
             .as_object()
             .unwrap()
@@ -2114,15 +2160,30 @@ mod tests {
         parts.sort();
         let mut known = super::PARTS.to_vec();
         known.sort();
-        assert_eq!(parts, known);
+        assert_eq!(parts, known, "the fixed parts the schema names");
+        let names = &s["properties"]["requires"]["propertyNames"];
+        for annex in ["tehas", "industry", "obeya", "bodyshop", "annex-two"] {
+            assert!(fits(&json!(annex), names), "{annex}");
+        }
+        for not in [
+            "annex",
+            "Obeya",
+            "2obeya",
+            "a--b",
+            "a-",
+            "",
+            &"a".repeat(65),
+        ] {
+            assert!(!fits(&json!(not), names), "{not:?}");
+        }
+        let one = &s["properties"]["requires"]["properties"]["tehas"]["pattern"];
         assert_eq!(
-            s["properties"]["requires"]["additionalProperties"],
-            json!(false)
+            s["properties"]["requires"]["additionalProperties"]["pattern"], *one,
+            "an annex's need is written as a fixed part's"
         );
         for part in super::PARTS {
             assert_eq!(
-                s["properties"]["requires"]["properties"][part]["pattern"],
-                s["properties"]["requires"]["properties"]["tehas"]["pattern"],
+                s["properties"]["requires"]["properties"][part]["pattern"], *one,
                 "{part}"
             );
         }
@@ -2608,8 +2669,27 @@ mod tests {
                 true,
             ),
             (
-                "a part tehas does not know",
-                set(&bare(), "requires", json!({"yokoten": "1.0"})),
+                "an annex required by name",
+                set(
+                    &bare(),
+                    "requires",
+                    json!({"yokoten": "1.0", "bodyshop": "0.4"}),
+                ),
+                true,
+            ),
+            (
+                "a part off the grammar",
+                set(&bare(), "requires", json!({"Yokoten": "1.0"})),
+                false,
+            ),
+            (
+                "a part of two hyphens",
+                set(&bare(), "requires", json!({"a--b": "1.0"})),
+                false,
+            ),
+            (
+                "the annex word as a part",
+                set(&bare(), "requires", json!({"annex": "1.0"})),
                 false,
             ),
             (
@@ -3878,14 +3958,16 @@ mod tests {
         );
     }
 
-    /// #4145: `requires` names the parts a plugin needs, each at the
-    /// `<major>.<minor>` it needs, and only parts tehas knows.
+    /// #4145 and #4479: `requires` names the parts a plugin needs, each
+    /// at the `<major>.<minor>` it needs: the fixed parts and any annex by
+    /// its name. A name off the grammar is refused, and so is the reserved
+    /// word `annex`.
     #[test]
     fn requires_names_known_parts_at_a_major_and_minor() {
         let m = reads(&set(
             &bare(),
             "requires",
-            json!({"obeya": "1.1", "tehas": "2.1", "industry": "2.10"}),
+            json!({"obeya": "1.1", "tehas": "2.1", "industry": "2.10", "bodyshop": "0.4"}),
         ));
         let got: Vec<(String, u32, u32)> = m
             .requires
@@ -3897,23 +3979,53 @@ mod tests {
             [
                 ("tehas".to_string(), 2, 1),
                 ("industry".to_string(), 2, 10),
+                ("bodyshop".to_string(), 0, 4),
                 ("obeya".to_string(), 1, 1)
             ],
-            "in the order of the parts"
+            "the fixed parts first, the annexes by name after them"
         );
         assert!(reads(&bare()).requires.is_empty(), "it is optional");
         reads(&set(&bare(), "requires", json!({"tehas": "0.0"})));
+        // A name the factory has never heard of reads on its grammar alone:
+        // the factory holds no annex list, and the need is checked where it
+        // runs, in industry.
+        reads(&set(&bare(), "requires", json!({"bodyshop": "0.1"})));
         let out = refuses(
             &set(
                 &bare(),
                 "requires",
-                json!({"yokoten": "1.0", "tehas": "2.1"}),
+                json!({"Yokoten": "1.0", "tehas": "2.1"}),
             ),
-            "requires.yokoten",
+            "requires.Yokoten",
         );
         assert_eq!(
             out,
-            ["requires.yokoten: not a part tehas knows: tehas, industry or obeya"]
+            ["requires.Yokoten: not a part tehas knows: tehas, industry or an annex name"]
+        );
+        for bad in [
+            "a--b",
+            "-obeya",
+            "obeya-",
+            "obeya_2",
+            "2obeya",
+            &"a".repeat(65),
+        ] {
+            let mut needs = Map::new();
+            needs.insert(bad.to_string(), json!("1.0"));
+            refuses(
+                &set(&bare(), "requires", Value::Object(needs)),
+                &format!(
+                    "requires.{bad}: not a part tehas knows: tehas, industry or an annex name"
+                ),
+            );
+        }
+        let out = refuses(
+            &set(&bare(), "requires", json!({"annex": "1.0"})),
+            "requires.annex",
+        );
+        assert_eq!(
+            out,
+            ["requires.annex: not a part tehas knows: the word annex is reserved for an embedded plugin's annex claim"]
         );
         for bad in [
             ">=2.1",
@@ -3948,6 +4060,43 @@ mod tests {
             &set(&bare(), "requires", json!(["tehas"])),
             "requires: expected an object of part to <major>.<minor>",
         );
+    }
+
+    /// #4479: the chat hosts are the host's own parts and any annex by its
+    /// name. The name is held to the standard's grammar (std4 §11) and the
+    /// word `annex` is reserved: it is no annex name and no chat.
+    #[test]
+    fn an_annex_names_a_chat_and_the_word_annex_is_reserved() {
+        for annex in [
+            "a",
+            "obeya",
+            "bodyshop",
+            "annex-two",
+            "plant2",
+            &"a".repeat(64),
+        ] {
+            assert!(super::is_annex_name(annex), "{annex}");
+            assert!(super::is_chat(annex), "{annex}");
+        }
+        for fixed in super::CHATS {
+            assert!(super::is_chat(fixed), "{fixed}");
+        }
+        for not in [
+            "",
+            "annex",
+            "Annex",
+            "2obeya",
+            "-a",
+            "a-",
+            "a--b",
+            "a_b",
+            "a.b",
+            &"a".repeat(65),
+        ] {
+            assert!(!super::is_annex_name(not), "{not:?}");
+            assert!(!super::is_chat(not), "{not:?} is no chat");
+        }
+        assert_eq!(super::CHATS, ["wizard", "assistant", "plugin"]);
     }
 
     /// #4145 and industry's view list (tehas-industry#2227): a view takes

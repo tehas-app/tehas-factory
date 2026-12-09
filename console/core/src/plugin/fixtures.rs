@@ -71,7 +71,9 @@ fn the_valid_fixtures_read() {
         if p.file_name().unwrap() == "versioned.json" {
             assert_eq!(m.version.map(|v| v.to_string()).as_deref(), Some("0.3.1"));
             let parts: Vec<&str> = m.requires.iter().map(|r| r.part.as_str()).collect();
-            assert_eq!(parts, ["tehas", "industry", "obeya"]);
+            // #4479: the fixed parts first, then the annexes by name: the
+            // sample needs two annexes to show a name is enough.
+            assert_eq!(parts, ["tehas", "industry", "bodyshop", "obeya"]);
             assert_eq!(m.groups.len(), 2);
             assert_eq!(m.views[0].group.as_deref(), Some("floors"));
             assert_eq!(m.views[1].area, Some(super::manifest::Area::Bottom));
