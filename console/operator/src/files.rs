@@ -17,12 +17,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{refused, Grants, Live, Name, Rel, Root, RunPath};
 use tehas_plugin_api::port::Fs;
 
@@ -113,19 +114,38 @@ impl Roots {
 }
 
 /// The run's files, on the operator's disk. A clone is the same files:
-/// the port holds where they are and its caps, not their bytes.
+/// the port holds where they are and its caps, not their bytes. A clone
+/// is the same read pool too: `fs.read` charges the run's own
+/// [`Budget`], the one its `Host` spends tokens and modules from.
 #[derive(Clone, Debug)]
 pub struct Files {
     roots: Roots,
     write_cap: usize,
+    /// The run's read pool (part 1.4, H3): what `fs.read` charges.
+    read: Budget,
 }
 
 impl Files {
-    /// The files under `roots`, with the cap of [`WRITE_CAP`] on a write.
+    /// The files under `roots`, with the cap of [`WRITE_CAP`] on a write
+    /// and a read pool of the full [`tehas_plugin_api::budget::READ_MAX`]:
+    /// for a port that stands outside a run. A run's own port shares its
+    /// budget with [`Files::with_budget`].
     pub fn new(roots: Roots) -> Files {
         Files {
             roots,
             write_cap: WRITE_CAP,
+            read: Budget::new(&Grants::default()),
+        }
+    }
+
+    /// The files under `roots`, reading from `read`: the run's own pool,
+    /// the same [`Budget`] its `Host` holds, so the run's reads and its
+    /// tokens and modules come out of one whole (part 1.4, H3).
+    pub fn with_budget(roots: Roots, read: Budget) -> Files {
+        Files {
+            roots,
+            write_cap: WRITE_CAP,
+            read,
         }
     }
 
@@ -237,14 +257,28 @@ impl Files {
 
 impl Fs for Files {
     fn read(&mut self, path: &RunPath) -> Result<Vec<u8>, Error> {
-        match self
+        // The read cap draft: at most what the pool holds, plus one byte
+        // to learn the read is past it. Past it the call answers
+        // `too-large` and the bytes are not given; the run goes on.
+        let Some(disk) = self
             .disk(path)
             .filter(|d| !fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()))
-            .and_then(|d| fs::read(d).ok())
-        {
-            Some(bytes) => Ok(bytes),
-            None => Err(self.absent(path, "file")),
+        else {
+            return Err(self.absent(path, "file"));
+        };
+        let left = self.read.read_left();
+        let mut bytes = Vec::new();
+        let read = fs::File::open(&disk)
+            .and_then(|file| file.take((left + 1) as u64).read_to_end(&mut bytes));
+        match read {
+            Ok(_) => {}
+            // A directory opened reads no bytes, and a file that went
+            // between the look and the open is not there: as `absent`
+            // said before the read began.
+            Err(_) => return Err(self.absent(path, "file")),
         }
+        self.read.charge_read(bytes.len())?;
+        Ok(bytes)
     }
 
     fn list(&mut self, path: &RunPath, recursive: bool) -> Result<Vec<Entry>, Error> {
@@ -709,4 +743,36 @@ mod tests {
                 .expect("each file is under the cap");
         }
     }
+
+    /// The read cap draft at the port: the pool reads to the cap whole,
+    /// the read past it is `too-large` and gives nothing, metadata is
+    /// uncharged, and the port of a run reads from the run's own pool.
+    #[test]
+    fn the_read_pool_keeps_to_the_cap_and_the_read_past_it_answers_too_large() {
+        let (_keep, roots) = world();
+        let mut files = Files::with_budget(roots.clone(), Budget::with_read_cap(12));
+        assert_eq!(
+            files.read(&path("/product/README")).expect("under the cap"),
+            b"the product"
+        );
+        let mut files = Files::with_budget(roots, Budget::with_read_cap(11));
+        assert_eq!(
+            files.read(&path("/product/README")).expect("to the cap"),
+            b"the product"
+        );
+        assert!(matches!(
+            files.read(&path("/product/README")),
+            Err(Error::TooLarge(why)) if why.contains("11 bytes")
+        ));
+        assert_eq!(
+            files.stat(&path("/product/README")).expect("the stat").kind,
+            Kind::File,
+            "a spent pool still stats"
+        );
+        assert!(
+            matches!(files.read(&path("/product/nope")), Err(Error::Missing(_))),
+            "nothing to read spends no bytes"
+        );
+    }
+
 }
