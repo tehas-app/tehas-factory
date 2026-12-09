@@ -15,8 +15,8 @@ use tehas_core::accounts::Accounts;
 use tehas_core::forge::{Failed, GhRunner};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Ledger, Mark, Marker, MeterRow, Notices, Outcome, Pool, PortName, Realm, Scope, Site,
-    TicketWrites, Tickets,
+    Ledger, Mark, Marker, MeterRow, Notices, Outcome, Pool, PortName, ProjectId, Realm, Scope,
+    Site, TicketWrites, Tickets,
 };
 
 /// What makes a runner of gh for an actor: the wiring's, so the adapter
@@ -44,6 +44,11 @@ pub struct GitHubSite {
     /// The accounts its handles vouch the list of pull requests by, if the
     /// wiring gave them.
     accounts: Option<Arc<Accounts>>,
+    /// The project's id on record of setup's record (#3437, `store
+    /// project-pin`), if the wiring gave one: every write handle of a
+    /// pinned site is held to it (`GitHub::confirm_here`). None, where
+    /// none is on record, pins nothing.
+    pin: Option<ProjectId>,
 }
 
 impl GitHubSite {
@@ -74,7 +79,20 @@ impl GitHubSite {
             people: None,
             public: None,
             accounts: None,
+            pin: None,
         }
+    }
+
+    /// The same site pinning its write handles to `id`, the project's id
+    /// setup recorded (#3437, read by [`project_pin`]): each write handle
+    /// reads the repository behind its name once, before its first write,
+    /// and refuses the write with nothing sent where GitHub answers
+    /// another id, or the read fails or answers none
+    /// (`GitHub::confirm_here`). None, where no id is on record, leaves
+    /// the site unpinned, and every read handle of a pinned site behaves
+    /// as it did before the pin.
+    pub fn with_pin(self, id: Option<ProjectId>) -> GitHubSite {
+        GitHubSite { pin: id, ..self }
     }
 
     /// The same site vouching the logins of its list of pull requests by
@@ -197,6 +215,9 @@ impl GitHubSite {
         gh.fetch_only = *by == Actor::Ours(Scope::Read);
         gh.people = self.people.clone();
         gh.accounts = self.accounts.clone();
+        // The pin guards writes alone: a read handle of a pinned site
+        // asks nothing of the id (#3437).
+        gh.pin = self.pin.clone().filter(|_| write);
         Ok(gh)
     }
 }
@@ -209,6 +230,42 @@ impl GhRunner for NoCalls {
     fn run(&mut self, _: &[&str]) -> Result<String, String> {
         Err("a sign-in's handle asks GitHub nothing as the factory".into())
     }
+}
+
+/// The project's id on record of setup's record (#3437, `store
+/// project-pin --show`), read from the state store of `home` for
+/// [`GitHubSite::with_pin`]: Some where an id stands on record, None
+/// where none is (an instance set up before the record), where the
+/// store is not there, and where it cannot be asked or its answer does
+/// not read. None leaves a site unpinned, and its writes go as they did
+/// before the record. The one read of the pin: a wiring that gives a
+/// site its id calls this and never a copy of it.
+pub fn project_pin(home: &std::path::Path) -> Option<ProjectId> {
+    use tehas_core::verb::Verb;
+    let program = home.join("libexec").join("store");
+    let program = program.to_string_lossy();
+    if !tehas_core::call::store_executable(&program) {
+        return None;
+    }
+    let given = home.to_str()?;
+    let words = Verb::ProjectPinShow.args();
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    let ask = || {
+        tehas_core::call::store(
+            &program,
+            &args,
+            std::time::Duration::from_secs(20),
+            std::time::Duration::from_secs(2),
+            &[("TEHAS_HOME", given)],
+        )
+    };
+    // busy or timeout: asked again, a second apart, as every other read
+    // of the store is.
+    tehas_core::call::store_try(3, std::time::Duration::from_secs(1), ask)
+        .ok()?
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(ProjectId::new)
 }
 
 /// The realms GitHub serves: its own issues are the blueprints and the

@@ -149,6 +149,13 @@ pub struct GitHub {
     named: Option<(u64, String)>,
     /// A write of this handle confirmed the repository: none asks again.
     confirmed: bool,
+    /// The project's id on record of setup's record (#3437, `store
+    /// project-pin`), given by the site that pinned this handle:
+    /// `confirm_here` compares the answer of the question of the name
+    /// against it before any write, and refuses where it differs, fails
+    /// or does not read. Only a write handle of a pinned site carries it;
+    /// None pins nothing, and every write goes as it did before the pin.
+    pub(crate) pin: Option<tehas_ports::ProjectId>,
     /// The verdict of the repository's own read, once a 404 has asked for
     /// it: a token that cannot see the repository must not have its
     /// refusal answer as absence (#4083). None until a 404 asks.
@@ -201,6 +208,7 @@ impl GitHub {
             asked_name: false,
             named: None,
             confirmed: false,
+            pin: None,
             seen: None,
             accounts: None,
         }
@@ -370,10 +378,13 @@ impl GitHub {
     /// Before a write: the repository the configured name resolves to is
     /// this project's. Its name must have the configured owner, and its id
     /// be the one the handle holds: `Unread(Inconsistent)` with nothing sent
-    /// otherwise. The question of the name is asked unless the handle has
-    /// its answer already; once a write confirms, the handle's later writes
-    /// ask nothing. A failure of the question is its outcome, the write not
-    /// sent, and the next write asks again.
+    /// otherwise. Where the site pinned the handle to the id setup recorded
+    /// (#3437), that id must be the answered one too, and a read that
+    /// fails or does not answer the id is the write refused with nothing
+    /// sent: the pin fails closed. The question of the name is asked unless
+    /// the handle has its answer already; once a write confirms, the
+    /// handle's later writes ask nothing. A failure of the question is its
+    /// outcome, the write not sent, and the next write asks again.
     pub(crate) fn confirm_here(&mut self) -> tehas_ports::Did {
         if self.confirmed {
             return Ok(());
@@ -382,7 +393,11 @@ impl GitHub {
             Some(named) => named,
             None => self.ask_name()?,
         };
-        if !self.is_here_id(Some(id))? || !self.owns(&name) {
+        let pinned = self
+            .pin
+            .as_ref()
+            .is_some_and(|pin| pin.as_str() != id.to_string());
+        if pinned || !self.is_here_id(Some(id))? || !self.owns(&name) {
             return Err(tehas_ports::Outcome::Unread(
                 tehas_ports::Unread::Inconsistent,
             ));

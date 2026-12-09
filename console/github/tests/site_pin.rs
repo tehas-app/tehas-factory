@@ -1,0 +1,218 @@
+//! The site's pin (#3437): a site given the id setup recorded reads the
+//! repository behind its name once, before its write handle's first
+//! write, and refuses the write with nothing sent where GitHub answers
+//! another id, where the read fails, or where its answer holds no id to
+//! compare: the pin fails closed. An unpinned site, and every read
+//! handle of a pinned site, behave as they did before the pin.
+
+use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex};
+
+use tehas_core::forge::{Failed, GhRunner};
+use tehas_github::{GitHubSite, MakeRunner};
+use tehas_ports::{Actor, Caller, Mark, Outcome, ProjectId, Scope, Site, TicketKey, Unread};
+
+const PROJECT: &str = "acme/widget";
+const BOT: &str = "tehas-bot[bot]";
+const CALLER: Caller = Caller::new("test.site-pin");
+
+/// The id GitHub holds of the fixture project.
+const HERE: u64 = 7001;
+
+fn full() -> Actor {
+    Actor::Ours(Scope::Full)
+}
+
+fn key(n: u64) -> TicketKey {
+    TicketKey::Number(NonZeroU64::new(n).unwrap())
+}
+
+/// The question of the name, as the adapter asks it: the read of the pin.
+fn is_name(args: &[&str]) -> bool {
+    args.get(1) == Some(&"graphql")
+        && args
+            .last()
+            .is_some_and(|q| q.ends_with("{ databaseId nameWithOwner } }"))
+}
+
+/// The same question, as a recorded call holds its words.
+fn is_name_of(words: &[String]) -> bool {
+    is_name(&words.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// What a runner saw: every call's words, in the order they came.
+type Calls = Arc<Mutex<Vec<Vec<String>>>>;
+
+/// A runner that writes every call down and answers the question of the
+/// name as `answer` says: with the given id, with no id at all, or with
+/// a failure. Every other call answers `{}`, the way a made write does.
+struct Answers {
+    /// The id the question of the name answers, None for an answer that
+    /// holds none, and `failed` makes the read answer nothing at all.
+    id: Option<u64>,
+    failed: bool,
+    calls: Calls,
+}
+
+impl Answers {
+    fn name_answer(&self) -> Result<String, String> {
+        if self.failed {
+            return Err("the site did not answer".to_string());
+        }
+        Ok(match self.id {
+            Some(id) => format!(
+                r#"{{"data":{{"repository":{{"databaseId":{id},"nameWithOwner":"{PROJECT}"}}}}}}"#
+            ),
+            None => format!(r#"{{"data":{{"repository":{{"nameWithOwner":"{PROJECT}"}}}}}}"#),
+        })
+    }
+}
+
+impl Answers {
+    fn noted(&mut self, args: &[&str]) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(args.iter().map(|a| a.to_string()).collect());
+    }
+}
+
+impl GhRunner for Answers {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.noted(args);
+        if is_name(args) {
+            return self.name_answer();
+        }
+        Ok("{}".to_string())
+    }
+
+    fn run_input(&mut self, args: &[&str], _: &str) -> Result<String, String> {
+        self.noted(args);
+        Ok("{}".to_string())
+    }
+
+    fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
+        self.run(args).map_err(|why| Failed { why, answer: None })
+    }
+}
+
+/// The site of the fixture project, pinned to `pin` as setup recorded it
+/// (None leaves it unpinned), its one runner answering as `id` and
+/// `failed` say, and writing every call down.
+fn site(pin: Option<&str>, id: Option<u64>, failed: bool) -> (GitHubSite, Calls) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&calls);
+    let make: MakeRunner = Arc::new(move |_: &Actor| {
+        Ok(Box::new(Answers {
+            id,
+            failed,
+            calls: Arc::clone(&seen),
+        }) as Box<dyn GhRunner>)
+    });
+    let site = GitHubSite::new(PROJECT, BOT, Some(900), make).with_pin(pin.map(ProjectId::new));
+    (site, calls)
+}
+
+/// The calls a refused write may have left: the one read of the pin, and
+/// nothing else, so no write crossed.
+fn assert_only_the_pin_read(calls: &Calls) {
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "beyond the read of the pin: {calls:?}");
+    assert!(
+        is_name_of(&calls[0]),
+        "the one call is not the read of the pin: {}",
+        calls[0].join(" ")
+    );
+}
+
+#[test]
+fn a_pinned_site_refuses_a_write_whose_id_differs_and_sends_nothing() {
+    // The name stands and the id does not: the write answers
+    // `Unread(Inconsistent)` and the handle asked only the read of the
+    // pin, before it.
+    let (site, calls) = site(Some("999"), Some(HERE), false);
+    let mut h = site.ticket_writes(&full(), CALLER).unwrap();
+    assert_eq!(
+        h.mark(&key(7), &Mark::Epic),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    assert_only_the_pin_read(&calls);
+}
+
+#[test]
+fn a_pinned_site_writes_where_the_id_stands() {
+    let (site, calls) = site(Some("7001"), Some(HERE), false);
+    let mut h = site.ticket_writes(&full(), CALLER).unwrap();
+    assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
+    let calls = calls.lock().unwrap();
+    assert!(is_name_of(&calls[0]), "the pin read first: {calls:?}");
+    assert!(
+        calls[1..].iter().any(|c| !is_name_of(c)),
+        "the write went after the read: {calls:?}"
+    );
+}
+
+#[test]
+fn an_unpinned_site_writes_as_it_did_before_the_pin() {
+    // With no id on record the site asks nothing of the pin: its write
+    // goes as it always did.
+    let (site, calls) = site(None, Some(HERE), false);
+    let mut h = site.ticket_writes(&full(), CALLER).unwrap();
+    assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.iter().any(|c| !is_name_of(c)),
+        "the write went: {calls:?}"
+    );
+}
+
+#[test]
+fn a_pinned_site_whose_read_fails_refuses_the_write_and_sends_nothing() {
+    // Fail closed: a pin whose read of the repository answers nothing is
+    // the write refused, and nothing but the failed read crossed.
+    let (site, calls) = site(Some("7001"), None, true);
+    let mut h = site.ticket_writes(&full(), CALLER).unwrap();
+    assert!(h.mark(&key(7), &Mark::Epic).is_err());
+    assert_only_the_pin_read(&calls);
+}
+
+#[test]
+fn a_pinned_site_whose_answer_holds_no_id_refuses_the_write() {
+    // An answer without an id to compare is no answer of the pin: the
+    // write is refused too, with nothing sent.
+    let (site, calls) = site(Some("7001"), None, false);
+    let mut h = site.ticket_writes(&full(), CALLER).unwrap();
+    assert!(h.mark(&key(7), &Mark::Epic).is_err());
+    assert_only_the_pin_read(&calls);
+}
+
+#[test]
+fn a_read_handle_of_a_pinned_site_asks_nothing_of_the_id() {
+    // The pin guards writes alone: the read handle of a pinned site
+    // never asks the question of the name.
+    let (site, calls) = site(Some("7001"), Some(HERE), false);
+    let mut h = site.tickets(&full(), CALLER).unwrap();
+    let _ = h.several(&[key(7)]);
+    let calls = calls.lock().unwrap();
+    assert!(
+        !calls.iter().any(|c| is_name_of(c)),
+        "a read handle asked the pin: {calls:?}"
+    );
+}
+
+#[test]
+fn a_second_write_of_a_confirmed_handle_asks_the_pin_once() {
+    // One read per handle: the handle that wrote once asks nothing for
+    // its next write either.
+    let (site, calls) = site(Some("7001"), Some(HERE), false);
+    let mut h = site.ticket_writes(&full(), CALLER).unwrap();
+    assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
+    assert_eq!(h.unmark(&key(7), &Mark::Epic), Ok(()));
+    let asked = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| is_name_of(c))
+        .count();
+    assert_eq!(asked, 1, "the pin asked twice: {calls:?}");
+}
