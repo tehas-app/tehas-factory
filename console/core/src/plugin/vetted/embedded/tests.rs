@@ -811,7 +811,10 @@ fn the_standing_names_what_differs_from_the_vouch() {
         let mut a = answer.clone();
         a[ANNEX]["plugins"][0][field] = json!(value);
         let said = why(&a).expect(field);
-        assert!(said.contains(&format!("{field} differs")), "{field}: {said}");
+        assert!(
+            said.contains(&format!("{field} differs")),
+            "{field}: {said}"
+        );
         for other in ["repo_id", "commit", "package_sha256"] {
             assert!(other == field || !said.contains(other), "{field}: {said}");
         }

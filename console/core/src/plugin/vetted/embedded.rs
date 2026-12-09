@@ -252,7 +252,11 @@ fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String
     for (field, vouched, found) in [
         ("repo_id", &record.repo_id, &root.repo_id),
         ("commit", &record.commit, &root.commit),
-        ("package_sha256", &record.package_sha256, &root.package_sha256),
+        (
+            "package_sha256",
+            &record.package_sha256,
+            &root.package_sha256,
+        ),
     ] {
         if vouched != found {
             return Err(format!(
