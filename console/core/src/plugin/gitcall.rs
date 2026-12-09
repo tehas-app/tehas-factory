@@ -1,0 +1,782 @@
+//! The core's answers to a run's `git.*` calls (plugin spec 2.0.0, part 5:
+//! `git.*` is core's; the operator forwards each call over the run's
+//! channel, `crate::plugin::channel`, and core answers it from its own
+//! clone).
+//!
+//! Every git run here is fixed: its argv is constants, the revisions the
+//! request named resolved first to the hashes of commits with a fixed
+//! `rev-parse`, and only those hashes and a checked path ever reach git
+//! after that, a path only behind `--` or after a hash and `:`. `HEAD`,
+//! and every revision read through it (`HEAD~1`, `HEAD^2`), names the
+//! run's commit in every call, never the clone's HEAD, which can move
+//! while the run reads. git runs
+//! with the settings of `crate::plugin::exec::local_git` (no config of
+//! the host or the system, `safe.directory` the clone alone, no hooks, no
+//! replaced objects), with no external diff and no text conversion, with
+//! literal pathspecs, and with no optional lock, so an answer writes
+//! nothing to the clone. The request's shapes are checked again before
+//! anything runs: a request the channel would refuse runs nothing.
+//!
+//! The left-out rules of `crate::plugin::narrow` hold for every answer at
+//! every commit: a left-out path is refused when it is asked for, and
+//! never listed, diffed or shown when it is not, and a blob that shows at
+//! a left-out path of any commit is refused by its hash too. A path the
+//! channel cannot carry (a control character, a pathspec magic) is not
+//! listed either. git's own output is read up to `READ_MAX` bytes and no
+//! further.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::Stdio;
+
+use crate::plugin::channel::{
+    carried, rev as plain_rev, sha as plain_sha, Answer, Change, ChangeKind, Commit, Entry,
+    ErrorName, Kind, Reply, Request, ANSWER_MAX, LOG_MAX, TEXT_MAX,
+};
+use crate::plugin::exec::{command, local_git, Blobs};
+use crate::plugin::narrow::Rules;
+
+/// The most bytes of git's own output one answer reads, before the
+/// left-out rules take their part of it: four of the channel's bodies.
+const READ_MAX: usize = 4 * ANSWER_MAX;
+
+/// The format of one commit of `git.log`: the hash, the time, the author
+/// and the subject, apart by the unit separator.
+const LOG_FORMAT: &str = "--format=%H%x1f%at%x1f%an%x1f%s";
+
+/// One request, answered: the call's answer, or one of the seven named
+/// errors. Never a panic, and never a git run the request chose. `run` is
+/// the run's commit, the commit the run reads, as a full hash.
+pub fn respond(clone: &Path, run: &str, rules: &Rules, request: &Request) -> Reply {
+    if let Err(bad) = request.encode() {
+        return failure(
+            ErrorName::Refused,
+            format!(
+                "{}: not the arguments the call takes ({})",
+                request.call().name(),
+                bad.name()
+            ),
+        );
+    }
+    let answer = match request {
+        Request::Head => head(clone, run),
+        Request::DefaultBranch => default_branch(clone),
+        Request::Diff { base, head } => diff(clone, run, rules, base, head),
+        Request::Show { rev, path } => show(clone, run, rules, rev, path),
+        Request::Tree { rev, path } => tree(clone, run, rules, rev, path),
+        Request::Blob { sha } => blob(clone, rules, sha),
+        Request::IsAncestor { ancestor, rev } => is_ancestor(clone, run, ancestor, rev),
+        Request::Status => status(clone, rules),
+        Request::Log { rev, path, max } => log(clone, run, rules, rev, path.as_deref(), *max),
+        Request::Files { rev } => files(clone, run, rules, rev),
+        // The model row is no git call: one that reached here runs no
+        // git.
+        Request::Chat(_) => Err(failure(
+            ErrorName::Refused,
+            "model.chat is not a call of the git responder".to_string(),
+        )),
+    };
+    match answer {
+        Ok(answer) => Reply::Answer(answer),
+        Err(failure) => failure,
+    }
+}
+
+/// `git.head`: the run's commit, the commit the run reads, never the
+/// clone's HEAD, which can move while the run reads. A run's commit that
+/// is no full hash is a fault of core's own and is answered unavailable,
+/// one the clone does not hold missing, and neither falls back to HEAD.
+fn head(clone: &Path, run: &str) -> Result<Answer, Reply> {
+    if !carried_sha(run) {
+        return Err(unavailable("git.head: the run's commit is not a hash"));
+    }
+    match commit(clone, run, run)? {
+        at if at == run => Ok(Answer::Text(at)),
+        _ => Err(unavailable(
+            "git.head: the run's commit is not a commit of the clone",
+        )),
+    }
+}
+
+/// `git.default-branch`: the branch the clone's origin names as its own,
+/// or else the branch HEAD is on.
+fn default_branch(clone: &Path) -> Result<Answer, Reply> {
+    for (args, front) in [
+        (
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ][..],
+            "origin/",
+        ),
+        (&["symbolic-ref", "--quiet", "--short", "HEAD"][..], ""),
+    ] {
+        if let Some(out) = ask(clone, args)? {
+            let name = String::from_utf8_lossy(&out).trim().to_string();
+            let name = name.strip_prefix(front).unwrap_or(&name).to_string();
+            if plain_rev(&name).is_ok() {
+                return Ok(Answer::Text(name));
+            }
+        }
+    }
+    Err(failure(
+        ErrorName::Missing,
+        "git.default-branch: the clone names no default branch".to_string(),
+    ))
+}
+
+/// `git.diff`: the diff of two commits, each section held to the left-out
+/// rules: a section that names a left-out path, or a path the rules
+/// cannot read, goes whole.
+fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Result<Answer, Reply> {
+    let (base, head) = (commit(clone, run, base)?, commit(clone, run, head)?);
+    let out = ask(
+        clone,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            &base,
+            &head,
+        ],
+    )?
+    .ok_or_else(|| unavailable("git.diff: git did not diff the two commits"))?;
+    let kept = kept_sections(&String::from_utf8_lossy(&out), rules);
+    if kept.len() > ANSWER_MAX {
+        return Err(too_large("git.diff: the diff"));
+    }
+    Ok(Answer::Text(kept))
+}
+
+/// The sections of a diff that the left-out rules leave standing.
+fn kept_sections(text: &str, rules: &Rules) -> String {
+    let mut kept = String::new();
+    let mut section: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("diff --git ") && !section.is_empty() {
+            keep(&mut kept, &section, rules);
+            section.clear();
+        }
+        section.push(line);
+    }
+    keep(&mut kept, &section, rules);
+    kept
+}
+
+fn keep(kept: &mut String, section: &[&str], rules: &Rules) {
+    if !section.is_empty() && !left_out_section(section, rules) {
+        for line in section {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+}
+
+/// Whether a diff section names a left-out path, names a path the rules
+/// cannot read, or names none at all.
+fn left_out_section(section: &[&str], rules: &Rules) -> bool {
+    let mut names_paths = false;
+    for line in section {
+        let named: Option<Vec<&str>> = if let Some(rest) = line.strip_prefix("diff --git ") {
+            rest.split_once(" b/")
+                .and_then(|(a, b)| Some(vec![a.strip_prefix("a/")?, b]))
+        } else if let Some(rest) = line
+            .strip_prefix("--- ")
+            .or_else(|| line.strip_prefix("+++ "))
+        {
+            if rest == "/dev/null" {
+                continue;
+            }
+            rest.strip_prefix("a/")
+                .or_else(|| rest.strip_prefix("b/"))
+                .map(|side| vec![side])
+        } else {
+            continue;
+        };
+        let Some(named) = named else {
+            return true;
+        };
+        names_paths = true;
+        if named.iter().any(|path| rules.left_out(path)) {
+            return true;
+        }
+    }
+    !names_paths
+}
+
+/// `git.show`: one file at one commit.
+fn show(clone: &Path, run: &str, rules: &Rules, rev: &str, path: &str) -> Result<Answer, Reply> {
+    let at = commit(clone, run, rev)?;
+    if path.is_empty() {
+        return Err(failure(
+            ErrorName::Missing,
+            format!("git.show: no file at the root of {rev}"),
+        ));
+    }
+    if rules.left_out(path) {
+        return Err(left_out(path));
+    }
+    let object = format!("{at}:{path}");
+    let sha = ask(
+        clone,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &object,
+        ],
+    )?
+    .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    .filter(|sha| carried_sha(sha))
+    .ok_or_else(|| {
+        failure(
+            ErrorName::Missing,
+            format!("git.show: no file {path} at {rev}"),
+        )
+    })?;
+    read_blob(clone, &sha).map_err(|e| match e {
+        Some(reply) => reply,
+        None => failure(
+            ErrorName::Missing,
+            format!("git.show: no file {path} at {rev}"),
+        ),
+    })
+}
+
+/// `git.tree`: the entries of one directory at one commit, the left-out
+/// ones never listed.
+fn tree(clone: &Path, run: &str, rules: &Rules, rev: &str, path: &str) -> Result<Answer, Reply> {
+    let at = commit(clone, run, rev)?;
+    let target = if path.is_empty() {
+        at
+    } else {
+        if rules.left_out(path) {
+            return Err(left_out(path));
+        }
+        let object = format!("{at}:{path}");
+        match ask(clone, &["cat-file", "-t", &object])? {
+            Some(t) if String::from_utf8_lossy(&t).trim() == "tree" => object,
+            Some(_) => {
+                return Err(failure(
+                    ErrorName::Refused,
+                    format!("git.tree: {path} is not a directory"),
+                ))
+            }
+            None => {
+                return Err(failure(
+                    ErrorName::Missing,
+                    format!("git.tree: no directory {path} at {rev}"),
+                ))
+            }
+        }
+    };
+    let out = ask(clone, &["ls-tree", "-z", &target])?
+        .ok_or_else(|| unavailable("git.tree: git listed no tree"))?;
+    let mut entries = Vec::new();
+    for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let record = std::str::from_utf8(record)
+            .map_err(|_| unavailable("git.tree: git listed a name that is not text"))?;
+        let (head, name) = record
+            .split_once('\t')
+            .ok_or_else(|| unavailable("git.tree: git listed no name"))?;
+        let words: Vec<&str> = head.split(' ').collect();
+        let kind = match words.get(1) {
+            Some(&"blob") => Kind::Blob,
+            Some(&"tree") => Kind::Tree,
+            Some(&"commit") => Kind::Commit,
+            _ => return Err(unavailable("git.tree: git listed an object of no kind")),
+        };
+        let sha = words
+            .get(2)
+            .filter(|sha| carried_sha(sha))
+            .ok_or_else(|| unavailable("git.tree: git listed no hash"))?;
+        let full = match path.is_empty() {
+            true => name.to_string(),
+            false => format!("{path}/{name}"),
+        };
+        if shown(rules, &full) {
+            entries.push(Entry {
+                path: full,
+                kind,
+                sha: sha.to_string(),
+            });
+        }
+    }
+    Ok(Answer::Tree(entries))
+}
+
+/// `git.blob`: one blob by its hash. Answered only when the blob shows
+/// at a path of some commit and at no left-out one: a secret committed
+/// and then removed is left out by its hash as well, and an object no
+/// commit shows is not the product's.
+fn blob(clone: &Path, rules: &Rules, sha: &str) -> Result<Answer, Reply> {
+    let find = format!("--find-object={sha}");
+    let out = ask(
+        clone,
+        &[
+            "log",
+            "--all",
+            "--raw",
+            "--no-renames",
+            "--no-abbrev",
+            "--format=",
+            "-z",
+            &find,
+        ],
+    )?
+    .ok_or_else(|| unavailable("git.blob: git did not search the history"))?;
+    let records = raw_records(&out)?;
+    let paths: Vec<&str> = records
+        .iter()
+        .filter(|(meta, _)| meta.split(' ').any(|word| word == sha))
+        .map(|(_, path)| path.as_str())
+        .collect();
+    if let Some(path) = paths.iter().find(|path| rules.left_out(path)) {
+        return Err(failure(
+            ErrorName::Refused,
+            format!("git.blob: the blob shows at {path}, which is left out of the view"),
+        ));
+    }
+    let missing = || failure(ErrorName::Missing, format!("git.blob: no blob {sha}"));
+    if paths.is_empty() {
+        return Err(missing());
+    }
+    read_blob(clone, sha).map_err(|e| e.unwrap_or_else(missing))
+}
+
+/// The blob `sha`'s bytes. Err(None): no such blob.
+fn read_blob(clone: &Path, sha: &str) -> Result<Answer, Option<Reply>> {
+    let mut bytes = Vec::new();
+    let mut blobs = Blobs::open(clone).map_err(|e| Some(unavailable(e)))?;
+    match blobs.read(sha, ANSWER_MAX as u64, &mut bytes) {
+        Ok(true) => Ok(Answer::Bytes(bytes)),
+        Ok(false) => Err(Some(too_large("the blob"))),
+        Err(_) => Err(None),
+    }
+}
+
+/// `git.is-ancestor`: whether the first commit is an ancestor of the
+/// second, a commit being its own.
+fn is_ancestor(clone: &Path, run: &str, ancestor: &str, rev: &str) -> Result<Answer, Reply> {
+    let (ancestor, rev) = (commit(clone, run, ancestor)?, commit(clone, run, rev)?);
+    let code = command(&local_git(
+        clone,
+        &["merge-base", "--is-ancestor", &ancestor, &rev],
+    ))
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .status()
+    .map_err(|e| unavailable(format!("git did not answer: {e}")))?
+    .code();
+    match code {
+        Some(0) => Ok(Answer::Yes(true)),
+        Some(1) => Ok(Answer::Yes(false)),
+        _ => Err(unavailable("git.is-ancestor: git could not tell")),
+    }
+}
+
+/// `git.status`: the clone's tracked changes against its head, the
+/// left-out ones never listed.
+fn status(clone: &Path, rules: &Rules) -> Result<Answer, Reply> {
+    let out = ask(
+        clone,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ],
+    )?
+    .ok_or_else(|| {
+        failure(
+            ErrorName::Missing,
+            "git.status: the clone has no work tree".to_string(),
+        )
+    })?;
+    let mut changes = Vec::new();
+    for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        let (code, path) = match (record.get(..2), record.get(3..)) {
+            (Some(code), Some(path)) if record.as_bytes().get(2) == Some(&b' ') => (code, path),
+            _ => return Err(unavailable("git.status: git wrote no status")),
+        };
+        let mark = code.trim_start().chars().next().unwrap_or(' ');
+        let kind = match mark {
+            'A' => ChangeKind::Added,
+            'M' | 'T' => ChangeKind::Modified,
+            'D' => ChangeKind::Deleted,
+            'R' => ChangeKind::Renamed,
+            _ => ChangeKind::Other,
+        };
+        if shown(rules, path) {
+            changes.push(Change {
+                path: path.to_string(),
+                kind,
+            });
+        }
+    }
+    Ok(Answer::Changes(changes))
+}
+
+/// `git.log`: at most `max` commits from `rev` back, those touching
+/// `path` when given, each with the paths it changed that the left-out
+/// rules leave standing. A left-out `path` is refused.
+fn log(
+    clone: &Path,
+    run: &str,
+    rules: &Rules,
+    rev: &str,
+    path: Option<&str>,
+    max: u32,
+) -> Result<Answer, Reply> {
+    let at = commit(clone, run, rev)?;
+    if let Some(path) = path.filter(|p| !p.is_empty()) {
+        if rules.left_out(path) {
+            return Err(left_out(path));
+        }
+    }
+    let max = max.min(LOG_MAX);
+    if max == 0 {
+        return Ok(Answer::Commits(Vec::new()));
+    }
+    let count = format!("--max-count={max}");
+    let mut args = vec![
+        "--literal-pathspecs",
+        "log",
+        "--no-color",
+        "--no-renames",
+        "--no-abbrev",
+        "--raw",
+        "-z",
+        LOG_FORMAT,
+        count.as_str(),
+        at.as_str(),
+    ];
+    if let Some(path) = path.filter(|p| !p.is_empty()) {
+        args.extend(["--", path]);
+    }
+    let out = ask(clone, &args)?.ok_or_else(|| unavailable("git.log: git wrote no log"))?;
+    let mut commits: Vec<Commit> = Vec::new();
+    let mut after_meta = false;
+    for field in out.split(|b| *b == 0) {
+        if after_meta {
+            after_meta = false;
+            let path = String::from_utf8_lossy(field).into_owned();
+            let commit = commits
+                .last_mut()
+                .ok_or_else(|| unavailable("git.log: a path before any commit"))?;
+            if shown(rules, &path) {
+                commit.paths.push(path);
+            }
+            continue;
+        }
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        if field.is_empty() {
+            continue;
+        }
+        if field.starts_with(b":") {
+            after_meta = true;
+            continue;
+        }
+        commits.push(log_head(field)?);
+    }
+    Ok(Answer::Commits(commits))
+}
+
+/// One commit's head of [`LOG_FORMAT`].
+fn log_head(field: &[u8]) -> Result<Commit, Reply> {
+    let text = String::from_utf8_lossy(field);
+    let parts: Vec<&str> = text.splitn(4, '\u{1f}').collect();
+    let [sha, time, author, subject] = parts.as_slice() else {
+        return Err(unavailable("git.log: git wrote a commit of no shape"));
+    };
+    let time: i64 = time
+        .parse()
+        .map_err(|_| unavailable("git.log: git wrote a commit of no time"))?;
+    if !carried_sha(sha) {
+        return Err(unavailable("git.log: git wrote a commit of no hash"));
+    }
+    Ok(Commit {
+        sha: sha.to_string(),
+        subject: cut(subject),
+        author: cut(author),
+        time,
+        paths: Vec::new(),
+    })
+}
+
+/// `git.files`: the tracked files at one commit, the left-out ones never
+/// listed.
+fn files(clone: &Path, run: &str, rules: &Rules, rev: &str) -> Result<Answer, Reply> {
+    let at = commit(clone, run, rev)?;
+    let out = ask(
+        clone,
+        &["ls-tree", "-r", "-z", "--name-only", "--full-tree", &at],
+    )?
+    .ok_or_else(|| unavailable("git.files: git listed no tree"))?;
+    let paths = out
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .filter(|path| shown(rules, path))
+        .collect();
+    Ok(Answer::Paths(paths))
+}
+
+/// The records of a `--raw -z` output: each a `:modes hashes status`
+/// field and the path field after it.
+fn raw_records(out: &[u8]) -> Result<Vec<(String, String)>, Reply> {
+    let mut records = Vec::new();
+    let mut fields = out.split(|b| *b == 0);
+    while let Some(field) = fields.next() {
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        if field.is_empty() {
+            continue;
+        }
+        if !field.starts_with(b":") {
+            return Err(unavailable("git wrote a record of no shape"));
+        }
+        let path = fields
+            .next()
+            .ok_or_else(|| unavailable("git wrote a record of no path"))?;
+        records.push((
+            String::from_utf8_lossy(field).into_owned(),
+            String::from_utf8_lossy(path).into_owned(),
+        ));
+    }
+    Ok(records)
+}
+
+/// Whether a listing names `path`: not left out, and a path the channel
+/// carries.
+fn shown(rules: &Rules, path: &str) -> bool {
+    carried(path) && !rules.left_out(path)
+}
+
+/// The hash of the commit `rev` names in the clone, by a fixed
+/// `rev-parse`: what every later run of an answer is given in its place.
+/// `rev` is read with `HEAD` as the run's commit `run` ([`at_run`]).
+fn commit(clone: &Path, run: &str, rev: &str) -> Result<String, Reply> {
+    let object = format!("{}^{{commit}}", at_run(rev, run)?);
+    ask(
+        clone,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &object,
+        ],
+    )?
+    .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    .filter(|sha| carried_sha(sha))
+    .ok_or_else(|| failure(ErrorName::Missing, format!("no commit {rev} in the clone")))
+}
+
+/// `rev` with `HEAD` read as the run's commit: `HEAD`, and `HEAD` with
+/// any `~` or `^` after it, has the run's commit put in the place of its
+/// `HEAD`, so git never reads the clone's HEAD for a run. Any other
+/// revision is as it was named (a name that only begins with `HEAD`,
+/// such as `HEADER`, is a name of its own). A run's commit that is no
+/// full hash is a fault of core's own: a revision of `HEAD` is answered
+/// unavailable, and never falls back to the clone's HEAD.
+fn at_run(rev: &str, run: &str) -> Result<String, Reply> {
+    let rest = match rev.strip_prefix("HEAD") {
+        Some(rest) if rest.is_empty() || rest.starts_with(['~', '^']) => rest,
+        _ => return Ok(rev.to_string()),
+    };
+    if !carried_sha(run) {
+        return Err(unavailable(format!(
+            "{rev}: the run's commit is not a hash"
+        )));
+    }
+    Ok(format!("{run}{rest}"))
+}
+
+fn carried_sha(text: &str) -> bool {
+    plain_sha(text).is_ok()
+}
+
+/// One fixed git run: Ok(Some(output)) when it said yes, Ok(None) when
+/// its exit said no, Err when it did not run or wrote past [`READ_MAX`].
+fn ask(clone: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, Reply> {
+    let mut child = command(&local_git(clone, args))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
+    let mut out = Vec::new();
+    let read = match child.stdout.take() {
+        Some(stdout) => stdout
+            .take(READ_MAX as u64 + 1)
+            .read_to_end(&mut out)
+            .map(drop),
+        None => Ok(()),
+    };
+    if read.is_err() || out.len() > READ_MAX {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(match read {
+            Err(e) => unavailable(format!("git did not answer: {e}")),
+            Ok(()) => too_large("git's answer"),
+        });
+    }
+    let status = child
+        .wait()
+        .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
+    Ok(status.success().then_some(out))
+}
+
+/// `text` cut to [`TEXT_MAX`] bytes, on a character's edge.
+fn cut(text: &str) -> String {
+    let mut at = text.len().min(TEXT_MAX);
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text[..at].to_string()
+}
+
+fn failure(error: ErrorName, reason: String) -> Reply {
+    Reply::Failure(error, reason)
+}
+
+fn left_out(path: &str) -> Reply {
+    failure(
+        ErrorName::Refused,
+        format!("{path} is left out of the view"),
+    )
+}
+
+fn too_large(what: &str) -> Reply {
+    failure(
+        ErrorName::TooLarge,
+        format!("{what} is over the size one call may answer"),
+    )
+}
+
+fn unavailable(why: impl Into<String>) -> Reply {
+    failure(ErrorName::Unavailable, why.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run's commit, as a full hash.
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn rules() -> Rules {
+        Rules::new(&[]).expect("the default rules")
+    }
+
+    #[test]
+    fn a_request_of_no_shape_is_refused_and_runs_nothing() {
+        // No clone is there: a request that ran git would be unavailable.
+        let nowhere = Path::new("/nonexistent/clone");
+        for bad in [
+            Request::Diff {
+                base: "--output=/tmp/x".into(),
+                head: "HEAD".into(),
+            },
+            Request::Show {
+                rev: "HEAD".into(),
+                path: "../secret".into(),
+            },
+            Request::Show {
+                rev: "HEAD".into(),
+                path: ":(exclude)src".into(),
+            },
+            Request::Log {
+                rev: "HEAD".into(),
+                path: Some(":(glob)**".into()),
+                max: 1,
+            },
+            Request::Log {
+                rev: "HEAD".into(),
+                path: None,
+                max: LOG_MAX + 1,
+            },
+            Request::Blob {
+                sha: "not-a-hash".into(),
+            },
+            Request::IsAncestor {
+                ancestor: "HEAD@{1}".into(),
+                rev: "HEAD".into(),
+            },
+            Request::Files { rev: "a..b".into() },
+        ] {
+            match respond(nowhere, SHA, &rules(), &bad) {
+                Reply::Failure(ErrorName::Refused, _) => {}
+                other => panic!("{bad:?} answered {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn head_and_what_is_read_through_it_is_the_runs_commit() {
+        for (rev, at) in [
+            ("HEAD", SHA.to_string()),
+            ("HEAD~1", format!("{SHA}~1")),
+            ("HEAD^2~3", format!("{SHA}^2~3")),
+            ("HEAD^", format!("{SHA}^")),
+        ] {
+            assert_eq!(at_run(rev, SHA).ok(), Some(at), "{rev}");
+        }
+        for rev in ["main", "HEADER", "v1~2", SHA] {
+            assert_eq!(at_run(rev, SHA).ok().as_deref(), Some(rev));
+        }
+        for run in ["main", "", "HEAD", &SHA[..12]] {
+            match at_run("HEAD~1", run) {
+                Err(Reply::Failure(ErrorName::Unavailable, _)) => {}
+                other => panic!("{run:?} answered {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_diff_section_of_a_left_out_or_unreadable_path_goes_whole() {
+        let text = "diff --git a/.env b/.env\n--- a/.env\n+++ /dev/null\n-x=1\n\
+                    diff --git a/ok b/ok\n--- a/ok\n+++ b/ok\n+2\n";
+        assert_eq!(
+            kept_sections(text, &rules()),
+            "diff --git a/ok b/ok\n--- a/ok\n+++ b/ok\n+2\n"
+        );
+        let unreadable = "diff --git weird other\n--- a/weird\n+++ b/other\n+x\n";
+        assert_eq!(kept_sections(unreadable, &rules()), "");
+        let renamed = "diff --git a/.env b/x\n--- a/.env\n+++ b/x\n+x\n";
+        assert_eq!(kept_sections(renamed, &rules()), "");
+        assert_eq!(kept_sections("@@ -1 +1 @@\n-x\n", &rules()), "");
+    }
+
+    #[test]
+    fn a_log_head_is_read_and_its_text_cut() {
+        let sha = "a".repeat(40);
+        let long = "s".repeat(TEXT_MAX + 10);
+        let field = format!("{sha}\u{1f}17\u{1f}A B\u{1f}{long}");
+        let commit = log_head(field.as_bytes()).expect("a head");
+        assert_eq!(commit.time, 17);
+        assert_eq!(commit.subject.len(), TEXT_MAX);
+        assert!(log_head(b"nohash\x1f1\x1fa\x1fb").is_err());
+        assert!(log_head(b"x").is_err());
+    }
+
+    #[test]
+    fn raw_records_pair_a_meta_with_its_path() {
+        let out = b"\n:000000 100644 0 1 A\0.env\0:000000 100644 0 2 A\0a b\0";
+        let records = raw_records(out).expect("records");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].1, "a b");
+        assert!(raw_records(b"no meta\0x\0").is_err());
+        assert!(raw_records(b":meta").is_err());
+    }
+}

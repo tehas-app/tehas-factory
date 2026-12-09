@@ -290,17 +290,6 @@ pub enum Role {
     Assistant,
 }
 
-impl Role {
-    /// The role's name, as the world names it.
-    pub(crate) fn name(&self) -> &'static str {
-        match self {
-            Role::System => "system",
-            Role::User => "user",
-            Role::Assistant => "assistant",
-        }
-    }
-}
-
 /// One message of a `model.chat` request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
