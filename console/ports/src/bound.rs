@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 
 /// The most items a caller takes. More than this is `Unread(Cut)`, but
-/// for a delta (`Tickets::delta`, `Blueprints::delta`, `CodeHost::delta`):
+/// for the delta read of tickets, blueprints or changes:
 /// past the bound a delta answers a page of its first changes, oldest
 /// first, at most `bound` and never none, with `more` and a `next` that
 /// resumes after them.
@@ -53,8 +53,8 @@ pub const ALL_MAX: Bound = Bound(NonZeroU32::new(1000).unwrap());
 /// longer list is `Unread(Cut)`, as a bound is.
 pub const OPEN_PULLS_PAGES_MAX: u32 = 50;
 
-/// How much of a ticket or a blueprint a read takes: its notes, and a
-/// ticket's history (`Depth::notes`, `Depth::history`).
+/// How much of a ticket or a blueprint a read takes: how many notes, and
+/// what window of a ticket's history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Depth {
     /// The last `notes` notes, text cut to the adapter's bound. No history:

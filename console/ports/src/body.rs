@@ -54,8 +54,8 @@ pub enum Cite {
     /// moves those readers. A marker a component cannot write cites as
     /// `""`.
     Marker(Marker),
-    /// A mark as the site spells it in a body, the word `Site::mark_name`
-    /// gives, shown so a reader knows it for a mark. `Mark::Unknown` cites
+    /// A mark as the site spells it in a body, in the word the site gives
+    /// for it, shown so a reader knows it for a mark. `Mark::Unknown` cites
     /// as `""`.
     Mark(Mark),
 }

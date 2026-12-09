@@ -91,9 +91,10 @@ interface outcome {
     /// No credential: public reads alone, on the site's anonymous budget.
     /// No credential goes with git; a write handle asked as `Anonymous` is
     /// `Forbidden`, with no request. Every adapter answers it for the
-    /// public release reads: `CodeHost::releases`, `latest_release`,
-    /// `tags`, `resolve_tag`, `download` and `archive`. A private project
-    /// refuses them. An adapter may answer more reads; one that does not
+    /// public release reads of the code host: `releases`, its latest
+    /// release, `tags`, tag resolution, `download` and `archive`. A
+    /// private project refuses them. An adapter may answer more reads; one
+    /// that does not
     /// answers any other call `Refused(Unsupported)`.
     anonymous,
   }
@@ -247,12 +248,12 @@ interface outcome {
   /// ticket's.
   type blueprint-no = string;
 
-  /// What a joined read asks for, so a cheap poll asks less. A caller builds
-  /// it with `new` and sets the rest by name, so a field added later breaks
-  /// no caller.
+  /// What a joined read asks for, so a cheap poll asks less. A caller fills
+  /// every field the ask names.
   record board-ask {
-    /// How much of each ticket, its notes and its blueprints to read. It
-    /// gives each ticket's history too (`Depth::history`).
+    /// How much of each ticket, its notes and its blueprints to read. Its
+    /// depth also gives each ticket's history window: none at cut, the
+    /// newest notes at last, every one at all.
     depth: depth,
     /// Each ticket's history in place of the depth's, read with the ticket
     /// in one read. A poll that must not miss an approval asks
@@ -300,7 +301,7 @@ interface outcome {
   }
 
   /// The most items a caller takes. More than this is `Unread(Cut)`, but
-  /// for a delta (`Tickets::delta`, `Blueprints::delta`, `CodeHost::delta`):
+  /// for the delta read of tickets, blueprints or changes:
   /// past the bound a delta answers a page of its first changes, oldest
   /// first, at most `bound` and never none, with `more` and a `next` that
   /// resumes after them.
@@ -382,7 +383,7 @@ interface outcome {
     base: branch,
     /// The base commit the site records for the change, from the same
     /// answer as `head_commit`: what a hook names as the change's base. It
-    /// may lag the tip of `base`, which `CodeHost::branch` gives.
+    /// may lag the tip of `base`, which the `branch` read gives.
     base-commit: commit-id,
     /// Who opened it; None where the site names nobody.
     author: option<account>,
@@ -441,7 +442,8 @@ interface outcome {
     committed: option<at>,
   }
 
-  /// Every field narrows; the default is every open change.
+  /// Every field narrows; a filter with `states` open and nothing else set
+  /// takes every open change.
   record change-filter {
     /// The states taken.
     states: change-states,
@@ -577,7 +579,7 @@ interface outcome {
   }
 
   /// One check on a commit: a check run, or a status context held as a
-  /// run named by its context (see `checks`).
+  /// run named by its context, as the checks record holds it.
   record check {
     /// Its name: a run's name, or a status's context. Runs of different
     /// Apps may share it.
@@ -601,8 +603,8 @@ interface outcome {
   ///
   /// The runs are the newest of each App and name, as a site's "latest"
   /// filter gives them: runs of different Apps are never collapsed,
-  /// so two Apps' runs of one name are both held. A `check` names no App, so
-  /// a name may stand more than once here.
+  /// so two Apps' runs of one name are both held. A check of the checks
+  /// record names no App, so a name may stand more than once here.
   ///
   /// A status context is held as one run named by its context, from its
   /// newest state: success is `Done(Passed)`, failure and error are
@@ -644,8 +646,8 @@ interface outcome {
     /// moves those readers. A marker a component cannot write cites as
     /// `""`.
     marker(marker),
-    /// A mark as the site spells it in a body, the word `Site::mark_name`
-    /// gives, shown so a reader knows it for a mark. `Mark::Unknown` cites
+    /// A mark as the site spells it in a body, in the word the site gives
+    /// for it, shown so a reader knows it for a mark. `Mark::Unknown` cites
     /// as `""`.
     mark(mark),
   }
@@ -671,7 +673,8 @@ interface outcome {
     /// How many parts it has.
     part-count: u32,
     /// The merged changes that closed it, with their size. Empty where
-    /// tickets are not on the code host: `Board::closed_work` joins them.
+    /// tickets are not on the code host: the board's `closed-work` joins
+    /// them.
     merged: list<change-digest>,
   }
 
@@ -686,8 +689,8 @@ interface outcome {
     account(account),
     /// A change of another project that said it closes it: no number of
     /// this project names it, so it is named as the site names it there,
-    /// with its link. An adapter builds it, so a field added later breaks
-    /// none.
+    /// with its link. An adapter answers it with every field the record
+    /// names; a field added later is a new version of the world.
     change-elsewhere(closer-change-elsewhere),
     /// A closer this copy does not know: it names no closer.
     unknown,
@@ -703,8 +706,8 @@ interface outcome {
 
   /// A change of another project that said it closes it: no number of
   /// this project names it, so it is named as the site names it there,
-  /// with its link. An adapter builds it, so a field added later breaks
-  /// none.
+  /// with its link. An adapter answers it with every field the record
+  /// names; a field added later is a new version of the world.
   record closer-change-elsewhere {
     /// The other project.
     project: project-name,
@@ -783,8 +786,8 @@ interface outcome {
   /// Where a delta read stopped.
   type cursor = string;
 
-  /// How much of a ticket or a blueprint a read takes: its notes, and a
-  /// ticket's history (`Depth::notes`, `Depth::history`).
+  /// How much of a ticket or a blueprint a read takes: how many notes, and
+  /// what window of a ticket's history.
   variant depth {
     /// The last `notes` notes, text cut to the adapter's bound. No history:
     /// a ticket's is empty, with `more`.
@@ -871,8 +874,8 @@ interface outcome {
     link: web-link,
   }
 
-  /// Which tickets a list takes. Every field narrows; the default takes every
-  /// ticket.
+  /// Which tickets a list takes. Every field narrows; a filter that narrows
+  /// nothing takes every ticket.
   record filter {
     /// Open or closed tickets alone.
     open: option<bool>,
@@ -1075,7 +1078,7 @@ interface outcome {
     unknown,
   }
 
-  /// A mark the site holds, with its id, as `Tickets::marks` answers it.
+  /// A mark the site holds, with its id, as the `marks` read answers it.
   record mark-held {
     /// The mark, by the name it has now.
     mark: mark,
@@ -1359,8 +1362,7 @@ interface outcome {
     yes,
     /// It cannot, for this reason; `Conflict` before every other.
     no(not-mergeable),
-    /// The site has not worked it out yet, a conflict among it. The
-    /// default.
+    /// The site has not worked it out yet, a conflict among it.
     unknown,
   }
 
@@ -1676,7 +1678,7 @@ interface outcome {
   enum priority {
     /// Before the rest.
     urgent,
-    /// In its turn. The default.
+    /// In its turn.
     normal,
   }
 
@@ -2261,11 +2263,11 @@ interface outcome {
     /// What closed it, from the newest close in its history.
     closer: option<closer>,
     /// Its parts, whole at every `Depth`, `Depth::Cut` included: as
-    /// `Tickets::parts` answers. Past the read's bound the ticket is
+    /// the `parts` read answers. Past the read's bound the ticket is
     /// `Unread(Cut)`, never a short list.
     parts: list<part>,
     /// What it waits on, whole at every `Depth` as `parts` is: as
-    /// `Tickets::blockers` answers.
+    /// the `blockers` read answers.
     blockers: list<blocker>,
     /// The accounts it is assigned to.
     assignees: list<account>,
@@ -2275,9 +2277,9 @@ interface outcome {
     mentioned-by: list<ref-change-no>,
     /// Oldest first. Of two events in one second an addition sorts before a
     /// removal; of two of one kind the later in the site's answer wins.
-    /// As much as the read asked: the window its `Depth` gives
-    /// (`Depth::history`), or the one given beside it. `Depth::Cut` takes
-    /// none: empty, with `more`.
+    /// As much as the read asked: the history window its `Depth` gives, or
+    /// the one given beside it. `Depth::Cut` takes none: empty, with
+    /// `more`.
     history: took-ticket-event,
   }
 
@@ -2325,7 +2327,7 @@ interface outcome {
     /// empty.
     labels: list<string>,
     /// The marks it carries now, each with the id the board read saw, as
-    /// `Tickets::marks` answers them: the credit judge checks the pin
+    /// the `marks` read answers them: the credit judge checks the pin
     /// against these too (#4020). The answer names each mark the ticket
     /// carries with the id the board saw: on a ticket that carries marks,
     /// a list present and empty is refused as malformed (#4112), unlike a
@@ -2338,7 +2340,7 @@ interface outcome {
     target: option<target-name>,
     /// Who filed it; None where the site names nobody.
     author: option<account>,
-    /// The ticket it is a part of: P exactly when `Tickets::parts(P)`
+    /// The ticket it is a part of: P exactly when the `parts` read of P
     /// holds this ticket. None when it is a part of none. Missing, it reads
     /// as None.
     parent: option<ref-ticket-key>,
@@ -2378,9 +2380,9 @@ interface outcome {
     /// When, if the site says.
     at: option<at>,
     /// For a mark that went on or came off, the site's id of that mark,
-    /// as `Tickets::marks` names it: a mark renamed to one of ours keeps
+    /// as the `marks` read names it: a mark renamed to one of ours keeps
     /// its old id, so it is not ours. None where the site gave no id: the
-    /// caller then compares `Tickets::marks`' id for that mark with its
+    /// caller then compares the `marks` read's id for that mark with its
     /// pin, and refuses the mark when they differ or the mark has no pin.
     /// The ticket's current marks carry no ids and prove nothing. A mark
     /// `marks` does not list, or every mark when `marks` cannot be read, is
@@ -2628,8 +2630,8 @@ interface outcome {
     last(u32),
   }
 
-  /// A ticket's digest with what closed it, as `Tickets::several_with_closers`
-  /// answers it.
+  /// A ticket's digest with what closed it, as the `several-with-closers`
+  /// read answers it.
   record with-closer {
     /// The digest `several` gives.
     digest: ticket-digest,
@@ -2737,7 +2739,7 @@ interface site {
     /// even where the site could build its link.
     link: func(what: cite) -> option<web-link>;
     /// One ticket, to the depth asked, in one read. Its history is the
-    /// window `depth` gives (`Depth::history`), or `history` when given.
+    /// window `depth` gives, or `history` when given.
     ticket: func(key: ticket-key, depth: depth, history: option<window>) -> result<ticket, outcome>;
     /// Whether a number names a ticket or a change, where they share one
     /// number space. `NotFound` where neither.
@@ -2786,7 +2788,7 @@ interface site {
     notes: func(key: ticket-key, window: window) -> result<took-comment, outcome>;
     /// The edits of a ticket note, oldest first: how a link or a hold is
     /// vouched. Where ticket and blueprint are one item, the same answer as
-    /// `Blueprints::comment_edits` for that comment.
+    /// blueprints' `comment-edits` for that comment.
     note-edits: func(id: comment-id, bound: bound) -> result<whole-edit, outcome>;
     /// What a ticket waits on.
     blockers: func(key: ticket-key) -> result<whole-blocker, outcome>;
@@ -2798,7 +2800,8 @@ interface site {
     /// `Refused(Unsupported)` where the read cannot express one, and the
     /// marks narrow at the site when the adapter can, so a read bounded by
     /// what the marks name fits its bound when the whole window would not.
-    /// A caller that wants every close passes the default filter.
+    /// A caller that wants every close passes a filter that narrows
+    /// nothing.
     closed-since: func(filter: filter, since: at, bound: bound) -> result<whole-closed-ticket, outcome>;
     /// The first `first` hits in the site's order of relevance, with
     /// `more`: a search is never a whole list, and a common word is not
@@ -2938,8 +2941,8 @@ interface site {
     link: func(what: cite) -> option<web-link>;
     /// One blueprint, to the depth asked. A number that names a change,
     /// where they share one number space, is `NotFound`, never a
-    /// `Blueprint`: a caller that must tell the two apart asks
-    /// `CodeHost::change` after.
+    /// `Blueprint`: a caller that must tell the two apart asks the
+    /// code host's `change` read after.
     blueprint: func(no: blueprint-no, depth: depth) -> result<blueprint, outcome>;
     /// Several blueprints, each with its own answer; a change's number is
     /// `NotFound`, as in `blueprint`.
@@ -2967,7 +2970,7 @@ interface site {
     /// The edits of several comments, as `body_edits_of` for bodies.
     comment-edits-of: func(ids: list<comment-id>, bound: bound) -> list<tuple<comment-id, result<whole-edit, outcome>>>;
     /// The first `first` hits by relevance, with `more`, words only,
-    /// escaped by the adapter, as `Tickets::search`.
+    /// escaped by the adapter, as the tickets' `search` read.
     search: func(words: string, within: within, open: option<bool>, first: u32) -> result<took-blueprint-hit, outcome>;
     /// The files the blueprint's text links to on the site's own store, by
     /// the site's rule for its links.
@@ -3067,22 +3070,22 @@ interface site {
     /// `review_comments`. Where the site holds a review as not yet
     /// submitted, the adapter leaves it out; a review needs no account.
     /// A host that does not know reviews refuses `Refused(Unsupported)`.
-    /// Added 2026-11-28; that refusal is the standing answer.
+    /// Added 2026-11-28.
     reviews: func(no: change-no, bound: bound) -> result<whole-change-review, outcome>;
     /// The notes reviewers left on files of a change, whole, oldest first.
     /// A host that does not know them refuses `Refused(Unsupported)`.
-    /// Added 2026-11-28; that refusal is the standing answer.
+    /// Added 2026-11-28.
     review-comments: func(no: change-no, bound: bound) -> result<whole-review-comment, outcome>;
     /// The conversation of a change: the comments its participants wrote
     /// on the change itself, oldest first, none of them a review's note
     /// on a file (`review_comments`) or a review body (`reviews`). A host
     /// with no such discussion refuses `Refused(Unsupported)`. Added
-    /// 2026-11-28; that refusal is the standing answer.
+    /// 2026-11-28.
     conversation: func(no: change-no, bound: bound) -> result<whole-comment, outcome>;
     /// Whether `who` may write to the project: true where the site says
     /// they hold a role that writes. A host that cannot tell refuses
     /// `Refused(Unsupported)`; it does not answer false for what it does
-    /// not know. Added 2026-11-28; that refusal is the standing answer.
+    /// not know. Added 2026-11-28.
     may-write: func(who: login) -> result<bool, outcome>;
     /// The checks on a commit, or those of this name: its check runs, the
     /// newest of each App and name, so an old failure beside a passing
@@ -3105,8 +3108,8 @@ interface site {
     /// The commit a branch points at and the checks on it, or those of
     /// this name: what `branch` then `checks` answer, None when there is
     /// no such branch. A failure of either fails the whole. An adapter may
-    /// ask both in one question; the standing answer asks the two. Added
-    /// 2026-11-25.
+    /// ask both in one question; one that cannot asks the two in turn.
+    /// Added 2026-11-25.
     branch-checks: func(branch: branch, name: option<string>) -> result<option<tuple<commit-id, checks>>, outcome>;
     /// The project's tags, whole, in the site's order: no order is
     /// promised, so a caller that wants the newest asks `recent_tags`.

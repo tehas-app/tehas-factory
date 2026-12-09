@@ -61,8 +61,7 @@ pub enum Mergeable {
     Yes,
     /// It cannot, for this reason; `Conflict` before every other.
     No(NotMergeable),
-    /// The site has not worked it out yet, a conflict among it. The
-    /// default.
+    /// The site has not worked it out yet, a conflict among it.
     #[default]
     Unknown,
 }
@@ -141,7 +140,7 @@ pub struct ChangeDigest {
     pub base: Branch,
     /// The base commit the site records for the change, from the same
     /// answer as `head_commit`: what a hook names as the change's base. It
-    /// may lag the tip of `base`, which `CodeHost::branch` gives.
+    /// may lag the tip of `base`, which the `branch` read gives.
     pub base_commit: CommitId,
     /// Who opened it; None where the site names nobody.
     pub author: Option<Account>,
@@ -451,7 +450,8 @@ pub enum Author {
     Account(AccountId),
 }
 
-/// Every field narrows; the default is every open change.
+/// Every field narrows; a filter with `states` open and nothing else set
+/// takes every open change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ChangeFilter {
     /// The states taken.
@@ -505,8 +505,8 @@ new!(ChangeDelta { next: Cursor }, changes, comments, more);
 ///
 /// The runs are the newest of each App and name, as a site's "latest"
 /// filter gives them: runs of different Apps are never collapsed,
-/// so two Apps' runs of one name are both held. A `check` names no App, so
-/// a name may stand more than once here.
+/// so two Apps' runs of one name are both held. A check of the checks
+/// record names no App, so a name may stand more than once here.
 ///
 /// A status context is held as one run named by its context, from its
 /// newest state: success is `Done(Passed)`, failure and error are
@@ -522,7 +522,7 @@ pub struct Checks {
 }
 
 /// One check on a commit: a check run, or a status context held as a
-/// run named by its context (see `checks`).
+/// run named by its context, as the checks record holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Check {
@@ -935,14 +935,14 @@ pub trait CodeHost: Reports + Cites {
     /// `review_comments`. Where the site holds a review as not yet
     /// submitted, the adapter leaves it out; a review needs no account.
     /// A host that does not know reviews refuses `Refused(Unsupported)`.
-    /// Added 2026-11-28; that refusal is the standing answer.
+    /// Added 2026-11-28.
     fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
     }
     /// The notes reviewers left on files of a change, whole, oldest first.
     /// A host that does not know them refuses `Refused(Unsupported)`.
-    /// Added 2026-11-28; that refusal is the standing answer.
+    /// Added 2026-11-28.
     fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -951,7 +951,7 @@ pub trait CodeHost: Reports + Cites {
     /// on the change itself, oldest first, none of them a review's note
     /// on a file (`review_comments`) or a review body (`reviews`). A host
     /// with no such discussion refuses `Refused(Unsupported)`. Added
-    /// 2026-11-28; that refusal is the standing answer.
+    /// 2026-11-28.
     fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -959,7 +959,7 @@ pub trait CodeHost: Reports + Cites {
     /// Whether `who` may write to the project: true where the site says
     /// they hold a role that writes. A host that cannot tell refuses
     /// `Refused(Unsupported)`; it does not answer false for what it does
-    /// not know. Added 2026-11-28; that refusal is the standing answer.
+    /// not know. Added 2026-11-28.
     fn may_write(&mut self, who: &Login) -> Got<bool> {
         let _ = who;
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -985,8 +985,8 @@ pub trait CodeHost: Reports + Cites {
     /// The commit a branch points at and the checks on it, or those of
     /// this name: what `branch` then `checks` answer, None when there is
     /// no such branch. A failure of either fails the whole. An adapter may
-    /// ask both in one question; the standing answer asks the two. Added
-    /// 2026-11-25.
+    /// ask both in one question; one that cannot asks the two in turn.
+    /// Added 2026-11-25.
     fn branch_checks(
         &mut self,
         branch: &Branch,

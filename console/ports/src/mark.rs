@@ -243,7 +243,7 @@ fn kind_unknown<'de, D: Deserializer<'de>>(d: D) -> Result<(), D::Error> {
 pub enum Priority {
     /// Before the rest.
     Urgent,
-    /// In its turn. The default.
+    /// In its turn.
     #[default]
     Normal,
 }

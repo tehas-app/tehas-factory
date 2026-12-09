@@ -16,14 +16,14 @@ use crate::{
     Window,
 };
 
-/// What a joined read asks for, so a cheap poll asks less. A caller builds
-/// it with `new` and sets the rest by name, so a field added later breaks
-/// no caller.
+/// What a joined read asks for, so a cheap poll asks less. A caller fills
+/// every field the ask names.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BoardAsk {
-    /// How much of each ticket, its notes and its blueprints to read. It
-    /// gives each ticket's history too (`Depth::history`).
+    /// How much of each ticket, its notes and its blueprints to read. Its
+    /// depth also gives each ticket's history window: none at cut, the
+    /// newest notes at last, every one at all.
     pub depth: Depth,
     /// Each ticket's history in place of the depth's, read with the ticket
     /// in one read. A poll that must not miss an approval asks

@@ -58,7 +58,7 @@ pub struct TicketDigest {
     #[serde(default)]
     pub labels: Vec<String>,
     /// The marks it carries now, each with the id the board read saw, as
-    /// `Tickets::marks` answers them: the credit judge checks the pin
+    /// the `marks` read answers them: the credit judge checks the pin
     /// against these too (#4020). The answer names each mark the ticket
     /// carries with the id the board saw: on a ticket that carries marks,
     /// a list present and empty is refused as malformed (#4112), unlike a
@@ -72,7 +72,7 @@ pub struct TicketDigest {
     pub target: Option<TargetName>,
     /// Who filed it; None where the site names nobody.
     pub author: Option<Account>,
-    /// The ticket it is a part of: P exactly when `Tickets::parts(P)`
+    /// The ticket it is a part of: P exactly when the `parts` read of P
     /// holds this ticket. None when it is a part of none. Missing, it reads
     /// as None.
     #[serde(default)]
@@ -182,11 +182,11 @@ pub struct Ticket {
     /// What closed it, from the newest close in its history.
     pub closer: Option<Closer>,
     /// Its parts, whole at every `Depth`, `Depth::Cut` included: as
-    /// `Tickets::parts` answers. Past the read's bound the ticket is
+    /// the `parts` read answers. Past the read's bound the ticket is
     /// `Unread(Cut)`, never a short list.
     pub parts: Vec<Part>,
     /// What it waits on, whole at every `Depth` as `parts` is: as
-    /// `Tickets::blockers` answers.
+    /// the `blockers` read answers.
     pub blockers: Vec<Blocker>,
     /// The accounts it is assigned to.
     pub assignees: Vec<Account>,
@@ -196,9 +196,9 @@ pub struct Ticket {
     pub mentioned_by: Vec<Ref<ChangeNo>>,
     /// Oldest first. Of two events in one second an addition sorts before a
     /// removal; of two of one kind the later in the site's answer wins.
-    /// As much as the read asked: the window its `Depth` gives
-    /// (`Depth::history`), or the one given beside it. `Depth::Cut` takes
-    /// none: empty, with `more`.
+    /// As much as the read asked: the history window its `Depth` gives, or
+    /// the one given beside it. `Depth::Cut` takes none: empty, with
+    /// `more`.
     pub history: Took<TicketEvent>,
 }
 
@@ -271,8 +271,8 @@ pub enum Closer {
     Account(Account),
     /// A change of another project that said it closes it: no number of
     /// this project names it, so it is named as the site names it there,
-    /// with its link. An adapter builds it, so a field added later breaks
-    /// none.
+    /// with its link. An adapter answers it with every field the record
+    /// names; a field added later is a new version of the world.
     #[non_exhaustive]
     ChangeElsewhere {
         /// The other project.
@@ -313,9 +313,9 @@ pub struct TicketEvent {
     /// When, if the site says.
     pub at: Option<At>,
     /// For a mark that went on or came off, the site's id of that mark,
-    /// as `Tickets::marks` names it: a mark renamed to one of ours keeps
+    /// as the `marks` read names it: a mark renamed to one of ours keeps
     /// its old id, so it is not ours. None where the site gave no id: the
-    /// caller then compares `Tickets::marks`' id for that mark with its
+    /// caller then compares the `marks` read's id for that mark with its
     /// pin, and refuses the mark when they differ or the mark has no pin.
     /// The ticket's current marks carry no ids and prove nothing. A mark
     /// `marks` does not list, or every mark when `marks` cannot be read, is
@@ -483,8 +483,8 @@ pub enum TargetEdit {
     Reopen,
 }
 
-/// Which tickets a list takes. Every field narrows; the default takes every
-/// ticket.
+/// Which tickets a list takes. Every field narrows; a filter that narrows
+/// nothing takes every ticket.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Filter {
     /// Open or closed tickets alone.
@@ -567,7 +567,8 @@ pub struct ClosedTicket {
     /// How many parts it has.
     pub part_count: u32,
     /// The merged changes that closed it, with their size. Empty where
-    /// tickets are not on the code host: `Board::closed_work` joins them.
+    /// tickets are not on the code host: the board's `closed-work` joins
+    /// them.
     pub merged: Vec<ChangeDigest>,
 }
 
@@ -642,8 +643,8 @@ new!(
     first_line
 );
 
-/// A ticket's digest with what closed it, as `Tickets::several_with_closers`
-/// answers it.
+/// A ticket's digest with what closed it, as the `several-with-closers`
+/// read answers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WithCloser {
@@ -668,7 +669,7 @@ new!(
     merged
 );
 
-/// A mark the site holds, with its id, as `Tickets::marks` answers it.
+/// A mark the site holds, with its id, as the `marks` read answers it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MarkHeld {
@@ -687,7 +688,7 @@ new!(MarkHeld {
 /// and one caller name.
 pub trait Tickets: Reports + Cites {
     /// One ticket, to the depth asked, in one read. Its history is the
-    /// window `depth` gives (`Depth::history`), or `history` when given.
+    /// window `depth` gives, or `history` when given.
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket>;
     /// Whether a number names a ticket or a change, where they share one
     /// number space. `NotFound` where neither.
@@ -741,7 +742,7 @@ pub trait Tickets: Reports + Cites {
     fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>>;
     /// The edits of a ticket note, oldest first: how a link or a hold is
     /// vouched. Where ticket and blueprint are one item, the same answer as
-    /// `Blueprints::comment_edits` for that comment.
+    /// blueprints' `comment-edits` for that comment.
     fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>>;
     /// What a ticket waits on.
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>>;
@@ -753,7 +754,8 @@ pub trait Tickets: Reports + Cites {
     /// `Refused(Unsupported)` where the read cannot express one, and the
     /// marks narrow at the site when the adapter can, so a read bounded by
     /// what the marks name fits its bound when the whole window would not.
-    /// A caller that wants every close passes the default filter.
+    /// A caller that wants every close passes a filter that narrows
+    /// nothing.
     fn closed_since(
         &mut self,
         filter: &Filter,

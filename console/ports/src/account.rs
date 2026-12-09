@@ -121,9 +121,10 @@ pub enum Actor {
     /// No credential: public reads alone, on the site's anonymous budget.
     /// No credential goes with git; a write handle asked as `Anonymous` is
     /// `Forbidden`, with no request. Every adapter answers it for the
-    /// public release reads: `CodeHost::releases`, `latest_release`,
-    /// `tags`, `resolve_tag`, `download` and `archive`. A private project
-    /// refuses them. An adapter may answer more reads; one that does not
+    /// public release reads of the code host: `releases`, its latest
+    /// release, `tags`, tag resolution, `download` and `archive`. A
+    /// private project refuses them. An adapter may answer more reads; one
+    /// that does not
     /// answers any other call `Refused(Unsupported)`.
     Anonymous,
 }
