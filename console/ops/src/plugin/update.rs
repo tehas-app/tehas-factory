@@ -650,10 +650,7 @@ mod tests {
     #[test]
     fn a_plugin_granted_only_menu_is_ready_and_not_listed() {
         let m = manifest(r#""menu""#);
-        let (home, mut x) = good(
-            "plugin-update-menu-no-view",
-            &[("tehas-plugin.json", &m)],
-        );
+        let (home, mut x) = good("plugin-update-menu-no-view", &[("tehas-plugin.json", &m)]);
         x.on(SYSTEMCTL_BIN, ok(""));
         x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
         x.on("gc --prune=now", ok(""));
