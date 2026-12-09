@@ -6,6 +6,12 @@
 //! plugin's built tests on the operator against the fakes (test.rs).
 
 mod annexes;
+// The laws of the annex folders, declared here rather than inside annexes
+// so that the listing's and the update's laws reach the world they build
+// with no module made wider than this one.
+#[cfg(test)]
+#[path = "plugin/annexes/tests.rs"]
+mod annexes_tests;
 mod check;
 pub mod exec;
 pub mod narrow;
@@ -624,7 +630,7 @@ mod tests {
     /// it does not (tehas-app/tehas-factory#4479).
     #[test]
     fn a_delivered_plugin_is_listed_with_its_annex_and_standing() {
-        let instance = annexes::tests::world("plugin-list-annexes");
+        let instance = annexes_tests::world("plugin-list-annexes");
         let meta = std::fs::metadata(&instance).unwrap();
         let (uid, gid) = (Some(meta.uid()), Some(meta.gid()));
         let listed = |rows: &[Row]| -> serde_json::Value {

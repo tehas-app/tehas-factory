@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn the_step_says_each_delivered_plugins_standing_and_refuses_nothing() {
         let home = TestDir::new("plugin-update-annexes");
-        let instance = super::super::annexes::tests::world("plugin-update-annexes-instance");
+        let instance = super::super::annexes_tests::world("plugin-update-annexes-instance");
         let mut x = Fake::new();
         x.on(SYSTEMCTL_BIN, ok(""));
         let said = step(&mut x, &home, &instance, &on(&[]));
