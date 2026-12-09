@@ -14,7 +14,8 @@
 // gets an empty namespace for `types`, which is all the interface holds at
 // run time); jco's parse export, which would forward to the loaded script,
 // is replaced by the engine's own; jco's `load` is guarded so that the
-// parse refuses once any script has been loaded on the instance (a loaded
+// parse refuses once any script has been loaded on the instance, and so
+// that a second load is refused, one module per instance (a loaded
 // script shares the engine's realm and could change what the parser uses,
 // so the parse answers only where none was ever loaded, and the operator
 // instantiates one engine per vet); the line `load` compiles a script with
@@ -51,7 +52,9 @@
 // any module whose text acorn reads in the script goal, as the loader's
 // body, into other tokens, comments or syntax nodes than in the module
 // goal. What that proves rests on acorn reading the text as the engine
-// does; the laws below check it in StarlingMonkey itself.
+// does; the laws below check it in StarlingMonkey itself. Both faces read
+// at most a MiB of a source and 65536 of its tokens and comments, and do
+// work linear in what they read, so a hostile source cannot stall either.
 //
 // .github/workflows/engine.yml runs it from this directory, after
 // `npm ci --ignore-scripts` of the tree beside it, and then removes standard
@@ -96,13 +99,23 @@ export { $exportParse as parse };`;
 // that can reach the builtins the parser stands on. The parse answers only
 // on an instance where it was never called, so the guard sets a flag at the
 // very first line of load, before the script is compiled or evaluated: a
-// load that later failed or unloaded still refuses the parse. Matched
-// exactly, and found exactly once, as the parse forward is.
+// load that later failed or unloaded still refuses the parse. The loader
+// itself loads one module per instance: a second call of load is refused
+// before anything else runs. A script that loaded shares the engine's
+// realm and can replace what the loader builds a module's body with
+// (`JSON.stringify`, the methods of strings and arrays, and every builtin
+// acorn calls through a prototype, which no capture taken at the start can
+// cover), so only the first load, which runs before any script did, reads
+// a realm no script changed. Matched exactly, and found exactly once, as
+// the parse forward is.
 const LOAD =
   /^const \$scriptLoader = \{\n  load\(name, source\) \{\n    let evaluate;\n/m;
 const LOAD_GUARDED = `let $everLoaded = false;
 const $scriptLoader = {
   load(name, source) {
+    if ($everLoaded) {
+      throw "the engine loads one module per instance, and load was already called on this one: a second script is never compiled here";
+    }
     $everLoaded = true;
     let evaluate;
 `;
@@ -141,21 +154,12 @@ const $STATIC = new Set([
   "ExportAllDeclaration",
 ]);
 
-/** Where \`node\` begins, in acorn's own count of UTF-16 code units. */
-function $position(source, node) {
-  const pos = Number.isInteger(node.start) ? node.start : 0;
-  const at = node.loc && node.loc.start;
-  return {
-    line:
-      at && Number.isInteger(at.line)
-        ? at.line
-        : source.slice(0, pos).split("\\n").length,
-    column:
-      at && Number.isInteger(at.column)
-        ? at.column
-        : pos - (source.lastIndexOf("\\n", pos - 1) + 1),
-    offset: pos,
-  };
+/** Where \`node\` begins, in acorn's own count of UTF-16 code units. A
+ * refusal holds only this offset until the parse answers, which turns the
+ * one it answers into a line and a column: no work per refusal grows with
+ * the source. */
+function $offset(node) {
+  return Number.isInteger(node.start) ? node.start : 0;
 }
 
 /** The specifier a dynamic import's argument names, or nothing when it
@@ -186,10 +190,10 @@ function $named(arg) {
 /** Each import under \`node\` into \`out\`, each once in order, and each
  * dynamic call that names no specifier into \`unnamed\`, with its place.
  * The \`loc\` subtree is skipped: it holds positions, not code. */
-function $specifiers(source, node, out, unnamed) {
+function $specifiers(source, node, out, unnamed, seen = new Set()) {
   if (Array.isArray(node)) {
     for (const child of node) {
-      $specifiers(source, child, out, unnamed);
+      $specifiers(source, child, out, unnamed, seen);
     }
     return;
   }
@@ -201,14 +205,16 @@ function $specifiers(source, node, out, unnamed) {
     node.source !== null &&
     typeof node.source === "object" &&
     typeof node.source.value === "string" &&
-    !out.includes(node.source.value)
+    !seen.has(node.source.value)
   ) {
+    seen.add(node.source.value);
     out.push(node.source.value);
   }
   if (node.type === "ImportExpression") {
     const named = $named(node.source);
     if (named !== null) {
-      if (!out.includes(named)) {
+      if (!seen.has(named)) {
+        seen.add(named);
         out.push(named);
       }
     } else {
@@ -216,13 +222,13 @@ function $specifiers(source, node, out, unnamed) {
         message:
           "an import() whose argument is no string literal: " +
           ((node.source && node.source.type) || "?"),
-        position: $position(source, node),
+        offset: $offset(node),
       });
     }
   }
   for (const key of Object.keys(node)) {
     if (key !== "loc") {
-      $specifiers(source, node[key], out, unnamed);
+      $specifiers(source, node[key], out, unnamed, seen);
     }
   }
 }
@@ -257,12 +263,12 @@ function $reaches(source, node, inFunction, out) {
     if ($LOADER_NAMES.has(node.name)) {
       out.push({
         message: "a reference to the loader's binding " + node.name,
-        position: $position(source, node),
+        offset: $offset(node),
       });
     } else if (node.name === "arguments" && !inFunction) {
       out.push({
         message: "the loader's arguments outside a function",
-        position: $position(source, node),
+        offset: $offset(node),
       });
     }
     return;
@@ -283,7 +289,7 @@ function $reaches(source, node, inFunction, out) {
         node.optional === true
           ? "an optional call eval?.(), an indirect eval refused for caution"
           : "a direct eval, which sees the loader's bindings",
-      position: $position(source, node),
+      offset: $offset(node),
     });
   }
   const nested =
@@ -328,6 +334,23 @@ const $PLAIN_NAME = /^[A-Za-z_$][\\w$]*$/;
 // and in the text the parse compares: kept where a node is blanked.
 const $LINE_BREAK = /[\\n\\r\\u2028\\u2029]/;
 
+// The most the parse and the loader read of one source: a source of more
+// UTF-16 code units than $MAX_SOURCE is refused before it is read, and
+// one of more tokens and comments than $MAX_TOKENS is refused as soon as
+// the reading passes the count. Every step after the reading is linear
+// in the source (one pass, with the regions found by a binary search), so
+// the work either face does on a source is bounded.
+const $MAX_SOURCE = 1048576;
+const $MAX_TOKENS = 65536;
+// The text the loader or the parse reads in the script goal holds the
+// module's tokens and the few the loader writes for each import and each
+// export name, never more than five for each token of the module: its
+// reading is counted against this larger cap, which the module's own cap
+// keeps out of reach.
+const $MAX_TEXT_TOKENS = 8 * $MAX_TOKENS;
+// What a reading past a cap throws: no error acorn makes holds it.
+const $CAP = Object.freeze({});
+
 /** Where \`offset\` lies in \`source\`, as acorn counts lines and columns. */
 function $positionAt(source, offset) {
   const pos = Number.isInteger(offset) && offset >= 0 && offset <= source.length ? offset : 0;
@@ -335,45 +358,124 @@ function $positionAt(source, offset) {
   return { line: at.line, column: at.column, offset: pos };
 }
 
-/** A refusal of the module at \`offset\`: the unnamed-import error. */
+/** A refusal of the module at \`offset\`: the unnamed-import error, whose
+ * line and column the parse adds to the one it answers. */
 function $refusal(source, offset, message) {
-  return { message, position: $positionAt(source, offset) };
+  return { message, offset: Number.isInteger(offset) ? offset : 0 };
+}
+
+/** The cap a reading passed at \`offset\`, thrown. */
+function $capped(offset, message) {
+  return { cap: $CAP, offset, message };
+}
+
+/** Whether \`error\` is a cap a reading passed. */
+function $isCap(error) {
+  return error !== null && typeof error === "object" && error.cap === $CAP;
+}
+
+/** Refuse a source longer than the parse reads, before it is read. */
+function $checkLength(source) {
+  if (source.length > $MAX_SOURCE) {
+    throw $capped($MAX_SOURCE, "a source of more than " + $MAX_SOURCE + " UTF-16 code units, past what the parse and the loader read");
+  }
+}
+
+/** acorn's onToken and onComment for a reading that counts its tokens and
+ * comments and stops past \`cap\`: each one is then handed to \`token\` or
+ * \`comment\`, when given. */
+function $counted(cap, token, comment) {
+  let count = 0;
+  const step = (start) => {
+    count += 1;
+    if (count > cap) {
+      throw $capped(start, "a source of more than " + cap + " tokens and comments, past what the parse and the loader read");
+    }
+  };
+  return {
+    onToken(t) {
+      step(t.start);
+      if (token) {
+        token(t);
+      }
+    },
+    onComment(block, value, start, end) {
+      step(start);
+      if (comment) {
+        comment({ type: block ? "Block" : "Line", value, start, end });
+      }
+    },
+  };
 }
 
 /** The module goal's reading of \`source\`: its tree, tokens and comments.
- * Throws acorn's error when the source is no module. */
-function $moduleReading(source, locations) {
+ * Throws acorn's error when the source is no module, and a cap when it
+ * is longer, or holds more tokens and comments, than the parse reads. */
+function $moduleReading(source) {
+  $checkLength(source);
   const tokens = [];
   const comments = [];
+  const on = $counted($MAX_TOKENS, (t) => tokens.push(t), (c) => comments.push(c));
   const ast = $acorn.parse(source, {
     ecmaVersion: "latest",
     sourceType: "module",
-    locations,
-    onToken: tokens,
-    onComment: comments,
+    onToken: on.onToken,
+    onComment: on.onComment,
   });
   return { ast, tokens, comments };
 }
 
-/** Each \`<!--\` and \`-->\` of the source that no string, template text or
- * comment of the module reading holds whole: the script goal reads them
- * as comments, the module goal as operators. */
-function $htmlComments(source, reading, out) {
-  const quoted = [];
-  for (const token of reading.tokens) {
-    const label = token.type && token.type.label;
-    if (label === "string" || label === "template" || label === "invalidTemplate") {
-      quoted.push([token.start, token.end]);
+/** The index of the last of \`n\` entries for which \`holds\` is true, where
+ * it holds for a first run of them and for none after, or -1. */
+function $lastHolding(n, holds) {
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (holds(mid)) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
     }
   }
-  for (const comment of reading.comments) {
-    quoted.push([comment.start, comment.end]);
+  return lo - 1;
+}
+
+/** Each \`<!--\` and \`-->\` of the source that no string, template text or
+ * comment of the module reading holds whole: the script goal reads them
+ * as comments, the module goal as operators. The quoted ranges are
+ * merged in order of place, and none overlaps another, so the one range
+ * that can hold a text is the last that begins at or before it: one pass
+ * over the texts, one over the ranges. */
+function $htmlComments(source, reading, out) {
+  const quoted = [];
+  const tokens = reading.tokens;
+  const comments = reading.comments;
+  let c = 0;
+  for (let t = 0; t < tokens.length; t += 1) {
+    const token = tokens[t];
+    const label = token.type && token.type.label;
+    if (label !== "string" && label !== "template" && label !== "invalidTemplate") {
+      continue;
+    }
+    while (c < comments.length && comments[c].start < token.start) {
+      quoted.push([comments[c].start, comments[c].end]);
+      c += 1;
+    }
+    quoted.push([token.start, token.end]);
+  }
+  for (; c < comments.length; c += 1) {
+    quoted.push([comments[c].start, comments[c].end]);
   }
   for (const text of ["<!--", "-->"]) {
+    let q = 0;
     let at = source.indexOf(text);
     while (at !== -1) {
       const end = at + text.length;
-      if (!quoted.some(([start, stop]) => start <= at && end <= stop)) {
+      while (q + 1 < quoted.length && quoted[q + 1][0] <= at) {
+        q += 1;
+      }
+      if (!(q < quoted.length && quoted[q][0] <= at && end <= quoted[q][1])) {
         out.push($refusal(source, at, "an HTML comment " + text + " outside a string, template or comment, which the loader's body would read as a comment"));
         break;
       }
@@ -406,7 +508,7 @@ function $plainName(source, node) {
   return false;
 }
 
-/** Every import and export name of the module that is not plain. */
+/** The first import or export name of the module that is not plain. */
 function $plainNames(source, ast, out) {
   const names = [];
   for (const node of ast.body) {
@@ -428,134 +530,210 @@ function $plainNames(source, ast, out) {
   for (const name of names) {
     if (!$plainName(source, name)) {
       out.push($refusal(source, name && name.start, "an import or export name that is no plain identifier and no plain string: " + JSON.stringify(source.slice(name.start, name.end))));
+      return;
     }
   }
 }
 
-/** The syntax nodes of \`ast\`, the Program aside, as [start, end, key]. */
-function $nodes(ast, out) {
+/** A walk of the syntax nodes of \`ast\` in pre-order, the Program aside:
+ * each call answers the next node for which \`keep\` answers a place, as
+ * that place, or null when no node is left. A node's own start is never
+ * before its parent's, nor before the end of a sibling it follows. */
+function $walk(ast, keep) {
   const stack = [ast];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if ($isArray(node)) {
-      for (const child of node) {
-        stack.push(child);
+  return () => {
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if ($isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i -= 1) {
+          stack.push(node[i]);
+        }
+        continue;
       }
-      continue;
-    }
-    if (node === null || typeof node !== "object") {
-      continue;
-    }
-    if (typeof node.type === "string" && node.type !== "Program") {
-      out.push([node.start, node.end, "node " + node.type]);
-    }
-    for (const key of Object.keys(node)) {
-      if (key !== "loc") {
-        stack.push(node[key]);
+      if (node === null || typeof node !== "object") {
+        continue;
+      }
+      const keys = Object.keys(node);
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        if (keys[i] !== "loc") {
+          stack.push(node[keys[i]]);
+        }
+      }
+      if (typeof node.type === "string" && node.type !== "Program") {
+        const place = keep(node);
+        if (place !== null) {
+          return place;
+        }
       }
     }
-  }
-}
-
-/** Every token, comment and syntax node of a reading, as [start, end, key]. */
-function $items(reading) {
-  const out = [];
-  for (const token of reading.tokens) {
-    const label = token.type && token.type.label;
-    if (label !== "eof") {
-      out.push([token.start, token.end, "token " + label]);
-    }
-  }
-  for (const comment of reading.comments) {
-    out.push([comment.start, comment.end, "comment " + comment.type]);
-  }
-  $nodes(reading.ast, out);
-  return out;
+    return null;
+  };
 }
 
 /** The first place the script goal reads \`text\` otherwise than the module
  * reading of \`source\`, within \`regions\`, as a refusal, or null. Each
  * region \`{ from, to, at }\` says that the source from \`from\` to \`to\`
- * stands in \`text\` at \`at\`. An item of either reading that lies whole in
- * a region is compared at its place in the source; an item of the script
- * reading that reaches into a region from outside it, or out of it, is a
- * difference at once. */
+ * stands in \`text\` at \`at\`; the regions are in order of place, in the
+ * source and in the text, and none touches another. Of each reading the
+ * tokens, the comments and the syntax nodes that lie whole in a region
+ * are taken, in order of place (the nodes in pre-order), at their places
+ * in the source, and each of the three runs must be the same in both
+ * readings; an item of the script reading that reaches into a region
+ * from outside it, or out of it, is a difference at once. The script
+ * reading is compared as acorn reads it, token by token, and is never
+ * kept whole: the work is one pass over each reading. */
 function $sameReading(source, module, text, regions) {
-  const scriptTokens = [];
-  const scriptComments = [];
-  let scriptAst;
-  const toSource = (offset) => {
-    for (const r of regions) {
-      if (offset >= r.at && offset <= r.at + (r.to - r.from)) {
-        return offset - r.at + r.from;
-      }
-    }
-    return regions.length > 0 ? regions[0].from : 0;
+  const n = regions.length;
+  const length = (r) => r.to - r.from;
+  // The region the source's [start, end) lies in, or null.
+  const inSource = (start, end) => {
+    const k = $lastHolding(n, (i) => regions[i].from <= start);
+    return k >= 0 && end <= regions[k].to ? regions[k] : null;
   };
+  // The region the text's [start, end) lies in, or null.
+  const inText = (start, end) => {
+    const k = $lastHolding(n, (i) => regions[i].at <= start);
+    return k >= 0 && end <= regions[k].at + length(regions[k]) ? regions[k] : null;
+  };
+  // Where the text's [start, end), in no region, reaches into one, or -1.
+  const crossing = (start, end) => {
+    const k = $lastHolding(n, (i) => regions[i].at < end);
+    if (k < 0 || regions[k].at + length(regions[k]) <= start) {
+      return -1;
+    }
+    return start < regions[k].at ? regions[k].from : start - regions[k].at + regions[k].from;
+  };
+  const toSource = (offset) => {
+    const r = inText(offset, offset);
+    return r !== null ? offset - r.at + r.from : n > 0 ? regions[0].from : 0;
+  };
+  // The first crossing, and the first difference by place.
+  let crossed = null;
+  let differs = null;
+  const differ = (offset, got, want) => {
+    if (differs === null || offset < differs.offset) {
+      differs = { offset, got, want };
+    }
+  };
+  // One run of either reading: the next item of the module's that lies in
+  // a region, against each item of the script's that does.
+  const run = (want, kind) => {
+    let i = 0;
+    let done = false;
+    const nextWant = () => {
+      while (i < want.length) {
+        const item = want[i];
+        i += 1;
+        const key = kind(item);
+        if (key !== null && inSource(item.start, item.end) !== null) {
+          return { start: item.start, end: item.end, key };
+        }
+      }
+      return null;
+    };
+    return {
+      got(start, end, key) {
+        const r = inText(start, end);
+        if (r === null) {
+          const into = crossing(start, end);
+          if (into >= 0 && crossed === null) {
+            crossed = $refusal(source, into, "the loader's body reads a " + key + " across the module's own text");
+          }
+          return;
+        }
+        if (done) {
+          return;
+        }
+        const from = start - r.at + r.from;
+        const to = end - r.at + r.from;
+        const w = nextWant();
+        if (w === null || w.start !== from || w.end !== to || w.key !== key) {
+          differ(w === null ? from : from < w.start ? from : w.start, key, w === null ? "nothing" : w.key);
+          done = true;
+        }
+      },
+      end() {
+        if (!done) {
+          const w = nextWant();
+          if (w !== null) {
+            differ(w.start, "nothing", w.key);
+          }
+        }
+      },
+    };
+  };
+  const tokenKey = (t) => {
+    const label = t.type && t.type.label;
+    return label === "eof" ? null : "token " + label;
+  };
+  const tokens = run(module.tokens, tokenKey);
+  const comments = run(module.comments, (c) => "comment " + c.type);
+  const on = $counted(
+    $MAX_TEXT_TOKENS,
+    (t) => {
+      const key = tokenKey(t);
+      if (key !== null) {
+        tokens.got(t.start, t.end, key);
+      }
+    },
+    (c) => comments.got(c.start, c.end, "comment " + c.type),
+  );
+  let scriptAst;
   try {
     scriptAst = $acorn.parse(text, {
       ecmaVersion: "latest",
       sourceType: "script",
       allowReturnOutsideFunction: true,
       allowHashBang: false,
-      onToken: scriptTokens,
-      onComment: scriptComments,
+      onToken: on.onToken,
+      onComment: on.onComment,
     });
   } catch (error) {
+    if ($isCap(error)) {
+      return $refusal(source, toSource(error.offset), error.message);
+    }
     const pos = Number.isInteger(error.pos) ? error.pos : 0;
     return $refusal(source, toSource(pos), "the loader's body does not read as the module does: " + String(error.message ?? error));
   }
-  const inRegion = (start, end) => {
-    for (const r of regions) {
-      if (start >= r.from && end <= r.to) {
-        return true;
+  tokens.end();
+  comments.end();
+  // The syntax nodes: both trees walked in pre-order side by side.
+  const want = $walk(module.ast, (node) =>
+    inSource(node.start, node.end) !== null ? { start: node.start, end: node.end, key: "node " + node.type } : null,
+  );
+  const got = $walk(scriptAst, (node) => {
+    const r = inText(node.start, node.end);
+    if (r === null) {
+      const into = crossing(node.start, node.end);
+      if (into >= 0 && crossed === null) {
+        crossed = $refusal(source, into, "the loader's body reads a node " + node.type + " across the module's own text");
       }
+      return null;
     }
-    return false;
-  };
-  const expected = [];
-  for (const [start, end, key] of $items(module)) {
-    if (inRegion(start, end)) {
-      expected.push(start + ":" + end + ":" + key);
-    }
-  }
-  const got = [];
-  for (const [start, end, key] of $items({ ast: scriptAst, tokens: scriptTokens, comments: scriptComments })) {
-    let placed = false;
-    for (const r of regions) {
-      const rEnd = r.at + (r.to - r.from);
-      if (start >= r.at && end <= rEnd) {
-        got.push(start - r.at + r.from + ":" + (end - r.at + r.from) + ":" + key);
-        placed = true;
-        break;
-      }
-    }
-    if (placed) {
+    return { start: node.start - r.at + r.from, end: node.end - r.at + r.from, key: "node " + node.type };
+  });
+  let nodesDone = false;
+  for (let g = got(); g !== null; g = got()) {
+    if (nodesDone) {
       continue;
     }
-    for (const r of regions) {
-      const rEnd = r.at + (r.to - r.from);
-      if (start < rEnd && end > r.at) {
-        const into = start < r.at ? r.from : start - r.at + r.from;
-        return $refusal(source, into, "the loader's body reads a " + key + " across the module's own text");
-      }
+    const w = want();
+    if (w === null || w.start !== g.start || w.end !== g.end || w.key !== g.key) {
+      differ(w === null ? g.start : g.start < w.start ? g.start : w.start, g.key, w === null ? "nothing" : w.key);
+      nodesDone = true;
     }
   }
-  const byPlace = (a, b) => {
-    const pa = a.split(":");
-    const pb = b.split(":");
-    return Number(pa[0]) - Number(pb[0]) || Number(pb[1]) - Number(pa[1]) || (a < b ? -1 : a > b ? 1 : 0);
-  };
-  expected.sort(byPlace);
-  got.sort(byPlace);
-  const n = Math.max(expected.length, got.length);
-  for (let i = 0; i < n; i += 1) {
-    if (expected[i] !== got[i]) {
-      const a = expected[i] === undefined ? Infinity : Number(expected[i].split(":")[0]);
-      const b = got[i] === undefined ? Infinity : Number(got[i].split(":")[0]);
-      const at = Math.min(a, b);
-      return $refusal(source, Number.isFinite(at) ? at : 0, "the loader's body reads the module otherwise: " + (got[i] === undefined ? "no " + expected[i].split(":").slice(2).join(":") : got[i].split(":").slice(2).join(":")) + " where the module reads " + (expected[i] === undefined ? "nothing" : expected[i].split(":").slice(2).join(":")));
+  if (!nodesDone) {
+    const w = want();
+    if (w !== null) {
+      differ(w.start, "nothing", w.key);
     }
+  }
+  if (crossed !== null) {
+    return crossed;
+  }
+  if (differs !== null) {
+    return $refusal(source, differs.offset, "the loader's body reads the module otherwise: " + differs.got + " where the module reads " + differs.want);
   }
   return null;
 }
@@ -572,14 +750,18 @@ const $MODULE_DECLARATIONS = new Set([
 // before it can continue and none after it can join, as long as the
 // shortest declaration, and spaces for the rest.
 const $BLANK = "if(0);";
+// Each character of a blanked declaration past $BLANK that is no line
+// break.
+const $NOT_LINE_BREAK = /[^\\n\\r\\u2028\\u2029]/g;
 
 /** The parse's comparison of the two goals, for a module of any shape:
  * the source with each top-level import and export declaration blanked
  * ($BLANK where it began, its line breaks kept, spaces for the rest),
  * read in the script goal after the strict line, against the module
- * reading of everything outside the blanked declarations. */
+ * reading of everything outside the blanked declarations. The text is
+ * written in one pass, a piece per declaration. */
 function $sameReadingBlanked(source, module) {
-  const chars = source.split("");
+  const pieces = [$STRICT];
   const regions = [];
   let from = 0;
   for (const node of module.ast.body) {
@@ -590,17 +772,12 @@ function $sameReadingBlanked(source, module) {
     if (node.end - node.start < $BLANK.length || $LINE_BREAK.test(source.slice(node.start, node.start + $BLANK.length))) {
       return $refusal(source, node.start, "a declaration the parse cannot set aside to compare the two goals");
     }
-    for (let i = node.start; i < node.end; i += 1) {
-      if (i < node.start + $BLANK.length) {
-        chars[i] = $BLANK[i - node.start];
-      } else if (!$LINE_BREAK.test(chars[i])) {
-        chars[i] = " ";
-      }
-    }
+    pieces.push(source.slice(from, node.start), $BLANK, source.slice(node.start + $BLANK.length, node.end).replace($NOT_LINE_BREAK, " "));
     from = node.end;
   }
   regions.push({ from, to: source.length, at: from + $STRICT.length });
-  return $sameReading(source, module, $STRICT + chars.join(""), regions);
+  pieces.push(source.slice(from));
+  return $sameReading(source, module, pieces.join(""), regions);
 }
 
 /** The loader's own reading of the module \`source\`: the body of the
@@ -612,13 +789,18 @@ function $sameReadingBlanked(source, module) {
  * bindings are written from that list: no name is written unless it is
  * plain, and every specifier and exported name is written as a JSON
  * string. A module of any other shape, or one the parse refuses for its
- * HTML comments, its names or the two goals, is refused here too; this
- * throws an Error whose message says why. */
+ * length, its count of tokens, its HTML comments, its names or the two
+ * goals, is refused here too; this throws an Error whose message says
+ * why. It runs only in the first load of an instance, before any script
+ * ran, so the builtins it calls are the realm's own. */
 function $loaderBody(source) {
   let module;
   try {
-    module = $moduleReading(source, false);
+    module = $moduleReading(source);
   } catch (error) {
+    if ($isCap(error)) {
+      throw new Error(error.message);
+    }
     throw new Error("the module does not parse: " + String(error.message ?? error));
   }
   const refused = [];
@@ -718,7 +900,10 @@ function $bindExports(exports, pairs) {
  * loader's reading of the module could part from this one: an HTML
  * comment outside a string, template or comment, an import or export
  * name that is not plain, or a text the script goal reads into other
- * tokens, comments or syntax nodes (\`$sameReadingBlanked\`). A script is
+ * tokens, comments or syntax nodes (\`$sameReadingBlanked\`). A source of
+ * either form past the caps, of more than \`$MAX_SOURCE\` UTF-16 code units
+ * or more than \`$MAX_TOKENS\` tokens and comments, is the same error at
+ * the place of the cap: the parse read no more of it. A script is
  * read as a script: the reach is the loader's, not the file's. The
  * answer is \`loaded\` once any script was ever loaded on this instance:
  * the loaded script shares this realm and could change what the parser
@@ -737,16 +922,29 @@ function $parseFile(name, source, form) {
   let module = null;
   try {
     if (form === "script") {
+      $checkLength(source);
+      const on = $counted($MAX_TOKENS, null, null);
       ast = $acorn.parse(source, {
         ecmaVersion: "latest",
         sourceType: "script",
-        locations: true,
+        onToken: on.onToken,
+        onComment: on.onComment,
       });
     } else {
-      module = $moduleReading(source, true);
+      module = $moduleReading(source);
       ast = module.ast;
     }
   } catch (error) {
+    if ($isCap(error)) {
+      // A source past a cap: the parse read no more of it, so it cannot
+      // name its imports.
+      const failure = new Error(error.message);
+      failure.payload = {
+        tag: "unnamed-import",
+        val: { message: error.message, position: $positionAt(source, error.offset) },
+      };
+      throw failure;
+    }
     const message = String(error.message ?? error);
     const pos = Number.isInteger(error.pos) ? error.pos : 0;
     const line =
@@ -788,9 +986,13 @@ function $parseFile(name, source, form) {
   if (unnamed.length > 0) {
     // The earliest call in the source is the error: any one of them
     // refuses the file, and the first is the one its reader tripped on.
-    unnamed.sort((a, b) => a.position.offset - b.position.offset);
-    const failure = new Error(unnamed[0].message);
-    failure.payload = { tag: "unnamed-import", val: unnamed[0] };
+    unnamed.sort((a, b) => a.offset - b.offset);
+    const first = unnamed[0];
+    const failure = new Error(first.message);
+    failure.payload = {
+      tag: "unnamed-import",
+      val: { message: first.message, position: $positionAt(source, first.offset) },
+    };
     throw failure;
   }
   return specifiers;
@@ -1072,7 +1274,9 @@ try {
     const m = await import(`${copyUrl}?copy=${(copies += 1)}`);
     return { parse: m.parse, scriptLoader: m.scriptLoader, lawObserve: m.lawObserve };
   };
-  lawFailures = (await check(nodeCopy, NEW_FUNCTION)).map((line) => `V8: ${line}`);
+  lawFailures = (
+    await check(nodeCopy, NEW_FUNCTION, { engine: "V8", note: (line) => console.log(`engine: V8: ${line}`) })
+  ).map((line) => `V8: ${line}`);
   if (lawFailures.length === 0) {
     // StarlingMonkey, on the law bundle componentized as the engine is.
     const smDir = await mkdtemp(join(tmpdir(), "tehas-engine-laws-sm-"));
@@ -1140,6 +1344,7 @@ try {
             }
           },
           loaded: () => m.scriptLoader.loaded(),
+          unload: () => m.scriptLoader.unload(),
         },
         lawObserve: (request) => {
           try {
@@ -1152,7 +1357,12 @@ try {
         },
       };
     };
-    lawFailures = (await check(smCopy, NEW_FUNCTION)).map((line) => `StarlingMonkey: ${line}`);
+    lawFailures = (
+      await check(smCopy, NEW_FUNCTION, {
+        engine: "StarlingMonkey",
+        note: (line) => console.log(`engine: StarlingMonkey: ${line}`),
+      })
+    ).map((line) => `StarlingMonkey: ${line}`);
     if (imports.length === 0) {
       lawFailures.push("StarlingMonkey: the law build imports nothing, so it is not the engine's world");
     }

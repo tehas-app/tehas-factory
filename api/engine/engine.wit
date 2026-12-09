@@ -62,6 +62,11 @@ interface parse {
   /// whose text the parser reads in the script goal, as the loader's
   /// function body, into other tokens, comments or syntax nodes than in
   /// the module goal.
+  ///
+  /// It answers, in either form, a source longer than the parse reads, at
+  /// the place of the cap: more than 1048576 UTF-16 code units, or more
+  /// than 65536 tokens and comments. The parse reads no more of it, so it
+  /// cannot name its imports.
   record unnamed-import {
     /// What the parse found, as it read it: for a dynamic `import`, how
     /// the argument is written; for a reach into the loader's bindings,
@@ -76,9 +81,10 @@ interface parse {
   variant parse-error {
     /// The source does not parse as the given form.
     syntax(syntax-error),
-    /// The source holds a dynamic `import` the parse cannot name, or, in
-    /// module form, a source that can reach the loader's own bindings or
-    /// that the loader could read otherwise than the parse.
+    /// The source holds a dynamic `import` the parse cannot name, or is
+    /// longer than the parse reads, or, in module form, a source that can
+    /// reach the loader's own bindings or that the loader could read
+    /// otherwise than the parse.
     unnamed-import(unnamed-import),
     /// `jco:script-engine/script-loader`'s `load` has been called on this
     /// instance: see `parse-file`.
@@ -115,7 +121,16 @@ interface parse {
   /// loader's reading of that text could part from the parse's, the
   /// module is the `unnamed-import` error (see `unnamed-import`), and the
   /// loader refuses to load it too. This rests on acorn reading a text
-  /// as the engine itself does.
+  /// as the engine itself does. A source past the caps of the parse is
+  /// refused by the loader as well.
+  ///
+  /// The loader loads one module per instance. Any call of `load` after
+  /// the first, even after a load that failed or an `unload`, is refused
+  /// before anything else runs: a script that ran shares the engine's
+  /// realm and can replace the builtins the loader builds a module's body
+  /// with, which acorn calls through prototypes no capture taken at the
+  /// start can cover, so only the first load reads a realm no script
+  /// changed.
   ///
   /// What is proven, and how: the engine build answers the laws of
   /// `tools/engine/laws.mjs`, in V8 on a copy of the engine's bootstrap
@@ -128,15 +143,30 @@ interface parse {
   /// `$exportAll`, the exports object the loader handed the module, or a
   /// namespace of the world, and the loader's import was asked for no
   /// interface the module does not import. These
-  /// sources are every working input of the review of this change, and
+  /// sources are every working input of the reviews of this change, and
   /// sources that walk to a caller through a sloppy `Function`,
   /// `Function.prototype.constructor`, an arrow function's constructor, a
   /// getter, or the caller getter of `Function.prototype`; that eval
   /// indirectly, through `(0, eval)`, `globalThis.eval`, an alias, an
   /// array, `new Function` or `Reflect`; that use `with`; that read a
   /// binding's name as a computed member of the global object; and that
-  /// `import()` a data URL. In StarlingMonkey that `import()` traps the
-  /// instance during the load, which can then never run again. These are
+  /// `import()` a data URL. Each of these sources the laws expect to load
+  /// is pinned to load and run to its end; each whose two readings part
+  /// (an HTML comment outside a string, a top-level await of a regular
+  /// expression, an escaped import or export name) or that is no module
+  /// is pinned to be refused by the loader, for its reason. A second load
+  /// on one instance, after a first script replaced `JSON.stringify`,
+  /// `String.prototype.slice` and methods of arrays so that the second
+  /// body would be written wrong, or replaced `Function` and was
+  /// unloaded, is refused, and neither script gets a binding of the
+  /// loader or an interface of the world. A module of about
+  /// a MiB with twenty thousand import declarations is answered by both
+  /// faces within a fixed bound in each engine, and a source past either
+  /// cap is refused by both. In StarlingMonkey the `import()` of a data
+  /// URL traps the instance during the load, and under node, where the
+  /// laws run it, the instance can then never be entered again; that
+  /// wasmtime, the production host, does the same with a trapped instance
+  /// is a property of that host, which the laws do not show. These are
   /// the sources proven, not every source there is.
   ///
   /// Specifiers are recorded, never resolved. The answer is a `syntax`
@@ -154,9 +184,10 @@ interface parse {
 }
 
 /// What the engine is built for: it stands in `plugin`'s place, so the
-/// engine keeps forwarding every call of the driver to whichever script
-/// `jco:script-engine/script-loader` loaded last, and answers the parse
-/// itself. The operator is the one who calls `parse`, on a fresh engine;
+/// engine keeps forwarding every call of the driver to the one script
+/// `jco:script-engine/script-loader` loaded on the instance (the loader
+/// loads one module per instance and refuses every later load), and
+/// answers the parse itself. The operator is the one who calls `parse`, on a fresh engine;
 /// no plugin can.
 world engine {
   import tehas:plugin/fs@2.0.0;

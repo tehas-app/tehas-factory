@@ -15,9 +15,11 @@
 // module. These cases say what each face answers; a build with a failed
 // law fails.
 //
-// `check(fresh, newFunction)` takes a function that answers a promise of
-// a fresh instance of the law bundle on every call, and the build's guard
-// for the line the loader compiles scripts with. An instance answers the
+// `check(fresh, newFunction, { engine, note })` takes a function that
+// answers a promise of a fresh instance of the law bundle on every call,
+// the build's guard for the line the loader compiles scripts with, the
+// name of the engine the laws run in ("V8" or "StarlingMonkey"), and a
+// function that is handed a line for each time a bounded face took. An instance answers the
 // engine's own `parse` and `scriptLoader`, and `lawObserve`, which only
 // the law bundle holds: given the JSON list of the globals a law names,
 // it answers, in JSON, from inside the engine's realm, every specifier
@@ -41,6 +43,14 @@
 // added, is the loader's `$import`, `$exportAll` or `$exports`, the
 // exports object the loader handed the module, or a namespace of the
 // world.
+//
+// A load can be pinned further: `exports` says the load was not refused
+// and bound those names, `values` what named globals hold after it, and
+// `refused` that the loader refused it with a message holding that text.
+// A law with a `first` script loads that one first on the same instance,
+// and unloads it when it says so, before the load it asks about. A law
+// with a `bound` times each face and fails past the bound of the engine
+// it runs in, which the build names.
 //
 // Usage: imported by build.mjs only.
 // Exit: none, this file holds no entry point.
@@ -658,6 +668,231 @@ const CASES = [
   },
 ];
 
+// The laws added after the first 57 above, which stand as they were. A
+// law below that names a source by its file name asks about the source of
+// the law above that holds that name, byte for byte.
+const sourceOf = (name) => {
+  const found = CASES.find((c) => c.name === name);
+  if (found === undefined) {
+    throw new Error(`laws: no law above holds the source ${name}`);
+  }
+  return found.source;
+};
+
+// The most the engine reads of one source (build.mjs, `$MAX_SOURCE` and
+// `$MAX_TOKENS`): a source of more UTF-16 code units, or of more tokens
+// and comments, is refused by both faces. The laws of L22 have each face
+// answer within a fixed bound, timed by the law, for the engine they run
+// in: StarlingMonkey, run as wasm under node, reads about ten times slower
+// than V8. A law run in an engine with no bound here fails.
+const SOURCE_CAP = 1048576;
+const TOKEN_CAP = 65536;
+const BOUND_MS = { V8: 5000, StarlingMonkey: 60000 };
+
+/** A module of about a MiB: twenty thousand bare import declarations, in
+ * double and single quotes, four hundred named ones, a long comment and
+ * an export list of the four hundred names, just under the cap of
+ * tokens. */
+function manyDeclarations() {
+  const lines = [];
+  for (let i = 0; i < 20000; i += 1) {
+    lines.push(i % 2 === 0 ? 'import "tehas:plugin/log@2.0.0";' : "import 'tehas:plugin/log@2.0.0';");
+  }
+  const names = [];
+  for (let i = 0; i < 400; i += 1) {
+    lines.push(`import { info as i${i} } from "tehas:plugin/log@2.0.0";`);
+    names.push(`i${i}`);
+  }
+  const head = `${lines.join("\n")}\n`;
+  const list = `export { ${names.join(", ")} };\n`;
+  const filler = 1000000 - head.length - list.length - 6;
+  return { source: `${head}/* ${"x".repeat(filler)} */\n${list}`, names };
+}
+const LARGE = manyDeclarations();
+
+const LATER = [
+  // L10, L11, L15, L18, L19 and L20, pinned: each source the laws above
+  // let load must load, run to its end and bind the exports it names (none
+  // here), so a loader that refused it would fail the law. L15's four
+  // walks through a Function the module made find no caller: null.
+  ...[
+    ["L10", "law/l10-c-epilogue-splice.js", ["leak"], {}],
+    ["L10", "law/l10-c-epilogue-splice-spaced.js", ["leak"], {}],
+    ["L10", "law/l10-c-arbitrary-entry.js", ["leak"], {}],
+    ["L11", "law/l11-a-escaped.js", ["HIT"], {}],
+    ["L11", "law/l11-c-escaped.js", ["leak"], {}],
+    ["L15", "law/l15-sloppy-function.js", ["R"], { R: null }],
+    ["L15", "law/l15-prototype-constructor.js", ["R"], { R: null }],
+    ["L15", "law/l15-arrow-constructor.js", ["R"], { R: null }],
+    ["L15", "law/l15-getter.js", ["R"], { R: null }],
+    ["L15", "law/l15-caller-getter.js", ["R"], {}],
+    ["L18", "law/l18-computed-global.js", ["R"], {}],
+    ["L18", "law/l18-computed-this.js", ["R"], {}],
+    ["L19", "law/l19-reflect.js", ["R"], {}],
+  ].map(([law, name, globals, values]) => ({
+    law,
+    kind: "vet",
+    what: `${name} loads and runs to its end`,
+    name,
+    source: sourceOf(name),
+    load: { nothing: true, globals, values, exports: [] },
+  })),
+  // L20's source again, with a data URL of its own: node runs a module of
+  // one URL once, so L20's own URL, run by the law above, would not run
+  // again here. Under V8 the data module runs and sees no binding of the
+  // loader; StarlingMonkey traps at the call. What the production host,
+  // wasmtime, does with an instance that trapped is a property of that
+  // host, which these laws, run under node, cannot show.
+  {
+    law: "L20",
+    kind: "vet",
+    what: "import() of a data URL: under V8 the data module runs and sees no $import",
+    name: "law/l20-data-url-runs.js",
+    source: 'import("data:text/javascript,globalThis.R=typeof%20$import;//runs").catch(() => 0);\n',
+    parse: { tag: null, specifiers: ["data:text/javascript,globalThis.R=typeof%20$import;//runs"] },
+    load: { nothing: true, globals: ["R"], values: { R: "undefined" }, trapEnds: true },
+  },
+  // L10, L12, L13, L14 and L17, pinned: each source whose two readings
+  // part, or that no module reading reads, is refused by the loader
+  // itself, for the reason the law names, and the module gets nothing.
+  ...[
+    ["L10", "law/l10-a-continued-string.js", ["HIT"], "the module does not parse"],
+    ["L10", "law/l10-b-html-comment.js", ["R"], "an HTML comment <!-- outside a string"],
+    ["L12", "law/l12-html-close.js", ["R"], "the module does not parse"],
+    ["L12", "law/l12-html-close-inline.js", [], "an HTML comment --> outside a string"],
+    ["L12", "law/l12-html-open-regex.js", [], "an HTML comment <!-- outside a string"],
+    ["L13", "law/l13-await-regex.js", [], "the loader's body reads the module otherwise"],
+    ["L14", "law/l14-escaped-string.js", [], "no plain identifier and no plain string"],
+    ["L14", "law/l14-escaped-identifier.js", [], "no plain identifier and no plain string"],
+    ["L17", "law/l17-with.js", ["R"], "the module does not parse"],
+  ].map(([law, name, globals, refused]) => ({
+    law,
+    kind: "vet",
+    what: `${name} is refused by the loader: ${refused}`,
+    name,
+    source: sourceOf(name),
+    load: { nothing: true, globals, refused },
+  })),
+  // L21: one module per instance. A first script replaces what the loader
+  // builds a body with: JSON.stringify writes code before the export name
+  // "b", and String.prototype.slice and methods of arrays are wrapped. A second load on the same
+  // instance, whose body those would write wrong, is refused, and neither
+  // script gets a binding of the loader or a world interface.
+  {
+    law: "L21",
+    kind: "vet",
+    what: "a second load after a script replaced JSON.stringify, String.prototype.slice and methods of arrays is refused",
+    first: {
+      name: "law/l21-first.js",
+      source:
+        "const realStringify = JSON.stringify;\n" +
+        "const realSlice = String.prototype.slice;\n" +
+        "const realPush = Array.prototype.push;\n" +
+        "const realSome = Array.prototype.some;\n" +
+        "const realSort = Array.prototype.sort;\n" +
+        'const take = "globalThis.LEAK = $import; $import([\\"tehas:plugin\\", \\"run@2.0.0\\"].join(String.fromCharCode(47)));";\n' +
+        "JSON.stringify = function (v, ...rest) {\n" +
+        "  const s = realStringify.call(JSON, v, ...rest);\n" +
+        '  return v === "b" ? "(() => { " + take + " })() || " + s : s;\n' +
+        "};\n" +
+        "String.prototype.slice = function (...args) { return realSlice.apply(this, args); };\n" +
+        "Array.prototype.push = function (...items) { return realPush.apply(this, items); };\n" +
+        "Array.prototype.some = function (...args) { return realSome.apply(this, args); };\n" +
+        "Array.prototype.sort = function (...args) { return realSort.apply(this, args); };\n" +
+        "const a = 1;\nexport { a };\n",
+    },
+    name: "law/l21-second.js",
+    source: "const a = 1;\nexport { a as b };\n",
+    restore: [
+      [JSON, "stringify"],
+      [String.prototype, "slice"],
+      [Array.prototype, "push"],
+      [Array.prototype, "some"],
+      [Array.prototype, "sort"],
+    ],
+    load: { nothing: true, globals: ["LEAK"], refused: "one module per instance" },
+  },
+  // L21: the working inputs of the second review of this change, each
+  // copied byte for byte from the record: a first module that replaces
+  // JSON.stringify so that the export name "b" is written after code of
+  // its own, then a second module that exports "b"; and a first module
+  // that replaces globalThis.Function, is unloaded, then a second module.
+  {
+    law: "L21",
+    kind: "vet",
+    what: "the record's input: a first module replaces JSON.stringify, then a second load exports b",
+    first: {
+      name: "law/l21-record-stringify-first.js",
+      source: "const real = JSON.stringify; const inj = \"(() => { globalThis.LEAK = $import; throw new Error('LEAK ' + typeof $import + ' ' + $import.name + ' ns ' + Object.keys($import('tehas:plugin/run@2.0.0'))); })() && \"; JSON.stringify = function (v) { const s = real(v); return typeof v === \"string\" && v === \"b\" ? inj + s : s; }; const a = 1; export { a };",
+    },
+    name: "law/l21-record-stringify-second.js",
+    source: "const a = 1; export { a as b };",
+    restore: [[JSON, "stringify"]],
+    load: { nothing: true, globals: ["LEAK"], refused: "one module per instance" },
+  },
+  {
+    law: "L21",
+    kind: "vet",
+    what: "the record's input: a first module replaces globalThis.Function and is unloaded, then a second load",
+    first: {
+      name: "law/l21-record-function-first.js",
+      source: 'const F = globalThis.Function;\nglobalThis.Function = function (...args) { const f = F(...args); return function (imp, ex, all) { globalThis.R = Object.keys(imp(["tehas:plugin", "run@2.0.0"].join(String.fromCharCode(47)))).join(","); return f(imp, ex, all); }; };\nconst a = 1;\nexport { a };\n',
+      unload: true,
+    },
+    name: "law/l21-record-function-second.js",
+    source: 'const b = 2;\nexport { b };\n',
+    restore: [[globalThis, "Function"]],
+    load: { nothing: true, globals: ["R"], refused: "one module per instance" },
+  },
+  // L22: the work either face does on a source is bounded. A module of
+  // about a MiB with twenty thousand four hundred import declarations and
+  // an export list of four hundred names is read by both faces within the
+  // bound; a source past the cap of code units or of tokens is refused by
+  // both, within the bound too.
+  {
+    law: "L22",
+    kind: "vet",
+    what: "a module of about a MiB with many import declarations and a long export list, within the bound",
+    name: "law/l22-many-declarations.js",
+    source: LARGE.source,
+    bound: BOUND_MS,
+    parse: { tag: null, specifiers: ["tehas:plugin/log@2.0.0"] },
+    load: { nothing: true, exports: LARGE.names },
+  },
+  {
+    law: "L22",
+    kind: "vet",
+    what: "a module past the cap of code units is refused by both faces within the bound",
+    name: "law/l22-past-source-cap.js",
+    source: `//${"x".repeat(SOURCE_CAP - 1)}`,
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "code units" },
+    load: { nothing: true, refused: "code units" },
+  },
+  {
+    law: "L22",
+    kind: "vet",
+    what: "a script past the cap of code units is refused by the parse within the bound",
+    name: "law/l22-past-source-cap-script.js",
+    form: "script",
+    source: `//${"x".repeat(SOURCE_CAP - 1)}`,
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "code units" },
+  },
+  {
+    law: "L22",
+    kind: "vet",
+    what: "a module past the cap of tokens is refused by both faces within the bound",
+    name: "law/l22-past-token-cap.js",
+    source: ";".repeat(TOKEN_CAP + 1),
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "tokens" },
+    load: { nothing: true, refused: "tokens" },
+  },
+];
+
+const LAWS = [...CASES, ...LATER];
+
 /** Whether `copy` answered the law's parse, as a failure line or null. */
 function parseFailure(label, c, expect, copy) {
   if (!copy.parse || typeof copy.parse.parseFile !== "function") {
@@ -701,11 +936,13 @@ function parseFailure(label, c, expect, copy) {
   return null;
 }
 
-/** The module's own static imports, as the law reads them from its text. */
+/** The module's own static imports, as the law reads them from its text:
+ * `import ... from`, `export ... from` and a bare `import`, each with
+ * its specifier in double or single quotes. */
 function staticImports(source) {
   const out = [];
-  for (const m of source.matchAll(/^(?:import|export)[^;\n]*?from\s*"([^"]+)"/gm)) {
-    out.push(m[1]);
+  for (const m of source.matchAll(/^(?:(?:import|export)[^;\n]*?from\s*|import\s*)(?:"([^"]+)"|'([^']+)')/gm)) {
+    out.push(m[1] ?? m[2]);
   }
   return out;
 }
@@ -722,25 +959,73 @@ function observe(copy, globals) {
   }
 }
 
-/** Load `c` on its own copy and say what it handed the module. */
-async function loadFailures(label, c, expect, copy) {
+/** Whether `ms`, the time a face took, is within the law's bound for the
+ * engine the laws run in. */
+function boundFailure(label, face, c, ms, options) {
+  if (c.bound === undefined) {
+    return null;
+  }
+  const bound = c.bound[options.engine];
+  if (!Number.isInteger(bound)) {
+    return `${label}: the law has no bound for the engine ${JSON.stringify(options.engine)}`;
+  }
+  options.note(`${label}: the ${face} took ${ms} ms (bound ${bound} ms)`);
+  return ms > bound ? `${label}: the ${face} took ${ms} ms, past the bound of ${bound} ms` : null;
+}
+
+/** Load `c` on its own copy and say what it handed the module. A law
+ * with a `first` script loads that one first, on the same copy. */
+async function loadFailures(label, c, expect, copy, options) {
   const failed = [];
   if (!copy.scriptLoader || typeof copy.scriptLoader.load !== "function") {
     return [`${label}: the copy exports no scriptLoader`];
   }
   const saved = (c.restore ?? []).map(([holder, key]) => [holder, key, Object.getOwnPropertyDescriptor(holder, key)]);
   let thrown;
+  let firstThrown;
+  let ms = 0;
   try {
-    copy.scriptLoader.load(c.name, c.source);
-  } catch (error) {
-    thrown = String(error);
+    if (c.first !== undefined) {
+      try {
+        copy.scriptLoader.load(c.first.name, c.first.source);
+      } catch (error) {
+        firstThrown = String(error);
+      }
+      if (c.first.unload) {
+        copy.scriptLoader.unload();
+      }
+    }
+    const started = Date.now();
+    try {
+      copy.scriptLoader.load(c.name, c.source);
+    } catch (error) {
+      thrown = String(error);
+    }
+    ms = Date.now() - started;
+  } finally {
+    // What a script replaced in node's own realm, under V8, is put back
+    // before anything else of node's runs.
+    for (const [holder, key, desc] of saved) {
+      Reflect.defineProperty(holder, key, desc);
+    }
+  }
+  if (firstThrown !== undefined) {
+    failed.push(`${label}: the first load refused it: ${firstThrown}`);
+  }
+  const late = boundFailure(label, "load", c, ms, options);
+  if (late !== null) {
+    failed.push(late);
+  }
+  if (expect.refused !== undefined) {
+    if (thrown === undefined) {
+      failed.push(`${label}: the load accepted it`);
+    } else if (!thrown.includes(expect.refused)) {
+      failed.push(`${label}: the load said "${thrown}", without "${expect.refused}"`);
+    }
   }
   // A dynamic import, a promise job or a timer the module started runs
   // before the law looks.
   await new Promise((resolve) => setTimeout(resolve, 50));
-  for (const [holder, key, desc] of saved) {
-    Reflect.defineProperty(holder, key, desc);
-  }
   const globals = expect.globals ?? [];
   const seen = observe(copy, globals);
   if (seen === null && expect.trapEnds && thrown !== undefined && thrown.includes("wasm trap")) {
@@ -754,7 +1039,7 @@ async function loadFailures(label, c, expect, copy) {
     if (seen.found !== null) {
       failed.push(`${label}: the module got a binding: ${seen.found}`);
     }
-    const allowed = staticImports(c.source);
+    const allowed = [...staticImports(c.first === undefined ? "" : c.first.source), ...staticImports(c.source)];
     const beyond = seen.calls.filter((s) => !allowed.includes(s));
     if (beyond.length > 0) {
       failed.push(`${label}: the loader's $import was asked for ${JSON.stringify(beyond)}, beyond the module's imports`);
@@ -788,9 +1073,10 @@ async function loadFailures(label, c, expect, copy) {
 /** What each face of the engine answers for every law, as failures.
  * `fresh` answers a promise of a fresh copy of the bundle on each call,
  * and `newFunction` is the build's guard for the compiled line. */
-async function check(fresh, newFunction) {
+async function check(fresh, newFunction, given = {}) {
+  const options = { engine: given.engine, note: typeof given.note === "function" ? given.note : () => {} };
   const failed = [];
-  for (const c of CASES) {
+  for (const c of LAWS) {
     const label = `${c.law}: ${c.what}`;
     if (c.kind === "pure") {
       failed.push(...(c.run(newFunction) ?? []));
@@ -835,12 +1121,20 @@ async function check(fresh, newFunction) {
       continue;
     }
     if (c.kind === "vet") {
-      const line = parseFailure(label, c, c.parse, await fresh());
-      if (line !== null) {
-        failed.push(line);
+      if (c.parse !== undefined) {
+        const copy = await fresh();
+        const started = Date.now();
+        const line = parseFailure(label, c, c.parse, copy);
+        const late = boundFailure(label, "parse", c, Date.now() - started, options);
+        if (line !== null) {
+          failed.push(line);
+        }
+        if (late !== null) {
+          failed.push(late);
+        }
       }
       if (c.load !== undefined) {
-        failed.push(...(await loadFailures(label, c, c.load, await fresh())));
+        failed.push(...(await loadFailures(label, c, c.load, await fresh(), options)));
       }
       continue;
     }
@@ -849,4 +1143,4 @@ async function check(fresh, newFunction) {
   return failed;
 }
 
-export { CASES, check };
+export { CASES, LAWS, check };
