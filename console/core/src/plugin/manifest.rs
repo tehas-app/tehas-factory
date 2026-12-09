@@ -562,6 +562,20 @@ fn numbers(s: &str, count: usize) -> Option<Vec<u32>> {
 }
 
 /// What [`numbers`] holds each number to, in a refusal's words.
+/// Caller input as a refusal shows it: as it is when it is on its
+/// grammar, else cut to 64 characters and quoted with every character
+/// that does not print escaped (controls, C1 controls, line and paragraph
+/// separators, format characters such as bidi overrides), so a broken or
+/// hostile value cannot shape the reason.
+fn shown(text: &str, plain: bool) -> String {
+    if plain {
+        text.to_string()
+    } else {
+        let cut: String = text.chars().take(64).collect();
+        format!("\"{}\"", cut.escape_debug())
+    }
+}
+
 fn numbers_rule() -> String {
     format!("each a whole number of at most {DIGITS_MAX} digits and no leading zero")
 }
@@ -572,17 +586,6 @@ fn numbers_rule() -> String {
 /// factory holds no list of annexes to check a name against: whether an
 /// annex of a name is on the host is answered where the need runs, in
 /// industry (#4479).
-/// Caller input as a refusal shows it: as it is when it is on its
-/// grammar, else quoted with its controls escaped and cut to 64
-/// characters, so a broken or hostile value cannot shape the reason.
-fn shown(text: &str, plain: bool) -> String {
-    if plain {
-        text.to_string()
-    } else {
-        Value::from(text.chars().take(64).collect::<String>()).to_string()
-    }
-}
-
 fn is_annex_name(word: &str) -> bool {
     word != ANNEX
         && word.len() <= ANNEX_NAME_MAX
@@ -4417,6 +4420,7 @@ mod tests {
     #[test]
     fn a_refusal_shows_caller_input_quoted_and_cut() {
         let long = format!("1.1\n\u{1b}[31m{}", "x".repeat(200));
+        let wide = format!("ob\u{9b}eya{}", "y".repeat(200));
         let one = set(&bare(), "requires", json!({"annex": {"obeya": "1.1"}}));
         let none = set(&bare(), "requires", json!({"annex": {}}));
         let two = set(
@@ -4425,21 +4429,39 @@ mod tests {
             json!({"annex": {"obeya": "1.1", "b": "1.1"}}),
         );
         let text = set(&bare(), "requires", json!({"annex": "obeya"}));
-        for (m, annex, release) in [
+        let odd = [
+            "1.1\u{7f}",
+            "1.1\u{85}x",
+            "1.1\u{9b}31m",
+            "1.1\u{2028}",
+            "1.1\u{2029}",
+            "1.1\u{202e}",
+        ];
+        let mut cases = vec![
             (&one, "obeya", long.as_str()),
+            (&one, wide.as_str(), "1.1"),
             (&one, "ob\u{1b}eya\n", "1.1"),
             (&none, "ob\u{1b}eya\n", "1.1"),
             (&two, "ob\u{1b}eya\n", "1.1"),
             (&text, "ob\u{1b}eya\n", "1.1"),
-        ] {
+        ];
+        for r in odd {
+            cases.push((&one, "obeya", r));
+            cases.push((&one, "ob\u{9b}eya", "1.1"));
+        }
+        for (m, annex, release) in cases {
             let errs = read_embedded(m.as_bytes(), "demo", annex, release)
                 .expect_err("caller input off its grammar");
             for e in &errs {
                 assert!(
-                    !e.chars().any(|c| c.is_control()),
-                    "a control character in {e:?}"
+                    !e.chars().any(
+                        |c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202e}')
+                    ),
+                    "a character that does not print in {e:?}"
                 );
-                assert!(e.chars().count() < 400, "an uncut reason {e:?}");
+                // The cut: no run of the long text past 64 characters.
+                assert!(!e.contains(&"x".repeat(65)), "an uncut release {e:?}");
+                assert!(!e.contains(&"y".repeat(65)), "an uncut annex {e:?}");
             }
         }
     }
