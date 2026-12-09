@@ -279,6 +279,38 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     assert!(!fits(&word, &s), "a serial that is text");
 }
 
+/// A plugin an annex delivered (tehas-app/tehas-factory#4479): no URL of
+/// its own, the annex it came in, and its standing, embedded with no
+/// reason or none with one. A URL is still one of https when given, and
+/// the annex a name, never an object.
+#[test]
+fn a_plugin_an_annex_delivered_fits_the_schema_of_tehas_plugin() {
+    let s = api("plugin.schema.json");
+    let mut embedded = api("plugin.ready.json");
+    let row = &mut embedded["plugins"][0];
+    row["url"] = json!(null);
+    row["annex"] = json!("obeya");
+    row["grants"] = json!([]);
+    row["package_sha256"] = json!("a".repeat(64));
+    row["standing"] = json!("embedded");
+    row["standing_why"] = json!(null);
+    row["last_run"] = json!(null);
+    row["tokens_today"] = json!(0);
+    assert!(fits(&embedded, &s), "an embedded plugin");
+    let mut none = embedded.clone();
+    none["plugins"][0]["state"] = json!("refused");
+    none["plugins"][0]["refusal"] = json!("the annex obeya is refused");
+    none["plugins"][0]["standing"] = json!("none");
+    none["plugins"][0]["standing_why"] = json!("the annex obeya is refused");
+    assert!(fits(&none, &s), "a delivered plugin standing none");
+    let mut http = embedded.clone();
+    http["plugins"][0]["url"] = json!("http://example.org");
+    assert!(!fits(&http, &s), "a URL not of https");
+    let mut object = embedded.clone();
+    object["plugins"][0]["annex"] = json!({"name": "obeya"});
+    assert!(!fits(&object, &s), "an annex that is no name");
+}
+
 #[test]
 fn the_samples_of_tehas_plugin_review_fit_its_schema() {
     let s = api("plugin-review.schema.json");

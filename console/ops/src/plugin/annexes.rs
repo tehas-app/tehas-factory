@@ -63,8 +63,6 @@ const KEY_MAX: u64 = 4096;
 /// What a delivered plugin holds while it stands, as the listing shows it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Held {
-    /// Every grant its manifest asks, given with its standing.
-    pub grants: Vec<String>,
     /// The sha256 of its root's manifest bytes.
     pub manifest_sha256: String,
     /// The sha256 of its root's index, the package digest the vouch names.
@@ -149,7 +147,6 @@ fn stand(out: &mut Delivered, blessing: &Blessing, v: &VouchedAnnex, package: &P
                     .unwrap_or_default()
             };
             Held {
-                grants: s.grants.clone(),
                 manifest_sha256: of(MANIFEST),
                 package_sha256: of(INDEX),
             }

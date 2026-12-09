@@ -236,7 +236,6 @@ fn two_annexes_and_two_plugins_in_one_stand_embedded() {
     let d = delivered(&instance);
     for (annex, name) in [(OBEYA, "panel"), (OBEYA, "board"), (KANBAN, "cards")] {
         let held = standing(&d, annex, name).as_ref().expect("it stands");
-        assert_eq!(held.grants, ["product"]);
         assert_eq!(held.manifest_sha256, sha256_hex(&manifest(annex, name)));
         assert_eq!(held.package_sha256, digest(&root(annex, name)));
         assert!(
