@@ -288,11 +288,17 @@ fn operator_links(_: &str) -> Option<Arc<dyn tehas_ports::Site>> {
 /// socket (10.6). The realm question is the preflight, asked on the bare
 /// connection before any handle opens: `Err` names a host that is down,
 /// silent or unreadable, and the server stops on it before it listens, with
-/// no request of its own sent and no write handle asked anywhere.
+/// no request of its own sent and no write handle asked anywhere. The site
+/// stands pinned as the built-in one does, by the id on record under
+/// TEHAS_HOME (#3437).
 fn adapter_site(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Arc<dyn tehas_ports::Site>, String> {
-    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Mcp)
+    let pin = match tehas_core::home::Home::from_env() {
+        Some(home) => tehas_github::project_pin(home.root()),
+        None => Ok(None),
+    };
+    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Mcp, pin)
         .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
         .map_err(|down| down.why)
 }
