@@ -37,8 +37,8 @@ impl From<NonZeroU32> for Bound {
 pub enum Window {
     /// Every event, paged whole, or `Unread(Cut)` past the bound.
     Whole(Bound),
-    /// The newest n, oldest first, each whole, answered as `Took` with
-    /// `more`. More events than n is not a fault: a stale read wants the
+    /// The newest n, oldest first, each whole, answered whole with `more`.
+    /// More events than n is not a fault: a stale read wants the
     /// last 50 of a busy change, a queue read the last 100 of a ticket's
     /// marks.
     Last(NonZeroU32),
@@ -64,8 +64,8 @@ pub enum Depth {
         notes: u8,
     },
     /// The newest `notes` notes, oldest first, each with its text whole,
-    /// answered as `Took` with `more`. A note too large to give whole makes
-    /// the read `Unread(TooLarge)`, never a cut text. A ticket's history is
+    /// answered whole with `more`. A note too large to give whole makes the
+    /// read `unread` of `too-large`, never a cut text. A ticket's history is
     /// its newest `notes` events, with `more`.
     Last {
         /// How many notes.

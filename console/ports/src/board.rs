@@ -23,12 +23,12 @@ use crate::{
 pub struct BoardAsk {
     /// How much of each ticket, its notes and its blueprints to read. Its
     /// depth also gives each ticket's history window: none at cut, the
-    /// newest notes at last, every one at all.
+    /// newest n events at last of n, every one at all.
     pub depth: Depth,
     /// Each ticket's history in place of the depth's, read with the ticket
-    /// in one read. A poll that must not miss an approval asks
-    /// `Window::Whole`; a queue read may ask `Window::Last` with
-    /// `Depth::Last`, and reads a `more` as possibly cut.
+    /// in one read. A poll that must not miss an approval asks the
+    /// window whole; a queue read may ask the last n with depth last,
+    /// and reads a `more` as possibly cut.
     pub history: Option<Window>,
     /// A window of each ticket's history for each kind named, so a busy
     /// kind cannot cut another out: a poll asks its marks whole beside the
@@ -37,11 +37,12 @@ pub struct BoardAsk {
     /// kind's own window, merged oldest first; a kind not named is not
     /// read, and `history` and the depth's window give no history. `more`
     /// is set when any window held more. Empty, the history is as
-    /// `history` says. Missing, it reads as empty.
+    /// `history` says. A component that leaves it out answers an empty
+    /// list.
     #[serde(default)]
     pub history_by_kind: Vec<(HappenedKind, Window)>,
     /// The changes that close each item's blueprints: the states taken and
-    /// how many, in the order `Board` gives. None reads none.
+    /// how many, in the order the board read gives. None reads none.
     pub changes: Option<(ChangeStates, Window)>,
     /// Which tickets.
     pub filter: Filter,
@@ -82,8 +83,8 @@ pub struct WorkItem {
     pub notes: Took<Comment>,
     /// The blueprints linked to it.
     pub blueprints: Vec<Blueprint>,
-    /// The changes that close those blueprints, in the order `Board` gives,
-    /// with `more`.
+    /// The changes that close those blueprints, in the order the board read
+    /// gives, with `more`.
     pub changes: Took<ChangeDigest>,
 }
 
@@ -104,7 +105,7 @@ impl WorkItem {
 }
 
 /// The list of open tickets is whole; each item has its own answer, so one
-/// ticket past a bound, or unread, is `Unread` for that item alone and
+/// ticket past a bound, or unread, is `unread` for that item alone and
 /// fails closed alone. The others are still answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -130,11 +131,11 @@ pub struct ChangeAsk {
     pub closing: bool,
     /// The open changes that close the same blueprints, whole up to this
     /// bound per change, the change itself counted where it is open. One
-    /// the site shows that a `ChangeDigest` cannot carry, of another
+    /// the site shows that a `change-digest` cannot carry, of another
     /// project or with no base, refuses the read `Refused(Unsupported)`:
     /// never left out (Decided 125).
     pub siblings: Option<Bound>,
-    /// Each change's events: a stale read asks `Window::Last(50)`.
+    /// Each change's events: a stale read asks the last 50.
     pub activity: Option<Window>,
 }
 
@@ -173,17 +174,18 @@ new!(
 /// oldest filed first, ties broken by key. An item's changes come open
 /// first, in the code host's order, then the rest newest first by the time
 /// each was merged or closed, ties broken by the higher number. Asked with
-/// `Window::Last(n)`, the open changes past n make the item `Unread(Cut)`;
+/// window last of n, the open changes past n make the item `unread` of
+/// `cut`;
 /// the merged and closed ones are the newest that fit in n, with `more`.
 pub trait Board: Reports {
     /// The open tickets the filter takes, each with its own answer, and the
     /// control ticket with its own. Open tickets alone, whatever the
     /// filter's `open` says. Each ticket's parts and blockers are whole at
-    /// every `Depth`, as `Ticket.parts` says: past a bound that item is
-    /// `Unread(Cut)`, never a short list.
+    /// every depth, as `parts` says: past a bound that item is `unread` of
+    /// `cut`, never a short list.
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork>;
     /// One ticket whole, as the ask names: its parts and blockers whole at
-    /// every `Depth`, or the item `Unread(Cut)`.
+    /// every depth, or the item `unread` of `cut`.
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem>;
     /// The tickets closed since a time. Per item, as `OpenWork.items`. The
     /// ask's filter is not applied: every ticket closed since then.
@@ -207,7 +209,7 @@ pub trait Board: Reports {
     fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>>;
     /// The items these numbers name, each as a blocker: a ticket or a
     /// change with its state, one answer per number in the order asked.
-    /// A number that names neither is `NotFound`, alone. What a person's
+    /// A number that names neither is `not-found`, alone. What a person's
     /// own hold names, where the site's links are not it (Decided 122).
     /// A board that cannot ask both tickets and changes answers each
     /// number `Refused(Unsupported)`; one that can answers the read

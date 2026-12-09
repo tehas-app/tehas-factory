@@ -14,7 +14,7 @@ use crate::{
     ReleaseId, RepoPath, Reports, Rev, Secret, Sum, TagName, Token, Took, WebLink, Whole, Window,
 };
 
-/// What the code host says of the project. `tracker_on`: the code host's
+/// What the code host says of the project. `tracker-on`: the code host's
 /// own tracker is on, so it can hold blueprints (and tickets, where they
 /// come from it).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -51,15 +51,15 @@ new!(
 );
 
 /// Whether a change can merge now. A conflict wins: a change whose
-/// branch conflicts with its base is `No(Conflict)`, whatever else holds
-/// it. While the site has not worked out whether it conflicts, the answer
-/// is `Unknown`, never another reason, so a conflicting draft never reads
-/// as `No(Draft)` and is asked again.
+/// branch conflicts with its base is `no` of `conflict`, whatever else
+/// holds it. While the site has not worked out whether it conflicts, the
+/// answer is `unknown`, never another reason, so a conflicting draft never
+/// reads as `no` of `draft` and is asked again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Mergeable {
     /// It can.
     Yes,
-    /// It cannot, for this reason; `Conflict` before every other.
+    /// It cannot, for this reason; `conflict` before every other.
     No(NotMergeable),
     /// The site has not worked it out yet, a conflict among it.
     #[default]
@@ -139,14 +139,14 @@ pub struct ChangeDigest {
     /// The branch it merges into.
     pub base: Branch,
     /// The base commit the site records for the change, from the same
-    /// answer as `head_commit`: what a hook names as the change's base. It
+    /// answer as `head-commit`: what a hook names as the change's base. It
     /// may lag the tip of `base`, which the `branch` read gives.
     pub base_commit: CommitId,
     /// Who opened it; None where the site names nobody.
     pub author: Option<Account>,
     /// How its author stands to the project, as the site records it with
-    /// the change; None where the site does not say. Missing, it reads as
-    /// None.
+    /// the change; None where the site does not say. A component that
+    /// leaves it out answers none.
     #[serde(default)]
     pub author_relation: Option<Relation>,
     /// Its head is in another project.
@@ -159,12 +159,12 @@ pub struct ChangeDigest {
     pub marks: Vec<Mark>,
     /// The blueprints this change says it closes, as the site records it.
     /// A site may record none for a change into a branch other than the
-    /// default: `says_closes` reads the text.
+    /// default: `says-closes` reads the text.
     pub closes: Vec<Ref<BlueprintNo>>,
     /// The blueprints the change's text names with the site's closing
     /// syntax, whatever its base. Given when the filter asks for bodies,
-    /// empty otherwise. The adapter owns the syntax. Missing, it reads as
-    /// empty.
+    /// empty otherwise. The adapter owns the syntax. A component that
+    /// leaves it out answers an empty list.
     #[serde(default)]
     pub says_closes: Vec<Ref<BlueprintNo>>,
     /// Its size, if the site says.
@@ -225,7 +225,7 @@ pub struct Change {
     /// The files it changes.
     pub files: Vec<ChangedFile>,
     /// Every review, not the latest of each reviewer: a consumer takes the
-    /// latest per reviewer and reads `Verdict::Unknown` as no approval
+    /// latest per reviewer and reads the verdict `unknown` as no approval
     /// (Decided 112).
     pub reviews: Vec<Review>,
     /// Its comments.
@@ -309,7 +309,7 @@ pub struct ReviewNote {
 
 /// The body of a review of a change: what its reviewer said and when they
 /// submitted it. A review is written once, so it has no edit; the notes its
-/// reviewer left on files are `review_comments`.
+/// reviewer left on files are `review-comments`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChangeReview {
@@ -461,7 +461,8 @@ pub struct ChangeFilter {
     /// Changes from this branch.
     pub head: Option<Branch>,
     /// Changes carrying every one of these marks. Empty narrows nothing,
-    /// as in tickets' `Filter`. Missing, it reads as empty.
+    /// as in tickets' `filter`. A component that leaves it out answers an
+    /// empty list.
     #[serde(default)]
     pub carrying: Vec<Mark>,
     /// Changes that close one of these blueprints. Empty narrows nothing.
@@ -484,16 +485,16 @@ pub struct ChangeDelta {
     /// The changes that changed.
     pub changes: Vec<ChangeDigest>,
     /// The comments on changes written or edited since the cursor, each
-    /// with its change, beside the tickets' notes of `TicketDelta`: the
+    /// with its change, beside the tickets' notes of `ticket-delta`: the
     /// conversation of a change, read with the change's own cursor. A
-    /// comment of a ticket or a blueprint is never here. Missing, it reads
-    /// as empty.
+    /// comment of a ticket or a blueprint is never here. A component that
+    /// leaves it out answers an empty list.
     #[serde(default)]
     pub comments: Vec<(ChangeNo, Comment)>,
     /// Where the next delta starts: after the last change it holds.
     pub next: Cursor,
-    /// More changes wait past `next`: the bound cut this delta. Missing,
-    /// it reads as false, as `new` leaves it.
+    /// More changes wait past `next`: the bound cut this delta. A component
+    /// answers false when none wait.
     #[serde(default)]
     pub more: bool,
 }
@@ -509,8 +510,8 @@ new!(ChangeDelta { next: Cursor }, changes, comments, more);
 /// record names no App, so a name may stand more than once here.
 ///
 /// A status context is held as one run named by its context, from its
-/// newest state: success is `Done(Passed)`, failure and error are
-/// `Done(Failed)`, and pending is not done (`Running`). It is never
+/// newest state: success is done with `passed`, failure and error are done
+/// with `failed`, and pending is not done (`running`). It is never
 /// collapsed with a check run of the same name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -550,10 +551,10 @@ pub enum CheckStatus {
 }
 
 /// The words both code hosts have. The adapter folds its site's into
-/// these: a success or a neutral end is `Passed`; a skip is `Skipped`; a
-/// failure, a time out and a run that could not start are `Failed`; a
-/// cancel is `Cancelled`; anything else, and a finished run that names no
-/// conclusion, is `Unknown`, never a pass.
+/// these: a success or a neutral end is `passed`; a skip is `skipped`; a
+/// failure, a time out and a run that could not start are `failed`; a
+/// cancel is `cancelled`; anything else, and a finished run that names no
+/// conclusion, is `unknown`, never a pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Conclusion {
@@ -570,8 +571,8 @@ pub enum Conclusion {
     Unknown,
 }
 
-/// What the checks on a commit add up to. Never `Pass` from an answer
-/// that could not be read: that is `Unread`.
+/// What the checks on a commit add up to. Never `pass` from an answer
+/// that could not be read: that reads `unread`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Overall {
     /// Every check passed or was skipped.
@@ -618,7 +619,7 @@ impl Overall {
 }
 
 /// A status tehas posts on a commit, as a plugin's hook does. `link` is
-/// the one `WebLink` a port takes: shown beside the status, never called.
+/// the one `web-link` a port takes: shown beside the status, never called.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Status {
     /// Its name. The newest status of a name on a commit wins.
@@ -672,7 +673,7 @@ pub struct NewChange {
     pub draft: bool,
     /// The blueprints this change closes when it merges. The adapter writes
     /// them in its site's syntax, apart from `body`, and keeps them when an
-    /// `edit_change` replaces the body.
+    /// `edit-change` replaces the body.
     pub closes: Vec<BlueprintNo>,
 }
 
@@ -702,7 +703,7 @@ pub enum MergeHow {
 /// moves `branch` to a fresh commit of the same files from `base` and opens
 /// a new change; the closed one is never reopened or answered again. The
 /// branch is the proposal's own then, so `takeover` is not asked. The
-/// files are named by sum; their bytes come from the caller's `Blobs`.
+/// files are named by sum; their bytes come from the caller's `blobs`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Proposal {
     /// The commit the branch starts from.
@@ -720,7 +721,7 @@ pub struct Proposal {
     pub takeover: Takeover,
 }
 
-/// One part of a `Proposal`.
+/// One part of a `proposal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProposalPart {
     /// The branch.
@@ -744,7 +745,7 @@ pub enum Takeover {
     /// the caller's own that was left. Else `Refused(Exists)`.
     OwnWithoutChange,
     /// Move it when exactly one commit on it is past `base`'s history, as
-    /// `OwnWithoutChange` counts them, that commit has one parent, its
+    /// `own-without-change` counts them, that commit has one parent, its
     /// message is `message`, and no open change uses it, whoever wrote the
     /// commit: a proposal left by one account and pressed again by another.
     /// `base` may have moved on since that commit was made: its parent is
@@ -821,8 +822,8 @@ pub struct Release {
     pub prerelease: bool,
     /// When it was published; None for a draft.
     pub published: Option<At>,
-    /// Its notes, without our markers; `""` when it has none. Missing, it
-    /// reads as `""`.
+    /// Its notes, without our markers; `""` when it has none. A component
+    /// that leaves it out answers `""`.
     #[serde(default)]
     pub notes: String,
     /// Its files.
@@ -932,7 +933,7 @@ pub trait CodeHost: Reports + Cites {
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>>;
     /// The reviews of a change, whole, oldest first: what each reviewer
     /// said, never the notes they left on files, which are
-    /// `review_comments`. Where the site holds a review as not yet
+    /// `review-comments`. Where the site holds a review as not yet
     /// submitted, the adapter leaves it out; a review needs no account.
     /// A host that does not know reviews refuses `Refused(Unsupported)`.
     /// Added 2026-11-28.
@@ -949,7 +950,7 @@ pub trait CodeHost: Reports + Cites {
     }
     /// The conversation of a change: the comments its participants wrote
     /// on the change itself, oldest first, none of them a review's note
-    /// on a file (`review_comments`) or a review body (`reviews`). A host
+    /// on a file (`review-comments`) or a review body (`reviews`). A host
     /// with no such discussion refuses `Refused(Unsupported)`. Added
     /// 2026-11-28.
     fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
@@ -977,10 +978,10 @@ pub trait CodeHost: Reports + Cites {
     /// started the newest; parallel distinct workflows, and one workflow's
     /// runs of two events, stay apart. A suite the site does not place in a
     /// workflow keeps the fold by App, suite and name, and a read that
-    /// cannot learn the workflows fails: `Forbidden` where it is refused,
-    /// else `Unread`. `overall` adds
-    /// all of them up, so a failed status beside a passing run is `Fail`.
-    /// See `checks` for the fold of a status.
+    /// cannot learn the workflows fails: `forbidden` where it is refused,
+    /// else `unread`. `overall` adds
+    /// all of them up, so a failed status beside a passing run is `fail`.
+    /// The fold of a status is the checks record's own rule.
     fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks>;
     /// The commit a branch points at and the checks on it, or those of
     /// this name: what `branch` then `checks` answer, None when there is
@@ -999,7 +1000,7 @@ pub trait CodeHost: Reports + Cites {
         Ok(Some((head, checks)))
     }
     /// The project's tags, whole, in the site's order: no order is
-    /// promised, so a caller that wants the newest asks `recent_tags`.
+    /// promised, so a caller that wants the newest asks `recent-tags`.
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>>;
     /// The newest `first` tags, with `more`: newest first by the time each
     /// was made, ties and tags with no time in the site's order. A caller
@@ -1073,7 +1074,7 @@ pub trait CodeHostWrites: CodeHost {
     /// Merge only if the head is still `head`: `Conflict(HeadMoved)` if not.
     fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did;
     /// The whole bump, idempotent by its inputs while its change is open
-    /// or merged (see `Proposal`). A branch already there is handled by
+    /// or merged (see `proposal`). A branch already there is handled by
     /// `p.takeover`. Answers the change and its head.
     fn propose(
         &mut self,

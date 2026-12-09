@@ -53,8 +53,8 @@ pub struct TicketDigest {
     /// The site's own names of the labels the ticket carries now, every
     /// one, in the site's order: a name no mark can have among them. For
     /// display alone, never a decision input: a caller decides on `marks`
-    /// (Decided 130). Empty where the read gave none. Missing, it reads as
-    /// empty.
+    /// (Decided 130). Empty where the read gave none. A component that
+    /// leaves it out answers an empty list.
     #[serde(default)]
     pub labels: Vec<String>,
     /// The marks it carries now, each with the id the board read saw, as
@@ -62,8 +62,8 @@ pub struct TicketDigest {
     /// against these too (#4020). The answer names each mark the ticket
     /// carries with the id the board saw: on a ticket that carries marks,
     /// a list present and empty is refused as malformed (#4112), unlike a
-    /// withheld field, which enforces nothing. Missing, it reads as empty,
-    /// so it is refused there too. A decision input unlike `labels`, and a
+    /// withheld field, which enforces nothing. A component that leaves it
+    /// out answers an empty list, so it is refused there too. A decision input unlike `labels`, and a
     /// second look at the same labels: the board's own view, not a new
     /// read.
     #[serde(default)]
@@ -73,25 +73,25 @@ pub struct TicketDigest {
     /// Who filed it; None where the site names nobody.
     pub author: Option<Account>,
     /// The ticket it is a part of: P exactly when the `parts` read of P
-    /// holds this ticket. None when it is a part of none. Missing, it reads
-    /// as None.
+    /// holds this ticket. None when it is a part of none. A component that
+    /// leaves it out answers none.
     #[serde(default)]
     pub parent: Option<Ref<TicketKey>>,
     /// The item's own id on the site, which the adapter promises survives
     /// a move of the item. A law on it: no two items give one. None where
     /// the site names none or the read did not ask; absent is allowed and
-    /// proves nothing. Missing, it reads as None.
+    /// proves nothing. A component that leaves it out answers none.
     #[serde(default)]
     pub stable_id: Option<StableId>,
     /// Where the site itself holds the item's page. None where the read
-    /// gave none; a caller that must show a page takes `link`. Missing, it
-    /// reads as None.
+    /// gave none; a caller that must show a page takes `link`. A component
+    /// that leaves it out answers none.
     #[serde(default)]
     pub url: Option<WebLink>,
     /// The stable id of the ticket this one is a part of, where the site
     /// has one and the read took it. None where it is a part of none, or
     /// where the parent's stable id is unknown: `parent` says which of the
-    /// two. Missing, it reads as None.
+    /// two. A component that leaves it out answers none.
     #[serde(default)]
     pub parent_stable_id: Option<StableId>,
     /// When it was filed.
@@ -131,7 +131,7 @@ new!(
 );
 
 /// A ticket's target as the site names it now: its id, its title, whether
-/// it is open and when it is due. No number: `TargetId` is opaque.
+/// it is open and when it is due. No number: `target-id` is opaque.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TargetName {
@@ -139,12 +139,12 @@ pub struct TargetName {
     pub id: TargetId,
     /// Its title.
     pub title: String,
-    /// It is open; None where the read did not say. Missing, it reads as
-    /// None.
+    /// It is open; None where the read did not say. A component that leaves
+    /// it out answers none.
     #[serde(default)]
     pub open: Option<bool>,
-    /// When it is due; None when it has no date or the read did not say.
-    /// Missing, it reads as None.
+    /// When it is due; None when it has no date or the read did not say. A
+    /// component that leaves it out answers none.
     #[serde(default)]
     pub due: Option<At>,
 }
@@ -169,8 +169,8 @@ pub struct Ticket {
     /// the port it means.
     pub text: String,
     /// The text as the site holds it, our markers in it, whole at every
-    /// `Depth`. None when the site or the reader gives none. Missing, it
-    /// reads as None. An adapter may fill it from more than one read of the
+    /// `depth`. None when the site or the reader gives none. A component
+    /// that leaves it out answers none. An adapter may fill it from more than one read of the
     /// site, and two reads of one item may differ in line ends. A rule that
     /// compares raw texts from two reads compares their sums with carriage
     /// returns dropped, never the bytes. A site that keeps one text for
@@ -181,11 +181,11 @@ pub struct Ticket {
     pub closed: Option<At>,
     /// What closed it, from the newest close in its history.
     pub closer: Option<Closer>,
-    /// Its parts, whole at every `Depth`, `Depth::Cut` included: as
-    /// the `parts` read answers. Past the read's bound the ticket is
-    /// `Unread(Cut)`, never a short list.
+    /// Its parts, whole at every depth, depth cut included: as the `parts`
+    /// read answers. Past the read's bound the ticket is `unread` of `cut`,
+    /// never a short list.
     pub parts: Vec<Part>,
-    /// What it waits on, whole at every `Depth` as `parts` is: as
+    /// What it waits on, whole at every depth as `parts` is: as
     /// the `blockers` read answers.
     pub blockers: Vec<Blocker>,
     /// The accounts it is assigned to.
@@ -196,9 +196,8 @@ pub struct Ticket {
     pub mentioned_by: Vec<Ref<ChangeNo>>,
     /// Oldest first. Of two events in one second an addition sorts before a
     /// removal; of two of one kind the later in the site's answer wins.
-    /// As much as the read asked: the history window its `Depth` gives, or
-    /// the one given beside it. `Depth::Cut` takes none: empty, with
-    /// `more`.
+    /// As much as the read asked: the history window its depth gives, or
+    /// the one given beside it. depth cut takes none: empty, with `more`.
     pub history: Took<TicketEvent>,
 }
 
@@ -320,14 +319,15 @@ pub struct TicketEvent {
     /// The ticket's current marks carry no ids and prove nothing. A mark
     /// `marks` does not list, or every mark when `marks` cannot be read, is
     /// refused for that read, and so is an event with an id whose mark is
-    /// refused. Missing, it reads as None.
+    /// refused. A component that leaves it out answers none.
     #[serde(default)]
     pub mark_id: Option<MarkId>,
     /// The site's own id of this event, None where the site gave none. A
     /// caller that credits an approval treats None as no proof. Two reads
     /// of one event may give different ids where the site keeps an older
     /// form of id, so a rule that compares ids from two reads treats a
-    /// mismatch as no proof and refuses. Missing, it reads as None.
+    /// mismatch as no proof and refuses. A component that leaves it out
+    /// answers none.
     #[serde(default)]
     pub event_id: Option<crate::EventId>,
 }
@@ -403,7 +403,7 @@ impl Happened {
     }
 }
 
-/// The kind of a `Happened`, without its content: what a history read
+/// The kind of a `happened`, without its content: what a history read
 /// takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -433,7 +433,7 @@ pub enum HappenedKind {
     /// It was reopened.
     Reopened,
     /// An event this copy does not know: it takes the events read as
-    /// `Happened::Unknown`.
+    /// happened unknown.
     #[serde(other)]
     Unknown,
 }
@@ -492,8 +492,8 @@ pub struct Filter {
     /// Tickets carrying every one of these marks.
     pub carrying: Vec<Mark>,
     /// Tickets carrying at least one of these marks. Empty narrows
-    /// nothing. Beside `carrying`, a ticket must meet both. Missing, it
-    /// reads as empty.
+    /// nothing. Beside `carrying`, a ticket must meet both. A component
+    /// that leaves it out answers an empty list.
     #[serde(default)]
     pub carrying_any: Vec<Mark>,
     /// Tickets of this type.
@@ -541,7 +541,7 @@ pub struct Step {
     pub close: Option<CloseReason>,
 }
 
-/// One part of a `Step`.
+/// One part of a `step`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StepPart {
     /// The note, with its markers.
@@ -612,8 +612,8 @@ pub struct TicketDelta {
     pub notes: Vec<(TicketKey, Comment)>,
     /// Where the next delta starts: after the last change it holds.
     pub next: Cursor,
-    /// More changes wait past `next`: the bound cut this delta. Missing,
-    /// it reads as false, as `new` leaves it.
+    /// More changes wait past `next`: the bound cut this delta. A component
+    /// answers false when none wait.
     #[serde(default)]
     pub more: bool,
 }
@@ -654,9 +654,9 @@ pub struct WithCloser {
     /// nothing.
     #[serde(default)]
     pub closer: Option<Closer>,
-    /// The merged changes of this project the site lists as closing it,
-    /// as `ClosedTicket.merged` holds them: empty while it is open.
-    /// Missing, it reads as empty.
+    /// The merged changes of this project the site lists as closing it, as
+    /// the closed ticket's `merged` holds them: empty while it is open. A
+    /// component that leaves it out answers an empty list.
     #[serde(default)]
     pub merged: Vec<ChangeDigest>,
 }
@@ -691,16 +691,16 @@ pub trait Tickets: Reports + Cites {
     /// window `depth` gives, or `history` when given.
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket>;
     /// Whether a number names a ticket or a change, where they share one
-    /// number space. `NotFound` where neither.
+    /// number space. `not-found` where neither.
     fn what_is(&mut self, number: NonZeroU64) -> Got<Item>;
-    /// `what_is` for several numbers, in one question where the site allows.
+    /// `what-is` for several numbers, in one question where the site allows.
     fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)>;
     /// The tickets the filter takes, whole. In list order: oldest filed
     /// first, ties broken by key.
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>>;
     /// The newest `first` tickets the filter takes, with `more`: newest
     /// `updated` first, ties in the site's order. This order differs from
-    /// `Window::Last`'s, which gives the newest oldest first, and from
+    /// window last, which gives the newest oldest first, and from
     /// `list`'s: a snapshot reads the tickets that moved last without
     /// listing every one, so it never ends `Unread(Cut)` on a big project.
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>>;
@@ -714,19 +714,19 @@ pub trait Tickets: Reports + Cites {
     /// only for an answer that does not add up.
     fn count(&mut self, filter: &Filter) -> Got<u64>;
     /// Several tickets' digests. A key whose number names a change, where
-    /// they share one number space, is `NotFound`: it is no ticket. A
-    /// caller that may hold either asks `what_are` first; an adapter may
+    /// they share one number space, is `not-found`: it is no ticket. A
+    /// caller that may hold either asks `what-are` first; an adapter may
     /// answer both from one question and keep the answer for the pass.
     fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)>;
     /// `several`, each digest with what closed the ticket, in the same
     /// request: the closer `Ticket.closer` gives, from the newest close in
     /// its history, and None while it is open or where the site names
     /// nothing. With it the merged changes of this project the site lists
-    /// as closing it, as `closed_since` lists them, empty while it is
+    /// as closing it, as `closed-since` lists them, empty while it is
     /// open. The read of the list of a closed ticket can fail
     /// `Unread(Cut)` past what one answer holds, or `Unread(Inconsistent)`
-    /// on a disagreeing count, as in `closed_since`.
-    /// A key that names a change is `NotFound`, as in `several`.
+    /// on a disagreeing count, as in `closed-since`.
+    /// A key that names a change is `not-found`, as in `several`.
     fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)>;
     /// A ticket's history, oldest first: the events of the kinds in
     /// `only`, or every event for None. The window counts the events taken.
@@ -789,7 +789,7 @@ pub trait Tickets: Reports + Cites {
         key: &MarkerKey,
         open: Option<bool>,
     ) -> Got<Whole<TicketKey>>;
-    /// The site's types of ticket. Never `Kind::Unknown`: a type this copy
+    /// The site's types of ticket. Never kind unknown: a type this copy
     /// cannot name is left out and reported (Decided 120).
     fn kinds(&mut self) -> Got<Whole<Kind>>;
     /// The marks the site holds for the project, each with its id, as the
@@ -853,7 +853,7 @@ pub trait TicketWrites: Tickets {
     /// Make sure the site can carry this one mark of the factory, as
     /// `prepare` does for each: made, or brought to the colour and text the
     /// adapter's table gives it, whatever the state of the others. A
-    /// project's own mark is `ensure_mark`'s: `Refused(Invalid)` here.
+    /// project's own mark is `ensure-mark`'s: `refused` of `invalid` here.
     /// A component that cannot make one mark alone answers
     /// `Refused(Unsupported)` (Decided 127).
     fn prepare_one(&mut self, mark: &Mark) -> Did {
@@ -884,7 +884,7 @@ pub trait TicketWrites: Tickets {
     fn note(&mut self, key: &TicketKey, body: &str, markers: &[Marker]) -> Got<Posted<CommentId>>;
     /// File a new ticket. Its marks are asked, not promised: a site may
     /// drop those the actor may not set and still make the ticket, and the
-    /// answer is then `Ok`, never a refusal of a ticket that was made. A
+    /// answer is then a success, never a refusal of a ticket that was made. A
     /// caller that needs the marks reads the ticket back or puts them.
     fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>>;
     /// The ticket's own title and text. `since`: write only if the ticket is
@@ -918,7 +918,7 @@ pub trait TicketWrites: Tickets {
     fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did;
     /// Take `child` out of `parent`'s parts.
     fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did;
-    /// Make a target. As with `file`, a target that was made is `Ok`,
+    /// Make a target. As with `file`, a target that was made is a success,
     /// whatever the site dropped from it.
     fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId>;
     /// Change a target.

@@ -23,8 +23,8 @@ pub struct Blueprint {
     /// Without our markers: they are in `markers`.
     pub body: String,
     /// The body as the site holds it, our markers in it, whole at every
-    /// `Depth`. None when the site or the reader gives none. Missing, it
-    /// reads as None. An adapter may fill it from more than one read of the
+    /// `depth`. None when the site or the reader gives none. A component
+    /// that leaves it out answers none. An adapter may fill it from more than one read of the
     /// site, and two reads of one item may differ in line ends. A rule that
     /// compares raw texts from two reads compares their sums with carriage
     /// returns dropped, never the bytes. A site that keeps one text for
@@ -36,8 +36,8 @@ pub struct Blueprint {
     /// Who opened it; None where the site names nobody.
     pub author: Option<Account>,
     /// How its author stands to the project, as the site records it with
-    /// the item; None where the site does not say. Missing, it reads as
-    /// None.
+    /// the item; None where the site does not say. A component that leaves
+    /// it out answers none.
     #[serde(default)]
     pub author_relation: Option<Relation>,
     /// The last account to edit the body; None when unedited.
@@ -50,8 +50,8 @@ pub struct Blueprint {
     pub revision: Revision,
     /// Our markers in the body, as the adapter read them.
     pub markers: Vec<Marker>,
-    /// Oldest first, newest last. `Depth::Last` gives the newest n whole,
-    /// with `more`; `Depth::Cut` the last few, cut; `Depth::All` every one,
+    /// Oldest first, newest last. depth last gives the newest n whole,
+    /// with `more`; depth cut the last few, cut; depth all every one,
     /// `more` false.
     pub comments: Took<Comment>,
     /// Where a person opens it.
@@ -228,8 +228,8 @@ pub struct BlueprintDelta {
     pub comments: Vec<(BlueprintNo, Comment)>,
     /// Where the next delta starts: after the last change it holds.
     pub next: Cursor,
-    /// More changes wait past `next`: the bound cut this delta. Missing,
-    /// it reads as false, as `new` leaves it.
+    /// More changes wait past `next`: the bound cut this delta. A component
+    /// answers false when none wait.
     #[serde(default)]
     pub more: bool,
 }
@@ -240,12 +240,12 @@ new!(BlueprintDelta { next: Cursor }, blueprints, comments, more);
 /// actor and one caller name.
 pub trait Blueprints: Reports + Cites {
     /// One blueprint, to the depth asked. A number that names a change,
-    /// where they share one number space, is `NotFound`, never a
-    /// `Blueprint`: a caller that must tell the two apart asks the
+    /// where they share one number space, is `not-found`, never a
+    /// blueprint: a caller that must tell the two apart asks the
     /// code host's `change` read after.
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint>;
     /// Several blueprints, each with its own answer; a change's number is
-    /// `NotFound`, as in `blueprint`.
+    /// `not-found`, as in `blueprint`.
     fn several(&mut self, nos: &[BlueprintNo], depth: Depth) -> Vec<(BlueprintNo, Got<Blueprint>)>;
     /// A blueprint's comments, whole.
     fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>>;
@@ -256,7 +256,7 @@ pub trait Blueprints: Reports + Cites {
     /// The edits of a comment, oldest first.
     fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>>;
     /// The edits of several bodies, one answer for each number in the
-    /// order asked, each what `body_edits` gives for it: one that fails
+    /// order asked, each what `body-edits` gives for it: one that fails
     /// fails alone. An adapter that can ask for several in one request
     /// answers this itself; one that cannot answers them one by one
     /// (Decided 119).
@@ -269,8 +269,8 @@ pub trait Blueprints: Reports + Cites {
             .map(|&no| (no, self.body_edits(no, bound)))
             .collect()
     }
-    /// `body_edits_of`, but a failure the site names no one number for,
-    /// the project's among them, fails the read, where `body_edits_of`
+    /// `body-edits-of`, but a failure the site names no one number for,
+    /// the project's among them, fails the read, where `body-edits-of`
     /// gives it to each number. A caller that holds one item on that
     /// item's failure tells the two apart by this. One that reads each
     /// number on its own has no failure of the read here (Decided 131).
@@ -281,7 +281,7 @@ pub trait Blueprints: Reports + Cites {
     ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
         Ok(self.body_edits_of(nos, bound))
     }
-    /// The edits of several comments, as `body_edits_of` for bodies.
+    /// The edits of several comments, as `body-edits-of` for bodies.
     fn comment_edits_of(
         &mut self,
         ids: &[CommentId],
@@ -348,14 +348,14 @@ pub trait BlueprintWrites: Blueprints {
     /// question's marker.
     ///
     /// Only a comment the factory's own account wrote is edited, and only
-    /// through a handle of `Actor::Ours`, the factory's account, at every
+    /// through a handle of the `ours` actor, the factory's account, at every
     /// standing. Through any other handle, the operator's, a person's or a
-    /// given token's, every comment is `Forbidden` and nothing is sent,
+    /// given token's, every comment is `forbidden` and nothing is sent,
     /// the factory's own and the handle's own account's as well. Through
     /// the factory's handle, a comment another account wrote, a person's
     /// or another bot's, or whose author is missing or cannot be read, is
-    /// `Forbidden` and nothing is written. The author is known by its
-    /// `AccountId`, never by its login: an account that holds the
+    /// `forbidden` and nothing is written. The author is known by its
+    /// `account-id`, never by its login: an account that holds the
     /// factory's login under another id is another account. A handle that
     /// cannot tell the factory's account id edits no comment.
     fn edit_comment(

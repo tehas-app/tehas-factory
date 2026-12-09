@@ -34,8 +34,8 @@ impl Blobs for NoBlobs {
 }
 
 /// What a body names: an item here or elsewhere, or an account. It may
-/// grow. It has no `Unknown`: a caller cites with it; no read answers it
-/// back.
+/// grow. It has no unknown case: a caller cites with it; no read answers
+/// it back.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Cite {
@@ -51,13 +51,17 @@ pub enum Cite {
     /// shows code: what a reply tells a person to write. The port's reader
     /// skips quotes and code, so reads no marker in it; a reader that does
     /// not skip them still finds one, so no body cites a marker until T2
-    /// moves those readers. An unknown, unreadable or bare marker, one
-    /// past its limits, or one the adapter's table cannot write cites as
-    /// `""`, and is never asked.
+    /// moves those readers. A component asked to cite an unknown,
+    /// unreadable or bare marker answers `""`, and so does one asked to
+    /// cite a marker the adapter's table cannot write: a number over 9
+    /// digits, a question of an unknown kind, a declined question id that
+    /// is not 1 to 19 ASCII digits with no leading zero, a block of other
+    /// than 1 to 20 tickets named by number, or a ticket or block of
+    /// another project.
     Marker(Marker),
     /// A mark as the site spells it in a body, in the word the site gives
-    /// for it, shown so a reader knows it for a mark. `Mark::Unknown` cites
-    /// as `""`.
+    /// for it, shown so a reader knows it for a mark. A mark this copy does
+    /// not know cites as `""`.
     Mark(Mark),
 }
 
@@ -78,7 +82,8 @@ pub trait Cites {
 
 /// A body as a write takes it, and as its journal row keeps it: the text
 /// when sent, its sum in the row, so the store keeps no body. A port method
-/// given `Summed` answers `Refused(Invalid)` before any request. A body never
+/// given a summed body answers `refused` of `invalid` before any request. A
+/// body never
 /// holds our markers: they travel beside it, and its sum is over the body
 /// alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

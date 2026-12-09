@@ -39,7 +39,8 @@ pub enum MarkerKind {
     Finish,
     /// A block: an open line, the text it encloses, a close line.
     LastAttempt,
-    /// The millwright's marker on its comment. Once named `Fixer`.
+    /// The millwright's marker on its comment. An earlier name for it was
+    /// the fixer's marker.
     Millwright,
     /// The line back from a blueprint to its ticket, for people. New in 2.0.
     TicketOf,
@@ -115,10 +116,11 @@ fn sha256_ok(s: &str) -> bool {
 /// typed payload per kind. The comment's author and last editor are the
 /// comment's own fields. A text's markers are in the order they stand in
 /// it, the first first. A known tag whose content does not read, such as
-/// a word of a newer `MillwrightAction`, is `Unreadable` of that tag's
-/// kind, as the text's reading has it. The tags `Project`, `Unreadable`
-/// and `Bare` name no one kind: theirs is `Unreadable` of
-/// `MarkerKind::Unknown`. A tag this copy does not know is `Unknown`.
+/// a word of a newer millwright action, is the marker `unreadable` of that
+/// tag's kind, as the text's reading has it. The tags of a project's own
+/// marker, of unreadable content and of a bare marker name no one kind:
+/// theirs is the marker `unreadable` of marker kind `unknown`. A tag this
+/// copy does not know is the marker `unknown`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 // `remote = "Self"` makes the derives inherent functions, so the trait impls
 // below can check what is read.
@@ -190,7 +192,7 @@ pub enum Marker {
     },
     /// This kind's words and its first field without our wrapper, outside a
     /// quote and outside code. No marker to obey, and not absent: it holds
-    /// as `Unreadable` does. Its words stay in the body, as prose: the
+    /// as `unreadable` does. Its words stay in the body, as prose: the
     /// adapter reports them here as well, and never writes one.
     Bare {
         /// The kind it names.
@@ -333,10 +335,10 @@ new!(MillwrightMarker {
 });
 
 /// What the millwright decides. A word outside this set does not read: it
-/// is `Unreadable` of kind `millwright`, a millwright's marker and no
+/// is the marker `unreadable` of kind `millwright`, a millwright's marker and no
 /// decision. The set has no unknown case of its own: a new word is a new
 /// row and a new variant at a tag, and an older copy reads it as
-/// `Unreadable`, which holds.
+/// `unreadable`, which holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MillwrightAction {
     /// Start it again, the same way.
@@ -376,7 +378,7 @@ new!(
 );
 
 /// What came of a finish. A word outside this set does not read, as for
-/// `MillwrightAction`.
+/// `millwright-action`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FinishResult {
     /// The draft change is open; its link is in the comment's text.
@@ -506,7 +508,7 @@ impl Marker {
 /// How an edit changes the markers of what it edits. A marker in `set`
 /// replaces the one of the same kind and key, or is added; one named in
 /// `drop` is taken off; every other marker is kept where it stands, an
-/// `Unreadable` one included, and a block whole, from its open line to its
+/// `unreadable` one included, and a block whole, from its open line to its
 /// close line. An edit that holds neither list changes none. A `set` that
 /// holds a marker that cannot be written is `Refused(Invalid)` before any
 /// request.

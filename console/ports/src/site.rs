@@ -42,17 +42,20 @@ pub trait Site: Send + Sync {
     fn meter(&self) -> Vec<MeterRow>;
     /// A mark as this site spells it, for terminal, log and MCP text: no
     /// handle and no request, so a caller never writes the site's word
-    /// itself. Every mark names a word but `Mark::Unknown`, and any word
+    /// itself. Every mark names a word but an unknown one, and any word
     /// this copy does not know, which name as `""`: they are never written.
-    /// In a body, `Cite::Mark` names it as the site shows it there.
+    /// In a body, a cite of a mark names it as the site shows it there.
     fn mark_name(&self, mark: &Mark) -> String;
     /// The text a person types to make a marker on this site, for
     /// terminal, log and MCP text: no handle and no request, so a caller
-    /// never writes the marker's syntax itself. Not quoted, unlike
-    /// `Cite::Marker` in a body. An unknown, unreadable or bare marker,
-    /// one past its limits, or one the adapter's table cannot write names
-    /// as `""`, and is never asked. A component that writes no marker
-    /// answers an empty text for each.
+    /// never writes the marker's syntax itself. Not quoted, unlike a cite
+    /// of a marker in a body. An unknown, unreadable or bare marker, or one
+    /// the adapter's table cannot write, names as `""`, and is never asked.
+    /// The table cannot write: a number over 9 digits, a question of an
+    /// unknown kind, a declined question id that is not 1 to 19 ASCII
+    /// digits with no leading zero, a block of other than 1 to 20 tickets
+    /// named by number, or a ticket or block of another project. A
+    /// component that writes no marker answers an empty text for each.
     fn marker_text(&self, marker: &Marker) -> String {
         let _ = marker;
         String::new()

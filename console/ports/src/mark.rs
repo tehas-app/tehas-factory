@@ -51,7 +51,7 @@ pub enum Mark {
     State(State),
     /// A choice made beside an act.
     Choice(Choice),
-    /// The epic mark, apart from the type `Kind::Epic`. Each has its own
+    /// The epic mark, apart from the type `epic`. Each has its own
     /// history; the port folds neither into the other.
     Epic,
     /// A project's own mark, carried through by name.
@@ -192,8 +192,8 @@ closed_set! {
     "A choice this copy does not know.",
 }
 
-/// The site's type of ticket, as the site names it. `Epic` is a type like
-/// any other; the epic mark is `Mark::Epic`.
+/// The site's type of ticket, as the site names it. The type `epic` is a
+/// type like any other; the epic mark is the mark `epic`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 #[non_exhaustive]
