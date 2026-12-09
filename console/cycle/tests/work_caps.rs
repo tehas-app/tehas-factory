@@ -542,6 +542,9 @@ fn an_image_of_other_contract_versions_stops_the_cycle_del_contracts() {
 fn a_flag_the_runner_does_not_take_stops_the_cycle_and_only_when_it_is_passed() {
     let w = world("flag");
     caps_fresh(&w);
+    // The restart flag and its verb are the classic runner's: the case pins
+    // that driver.
+    w.classic();
     w.caps_edit(|v| v["verbs"]["work-classic"]["flags"] = json!(["--json", "--timeout"]));
     let r = w.work(&["7", "--restart"]);
     caps_refused(&w, &r);
@@ -613,6 +616,8 @@ fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and
 ) {
     let w = world("refresh-continue");
     caps_fresh(&w);
+    // Refresh and its flag are the classic runner's: the case pins that driver.
+    w.classic();
     w.caps_continue();
     w.work7();
     let plain_v = sorted(w.after("-v"));
@@ -637,6 +642,8 @@ fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and
 fn a_refresh_on_an_image_that_does_not_take_continue_pr_starts_nothing() {
     let w = world("refresh-no-continue");
     caps_fresh(&w);
+    // Refresh and its flag are the classic runner's: the case pins that driver.
+    w.classic();
     refresh_record(&w, "refresh");
     let r = w.work7();
     caps_refused(&w, &r);
@@ -747,6 +754,8 @@ fn a_refresh_that_conflicts_in_one_file_starts_no_container_on_an_image_that_can
 ) {
     let w = world("refresh-conflict");
     caps_fresh(&w);
+    // Refresh and its flag are the classic runner's: the case pins that driver.
+    w.classic();
     w.caps_continue();
     let head = pr_branch(
         &w,
@@ -785,6 +794,8 @@ fn a_refresh_that_conflicts_in_one_file_starts_no_container_on_an_image_that_can
 fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_merge() {
     let w = world("refresh-verify");
     caps_fresh(&w);
+    // Refresh and its flag are the classic runner's: the case pins that driver.
+    w.classic();
     w.caps_continue();
     let head = pr_branch(
         &w,
@@ -805,6 +816,8 @@ fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_mer
 fn a_refresh_that_merges_cleanly_runs_as_before() {
     let w = world("refresh-clean");
     caps_fresh(&w);
+    // Refresh and its flag are the classic runner's: the case pins that driver.
+    w.classic();
     w.caps_continue();
     let head = pr_branch(&w, "feature/two", "clean.txt", "a new file", false);
     refresh_at(&w, &head);
@@ -817,6 +830,8 @@ fn a_refresh_that_merges_cleanly_runs_as_before() {
 fn never_continues(how: &str) {
     let w = world(&format!("how-{how}"));
     caps_fresh(&w);
+    // The flag it never passes is the classic runner's: the cases pin it.
+    w.classic();
     w.caps_continue();
     refresh_record(&w, how);
     let r = w.work7();
@@ -856,6 +871,9 @@ fn an_image_without_the_host_handoff_channel_stops_the_cycle_and_one_without_a_r
 ) {
     let w = world("features");
     caps_fresh(&w);
+    // The features this case withholds are the classic runner's asks: the
+    // case pins that driver.
+    w.classic();
     w.caps_edit(|v| v["features"]["handoffChannel"] = json!(false));
     let r = w.work7();
     caps_refused(&w, &r);
@@ -953,6 +971,8 @@ fn no_deadline_feature(v: &mut Value) {
 fn a_time_limit_with_no_room_for_a_deadline_gives_none_says_so_and_does_not_need_the_feature() {
     let w = world("no-room");
     caps_fresh(&w);
+    // The deadline feature is the classic runner's ask: the case pins it.
+    w.classic();
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "TEHAS_WORK_TIMEOUT=480",
@@ -980,6 +1000,9 @@ fn a_time_limit_with_no_room_for_a_deadline_gives_none_says_so_and_does_not_need
 fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     let w = world("workaround");
     caps_fresh(&w);
+    // The workaround's releases are older than the lean floor: the case reads
+    // a classic image.
+    w.classic();
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",

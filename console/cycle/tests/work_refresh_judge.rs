@@ -15,6 +15,8 @@ use work::{body_sha256, epoch, git_out, has, lacks, World};
 fn world(name: &str) -> World {
     let w = World::new(name);
     w.stub_github();
+    // The cases here judge refreshes, which are the classic runner's.
+    w.classic();
     w.caps_continue();
     w
 }
@@ -183,6 +185,8 @@ fn a_refresh_judged_by_a_git_with_no_such_read_runs_with_git_s_words_in_the_log(
 fn an_install_whose_preflight_log_cannot_be_opened_says_that_with_the_path_and_is_not_127() {
     let w = World::new("judge-preflight");
     w.stub_github();
+    // The second and third runs are refreshes, which are the classic runner's.
+    w.classic();
     caps_fresh(&w);
     fs::create_dir_all(w.upstream.join("extension")).unwrap();
     w.commit_upstream("lock", Some(("extension/bun.lock", "{}")));

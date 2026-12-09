@@ -310,7 +310,7 @@ fn the_image_and_the_working_directory_come_from_the_settings() {
     let (w, _) = ran("image");
     has(
         &w.cycle_args().join(" "),
-        &format!("{} {RUNNER} work-classic 7 --timeout 360 --json", w.image),
+        &format!("{} {RUNNER} work-lean 7 --timeout 360 --json", w.image),
     );
     assert_eq!(w.after("-w"), [w.inside.to_string_lossy().into_owned()]);
 }
@@ -957,7 +957,7 @@ fn the_cycles_container_gets_no_option_beyond_the_documented_ones() {
         "--rm --init",
     );
     assert!(unknown.is_empty(), "{unknown:?}");
-    assert_eq!(verb_line(&w), classic(&w, ""));
+    assert_eq!(verb_line(&w), lean(&w));
 }
 
 // The runner is no init: without one, a process that outlives its parent is
@@ -1521,6 +1521,9 @@ fn with_lean_off_driver_classic_and_a_record_with_no_driver_run_classic_work() {
 #[test]
 fn a_record_with_no_driver_runs_classic_work() {
     let w = lean_on("lean-none");
+    // The record's meaning stands while the environment says classic: with a
+    // lean environment such a record answers the environment, not classic.
+    w.env("TEHAS_DRIVER", "classic");
     caps_lean(&w);
     w.record_is("alice", "Words only.", &[]);
     let r = w.work7();
@@ -1577,7 +1580,9 @@ fn driver_other_is_64_and_starts_nothing() {
 #[test]
 fn a_lean_start_on_an_image_with_no_lean_is_78_starts_no_container_and_does_not_run_classic() {
     let w = lean_on("lean-no-image");
-    w.caps_good();
+    // The image that knows nothing of lean: the classic answer, with no
+    // work-lean verb and no lean features.
+    w.caps_classic();
     lean_record(&w);
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
