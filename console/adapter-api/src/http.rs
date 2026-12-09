@@ -16,6 +16,9 @@
 //! variable the host fills or named like a repository's locator, or a
 //! search string that asks more than the route's repository. A body
 //! past the cap of every route it may name is refused before it is read.
+//! A route of no persisted operation never sends to the GraphQL endpoint,
+//! and a request or a redirect onto a REST search is held to the same
+//! search rule: its `q` names the call's repository once.
 //!
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
@@ -215,6 +218,110 @@ fn operation_body<'a>(
 
 include!("http/search_rule.rs");
 
+/// The segments of `path`, each percent-decoded, lossily, in lowercase.
+fn plain_segments(path: &str) -> Vec<String> {
+    path.split('/')
+        .map(|s| {
+            let b = s.as_bytes();
+            let mut out = Vec::with_capacity(b.len());
+            let mut i = 0;
+            while let Some(&c) = b.get(i) {
+                let hex = b
+                    .get(i + 1..i + 3)
+                    .and_then(|h| std::str::from_utf8(h).ok())
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(h) if c == b'%' => {
+                        out.push(h);
+                        i += 3;
+                    }
+                    _ => {
+                        out.push(c);
+                        i += 1;
+                    }
+                }
+            }
+            String::from_utf8_lossy(&out).to_ascii_lowercase()
+        })
+        .collect()
+}
+
+/// Whether path segment `s` is `word` in any case, or starts so before a
+/// character no name holds, such as `search;x`.
+fn names(s: &str, word: &str) -> bool {
+    s.get(..word.len()).is_some_and(|h| h.eq_ignore_ascii_case(word))
+        && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `path` is the GraphQL endpoint: its last segment, decoded,
+/// names it. Only a persisted operation's route sends there.
+fn documents(path: &str) -> bool {
+    plain_segments(path.trim_end_matches('/'))
+        .last()
+        .is_some_and(|s| names(s, "GraphQL"))
+}
+
+/// Whether `path` reaches a search: a segment, decoded, names `search`.
+fn searching(path: &str) -> bool {
+    plain_segments(path).iter().any(|s| names(s, "search"))
+}
+
+/// Whether a search may take query key `key` of type `ty`: `q`, which
+/// the search rule holds, or a key of no free text that is no other form
+/// of `q`, such as `Q` or `q[]`.
+fn search_key(key: &str, ty: grant::Type) -> bool {
+    key == "q"
+        || !(matches!(ty, grant::Type::Text(_))
+            || key.eq_ignore_ascii_case("q")
+            || key.contains(['[', ']']))
+}
+
+/// The repository the routes of `call` fill from the instance, as
+/// `owner/name`: None where they fill no owner or name, or two.
+fn repository(call: &Call) -> Option<String> {
+    let one = |key: &str| {
+        let mut all = call
+            .routes
+            .iter()
+            .flat_map(|r| &r.vars)
+            .filter_map(|(k, v)| match v {
+                Var::Instance(v) if k == key => Some(v),
+                _ => None,
+            });
+        let first = all.next()?;
+        all.all(|v| v == first).then_some(first)
+    };
+    Some(format!("{}/{}", one("owner")?, one("name")?))
+}
+
+/// Why a request on `route` of `call`, at its filled `path` with `query`,
+/// would carry a document or a search past the search rule: `Route` for
+/// the GraphQL endpoint on a route of no persisted operation; `Query` for
+/// a search in a call of no repository, or whose `q` is not
+/// [`one_repository`] of it, or is given twice, or that takes another key
+/// [`search_key`] refuses.
+fn unheld(call: &Call, route: &Route, path: &str, query: &[(String, String)]) -> Option<Rule> {
+    if route.persisted.is_none() && documents(path) {
+        return Some(Rule::Route);
+    }
+    if !searching(path) {
+        return None;
+    }
+    let Some(repo) = repository(call) else {
+        return Some(Rule::Query);
+    };
+    let once = query.iter().filter(|(k, _)| k == "q").count() <= 1;
+    let held = query.iter().all(|(k, v)| {
+        let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
+        match ty {
+            _ if k == "q" => one_repository(v, &repo),
+            Some(ty) => search_key(k, ty),
+            None => false,
+        }
+    });
+    (!once || !held).then_some(Rule::Query)
+}
+
 /// Whether a variable is named like a repository's locator, case and `_`
 /// aside: `owner`, `name`, `nameWithOwner`, or a name that starts `repo`.
 fn locator(key: &str) -> bool {
@@ -369,6 +476,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             if twice || !ty.is_some_and(|t| rules::typed(v, t)) {
                 return refused(Rule::Query);
             }
+        }
+        if let Some(rule) = unheld(&f.call, route, &path, &req.query) {
+            return refused(rule);
         }
         for (n, (k, v)) in req.headers.iter().enumerate() {
             let twice = req.headers[..n]
@@ -622,7 +732,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let hit = Hit::of(&f.call.routes, &origin.id, method, next.path())?;
         let query: Vec<(String, String)> = next.query_pairs().into_owned().collect();
         let filled = hit.routes.iter().map(|i| &f.call.routes[*i]).any(|r| {
-            rules::fits(&r.path, &r.vars, next.path()) && rules::query_ok(&r.query, &query)
+            rules::fits(&r.path, &r.vars, next.path())
+                && rules::query_ok(&r.query, &query)
+                && unheld(&f.call, r, next.path(), &query).is_none()
         });
         let ok = next.scheme() == "https"
             && next.username().is_empty()

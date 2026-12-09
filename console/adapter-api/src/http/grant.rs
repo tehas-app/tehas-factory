@@ -431,6 +431,11 @@ impl Call {
     /// two routes send one operation, and no route of no operation names
     /// its path. A mutation and a query on one path are two classes, so
     /// one call never mixes them.
+    ///
+    /// A route of no operation never names the GraphQL endpoint: its last
+    /// segment, decoded, is no `graphql` in any case. A route whose path
+    /// has a `search` segment takes each query key once, and no key of
+    /// free text but `q`, which the gate holds to the search rule.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
         for (i, r) in self.routes.iter().enumerate() {
             let at = format!("{} {} {}", self.method, r.method, r.path);
@@ -444,6 +449,19 @@ impl Call {
                 return Err(format!("{at}: not a path template"));
             }
             let names: Vec<&str> = r.path.split('/').filter_map(rules::variable).collect();
+            if r.persisted.is_none() && super::documents(&r.path) {
+                return Err(format!(
+                    "{at}: only a persisted operation's route names the GraphQL endpoint"
+                ));
+            }
+            if super::searching(&r.path) {
+                let held = r.query.iter().enumerate().all(|(n, (k, ty))| {
+                    super::search_key(k, *ty) && !r.query[..n].iter().any(|(j, _)| j == k)
+                });
+                if !held {
+                    return Err(format!("{at}: a query key the search rule cannot hold"));
+                }
+            }
             if let Some(op) = &r.persisted {
                 persisted_ok(r, op, &self.routes[..i]).map_err(|why| format!("{at}: {why}"))?;
             }
