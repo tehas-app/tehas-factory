@@ -220,15 +220,14 @@
 //! tehasbot runs instead. It returns only when neither could be run. pin plan
 //! does the same under $TEHAS_HOME/run/plan-<issue>-<pid>/.
 //!
-//! The work, cycle, report and finish verbs read GitHub through the
-//! built-in GitHub site of the repository, made with the host's own gh.
-//! With TEHAS_ADAPTER on they take their ports from the operator's adapter
-//! instead, over the cycle caller's own socket (console/adapter-api, 10.5):
-//! the realm question is asked on the bare connection when the verb starts,
-//! and a host that is down, silent or unreadable stops the command there,
-//! with no request of its own sent and no write handle asked anywhere. The
-//! adapter is still being built, so a release refuses the setting and the
-//! built-in site answers every host today.
+//! The work, cycle, report and finish verbs take their ports from the
+//! operator's adapter, over the cycle caller's own socket
+//! (console/adapter-api, 10.5): the realm question is asked on the bare
+//! connection when the verb starts, and a host that is down, silent or
+//! unreadable stops the command there, with no request of its own sent and
+//! no write handle asked anywhere. Only a test or lab build under
+//! TEHAS_TEST_GH_STUB reads GitHub through the built-in GitHub site of the
+//! repository, made with the gh of its PATH.
 //!
 //! cycle and report <issue> read $TEHAS_HOME, TEHAS_REPO and TEHAS_WORK_DIR
 //! from the environment, as tehas_load leaves them, what after reads, and
@@ -245,8 +244,8 @@
 //! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 64 an argument
 //! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
 //! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
-//! cannot be read, or, with the adapter setting on, a work, cycle, report or
-//! finish verb whose operator's adapter cannot be reached.
+//! cannot be read, or a work, cycle, report or finish verb whose operator's
+//! adapter cannot be reached.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -513,11 +512,12 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     std::process::exit(supervise::run(home, &g, &raised));
 }
 
-/// Whether the instance put its callers on the operator's adapter: on only
-/// at exactly 1, as the load leaves a switch. The adapter is still being
-/// built, so a release refuses the setting.
+/// Whether the callers take the operator's adapter: always, but in a test or
+/// lab build under `TEHAS_TEST_GH_STUB`, which keeps the built-in path on the
+/// gh of its PATH. A release never reads that variable, and the load stops
+/// a non empty `TEHAS_ADAPTER` with 78, so nothing here reads the selector.
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
-    lookup("TEHAS_ADAPTER").is_some_and(|v| v == "1")
+    !tehas_core::features::gh_stub_in(&|name| lookup(name).unwrap_or_default())
 }
 
 /// The command's 78 where the usage line is no help: the operator's
@@ -530,7 +530,7 @@ fn stop(why: &str) -> ! {
 }
 
 /// The site the operator's adapter gave at the verb's preflight, kept for
-/// the process while the setting is on. The wiring below opens every handle
+/// the process on the adapter branch. The wiring below opens every handle
 /// from this one site rather than building a `GitHubSite`, so the answer of
 /// the one realm question serves them all instead of a connection and a
 /// realm question per handle. A test of the served path puts its own site
@@ -549,12 +549,12 @@ fn adapter_site(
         .map_err(|down| down.why)
 }
 
-/// The operator's adapter, asked before the verb's work: with the setting
-/// on, the realm question goes on the bare connection here and the site is
-/// kept for the wiring below; a host that is down, silent or unreadable is
-/// the `Err` the verb stops on with 78, with no request of its own sent and
-/// no write handle asked anywhere. With the setting off this asks the
-/// environment for the setting alone and keeps no site.
+/// The operator's adapter, asked before the verb's work: the realm question
+/// goes on the bare connection here and the site is kept for the wiring
+/// below; a host that is down, silent or unreadable is the `Err` the verb
+/// stops on with 78, with no request of its own sent and no write handle
+/// asked anywhere. Under a test's gh stub this asks the environment for the
+/// stub alone and keeps no site.
 fn preflight(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     if !adapter_on(lookup) {
         return Ok(());
@@ -564,8 +564,8 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// What the verbs start their ports on: the operator's preflight when the
-/// setting is on. It is the same question for the whole process, asked
+/// What the verbs start their ports on: the operator's preflight, but under
+/// a test's gh stub. It is the same question for the whole process, asked
 /// before the verb's first write.
 fn ports_start() {
     if let Err(why) = preflight(&|name| std::env::var(name).ok()) {
@@ -588,7 +588,7 @@ fn ports_site(built_in: impl FnOnce() -> tehas_github::GitHubSite) -> Arc<dyn te
 /// The relay's blueprints write handle, from the GitHub adapter's site,
 /// acting as the factory's account. The gh it runs is the relay's own, with
 /// the token the relay asked for this request: the site is handed that
-/// runner and holds no token of its own. With the adapter setting on the
+/// runner and holds no token of its own. On the adapter branch the
 /// operator's adapter answers the handle and the runner is never asked for:
 /// no token of the relay crosses the socket.
 fn writes(
@@ -616,7 +616,7 @@ fn writes(
 
 /// What a finish asks of the code host, from the GitHub adapter's site acting
 /// as the factory's account, its gh the host's own under the finish's bound.
-/// With the adapter setting on the handles come from the operator's site
+/// On the adapter branch the handles come from the operator's site
 /// instead, and the finish's bound is the operator's to keep.
 fn finish_ports(
     home: &Path,
@@ -650,8 +650,8 @@ fn finish_ports(
 /// The GitHub adapter's site on `repo`, knowing the factory's account by the
 /// bot's recorded id, its gh the host's own under `bound` and `grace`. The
 /// host's gh takes the factory's token itself: the site is handed a runner
-/// and holds none. The built-in maker, which the wiring uses unless the
-/// adapter setting is on.
+/// and holds none. The built-in maker, which the wiring uses only under a
+/// test's gh stub.
 fn host_site(
     home: &Path,
     repo: &str,
@@ -668,7 +668,7 @@ fn host_site(
 }
 
 /// The handles a cycle's report writes through, from the GitHub adapter, its
-/// gh the host's own under the report's bound. With the adapter setting on
+/// gh the host's own under the report's bound. On the adapter branch
 /// they come from the operator's site instead, under the bounds it serves.
 fn handles(
     home: &Path,
@@ -1126,14 +1126,6 @@ mod tests {
     /// built-in branch went looking for no socket directory at all.
     static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// A lookup that writes down each name it is asked and answers none.
-    fn asked_nothing() -> impl Fn(&str) -> Option<String> {
-        move |name| {
-            ASKED.lock().unwrap().push(name.to_string());
-            None
-        }
-    }
-
     /// The held site is one choice for the whole process: every test that
     /// settles, reads or clears it holds this guard for its whole run, so
     /// no test reads a site another one left or leaves one behind.
@@ -1267,23 +1259,45 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_is_on_only_at_exactly_one() {
-        assert!(!adapter_on(&lookup(&[])));
-        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "0")])));
-        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "on")])));
-        assert!(adapter_on(&lookup(&[("TEHAS_ADAPTER", "1")])));
+    fn the_adapter_is_on_unless_a_test_keeps_the_gh_stub() {
+        // The truth table in this (test) build: the adapter always, but
+        // under the gh stub. A release never reads the stub's variable, so
+        // there every line is on; the selector is never read, for the load
+        // stops a non empty one with 78 before any caller starts.
+        let stub = tehas_core::features::GH_STUB_VAR;
+        let named = tehas_core::features::TEST_VAR;
+        let cases: &[(&[(&str, &str)], bool)] = &[
+            (&[], true),
+            (&[("TEHAS_ADAPTER", "")], true),
+            (&[("TEHAS_ADAPTER", "off")], true),
+            (&[("TEHAS_ADAPTER", "0")], true),
+            (&[(named, "adapter")], true),
+            (&[(stub, "")], true),
+            (&[(stub, " ")], true),
+            (&[(stub, "1")], false),
+            (&[(stub, "1"), ("TEHAS_ADAPTER", "1")], false),
+            (&[(stub, "1"), (named, "adapter")], false),
+        ];
+        for (pairs, want) in cases {
+            assert_eq!(adapter_on(&lookup(pairs)), *want, "for {pairs:?}");
+        }
     }
 
     #[test]
-    fn the_default_keeps_no_site_and_asks_no_socket_directory() {
+    fn the_gh_stub_keeps_no_site_and_asks_no_socket_directory() {
         let _serial = ADAPTER_TEST.lock().unwrap();
         clear();
         ASKED.lock().unwrap().clear();
-        preflight(&asked_nothing()).expect("the built-in branch needs no adapter");
-        // The one question the environment was asked was the setting: the
+        let stub = tehas_core::features::GH_STUB_VAR;
+        let found = |name: &str| -> Option<String> {
+            ASKED.lock().unwrap().push(name.to_string());
+            (name == stub).then(|| "1".to_string())
+        };
+        preflight(&found).expect("the built-in branch needs no adapter");
+        // The one question the environment was asked was the stub: the
         // built-in branch looks for no socket directory of the operator,
         // and keeps no site: the wiring builds its own.
-        assert_eq!(*ASKED.lock().unwrap(), vec!["TEHAS_ADAPTER".to_string()]);
+        assert_eq!(*ASKED.lock().unwrap(), vec![stub.to_string()]);
         assert!(super::OPERATOR.lock().unwrap().is_none());
     }
 
@@ -1300,11 +1314,7 @@ mod tests {
         w.push("finish/issue-7", "the work", "millwright");
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
-        preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (name, dir.to_str().unwrap()),
-        ]))
-        .expect("the operator answers");
+        preflight(&lookup(&[(name, dir.to_str().unwrap())])).expect("the operator answers");
         // The realms came from the preflight on the bare connection.
         let held = super::OPERATOR
             .lock()
@@ -1366,24 +1376,17 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
 
-        // The setting is on and the operator gave no directory.
-        assert!(preflight(&lookup(&[("TEHAS_ADAPTER", "1")])).is_err());
+        // The adapter branch, and the operator gave no directory.
+        assert!(preflight(&lookup(&[])).is_err());
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
-        assert!(preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (SOCK_DIR, empty.to_str().unwrap())
-        ]))
-        .is_err());
+        assert!(preflight(&lookup(&[(SOCK_DIR, empty.to_str().unwrap())])).is_err());
 
         // A host bound that takes the bytes and answers nothing.
         let broken = broken_host();
-        let Err(why) = preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (SOCK_DIR, broken.to_str().unwrap()),
-        ])) else {
+        let Err(why) = preflight(&lookup(&[(SOCK_DIR, broken.to_str().unwrap())])) else {
             panic!("a silent host answered");
         };
         // The realm preflight refused it, before any handle of the caller.
@@ -1446,11 +1449,7 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
-        preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (name, dir.to_str().unwrap()),
-        ]))
-        .expect("the operator answers");
+        preflight(&lookup(&[(name, dir.to_str().unwrap())])).expect("the operator answers");
         // A recording site in the caller's place, so the handles the wiring
         // asks for are named port by port.
         let held = super::OPERATOR

@@ -6,20 +6,21 @@
 //! The settings are read as tehas_load leaves them in the environment:
 //! TEHAS_HOME, TEHAS_DOMAIN, TEHAS_EDGE_ONE_LEVEL, TEHAS_REPO, TEHAS_PLUGINS,
 //! TEHAS_PLUGINS_MAX, TEHAS_PLUGINS_OFF, each TEHAS_PLUGIN_GRANTS_<NAME>,
-//! TEHAS_PLUGIN_ACCESS, TEHAS_PLUGIN_GATE_ADDR and TEHAS_ADAPTER. The GitHub App's client
+//! TEHAS_PLUGIN_ACCESS and TEHAS_PLUGIN_GATE_ADDR. The GitHub App's client
 //! id and secret are read from ~/.config/tehas/github-app.client-id and
 //! github-app.client-secret,
 //! which no one but the host's user may read. It is off unless the feature
 //! `plugins` is on: off, it says so and ends 0, and no port is opened.
-//! GitHub is asked through the ports' `Site`, the adapter's site of
-//! TEHAS_REPO, which this wiring alone makes (tehas_plugin::gate::ports):
+//! Under a test's gh stub (TEHAS_TEST_GH_STUB, read by a test or lab build
+//! alone), GitHub is asked through the ports' `Site`, the built-in adapter's
+//! site of TEHAS_REPO, which this wiring alone makes (tehas_plugin::gate::ports):
 //! the access questions through its identity and code host read handles,
 //! each call run by the instance's gh shim, which takes the factory's
 //! token from `tehasbot github-token`; and the sign-in through its identity
 //! handle of the factory's own account at read scope, which trades the
 //! code, names the person and runs no gh. The gate keeps no token.
 //!
-//! With TEHAS_ADAPTER on, the questions go instead to the operator's
+//! Otherwise, as in every release, the questions go to the operator's
 //! adapter over the gate's own socket (console/adapter-api, 10.6): its
 //! realm preflight is asked before the gate listens, and a host that is
 //! down, silent or unreadable stops the command there. The instance's gh
@@ -27,16 +28,14 @@
 //! stays the gate's own on both branches (10.1): the App's client and the
 //! callback are read here whatever the branch, and the session's secret
 //! never crosses the socket, so the adapter's answer to `signed_in` is a
-//! refusal by design and the gate completes the exchange itself. The
-//! adapter is still being built, so a release refuses the setting and the
-//! built-in branch answers every host today.
+//! refusal by design and the gate completes the exchange itself.
 //!
 //! A press is not asked of a runner yet: it answers 503 until the runner
 //! implements [`Refresh`].
 //!
 //! Exit: 0 the feature is off; 78 a setting, the App's client or the
 //! instance's gh shim is missing or malformed, or the operator's adapter
-//! cannot be reached with the adapter setting on; 1 it cannot listen.
+//! cannot be reached; 1 it cannot listen.
 
 use std::collections::HashMap;
 use std::net::TcpListener;
@@ -123,15 +122,12 @@ const CALLER: Caller = Caller::new("plugin-gate");
 /// gate's ports module asks it.
 const READER: Actor = Actor::Ours(Scope::Read);
 
-/// Whether the instance put the callers on the operator's adapter, as the
-/// registry answers the adapter feature: a test or lab build turns it on
-/// by naming the feature in `TEHAS_TEST_FEATURES` with the switch on
-/// (`on` or `1`), and a release never reads the variable, so the switch
-/// is off there whatever the environment holds. The adapter is still
-/// being built, so the load refuses the setting in a release too: this is
-/// the second guard, and it does not lean on the load having run.
+/// Whether the callers take the operator's adapter: always, but in a test or
+/// lab build under `TEHAS_TEST_GH_STUB`, which keeps the built-in path on the
+/// gh of its PATH. A release never reads that variable, and the load stops
+/// a non empty `TEHAS_ADAPTER` with 78, so nothing here reads the selector.
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
-    tehas_core::features::on_in("adapter", &|name| lookup(name).unwrap_or_default())
+    !tehas_core::features::gh_stub_in(&|name| lookup(name).unwrap_or_default())
 }
 
 /// The gate's ports from the operator's adapter, over the socket directory
@@ -233,10 +229,9 @@ impl Signins for AdapterSignins {
     }
 }
 
-/// The ports of the branch the setting picks, with the sign-in handles
-/// that go with them: the operator's adapter when TEHAS_ADAPTER is on,
-/// and the built-in site otherwise. With the setting on, `built_in` never
-/// runs: no gh shim is asked and no site of the repository is made. The
+/// The ports of the branch [`adapter_on`] picks, with the sign-in handles
+/// that go with them: the operator's adapter, and the built-in site under a
+/// test's gh stub. On the adapter branch `built_in` never runs: no gh shim is asked and no site of the repository is made. The
 /// code exchange is the gate's own on both branches, so `exchange` opens
 /// the App's client only after the adapter has answered its preflight: a
 /// host that is down stops before any file of the App's client is read.
@@ -432,15 +427,10 @@ mod tests {
         AccountKind, Actor, Caller, Outcome, Refusal, Scope, SignInCode, SignInState, Standing,
     };
 
-    /// The environment of an adapter run: the switch on, the feature named
-    /// for this build's registry, beside the pairs the case adds.
+    /// The environment of an adapter run: the pairs the case adds, and no
+    /// gh stub, so the adapter branch answers.
     fn adapter_pairs<'a>(pairs: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-        let mut all = vec![
-            ("TEHAS_ADAPTER", "1"),
-            (tehas_core::features::TEST_VAR, "adapter"),
-        ];
-        all.extend_from_slice(pairs);
-        all
+        pairs.to_vec()
     }
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave
@@ -516,13 +506,12 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_the_built_in_site_and_asks_no_socket_directory() {
+    fn the_gh_stub_is_the_built_in_site_and_asks_no_socket_directory() {
         let asked = Mutex::new(Vec::new());
-        // The registry is asked and the feature is named: only the switch
-        // is missing, so the built-in branch answers.
+        // A test keeps the gh stub, so the built-in branch answers.
         let found = |name: &str| -> Option<String> {
             asked.lock().unwrap().push(name.to_string());
-            (name == tehas_core::features::TEST_VAR).then(|| "adapter".to_string())
+            (name == tehas_core::features::GH_STUB_VAR).then(|| "1".to_string())
         };
         let made = Cell::new(0);
         let w = world();
@@ -536,15 +525,12 @@ mod tests {
         )
         .expect("the built-in branch answers");
         assert_eq!(made.get(), 1);
-        // The only questions were the registry's: the feature and its
-        // switch. No socket directory was named, so the built-in branch
-        // never looks for the operator.
+        // The only question was the stub's. Neither the selector nor a
+        // socket directory was named, so the built-in branch never looks
+        // for the operator.
         assert_eq!(
             *asked.lock().unwrap(),
-            vec![
-                tehas_core::features::TEST_VAR.to_string(),
-                "TEHAS_ADAPTER".to_string()
-            ]
+            vec![tehas_core::features::GH_STUB_VAR.to_string()]
         );
         assert_eq!(ports.public(), Ok(true));
         assert!(signins.handle().is_ok(), "the built-in handles stand");
@@ -654,24 +640,24 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_follows_the_registry_and_the_switch_alone() {
-        // The registry's truth table for the adapter feature, in this
-        // (test) build: on when the feature is named and the switch says
-        // so. A release never reads the naming variable, so there every
-        // line is off; the load refusing the setting in a release is the
-        // second guard, not this one.
+    fn the_adapter_is_on_unless_a_test_keeps_the_gh_stub() {
+        // The truth table in this (test) build: the adapter always, but
+        // under the gh stub. A release never reads the stub's variable, so
+        // there every line is on; the selector is never read, for the load
+        // stops a non empty one with 78 before any caller starts.
+        let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let cases: &[(&[(&str, &str)], bool)] = &[
-            (&[], false),
-            (&[("TEHAS_ADAPTER", "1")], false),
-            (&[("TEHAS_ADAPTER", "on")], false),
-            (&[(named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "1"), (named, "adapter")], true),
-            (&[("TEHAS_ADAPTER", "on"), (named, "adapter")], true),
-            (&[("TEHAS_ADAPTER", "off"), (named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "0"), (named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "maybe"), (named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "1"), (named, "plugins")], false),
+            (&[], true),
+            (&[("TEHAS_ADAPTER", "")], true),
+            (&[("TEHAS_ADAPTER", "off")], true),
+            (&[("TEHAS_ADAPTER", "0")], true),
+            (&[(named, "adapter")], true),
+            (&[(stub, "")], true),
+            (&[(stub, " ")], true),
+            (&[(stub, "1")], false),
+            (&[(stub, "1"), ("TEHAS_ADAPTER", "on")], false),
+            (&[(stub, "1"), (named, "adapter")], false),
         ];
         for (pairs, want) in cases {
             assert_eq!(adapter_on(&lookup(pairs)), *want, "for {pairs:?}");

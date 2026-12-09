@@ -12,19 +12,19 @@
 //! leaves them (tehasbot loads them), $TEHAS_HOME, and gh, systemctl, curl,
 //! docker and $TEHAS_HOME/libexec/store from the PATH and the home.
 //!
-//! The poll's ports come from the built-in GitHub adapter site by default.
-//! With TEHAS_ADAPTER on, marked building and refused in a release, they
-//! come from the operator's adapter instead, over the dispatcher's own
-//! caller socket (console/adapter-api, 10.5): the realm question is asked
-//! on the bare connection before the poll runs, and a host that is down,
-//! silent or unreadable stops the command there. The mark word map stays
+//! The poll's ports come from the operator's adapter, over the dispatcher's
+//! own caller socket (console/adapter-api, 10.5): the realm question is
+//! asked on the bare connection before the poll runs, and a host that is
+//! down, silent or unreadable stops the command there. Only a test or lab
+//! build under TEHAS_TEST_GH_STUB keeps the built-in GitHub adapter site,
+//! on the gh of its PATH. The mark word map stays
 //! host side on both branches: the host builds it at the site open and the
 //! poll's answers flow over the seam unchanged (#3325).
 //!
 //! Exit: poll ends as tehasbot dispatch does; 64 an argument it does not know;
 //! 78 a setting tehas_load always leaves set is not set, state/account-ids
-//! keeps a bot only under its bare name (run console ids record), or, with
-//! the adapter setting on, the operator's adapter cannot be reached.
+//! keeps a bot only under its bare name (run console ids record), or the
+//! operator's adapter cannot be reached.
 //! refresh has its own text and statuses: tehas refresh --help.
 
 use serde_json::{json, Map, Value};
@@ -150,8 +150,8 @@ fn main() {
     ));
 }
 
-/// The site the operator's adapter gave at start-up, kept while the setting
-/// is on. The poll's wiring is a set of plain functions, so this is where
+/// The site the operator's adapter gave at start-up, kept on the adapter
+/// branch. The poll's wiring is a set of plain functions, so this is where
 /// the answer of the one preflight is kept for the process: every handle of
 /// the poll opens on it, and the poll asks the operator no second realm
 /// question. It is set once in `main`, before the poll runs, as the taken
@@ -159,15 +159,12 @@ fn main() {
 static OPERATOR: std::sync::OnceLock<std::sync::Arc<dyn tehas_ports::Site>> =
     std::sync::OnceLock::new();
 
-/// Whether the instance put the callers on the operator's adapter, as the
-/// registry answers the adapter feature: a test or lab build turns it on by
-/// naming the feature in `TEHAS_TEST_FEATURES` with the switch on (`on` or
-/// `1`), and a release never reads the variable, so the switch is off there
-/// whatever the environment holds. The adapter is still being built, so the
-/// load refuses the setting in a release too: this is the second guard, and
-/// it does not lean on the load having run.
+/// Whether the callers take the operator's adapter: always, but in a test or
+/// lab build under `TEHAS_TEST_GH_STUB`, which keeps the built-in path on the
+/// gh of its PATH. A release never reads that variable, and the load stops
+/// a non empty `TEHAS_ADAPTER` with 78, so nothing here reads the selector.
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
-    tehas_core::features::on_in("adapter", &|name| lookup(name).unwrap_or_default())
+    !tehas_core::features::gh_stub_in(&|name| lookup(name).unwrap_or_default())
 }
 
 /// The poll's preflight of the adapter branch: the operator's site over the
@@ -175,8 +172,8 @@ fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
 /// wiring below. The realm question is the preflight, asked on the bare
 /// connection before any handle opens: `Err` names a host that is down,
 /// silent or unreadable, and the command stops on it before the poll runs,
-/// with no request of its own sent and no write handle asked anywhere. With
-/// the setting off, the default, nothing is asked and nothing is kept.
+/// with no request of its own sent and no write handle asked anywhere. On
+/// the gh stub of a test, nothing is asked and nothing is kept.
 fn preflight(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     if !adapter_on(lookup) {
         return Ok(());
@@ -192,8 +189,8 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
 }
 
 /// The site the poll's handles open on: the operator's site the preflight
-/// kept when the setting is on, and `built_in` otherwise. With the setting
-/// on the built-in maker never runs: no site of the repository and no
+/// kept on the adapter branch, and `built_in` under a test's gh stub. On the
+/// adapter branch the built-in maker never runs: no site of the repository and no
 /// runner of gh is made at all. The mark word map of `mark_of` flows over
 /// the seam unchanged either way: the host builds it at the site open and
 /// answers the words as it does today (#3325).
@@ -414,15 +411,10 @@ mod tests {
         }
     }
 
-    /// The environment of an adapter run: the switch on and the feature
-    /// named for this build's registry, beside the pairs the case adds.
+    /// The environment of an adapter run: the pairs the case adds, and no
+    /// gh stub, so the adapter branch answers.
     fn on<'a>(pairs: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-        let mut all = vec![
-            ("TEHAS_ADAPTER", "1"),
-            (tehas_core::features::TEST_VAR, "adapter"),
-        ];
-        all.extend_from_slice(pairs);
-        all
+        pairs.to_vec()
     }
 
     /// A temporary directory with a short name, so a socket bound under it
@@ -488,24 +480,24 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_follows_the_registry_and_the_switch_alone() {
-        // The registry's truth table for the adapter feature, in this
-        // (test) build: on when the feature is named and the switch says
-        // so. A release never reads the naming variable, so there every
-        // line is off; the load refusing the setting in a release is the
-        // second guard, not this one.
+    fn the_adapter_is_on_unless_a_test_keeps_the_gh_stub() {
+        // The truth table in this (test) build: the adapter always, but
+        // under the gh stub. A release never reads the stub's variable, so
+        // there every line is on; the selector is never read, for the load
+        // stops a non empty one with 78 before any caller starts.
+        let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let cases: &[(&[(&str, &str)], bool)] = &[
-            (&[], false),
-            (&[("TEHAS_ADAPTER", "1")], false),
-            (&[("TEHAS_ADAPTER", "on")], false),
-            (&[(named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "1"), (named, "adapter")], true),
-            (&[("TEHAS_ADAPTER", "on"), (named, "adapter")], true),
-            (&[("TEHAS_ADAPTER", "off"), (named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "0"), (named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "maybe"), (named, "adapter")], false),
-            (&[("TEHAS_ADAPTER", "1"), (named, "plugins")], false),
+            (&[], true),
+            (&[("TEHAS_ADAPTER", "")], true),
+            (&[("TEHAS_ADAPTER", "off")], true),
+            (&[("TEHAS_ADAPTER", "0")], true),
+            (&[(named, "adapter")], true),
+            (&[(stub, "")], true),
+            (&[(stub, " ")], true),
+            (&[(stub, "1")], false),
+            (&[(stub, "1"), ("TEHAS_ADAPTER", "on")], false),
+            (&[(stub, "1"), (named, "adapter")], false),
         ];
         for (pairs, want) in cases {
             assert_eq!(adapter_on(&lookup(pairs)), *want, "for {pairs:?}");
@@ -513,24 +505,20 @@ mod tests {
     }
 
     #[test]
-    fn the_default_branch_asks_the_registry_and_no_socket_directory() {
+    fn the_gh_stub_branch_asks_the_stub_alone_and_no_socket_directory() {
         let asked = Mutex::new(Vec::new());
-        // The feature is named for this build: only the switch is missing,
-        // so the built-in branch answers.
+        // A test keeps the gh stub, so the built-in branch answers.
         let found = |name: &str| -> Option<String> {
             asked.lock().unwrap().push(name.to_string());
-            (name == tehas_core::features::TEST_VAR).then(|| "adapter".to_string())
+            (name == tehas_core::features::GH_STUB_VAR).then(|| "1".to_string())
         };
         preflight(&found).expect("the built-in branch needs no operator");
-        // The only questions were the registry's: the feature and its
-        // switch. The operator's socket directory is never named, so the
-        // built-in branch goes looking for no host.
+        // The only question was the stub's. Neither the selector nor the
+        // operator's socket directory is named, so the built-in branch goes
+        // looking for no host.
         assert_eq!(
             *asked.lock().unwrap(),
-            vec![
-                tehas_core::features::TEST_VAR.to_string(),
-                "TEHAS_ADAPTER".to_string()
-            ]
+            vec![tehas_core::features::GH_STUB_VAR.to_string()]
         );
     }
 

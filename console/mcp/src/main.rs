@@ -21,18 +21,15 @@
 //! must hold a key, and no key may be in both. One line per request on stderr
 //! names the key by fingerprint and the key's scope.
 //!
-//! The links of a repository come from the built-in code host site made of
-//! the repository's own name, which asks GitHub nothing. With TEHAS_ADAPTER
-//! on they come from the operator's adapter instead, over the server's own
-//! caller socket (console/adapter-api, 10.5): the realm question is asked on
-//! the bare connection before the server listens, and a host that is down,
-//! silent or unreadable stops the command there. The adapter is still being
-//! built, so a release refuses the setting and the built-in site links every
-//! host today.
+//! The links of a repository come from the operator's adapter, over the
+//! server's own caller socket (console/adapter-api, 10.5): the realm
+//! question is asked on the bare connection before the server listens, and
+//! a host that is down, silent or unreadable stops the command there. Only a
+//! test or lab build under TEHAS_TEST_GH_STUB takes the built-in code host
+//! site made of the repository's own name, which asks GitHub nothing.
 //!
-//! Exit 78 when the keys or the arguments are wrong, or, with the adapter
-//! setting on, when the operator's adapter cannot be reached; 1 when it
-//! cannot listen.
+//! Exit 78 when the keys or the arguments are wrong, or when the operator's
+//! adapter cannot be reached; 1 when it cannot listen.
 //!
 //!   tehas-mcp egress --listen <addr:port> [--allow <host:port>]...
 //!
@@ -263,15 +260,16 @@ fn main() {
     }
 }
 
-/// Whether the instance put its callers on the operator's adapter: on only
-/// at exactly 1, as the load leaves a switch. The adapter is still being
-/// built, so a release refuses the setting.
+/// Whether the callers take the operator's adapter: always, but in a test or
+/// lab build under `TEHAS_TEST_GH_STUB`, which keeps the built-in path on the
+/// gh of its PATH. A release never reads that variable, and the load stops
+/// a non empty `TEHAS_ADAPTER` with 78, so nothing here reads the selector.
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
-    lookup("TEHAS_ADAPTER").is_some_and(|v| v == "1")
+    !tehas_core::features::gh_stub_in(&|name| lookup(name).unwrap_or_default())
 }
 
-/// The site the operator's adapter gave at start-up, kept while the setting
-/// is on. The links' maker below runs for every session it answers, so the
+/// The site the operator's adapter gave at start-up, kept on the adapter
+/// branch. The links' maker below runs for every session it answers, so the
 /// answer of the one preflight serves them all rather than a connection and
 /// a realm question per session. It is set once, before the server listens,
 /// as the mask's sums and the served checkout are.
@@ -298,8 +296,8 @@ fn adapter_site(
 }
 
 /// The links' maker the server is served with: the operator's site over the
-/// server's own socket when the setting is on, and `built_in` of the
-/// repository otherwise. On, the operator's site is preflighted and kept for
+/// server's own socket, and `built_in` of the repository under a test's gh
+/// stub. On the adapter branch the operator's site is preflighted and kept for
 /// the maker above, and the built-in maker is never installed, so no site of
 /// a repository and no runner of gh is made at all. `lookup` is a parameter
 /// so that a test hands the maker the directory of a host it serves itself.
@@ -315,7 +313,7 @@ fn links_of(lookup: &dyn Fn(&str) -> Option<String>, built_in: Links) -> Result<
 /// The site of `repo`: GitHub's, whose code host's read handle makes the
 /// links with no request. The server asks GitHub nothing, so the site's
 /// runner of gh runs none, and no account of its own is named. The built-in
-/// maker, which the server is served with unless the adapter setting is on.
+/// maker, which the server is served with only under a test's gh stub.
 fn github_site(repo: &str) -> Option<Arc<dyn tehas_ports::Site>> {
     let make: tehas_github::MakeRunner =
         Arc::new(|_| Ok(Box::new(NoCalls) as Box<dyn tehas_core::forge::GhRunner>));
@@ -375,11 +373,12 @@ mod tests {
     /// built-in branch went looking for no socket directory at all.
     static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// A lookup that writes down each name it is asked and answers none.
-    fn asked_nothing() -> impl Fn(&str) -> Option<String> {
+    /// A lookup that writes down each name it is asked and keeps the gh
+    /// stub, so the built-in branch answers.
+    fn asked_for_the_stub() -> impl Fn(&str) -> Option<String> {
         move |name| {
             ASKED.lock().unwrap().push(name.to_string());
-            None
+            (name == tehas_core::features::GH_STUB_VAR).then(|| "1".to_string())
         }
     }
 
@@ -499,20 +498,41 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_is_on_only_at_exactly_one() {
-        assert!(!adapter_on(&lookup(&[])));
-        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "0")])));
-        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "on")])));
-        assert!(adapter_on(&lookup(&[("TEHAS_ADAPTER", "1")])));
+    fn the_adapter_is_on_unless_a_test_keeps_the_gh_stub() {
+        // The truth table in this (test) build: the adapter always, but
+        // under the gh stub. A release never reads the stub's variable, so
+        // there every line is on; the selector is never read, for the load
+        // stops a non empty one with 78 before any caller starts.
+        let stub = tehas_core::features::GH_STUB_VAR;
+        let named = tehas_core::features::TEST_VAR;
+        let cases: &[(&[(&str, &str)], bool)] = &[
+            (&[], true),
+            (&[("TEHAS_ADAPTER", "")], true),
+            (&[("TEHAS_ADAPTER", "off")], true),
+            (&[("TEHAS_ADAPTER", "0")], true),
+            (&[(named, "adapter")], true),
+            (&[(stub, "")], true),
+            (&[(stub, " ")], true),
+            (&[(stub, "1")], false),
+            (&[(stub, "1"), ("TEHAS_ADAPTER", "1")], false),
+            (&[(stub, "1"), (named, "adapter")], false),
+        ];
+        for (pairs, want) in cases {
+            assert_eq!(adapter_on(&lookup(pairs)), *want, "for {pairs:?}");
+        }
     }
 
     #[test]
-    fn the_default_is_the_built_in_maker_and_asks_no_socket_directory() {
+    fn the_gh_stub_is_the_built_in_maker_and_asks_no_socket_directory() {
         ASKED.lock().unwrap().clear();
-        let links = links_of(&asked_nothing(), github_site).expect("the built-in branch answers");
-        // The one question the environment was asked was the setting: the
+        let links =
+            links_of(&asked_for_the_stub(), github_site).expect("the built-in branch answers");
+        // The one question the environment was asked was the stub: the
         // built-in branch looks for no socket directory of the operator.
-        assert_eq!(*ASKED.lock().unwrap(), vec!["TEHAS_ADAPTER".to_string()]);
+        assert_eq!(
+            *ASKED.lock().unwrap(),
+            vec![tehas_core::features::GH_STUB_VAR.to_string()]
+        );
         assert_eq!(
             (Linker::of(links, Some(REPO)).issue(7),),
             (Some("https://github.com/acme/widget/issues/7".to_string()),)
@@ -563,7 +583,7 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
-        let found = lookup(&[("TEHAS_ADAPTER", "1"), (name, dir.to_str().unwrap())]);
+        let found = lookup(&[(name, dir.to_str().unwrap())]);
         let links = links_of(&found, github_site).expect("the operator answers");
         let site = links(REPO).expect("the operator gives a site of its realm");
         // The realms came from the preflight on the bare connection.
@@ -637,19 +657,19 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
 
-        // The setting is on and the operator gave no directory.
-        let found = lookup(&[("TEHAS_ADAPTER", "1")]);
+        // The adapter branch, and the operator gave no directory.
+        let found = lookup(&[]);
         assert!(links_of(&found, github_site).is_err());
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
-        let found = lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, empty.to_str().unwrap())]);
+        let found = lookup(&[(SOCK_DIR, empty.to_str().unwrap())]);
         assert!(links_of(&found, github_site).is_err());
 
         // A host bound that takes the bytes and answers nothing.
         let broken = broken_host();
-        let found = lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, broken.to_str().unwrap())]);
+        let found = lookup(&[(SOCK_DIR, broken.to_str().unwrap())]);
         let Err(why) = links_of(&found, github_site) else {
             panic!("a silent host answered");
         };
