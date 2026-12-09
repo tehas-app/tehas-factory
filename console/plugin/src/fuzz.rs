@@ -24,7 +24,9 @@ pub fn gate_paths(bytes: &[u8]) {
             // a '/', and so it is never empty, "." or "..". The gate tests
             // pin /a%2fb and /a%2Fb as refused.
             assert!(
-                !part.chars().any(|c| c.is_control() || c == '\\'),
+                !part
+                    .chars()
+                    .any(|c| c.is_control() || c == '\\' || c == '/'),
                 "an un-decodable part: {text:?}"
             );
         }
