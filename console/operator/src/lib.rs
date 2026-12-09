@@ -10,6 +10,9 @@
 //! - `files`: the run's real files, answered from the narrow view core
 //!   prepared and the run's own directories.
 //! - `lines`: the run's log lines, held to the caps of part 1.4.
+//! - `channel`: the run's `git` port, its channel to core: one request
+//!   frame out and its answer back for each call, in the codec of
+//!   `tehas_core::plugin::channel`.
 //! - `hostfns`: the `fs` and `log` host functions, each linked through
 //!   `imports` over the ports of `tehas_plugin_api`.
 //! - `slots`: the cap on runs at once.
@@ -27,6 +30,7 @@
 //! `tests/log_laws.rs`, on WAT components, and in `tests/vet_laws.rs`.
 
 pub mod cases;
+mod channel;
 mod deadline;
 mod files;
 mod hostfns;
@@ -37,6 +41,7 @@ mod run;
 mod slots;
 pub mod vet;
 
+pub use channel::CoreChannel;
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
 pub use files::{Files, Roots, WRITE_CAP};
 pub use hostfns::{add_fs, add_log};
