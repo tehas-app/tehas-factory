@@ -1,10 +1,13 @@
 //! What a run has left of its budgets. The run's top `Host` and every
 //! `run.module` child hold the same `Budget`, so a child spends only what
-//! its parent left.
+//! its parent left. The read pool (part 1.4, H3) is the run's own too:
+//! the `fs.*` port of the operator charges it, and the `git.*` port of
+//! part b will charge the same one.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::bindings::tehas::plugin::types::Error;
 use crate::grant::Grants;
 
 /// The modules a run may load through `wasm.load` (part 1.1), its top
@@ -16,10 +19,20 @@ use crate::grant::Grants;
 /// call with `budget` before the limiter would trap the run.
 pub const MODULES: u32 = 16;
 
-/// The tokens left of `model:<tokens>`, the issues of `files:<n>` read and
-/// the modules loaded. A clone is the same pool.
+/// The bytes a run may read (part 1.4, H3): 256 MiB through `fs.*` now
+/// and `git.*` when that port lands, from one pool. A read past it
+/// answers `too-large`, which fails the call, not the run; a read that
+/// earns no bytes (an empty file) spends nothing.
+pub const READ_MAX: usize = 256 << 20;
+
+/// The tokens left of `model:<tokens>`, the issues of `files:<n>` read,
+/// the modules loaded and the bytes read. A clone is the same pool.
 #[derive(Clone, Debug)]
-pub struct Budget(Arc<Mutex<Spent>>);
+pub struct Budget {
+    pool: Arc<Mutex<Spent>>,
+    /// The pool's size, fixed when the run's budget is made.
+    read_max: usize,
+}
 
 #[derive(Debug)]
 pub(crate) struct Spent {
@@ -28,25 +41,115 @@ pub(crate) struct Spent {
     /// The `n` of `files:<n>`: the most issues `given` may hold.
     pub(crate) given_max: u32,
     pub(crate) modules: u32,
+    /// Bytes read through the read pool.
+    pub(crate) read_bytes: usize,
 }
 
 impl Budget {
     /// A run's whole budgets, as its grants give them.
     pub fn new(grants: &Grants) -> Budget {
-        Budget(Arc::new(Mutex::new(Spent {
-            tokens_left: grants.tokens().unwrap_or(0),
-            given: BTreeSet::new(),
-            given_max: grants.given_issues().unwrap_or(0),
-            modules: 0,
-        })))
+        Budget::make(grants, READ_MAX)
+    }
+
+    /// A budget whose read pool is `bytes` large: the maker the
+    /// operator's laws use to stand at the edges of a small pool.
+    #[cfg(any(feature = "testing", test))]
+    pub fn with_read_cap(bytes: usize) -> Budget {
+        Budget::make(&Grants::default(), bytes)
+    }
+
+    /// As [`new`](Self::new), with the read pool `bytes` large: the maker
+    /// of the laws that stand at the edges of a small pool and spend the
+    /// run's tokens too.
+    #[cfg(any(feature = "testing", test))]
+    pub fn with_read_cap_of(grants: &Grants, bytes: usize) -> Budget {
+        Budget::make(grants, bytes)
+    }
+
+    fn make(grants: &Grants, bytes: usize) -> Budget {
+        Budget {
+            pool: Arc::new(Mutex::new(Spent {
+                tokens_left: grants.tokens().unwrap_or(0),
+                given: BTreeSet::new(),
+                given_max: grants.given_issues().unwrap_or(0),
+                modules: 0,
+                read_bytes: 0,
+            })),
+            read_max: bytes,
+        }
     }
 
     pub fn tokens_left(&self) -> u32 {
         self.spent().tokens_left
     }
 
+    /// The bytes the read pool still has.
+    pub fn read_left(&self) -> usize {
+        self.read_max.saturating_sub(self.spent().read_bytes)
+    }
+
+    /// Spend `bytes` of the read pool. Ok when the pool holds them; past
+    /// it the pool is spent and the answer is `too-large`, under the same
+    /// lock, so two reads never both think they are the last one.
+    pub fn charge_read(&self, bytes: usize) -> Result<(), Error> {
+        let mut spent = self.spent();
+        match spent.read_bytes.checked_add(bytes) {
+            Some(total) if total <= self.read_max => {
+                spent.read_bytes = total;
+                Ok(())
+            }
+            _ => {
+                spent.read_bytes = self.read_max;
+                Err(Error::TooLarge(format!(
+                    "the run has read its budget of {} bytes",
+                    self.read_max
+                )))
+            }
+        }
+    }
+
     // A panic while the lock is held leaves the numbers whole.
     pub(crate) fn spent(&self) -> MutexGuard<'_, Spent> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.pool.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pool's edges, held by the law of part 1.4 and the read cap
+    /// draft: what is left reads whole, one byte past answers
+    /// `too-large`, an empty read spends nothing, and a spent pool stays
+    /// spent.
+    #[test]
+    fn the_read_pool_keeps_to_the_cap_and_refuses_the_byte_past_it() {
+        let pool = Budget::with_read_cap(4);
+        assert_eq!(pool.read_left(), 4);
+        pool.charge_read(3).expect("one byte under the cap");
+        assert_eq!(pool.read_left(), 1);
+        pool.charge_read(1).expect("to the cap");
+        assert_eq!(pool.read_left(), 0);
+        assert!(matches!(
+            pool.charge_read(1),
+            Err(Error::TooLarge(why)) if why.contains("4 bytes")
+        ));
+        assert_eq!(pool.read_left(), 0, "a spent pool stayed spent");
+        pool.charge_read(0)
+            .expect("an empty read spends nothing, even spent");
+        let pool = Budget::with_read_cap(4);
+        pool.charge_read(5)
+            .expect_err("a read of more than the pool");
+        assert_eq!(
+            pool.read_left(),
+            0,
+            "the failed read spent the pool at once"
+        );
+    }
+
+    #[test]
+    fn the_defaults_are_part_1_4s() {
+        assert_eq!(READ_MAX, 256 << 20);
+        assert_eq!(Budget::new(&Grants::default()).read_left(), READ_MAX);
     }
 }
