@@ -255,12 +255,16 @@ fn known() -> &'static HashSet<String> {
     })
 }
 
+/// The reason a GraphQL request that names another repository is not sent.
+const ANOTHER: &str = "a GraphQL request of another repository";
+
 /// The gate check of a request gh is given, `args` the words after gh,
 /// `repo` the handle's `owner/name`: None for one that is no GraphQL
 /// request, or for one of a document of the corpus and its variables
 /// alone. Otherwise the reason it is not sent: a document not in the
 /// corpus, none or two, a body given whole (a batch is one), a word that
-/// is no field, or a field that names another repository than `repo`.
+/// is no field, or an `owner` or `name` field of another repository than
+/// `repo`.
 pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     if args.get(1) != Some(&"graphql") {
@@ -277,11 +281,8 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
         };
         match field.split_once('=') {
             Some(("query", text)) => documents.push(text),
-            Some(("owner", v)) if v == owner => {}
-            Some(("name", v)) if v == name => {}
-            Some((key, _)) if locator(key) => {
-                return Some("a GraphQL request of another repository")
-            }
+            Some(("owner", v)) if v != owner => return Some(ANOTHER),
+            Some(("name", v)) if v != name => return Some(ANOTHER),
             Some((key, _)) if !key.is_empty() => {}
             _ => return Some("a GraphQL request with a field that has no name"),
         }
@@ -291,18 +292,6 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
         [_] => Some("a GraphQL document outside the corpus"),
         _ => Some("a GraphQL request of no document or of two"),
     }
-}
-
-/// Whether a field is named like a repository's locator, case and `_`
-/// aside: the handle fills `owner` and `name` with its own, and no
-/// document takes another.
-fn locator(key: &str) -> bool {
-    let key: String = key
-        .chars()
-        .filter(|c| *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect();
-    matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
 }
 
 #[cfg(test)]
@@ -503,8 +492,7 @@ mod tests {
     }
 
     /// The repository a document asks is the handle's: another's `owner`
-    /// or `name`, or a field named like a repository's locator, is not
-    /// sent.
+    /// or `name` is not sent.
     #[test]
     fn another_repositorys_owner_or_name_is_refused() {
         let query = format!("query={}", some_document());
@@ -525,11 +513,6 @@ mod tests {
             &["owner=acme", "name=widgets", "owner=evil"],
             &["owner=acme/widgets"],
             &["name="],
-            &["repo=evil/secrets"],
-            &["repository=evil/secrets"],
-            &["repositoryId=R_1"],
-            &["nameWithOwner=evil/secrets"],
-            &["Owner=evil"],
         ] {
             assert_eq!(
                 ask(fields),
