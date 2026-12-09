@@ -451,9 +451,10 @@ impl Marker {
         }
     }
 
-    /// True for a marker a write may set: one that keeps the port's limits,
-    /// that the vendored table can write, and that is not `Unreadable`,
-    /// `Bare` or `Unknown`. Not writable: a `Question` of
+    /// True for a marker the port's rule lets a write set: one that keeps
+    /// the port's limits, that is not `Unreadable`, `Bare` or `Unknown`,
+    /// and that the vendored table can write unless it is a `Project`
+    /// marker. Not writable: a `Question` of
     /// `QuestionKind::Unknown`; a number over 9 digits as a question's
     /// blueprint or turn, a ticket a block names, or the blueprint of a
     /// `Park`, `Finish`, `Millwright` or `Link`; a `Declined` question id

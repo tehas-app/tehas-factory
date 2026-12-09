@@ -57,9 +57,11 @@ pub trait Site: Send + Sync {
     /// `link`; a `declined` question id other than `0` that is not 1 to 19
     /// ASCII digits with no leading zero; a block of other than 1 to 20
     /// tickets named by number; a `ticket-of` or block that names a
-    /// ticket of another project; or a project's own marker, which a write
-    /// may set but the table has no row for. A `ticket-of` takes any
-    /// ticket key of this project. A component that writes no marker
+    /// ticket of another project; or a project's own marker, which keeps
+    /// the port's rule but which the table has no row for: it names as
+    /// `""`, and a component without a text for it answers a write of one
+    /// `refused` of `unsupported`. A `ticket-of` takes any ticket key of
+    /// this project. A component that writes no marker
     /// answers an empty text for each.
     fn marker_text(&self, marker: &Marker) -> String {
         let _ = marker;

@@ -60,8 +60,10 @@ pub enum Cite {
     /// than `0` that is not 1 to 19 ASCII digits with no leading zero; a
     /// block of other than 1 to 20 tickets named by number; a `ticket-of`
     /// or block that names a ticket of another project; or a project's own
-    /// marker, which a write may set but the table has no row for. A
-    /// `ticket-of` takes any ticket key of this project.
+    /// marker, which keeps the port's rule but which the table has no row
+    /// for: it cites as `""`, and a component without a text for it
+    /// answers a write of one `refused` of `unsupported`. A `ticket-of`
+    /// takes any ticket key of this project.
     Marker(Marker),
     /// A mark as the site spells it in a body, in the word the site gives
     /// for it, shown so a reader knows it for a mark. A mark this copy does
