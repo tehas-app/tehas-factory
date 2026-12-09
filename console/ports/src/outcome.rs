@@ -171,7 +171,7 @@ pub enum Passing {
     /// The site answered, readably, that the work the call asked about
     /// ended in error by the site's own word: a check run or a job that
     /// errored on the site's side. Not a fault of the answer, which reads
-    /// whole: an answer that does not parse is `Unread(Malformed)`.
+    /// whole: an answer that does not parse is `unread` of `malformed`.
     Broken,
 }
 

@@ -342,9 +342,9 @@ fn repo_path_ok(s: &str) -> bool {
 checked!(
     /// A name a project gives its own mark, or a site gives a type of
     /// ticket. Checked when made: ASCII letters, digits, `-`, `_`, `:`,
-    /// `.`, `/` and spaces, 1 to 50. A write of one outside the rule cannot be made. Reading a
-    /// site's list of marks never fails on a name: the read leaves a name
-    /// that breaks the rule out of the list and returns it, for
+    /// `.`, `/` and spaces, 1 to 50. A write of one outside the rule cannot be
+    /// made. Reading a site's list of marks never fails on a name: the read
+    /// leaves a name that breaks the rule out of the list and returns it, for
     /// the adapter to report through its notices, as it reports a variant it
     /// does not know.
     MarkName,
@@ -417,9 +417,9 @@ checked!(
     /// A link a person opens. Returned for display, and taken in one place
     /// only: a commit status's link, which the site shows and never
     /// follows. Checked when made: `https`, no user or password part, no
-    /// space or control character, at most `WEB_LINK_MAX` (8,192) characters,
-    /// room for a new-ticket link with its text filled in. The adapter
-    /// passes it through as text and never calls it.
+    /// space or control character, at most 8,192 characters, room for a
+    /// new-ticket link with its text filled in. The adapter passes it through
+    /// as text and never calls it.
     WebLink,
     "web link",
     web_link_ok

@@ -5,11 +5,10 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-/// The most items a caller takes. More than this is `Unread(Cut)`, but
-/// for the delta read of tickets, blueprints or changes:
-/// past the bound a delta answers a page of its first changes, oldest
-/// first, at most `bound` and never none, with `more` and a `next` that
-/// resumes after them.
+/// The most items a caller takes. More than this is `unread` of `cut`, but for
+/// the delta read of tickets, blueprints or changes: past the bound a delta
+/// answers a page of its first changes, oldest first, at most `bound` and never
+/// none, with `more` and a `next` that resumes after them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Bound(NonZeroU32);
@@ -35,7 +34,7 @@ impl From<NonZeroU32> for Bound {
 /// How much of a list of events a caller takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Window {
-    /// Every event, paged whole, or `Unread(Cut)` past the bound.
+    /// Every event, paged whole, or `unread` of `cut` past the bound.
     Whole(Bound),
     /// The newest n, oldest first, each whole, answered whole with `more`.
     /// More events than n is not a fault: a stale read wants the
@@ -71,8 +70,8 @@ pub enum Depth {
         /// How many notes.
         notes: NonZeroU32,
     },
-    /// Every note and event, paged whole, or `Unread(Cut)` past the
-    /// largest bound.
+    /// Every note and event, paged whole, or `unread` of `cut` past the largest
+    /// bound.
     All,
 }
 

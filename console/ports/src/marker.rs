@@ -510,7 +510,7 @@ impl Marker {
 /// `drop` is taken off; every other marker is kept where it stands, an
 /// `unreadable` one included, and a block whole, from its open line to its
 /// close line. An edit that holds neither list changes none. A `set` that
-/// holds a marker that cannot be written is `Refused(Invalid)` before any
+/// holds a marker that cannot be written is `refused` of `invalid` before any
 /// request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MarkerEdit {

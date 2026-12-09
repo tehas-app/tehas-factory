@@ -53,11 +53,14 @@ pub enum Cite {
     /// not skip them still finds one, so no body cites a marker until T2
     /// moves those readers. A component asked to cite an unknown,
     /// unreadable or bare marker answers `""`, and so does one asked to
-    /// cite a marker the adapter's table cannot write: a number over 9
-    /// digits, a question of an unknown kind, a declined question id that
-    /// is not 1 to 19 ASCII digits with no leading zero, a block of other
-    /// than 1 to 20 tickets named by number, or a ticket or block of
-    /// another project.
+    /// cite a marker the adapter's table cannot write: a `question` of an
+    /// unknown kind; a number over 9 digits as a question's blueprint or
+    /// turn, a ticket a block names, or the blueprint of a `park`,
+    /// `finish`, `millwright` or `link`; a `declined` question id other
+    /// than `0` that is not 1 to 19 ASCII digits with no leading zero; a
+    /// block of other than 1 to 20 tickets named by number; or a
+    /// `ticket-of` or block that names a ticket of another project. A
+    /// `ticket-of` takes any ticket key of this project.
     Marker(Marker),
     /// A mark as the site spells it in a body, in the word the site gives
     /// for it, shown so a reader knows it for a mark. A mark this copy does
@@ -83,9 +86,8 @@ pub trait Cites {
 /// A body as a write takes it, and as its journal row keeps it: the text
 /// when sent, its sum in the row, so the store keeps no body. A port method
 /// given a summed body answers `refused` of `invalid` before any request. A
-/// body never
-/// holds our markers: they travel beside it, and its sum is over the body
-/// alone.
+/// body never holds our markers: they travel beside it, and its sum is over the
+/// body alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Body {
     /// The text, as it is sent.

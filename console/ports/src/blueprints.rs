@@ -23,12 +23,12 @@ pub struct Blueprint {
     /// Without our markers: they are in `markers`.
     pub body: String,
     /// The body as the site holds it, our markers in it, whole at every
-    /// `depth`. None when the site or the reader gives none. A component
-    /// that leaves it out answers none. An adapter may fill it from more than one read of the
-    /// site, and two reads of one item may differ in line ends. A rule that
-    /// compares raw texts from two reads compares their sums with carriage
-    /// returns dropped, never the bytes. A site that keeps one text for
-    /// every read gives no test the difference to show.
+    /// `depth`. None when the site or the reader gives none. An adapter may
+    /// fill it from more than one read of the site, and two reads of one item
+    /// may differ in line ends. A rule that compares raw texts from two reads
+    /// compares their sums with carriage returns dropped, never the bytes. A
+    /// site that keeps one text for every read gives no test the difference to
+    /// show.
     #[serde(default)]
     pub raw: Option<String>,
     /// It is open.
@@ -36,8 +36,7 @@ pub struct Blueprint {
     /// Who opened it; None where the site names nobody.
     pub author: Option<Account>,
     /// How its author stands to the project, as the site records it with
-    /// the item; None where the site does not say. A component that leaves
-    /// it out answers none.
+    /// the item; None where the site does not say.
     #[serde(default)]
     pub author_relation: Option<Relation>,
     /// The last account to edit the body; None when unedited.
@@ -316,7 +315,7 @@ pub trait Blueprints: Reports + Cites {
     /// Blueprints and comments changed since the cursor, each list oldest
     /// first. `bound` counts both lists together. Past it, a page of the
     /// first changes with `more`, and a `next` that resumes after the last
-    /// change of either list: never `Unread(Cut)`. A page with `more` holds
+    /// change of either list: never `unread` of `cut`. A page with `more` holds
     /// at most `bound` changes and never none; it may hold fewer.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta>;
 }
@@ -325,7 +324,7 @@ pub trait Blueprints: Reports + Cites {
 pub trait BlueprintWrites: Blueprints {
     /// Open a new blueprint.
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>>;
-    /// The title and body. `Conflict(Changed)` if no longer at `since`.
+    /// The title and body. `conflict` of `changed` if no longer at `since`.
     /// Markers not named in `markers` are kept.
     fn edit(
         &mut self,

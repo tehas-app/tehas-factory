@@ -145,8 +145,7 @@ pub struct ChangeDigest {
     /// Who opened it; None where the site names nobody.
     pub author: Option<Account>,
     /// How its author stands to the project, as the site records it with
-    /// the change; None where the site does not say. A component that
-    /// leaves it out answers none.
+    /// the change; None where the site does not say.
     #[serde(default)]
     pub author_relation: Option<Relation>,
     /// Its head is in another project.
@@ -163,8 +162,7 @@ pub struct ChangeDigest {
     pub closes: Vec<Ref<BlueprintNo>>,
     /// The blueprints the change's text names with the site's closing
     /// syntax, whatever its base. Given when the filter asks for bodies,
-    /// empty otherwise. The adapter owns the syntax. A component that
-    /// leaves it out answers an empty list.
+    /// empty otherwise. The adapter owns the syntax.
     #[serde(default)]
     pub says_closes: Vec<Ref<BlueprintNo>>,
     /// Its size, if the site says.
@@ -461,8 +459,7 @@ pub struct ChangeFilter {
     /// Changes from this branch.
     pub head: Option<Branch>,
     /// Changes carrying every one of these marks. Empty narrows nothing,
-    /// as in tickets' `filter`. A component that leaves it out answers an
-    /// empty list.
+    /// as in tickets' `filter`.
     #[serde(default)]
     pub carrying: Vec<Mark>,
     /// Changes that close one of these blueprints. Empty narrows nothing.
@@ -487,8 +484,8 @@ pub struct ChangeDelta {
     /// The comments on changes written or edited since the cursor, each
     /// with its change, beside the tickets' notes of `ticket-delta`: the
     /// conversation of a change, read with the change's own cursor. A
-    /// comment of a ticket or a blueprint is never here. A component that
-    /// leaves it out answers an empty list.
+    /// comment of a ticket or a blueprint is never here. Empty when none was
+    /// written or edited.
     #[serde(default)]
     pub comments: Vec<(ChangeNo, Comment)>,
     /// Where the next delta starts: after the last change it holds.
@@ -691,7 +688,7 @@ pub enum MergeHow {
     /// The way the site's settings for the project make the default: a
     /// caller that keeps no rule of its own leaves it to the project.
     Site,
-    /// A way this copy does not know: `Refused(Invalid)` before any
+    /// A way this copy does not know: `refused` of `invalid` before any
     /// request, never written.
     #[serde(other)]
     Unknown,
@@ -738,11 +735,11 @@ pub enum ProposalPart {
 #[serde(tag = "type", content = "value")]
 #[non_exhaustive]
 pub enum Takeover {
-    /// Never move it: `Refused(Exists)`.
+    /// Never move it: `refused` of `exists`.
     Never,
     /// Move it when every commit on it past `base`'s history is by this
     /// handle's account and no open change uses it: an earlier proposal of
-    /// the caller's own that was left. Else `Refused(Exists)`.
+    /// the caller's own that was left. Else `refused` of `exists`.
     OwnWithoutChange,
     /// Move it when exactly one commit on it is past `base`'s history, as
     /// `own-without-change` counts them, that commit has one parent, its
@@ -753,13 +750,14 @@ pub enum Takeover {
     /// as bytes once white space at the end of each (spaces, tabs, line
     /// ends) is taken off; nothing else is folded, not case, not inner
     /// white space, not a trailer. A caller that passes its
-    /// `Proposal.message` matches the commit `propose` left. Else
-    /// `Refused(Exists)`.
+    /// proposal's `message` matches the commit `propose` left. Else `refused`
+    /// of `exists`.
     SameShape {
         /// The message the one commit must have.
         message: String,
     },
-    /// A rule this copy does not know: `Refused(Invalid)` before any request.
+    /// A rule this copy does not know: `refused` of `invalid` before any
+    /// request.
     #[serde(
         untagged,
         deserialize_with = "unknown::read_any",
@@ -822,8 +820,7 @@ pub struct Release {
     pub prerelease: bool,
     /// When it was published; None for a draft.
     pub published: Option<At>,
-    /// Its notes, without our markers; `""` when it has none. A component
-    /// that leaves it out answers `""`.
+    /// Its notes, without our markers; `""` when it has none.
     #[serde(default)]
     pub notes: String,
     /// Its files.
@@ -927,22 +924,22 @@ pub trait CodeHost: Reports + Cites {
     fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>>;
     /// A change's events, oldest first in the site's order: every kind the
     /// site records. An adapter that cannot give a kind refuses the read
-    /// `Refused(Unsupported)`; it never leaves one out (Decided 124). `at`
-    /// does not order them; `more` may be true where only items the
-    /// adapter leaves out remain (Decided 126).
+    /// `refused` of `unsupported`; it never leaves one out (Decided 124). `at`
+    /// does not order them; `more` may be true where only items the adapter
+    /// leaves out remain (Decided 126).
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>>;
     /// The reviews of a change, whole, oldest first: what each reviewer
     /// said, never the notes they left on files, which are
     /// `review-comments`. Where the site holds a review as not yet
-    /// submitted, the adapter leaves it out; a review needs no account.
-    /// A host that does not know reviews refuses `Refused(Unsupported)`.
+    /// submitted, the adapter does not list it; a review needs no account. A
+    /// host that does not know reviews answers `refused` of `unsupported`.
     /// Added 2026-11-28.
     fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
     }
     /// The notes reviewers left on files of a change, whole, oldest first.
-    /// A host that does not know them refuses `Refused(Unsupported)`.
+    /// A host that does not know them answers `refused` of `unsupported`.
     /// Added 2026-11-28.
     fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
         let _ = (no, bound);
@@ -951,16 +948,16 @@ pub trait CodeHost: Reports + Cites {
     /// The conversation of a change: the comments its participants wrote
     /// on the change itself, oldest first, none of them a review's note
     /// on a file (`review-comments`) or a review body (`reviews`). A host
-    /// with no such discussion refuses `Refused(Unsupported)`. Added
+    /// with no such discussion answers `refused` of `unsupported`. Added
     /// 2026-11-28.
     fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
     }
     /// Whether `who` may write to the project: true where the site says
-    /// they hold a role that writes. A host that cannot tell refuses
-    /// `Refused(Unsupported)`; it does not answer false for what it does
-    /// not know. Added 2026-11-28.
+    /// they hold a role that writes. A host that cannot tell answers `refused`
+    /// of `unsupported`; it does not answer false for what it does not know.
+    /// Added 2026-11-28.
     fn may_write(&mut self, who: &Login) -> Got<bool> {
         let _ = who;
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -1037,9 +1034,9 @@ pub trait CodeHost: Reports + Cites {
     /// Changes and their comments changed since the cursor, with bodies,
     /// each list oldest first. `bound` counts both lists together. Past
     /// it, a page of the first changes with `more`, and a `next` that
-    /// resumes after the last change of either list: never `Unread(Cut)`.
-    /// A page with `more` holds at most `bound` changes and never none; it
-    /// may hold fewer.
+    /// resumes after the last change of either list: never `unread` of `cut`. A
+    /// page with `more` holds at most `bound` changes and never none; it may
+    /// hold fewer.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
     /// The remote for git, with a credential for this handle's actor.
     fn remote(&mut self, access: Access) -> Got<Remote>;
@@ -1071,7 +1068,8 @@ pub trait CodeHostWrites: CodeHost {
     ) -> Got<Posted<CommentId>>;
     /// Close a change unmerged.
     fn close_change(&mut self, no: ChangeNo) -> Did;
-    /// Merge only if the head is still `head`: `Conflict(HeadMoved)` if not.
+    /// Merge only if the head is still `head`: `conflict` of `head-moved` if
+    /// not.
     fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did;
     /// The whole bump, idempotent by its inputs while its change is open
     /// or merged (see `proposal`). A branch already there is handled by
@@ -1081,7 +1079,8 @@ pub trait CodeHostWrites: CodeHost {
         p: &Proposal,
         files: &dyn Blobs,
     ) -> Result<Proposed, Applied<ProposalPart>>;
-    /// Same tag on the same commit is done; elsewhere `Conflict(Elsewhere)`.
+    /// Same tag on the same commit is done; elsewhere `conflict` of
+    /// `elsewhere`.
     fn tag(&mut self, name: &TagName, at: &CommitId) -> Did;
     /// The newest status of this name on a commit wins.
     fn set_status(&mut self, at: &CommitId, status: &Status) -> Did;
@@ -1089,7 +1088,7 @@ pub trait CodeHostWrites: CodeHost {
     /// the same release.
     fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>>;
     /// One file of a release, its bytes from `files` by its sum. The same
-    /// name with the same length is done; with another, `Refused(Exists)`.
+    /// name with the same length is done; with another, `refused` of `exists`.
     fn upload(
         &mut self,
         release: &ReleaseId,

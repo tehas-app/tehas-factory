@@ -125,7 +125,7 @@ pub enum Actor {
     /// release, `tags`, tag resolution, `download` and `archive`. A
     /// private project refuses them. An adapter may answer more reads; one
     /// that does not
-    /// answers any other call `Refused(Unsupported)`.
+    /// answers any other call `refused` of `unsupported`.
     Anonymous,
 }
 

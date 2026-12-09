@@ -11,10 +11,10 @@ use crate::{
 };
 
 /// What an account may do on a project, least first, so a caller compares
-/// levels: `None < Read < Triage < Write < Maintain < Admin`. A site
+/// levels: `none` < `read` < `triage` < `write` < `maintain` < `admin`. A site
 /// without the triage or the maintain level folds triage into `read` and
-/// maintain into `write`, so a level never reads higher than the site
-/// grants. On the wire each is its name.
+/// maintain into `write`, so a level never reads higher than the site grants.
+/// On the wire each is its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Standing {
     /// Nothing.
@@ -71,7 +71,7 @@ pub trait Identity: Reports {
     /// cover is `Forbidden` before any mint, never a wider set or scope.
     fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token>;
     /// The link a person opens to sign in, carrying `state`. No request.
-    /// `Refused(Unsupported)` from a site set up with no way for a person
+    /// `refused` of `unsupported` from a site set up with no way for a person
     /// to sign in, such as an adapter without its client for people.
     fn sign_in_link(&self, state: &SignInState) -> Got<WebLink>;
     /// The person behind a finished sign-in, and their credential, for the
