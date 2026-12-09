@@ -184,10 +184,11 @@ fn main() {
     // The host keeps the outcomes counts beside the snapshot and gives the
     // container that one directory, so it is asked for no second one.
     let sessions_dir = dir(sessions, "--sessions");
-    // The links' maker is settled before anything is served: with the
-    // adapter setting on, the operator's realms are asked on the bare
-    // connection here, so a host that is down, silent or unreadable stops
-    // the server before the fetch socket is served and before it listens.
+    // The links' maker is settled before anything is served: the adapter
+    // host runs unless a test or lab build keeps the gh stub, so the
+    // operator's realms are asked on the bare connection here, and a host
+    // that is down, silent or unreadable stops the server before the
+    // fetch socket is served and before it listens.
     let links = match links_of(&|name| std::env::var(name).ok(), github_site) {
         Ok(links) => links,
         Err(why) => stop(&format!("the adapter is not reachable: {why}")),

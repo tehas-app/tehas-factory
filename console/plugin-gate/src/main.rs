@@ -231,10 +231,11 @@ impl Signins for AdapterSignins {
 
 /// The ports of the branch [`adapter_on`] picks, with the sign-in handles
 /// that go with them: the operator's adapter, and the built-in site under a
-/// test's gh stub. On the adapter branch `built_in` never runs: no gh shim is asked and no site of the repository is made. The
-/// code exchange is the gate's own on both branches, so `exchange` opens
-/// the App's client only after the adapter has answered its preflight: a
-/// host that is down stops before any file of the App's client is read.
+/// test's gh stub. On the adapter branch `built_in` never runs: no gh shim
+/// is asked and no site of the repository is made. The code exchange is
+/// the gate's own on both branches, so `exchange` opens the App's client
+/// only after the adapter has answered its preflight: a host that is down
+/// stops before any file of the App's client is read.
 fn gate_wiring(
     lookup: &dyn Fn(&str) -> Option<String>,
     built_in: impl FnOnce() -> Ports,
@@ -314,17 +315,19 @@ fn main() {
         access,
         home: home.clone(),
     };
-    // The ports come from the branch the adapter setting picks, the
-    // built-in site by default. That site's gh runs as the instance's
-    // shim, each call in the forge's bound, and the site knows the
-    // factory's account by what the home records of its bot. The sign-in
-    // is the adapter's own, through the same site: its identity handle of
-    // the factory's account at read scope answers the link and the person,
-    // and runs no gh. The client's secret goes only to curl's standard
-    // input. With the setting on the operator's adapter answers the
-    // questions instead, and its realm preflight has failed or passed
-    // before the App's client is opened; the code exchange stays the
-    // gate's own there too, on a site that trades nothing else.
+    // The ports come from the branch a test's gh stub picks, the
+    // operator's adapter by default: the adapter host runs unless a test
+    // or lab build keeps the gh stub, and only then does the built-in
+    // site answer. That site's gh runs as the instance's shim, each call
+    // in the forge's bound, and the site knows the factory's account by
+    // what the home records of its bot. The sign-in is the adapter's own,
+    // through the same site: its identity handle of the factory's account
+    // at read scope answers the link and the person, and runs no gh. The
+    // client's secret goes only to curl's standard input. On the adapter
+    // branch the operator's adapter answers the questions, and its realm
+    // preflight has failed or passed before the App's client is opened;
+    // the code exchange stays the gate's own there too, on a site that
+    // trades nothing else.
     let (ports, signins) = match gate_wiring(
         &|name| std::env::var(name).ok(),
         || {
