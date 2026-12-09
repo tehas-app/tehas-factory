@@ -5,10 +5,11 @@
 //! refused is skipped, never the update; the caller exits 1 at the end.
 //! A view not made at the pin goes, with the head its last refresh began at,
 //! so the next tick refreshes the plugin at the pin.
-//! Then the menu: each plugin ready with `menu` and a view granted is
-//! listed in live/plugins.json, v1's `view` as a view that opens in the
-//! dock. With the feature off it runs nothing, and only takes the file
-//! away.
+//! Then the menu: each plugin ready with `menu` or the bare v1 word
+//! `view` granted is listed in live/plugins.json with each view it is
+//! granted, v1's `view` as a view that opens in the dock. A `view:<id>`
+//! granted without `menu` is served but not listed. With the feature off
+//! it runs nothing, and only takes the file away.
 
 use super::exec::{Cmd, Exec};
 use super::prepare::{self, prepare_view, Shown};
@@ -263,11 +264,13 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
 }
 
 /// The menu's entry of a ready plugin: its name and label, and each view
-/// granted, v1's `view` as the view `view` at its folder `/`. None when
-/// `menu` or every view is not granted.
+/// granted, v1's `view` as the view `view` at its folder `/`. A plugin is
+/// considered only when granted `menu` or the bare v1 word `view`; a
+/// `view:<id>` alone never lists, and no entry comes of a plugin with
+/// neither, `menu` included, when no view is granted.
 fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_json::Value> {
     use tehas_core::plugin::manifest::Open;
-    if !caps.contains(&Cap::Menu) {
+    if !(caps.contains(&Cap::Menu) || caps.contains(&Cap::View)) {
         return None;
     }
     let mut views = Vec::new();
@@ -294,9 +297,10 @@ fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_j
         .then(|| serde_json::json!({"name": name, "label": shown.label, "views": views}))
 }
 
-/// `live/plugins.json`: each ready plugin granted `menu` and a view, and
-/// its views, or no file when there are none. Written whole through a new
-/// file and a rename, so the front pages never read half of it.
+/// `live/plugins.json`: each ready plugin granted `menu` or the bare v1
+/// word `view`, with its granted views, or no file when there are none.
+/// Written whole through a new file and a rename, so the front pages
+/// never read half of it.
 fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
     let file = Home::new(home).live(Live::Plugins);
     let written = if menu.is_empty() {
