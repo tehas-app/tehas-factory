@@ -501,11 +501,11 @@ pub struct ChangeDelta {
 new!(ChangeDelta { next: Cursor }, changes, comments, more);
 
 /// The checks on a commit, and what they add up to: its check runs and
-/// its status contexts, and `Overall::of` every one of them.
+/// its status contexts, and their `overall`.
 ///
 /// The runs are the newest of each App and name, as a site's "latest"
 /// filter gives them: runs of different Apps are never collapsed,
-/// so two Apps' runs of one name are both held. A `Check` names no App, so
+/// so two Apps' runs of one name are both held. A `check` names no App, so
 /// a name may stand more than once here.
 ///
 /// A status context is held as one run named by its context, from its
@@ -522,7 +522,7 @@ pub struct Checks {
 }
 
 /// One check on a commit: a check run, or a status context held as a
-/// run named by its context (see `Checks`).
+/// run named by its context (see `checks`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Check {
@@ -570,8 +570,8 @@ pub enum Conclusion {
     Unknown,
 }
 
-/// What the checks on a commit add up to, by `Overall::of`. Never `Pass`
-/// from an answer that could not be read: that is `Unread`.
+/// What the checks on a commit add up to. Never `Pass` from an answer
+/// that could not be read: that is `Unread`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Overall {
     /// Every check passed or was skipped.
@@ -935,14 +935,14 @@ pub trait CodeHost: Reports + Cites {
     /// `review_comments`. Where the site holds a review as not yet
     /// submitted, the adapter leaves it out; a review needs no account.
     /// A host that does not know reviews refuses `Refused(Unsupported)`.
-    /// Added 2026-11-28, with this default.
+    /// Added 2026-11-28; that refusal is the standing answer.
     fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
     }
     /// The notes reviewers left on files of a change, whole, oldest first.
     /// A host that does not know them refuses `Refused(Unsupported)`.
-    /// Added 2026-11-28, with this default.
+    /// Added 2026-11-28; that refusal is the standing answer.
     fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -951,7 +951,7 @@ pub trait CodeHost: Reports + Cites {
     /// on the change itself, oldest first, none of them a review's note
     /// on a file (`review_comments`) or a review body (`reviews`). A host
     /// with no such discussion refuses `Refused(Unsupported)`. Added
-    /// 2026-11-28, with this default.
+    /// 2026-11-28; that refusal is the standing answer.
     fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
         let _ = (no, bound);
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -959,7 +959,7 @@ pub trait CodeHost: Reports + Cites {
     /// Whether `who` may write to the project: true where the site says
     /// they hold a role that writes. A host that cannot tell refuses
     /// `Refused(Unsupported)`; it does not answer false for what it does
-    /// not know. Added 2026-11-28, with this default.
+    /// not know. Added 2026-11-28; that refusal is the standing answer.
     fn may_write(&mut self, who: &Login) -> Got<bool> {
         let _ = who;
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -978,15 +978,15 @@ pub trait CodeHost: Reports + Cites {
     /// runs of two events, stay apart. A suite the site does not place in a
     /// workflow keeps the fold by App, suite and name, and a read that
     /// cannot learn the workflows fails: `Forbidden` where it is refused,
-    /// else `Unread`. `overall` is
-    /// `Overall::of` all of them, so a failed status beside a passing run
-    /// is `Fail`. `Checks` gives the fold of a status.
+    /// else `Unread`. `overall` adds
+    /// all of them up, so a failed status beside a passing run is `Fail`.
+    /// See `checks` for the fold of a status.
     fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks>;
     /// The commit a branch points at and the checks on it, or those of
     /// this name: what `branch` then `checks` answer, None when there is
     /// no such branch. A failure of either fails the whole. An adapter may
-    /// ask both in one question; the default asks the two. Added
-    /// 2026-11-25, with this default.
+    /// ask both in one question; the standing answer asks the two. Added
+    /// 2026-11-25.
     fn branch_checks(
         &mut self,
         branch: &Branch,

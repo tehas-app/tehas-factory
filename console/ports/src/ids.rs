@@ -201,7 +201,7 @@ opaque!(
     /// A project's own id on its site, made by the adapter: it stays when
     /// the project is renamed or moved, and a project made again under the
     /// same name has another. Setup records it, and a pinned write handle
-    /// compares it before it writes (`laws::pin`). Stored and compared only.
+    /// compares it before it writes. Stored and compared only.
     ProjectId
 );
 
@@ -343,8 +343,8 @@ checked!(
     /// A name a project gives its own mark, or a site gives a type of
     /// ticket. Checked when made: ASCII letters, digits, `-`, `_`, `:`,
     /// `.`, `/` and spaces, 1 to 50. A write of one outside the rule cannot be made. Reading a
-    /// site's list of marks never fails on a name: [`MarkName::read_list`]
-    /// leaves a name that breaks the rule out of the list and returns it, for
+    /// site's list of marks never fails on a name: the read leaves a name
+    /// that breaks the rule out of the list and returns it, for
     /// the adapter to report through its notices, as it reports a variant it
     /// does not know.
     MarkName,

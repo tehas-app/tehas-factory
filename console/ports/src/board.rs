@@ -209,9 +209,9 @@ pub trait Board: Reports {
     /// change with its state, one answer per number in the order asked.
     /// A number that names neither is `NotFound`, alone. What a person's
     /// own hold names, where the site's links are not it (Decided 122).
-    /// Provided: each `Refused(Unsupported)`; a board that can ask both
-    /// tickets and changes answers it, in one question where the site
-    /// allows.
+    /// A board that cannot ask both tickets and changes answers each
+    /// number `Refused(Unsupported)`; one that can answers the read
+    /// itself, in one question where the site allows.
     fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
         let no = Outcome::Refused(crate::Refusal::Unsupported);
         numbers.iter().map(|&n| (n, Err(no.clone()))).collect()

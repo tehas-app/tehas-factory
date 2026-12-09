@@ -27,9 +27,8 @@ pub struct Blueprint {
     /// reads as None. An adapter may fill it from more than one read of the
     /// site, and two reads of one item may differ in line ends. A rule that
     /// compares raw texts from two reads compares their sums with carriage
-    /// returns dropped, as core's `approval::body_sum` does, never the
-    /// bytes. The fake keeps one text for every read, so no test on it can
-    /// show the difference.
+    /// returns dropped, never the bytes. A site that keeps one text for
+    /// every read gives no test the difference to show.
     #[serde(default)]
     pub raw: Option<String>,
     /// It is open.
@@ -259,7 +258,8 @@ pub trait Blueprints: Reports + Cites {
     /// The edits of several bodies, one answer for each number in the
     /// order asked, each what `body_edits` gives for it: one that fails
     /// fails alone. An adapter that can ask for several in one request
-    /// answers this itself; the default asks one by one (Decided 119).
+    /// answers this itself; one that cannot answers them one by one
+    /// (Decided 119).
     fn body_edits_of(
         &mut self,
         nos: &[BlueprintNo],
@@ -270,11 +270,10 @@ pub trait Blueprints: Reports + Cites {
             .collect()
     }
     /// `body_edits_of`, but a failure the site names no one number for,
-    /// the project's among them, fails the read: `Err`, where
-    /// `body_edits_of` gives it to each number. A caller that holds one
-    /// item on that item's failure tells the two apart by this. The
-    /// default asks `body_edits_of`, so no failure is the read's
-    /// (Decided 131).
+    /// the project's among them, fails the read, where `body_edits_of`
+    /// gives it to each number. A caller that holds one item on that
+    /// item's failure tells the two apart by this. One that reads each
+    /// number on its own has no failure of the read here (Decided 131).
     fn body_edits_together(
         &mut self,
         nos: &[BlueprintNo],

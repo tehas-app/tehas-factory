@@ -114,12 +114,11 @@ fn sha256_ok(s: &str) -> bool {
 /// One marker, as the adapter reads it from a comment or a body, with a
 /// typed payload per kind. The comment's author and last editor are the
 /// comment's own fields. A text's markers are in the order they stand in
-/// it, the first first. Read through serde, it is [`Marker::checked`], and
-/// a known tag whose content does not read, such as a word of a newer
-/// `MillwrightAction`, is `Unreadable` of that tag's kind, as the text's
-/// reading has it. The tags `Project`, `Unreadable` and `Bare` name no one
-/// kind: theirs is `Unreadable` of `MarkerKind::Unknown`. A tag this copy
-/// does not know is `Unknown`.
+/// it, the first first. A known tag whose content does not read, such as
+/// a word of a newer `MillwrightAction`, is `Unreadable` of that tag's
+/// kind, as the text's reading has it. The tags `Project`, `Unreadable`
+/// and `Bare` name no one kind: theirs is `Unreadable` of
+/// `MarkerKind::Unknown`. A tag this copy does not know is `Unknown`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 // `remote = "Self"` makes the derives inherent functions, so the trait impls
 // below can check what is read.
@@ -335,9 +334,9 @@ new!(MillwrightMarker {
 
 /// What the millwright decides. A word outside this set does not read: it
 /// is `Unreadable { kind: Millwright }`, a millwright's marker and no
-/// decision. Not `#[non_exhaustive]`: a new word is a new row and a new
-/// variant at a tag, and an older copy reads it as `Unreadable`, which
-/// holds.
+/// decision. The set has no unknown case of its own: a new word is a new
+/// row and a new variant at a tag, and an older copy reads it as
+/// `Unreadable`, which holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MillwrightAction {
     /// Start it again, the same way.
@@ -508,8 +507,9 @@ impl Marker {
 /// replaces the one of the same kind and key, or is added; one named in
 /// `drop` is taken off; every other marker is kept where it stands, an
 /// `Unreadable` one included, and a block whole, from its open line to its
-/// close line. The default changes none. A `set` that holds a marker that
-/// is not [`Marker::writable`] is `Refused(Invalid)` before any request.
+/// close line. An edit that holds neither list changes none. A `set` that
+/// holds a marker that cannot be written is `Refused(Invalid)` before any
+/// request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MarkerEdit {
     /// The markers to set.

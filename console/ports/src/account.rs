@@ -119,7 +119,7 @@ pub enum Actor {
     /// with no request.
     Given(PersonKey),
     /// No credential: public reads alone, on the site's anonymous budget.
-    /// Its `Remote.with` is None; a write handle asked as `Anonymous` is
+    /// No credential goes with git; a write handle asked as `Anonymous` is
     /// `Forbidden`, with no request. Every adapter answers it for the
     /// public release reads: `CodeHost::releases`, `latest_release`,
     /// `tags`, `resolve_tag`, `download` and `archive`. A private project

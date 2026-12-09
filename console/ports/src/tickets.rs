@@ -173,9 +173,8 @@ pub struct Ticket {
     /// reads as None. An adapter may fill it from more than one read of the
     /// site, and two reads of one item may differ in line ends. A rule that
     /// compares raw texts from two reads compares their sums with carriage
-    /// returns dropped, as core's `approval::body_sum` does, never the
-    /// bytes. The fake keeps one text for every read, so no test on it can
-    /// show the difference.
+    /// returns dropped, never the bytes. A site that keeps one text for
+    /// every read gives no test the difference to show.
     #[serde(default)]
     pub raw: Option<String>,
     /// When it closed, if it is closed.
@@ -255,7 +254,7 @@ pub enum BlockerState {
 }
 
 /// Who or what closed a ticket. It may grow: a match on it outside this
-/// crate has an arm for the rest, and that arm names no closer.
+/// copy has an arm for the rest, and that arm names no closer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Closer {
@@ -272,8 +271,8 @@ pub enum Closer {
     Account(Account),
     /// A change of another project that said it closes it: no number of
     /// this project names it, so it is named as the site names it there,
-    /// with its link. An adapter builds it with `Closer::change_elsewhere`,
-    /// so a field added later breaks none.
+    /// with its link. An adapter builds it, so a field added later breaks
+    /// none.
     #[non_exhaustive]
     ChangeElsewhere {
         /// The other project.

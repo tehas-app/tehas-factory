@@ -34,8 +34,8 @@ impl Blobs for NoBlobs {
 }
 
 /// What a body names: an item here or elsewhere, or an account. It may
-/// grow. It has no `Unknown`: it is what a caller asks `Cites::cite` for,
-/// never a record read back.
+/// grow. It has no `Unknown`: a caller cites with it; no read answers it
+/// back.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Cite {
@@ -51,8 +51,8 @@ pub enum Cite {
     /// shows code: what a reply tells a person to write. The port's reader
     /// skips quotes and code, so reads no marker in it; a reader that does
     /// not skip them still finds one, so no body cites a marker until T2
-    /// moves those readers. A marker that is not [`Marker::writable`]
-    /// cites as `""`.
+    /// moves those readers. A marker a component cannot write cites as
+    /// `""`.
     Marker(Marker),
     /// A mark as the site spells it in a body, the word `Site::mark_name`
     /// gives, shown so a reader knows it for a mark. `Mark::Unknown` cites

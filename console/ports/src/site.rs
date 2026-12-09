@@ -49,9 +49,9 @@ pub trait Site: Send + Sync {
     /// The text a person types to make a marker on this site, for
     /// terminal, log and MCP text: no handle and no request, so a caller
     /// never writes the marker's syntax itself. Not quoted, unlike
-    /// `Cite::Marker` in a body. A marker that is not `Marker::writable`
-    /// names as `""`. A component that writes no marker answers an empty
-    /// text for each.
+    /// `Cite::Marker` in a body. A marker a component cannot write names
+    /// as `""`. A component that writes no marker answers an empty text
+    /// for each.
     fn marker_text(&self, marker: &Marker) -> String {
         let _ = marker;
         String::new()

@@ -71,7 +71,8 @@ pub enum Depth {
         /// How many notes.
         notes: NonZeroU32,
     },
-    /// Every note and event, paged whole, or `Unread(Cut)` past `ALL_MAX`.
+    /// Every note and event, paged whole, or `Unread(Cut)` past the
+    /// largest bound.
     All,
 }
 
