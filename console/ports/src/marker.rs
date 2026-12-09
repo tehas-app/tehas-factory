@@ -790,6 +790,150 @@ mod tests {
         }
     }
 
+    /// One row per clause of the rule `Cite::Marker` and `Site::marker_text`
+    /// state: a marker the clause lets through, and one it stops.
+    #[test]
+    fn the_cite_rule_is_what_a_write_takes() {
+        const MAX: u64 = 999_999_999;
+        let question = |kind, blueprint: u64, turn: u64| Marker::Question {
+            kind,
+            blueprint: no(blueprint),
+            turn: NonZeroU32::new(u32::try_from(turn).unwrap()).unwrap(),
+        };
+        let park = |n| {
+            Marker::Park(ParkMarker {
+                blueprint: no(n),
+                step: MarkerWord::new("").unwrap(),
+                kind: MarkerWord::new("").unwrap(),
+                provider: false,
+                sig: sha('a'),
+            })
+        };
+        let finish = |n| {
+            Marker::Finish(FinishMarker {
+                blueprint: no(n),
+                result: FinishResult::Opened,
+                by_poll: false,
+            })
+        };
+        let millwright = |n| {
+            Marker::Millwright(MillwrightMarker {
+                blueprint: no(n),
+                action: MillwrightAction::Retry,
+            })
+        };
+        let link = |n| Marker::Link {
+            blueprint: no(n),
+            remove: false,
+        };
+        let declined = |id: &str| Marker::Declined {
+            question: CommentId::new(id),
+        };
+        let blocked = |by: Vec<Ref<TicketKey>>| Marker::Blocked { by };
+        let key = Ref::Here(TicketKey::Key(crate::KeyText::new("ABC-1").unwrap()));
+        let rows: Vec<(&str, Marker, Marker)> = vec![
+            ("unknown", Marker::HoldCleared, Marker::Unknown),
+            (
+                "unreadable",
+                Marker::HoldCleared,
+                Marker::Unreadable {
+                    kind: MarkerKind::Park,
+                },
+            ),
+            (
+                "bare",
+                Marker::HoldCleared,
+                Marker::Bare {
+                    kind: MarkerKind::HoldCleared,
+                    read: Some(Box::new(Marker::HoldCleared)),
+                },
+            ),
+            (
+                "question of an unknown kind",
+                question(QuestionKind::Plan, 7, 1),
+                question(QuestionKind::Unknown, 7, 1),
+            ),
+            (
+                "question's blueprint over 9 digits",
+                question(QuestionKind::Park, MAX, 1),
+                question(QuestionKind::Park, MAX + 1, 1),
+            ),
+            (
+                "question's turn over 9 digits",
+                question(QuestionKind::Plan, 7, MAX),
+                question(QuestionKind::Plan, 7, MAX + 1),
+            ),
+            (
+                "a ticket a block names over 9 digits",
+                blocked(vec![ticket(MAX)]),
+                blocked(vec![ticket(1), ticket(MAX + 1)]),
+            ),
+            ("park's blueprint over 9 digits", park(MAX), park(MAX + 1)),
+            (
+                "finish's blueprint over 9 digits",
+                finish(MAX),
+                finish(MAX + 1),
+            ),
+            (
+                "millwright's blueprint over 9 digits",
+                millwright(MAX),
+                millwright(MAX + 1),
+            ),
+            ("link's blueprint over 9 digits", link(MAX), link(MAX + 1)),
+            ("declined id 0", declined("0"), declined("00")),
+            (
+                "declined id of 1 to 19 digits",
+                declined(&"9".repeat(19)),
+                declined(&"1".repeat(20)),
+            ),
+            (
+                "declined id with no leading zero",
+                declined("10"),
+                declined("010"),
+            ),
+            (
+                "declined id of ASCII digits",
+                declined("12"),
+                declined("12a"),
+            ),
+            ("declined id not empty", declined("1"), declined("")),
+            (
+                "block of 1 to 20 tickets",
+                blocked((1..=20).map(ticket).collect()),
+                blocked((1..=21).map(ticket).collect()),
+            ),
+            (
+                "block of at least 1 ticket",
+                blocked(vec![ticket(1)]),
+                blocked(vec![]),
+            ),
+            (
+                "block names tickets by number",
+                blocked(vec![ticket(1)]),
+                blocked(vec![key.clone()]),
+            ),
+            (
+                "block of this project",
+                blocked(vec![ticket(1)]),
+                blocked(vec![ticket(1), elsewhere()]),
+            ),
+            (
+                "ticket-of any ticket key of this project",
+                Marker::TicketOf(key.clone()),
+                Marker::TicketOf(elsewhere()),
+            ),
+            (
+                "ticket-of a number past 9 digits",
+                Marker::TicketOf(ticket(MAX + 1)),
+                Marker::TicketOf(elsewhere()),
+            ),
+        ];
+        for (clause, ok, bad) in rows {
+            assert!(ok.writable(), "{clause}: {ok:?}");
+            assert!(!bad.writable(), "{clause}: {bad:?}");
+        }
+    }
+
     #[test]
     fn a_question_of_an_unknown_kind_is_never_written() {
         let q = |kind| Marker::Question {
