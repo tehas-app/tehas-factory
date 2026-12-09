@@ -561,10 +561,10 @@ mod tests {
         assert_eq!(menu_file(&home), None);
     }
 
-    /// A view granted without `menu` keeps the plugin ready and its view
-    /// served behind the sign-in; only the menu entry is withheld
-    /// (tehas-app/tehas-factory#4429, the contract and the review table
-    /// both say `menu` is what puts a plugin in the menu).
+    /// A `view:<id>` granted without `menu` keeps the plugin ready and its
+    /// view served behind the sign-in; only the menu entry is withheld.
+    /// The bare v1 word `view` is the one grant that lists without `menu`
+    /// (tehas-app/tehas-factory#4429, ruling A2).
     #[test]
     fn a_view_granted_without_menu_is_ready_and_not_listed() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
@@ -591,11 +591,13 @@ mod tests {
         assert_eq!(menu_file(&home), None);
     }
 
-    /// `listed` takes a plugin only with `menu` among its caps: a view
-    /// alone gives None, `menu` alone gives None, the two together give
-    /// the entry with the granted view.
+    /// `listed` takes a plugin with `menu` or the bare v1 word `view`
+    /// among its caps (tehas-app/tehas-factory#4429, ruling A2): a
+    /// `view:<id>` alone gives None, `menu` alone gives None, the two
+    /// together give the entry with the granted view, and the bare `view`
+    /// alone gives v1's view, in the dock, in place of a panel.
     #[test]
-    fn listed_needs_menu_granted_as_well_as_a_view() {
+    fn listed_takes_menu_or_the_bare_v1_view() {
         use tehas_core::plugin::manifest::{Open, View};
         let shown = Shown {
             label: "Floorplan".to_string(),
@@ -624,6 +626,42 @@ mod tests {
                 "views": [{"id": "map", "label": "map", "url": format!("{base}/map"), "open": "dock"}]
             }))
         );
+        let v1 = Shown {
+            panel: Some("Floorplan map".to_string()),
+            ..shown.clone()
+        };
+        assert_eq!(
+            listed("floorplan", &v1, &[Cap::View], base),
+            Some(serde_json::json!({
+                "name": "floorplan",
+                "label": "Floorplan",
+                "views": [{"id": "view", "label": "Floorplan map", "url": base, "open": "dock"}]
+            }))
+        );
+    }
+
+    /// `menu` with no view granted leaves the plugin ready but out of the
+    /// menu: the entry names views, and there is none to name (ruling A2
+    /// on tehas-app/tehas-factory#4429).
+    #[test]
+    fn a_plugin_granted_only_menu_is_ready_and_not_listed() {
+        let m = manifest(r#""menu""#);
+        let (home, mut x) = good(
+            "plugin-update-menu-no-view",
+            &[("tehas-plugin.json", &m)],
+        );
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
+        x.on("gc --prune=now", ok(""));
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} menu")),
+            ("TEHAS_DOMAIN", "demo.example.org".to_string()),
+            ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
+        ]);
+        let said = step(&mut x, &home, &get);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(menu_file(&home), None);
     }
 
     #[test]
