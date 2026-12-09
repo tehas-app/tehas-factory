@@ -1,0 +1,148 @@
+//! The laws of the vouched set's file: its owner, its mode, a link in its
+//! place, and each shape off the format, refused with the reason said and
+//! nothing vouched. The match of a set against a delivered package, the
+//! claim against the tag's release and a digest that differs, are the
+//! blessing source's laws, beside it in core.
+
+use super::*;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use tehas_core::testdir::TestDir;
+
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn entry() -> serde_json::Value {
+    serde_json::json!({"obeya": {
+        "annex": "obeya", "tag": "v2.0.0-rc.2", "key_sha256": SHA,
+        "plugins": [{"name": "panel", "repo_id": "R_kgDOH3xk7c",
+                     "commit": COMMIT, "package_sha256": SHA}]
+    }})
+}
+
+/// The instance folder with `vouched.json` holding `text`, mode `mode`, and
+/// this account's uid and gid as the folder's own file answers them.
+fn with(name: &str, text: &str, mode: u32) -> (TestDir, Option<u32>, Option<u32>) {
+    let dir = TestDir::new(name);
+    let path = dir.join(FILE);
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    let meta = fs::metadata(&path).unwrap();
+    (dir, Some(meta.uid()), Some(meta.gid()))
+}
+
+fn finding(dir: &Path, uid: Option<u32>, gid: Option<u32>) -> Option<String> {
+    held(dir, uid, gid).1
+}
+
+#[test]
+fn a_file_industry_pushed_as_this_account_mode_600_is_read() {
+    let (dir, uid, gid) = with("vouched-ok", &entry().to_string(), 0o600);
+    let (blessing, said) = held(&dir, uid, gid);
+    assert_eq!(said, None);
+    assert_ne!(blessing, Blessing::none(), "the set is held");
+}
+
+#[test]
+fn no_file_vouches_for_nothing_and_says_nothing() {
+    let dir = TestDir::new("vouched-none");
+    let (blessing, said) = held(&dir, Some(0), Some(0));
+    assert_eq!(blessing, Blessing::none());
+    assert_eq!(said, None);
+}
+
+#[test]
+fn a_file_of_another_owner_is_refused() {
+    let (dir, uid, gid) = with("vouched-owner", &entry().to_string(), 0o600);
+    let other = uid.map(|u| u.wrapping_add(1));
+    let said = finding(&dir, other, gid).expect("refused");
+    assert!(said.contains("not owned by this account"), "{said}");
+    // With no uid known, no file is ours.
+    assert!(finding(&dir, None, gid).is_some());
+}
+
+#[test]
+fn a_mode_wider_than_the_rule_allows_is_refused() {
+    let (dir, uid, gid) = with("vouched-mode", &entry().to_string(), 0o602);
+    let said = finding(&dir, uid, gid).expect("refused");
+    assert!(said.contains("writable by everyone"), "{said}");
+    let (dir, uid, gid) = with("vouched-group", &entry().to_string(), 0o620);
+    let other = gid.map(|g| g.wrapping_add(1));
+    let said = finding(&dir, uid, other).expect("refused");
+    assert!(said.contains("another group"), "{said}");
+    // The account's own group may write it, as for the instance's files.
+    assert_eq!(finding(&dir, uid, gid), None);
+}
+
+#[test]
+fn a_link_in_place_of_the_file_is_refused_never_followed() {
+    let (target, uid, gid) = with("vouched-target", &entry().to_string(), 0o600);
+    let dir = TestDir::new("vouched-link");
+    symlink(target.join(FILE), dir.join(FILE)).unwrap();
+    let said = finding(&dir, uid, gid).expect("refused");
+    assert!(said.contains("is a link"), "{said}");
+    let dangling = TestDir::new("vouched-dangling");
+    symlink(dangling.join("nowhere"), dangling.join(FILE)).unwrap();
+    assert!(finding(&dangling, uid, gid).is_some());
+}
+
+#[test]
+fn a_folder_in_place_of_the_file_is_refused() {
+    let dir = TestDir::new("vouched-folder");
+    fs::create_dir(dir.join(FILE)).unwrap();
+    let uid = Some(fs::metadata(dir.join(FILE)).unwrap().uid());
+    assert!(finding(&dir, uid, None).is_some());
+}
+
+#[test]
+fn each_shape_off_the_format_is_refused_with_its_reason() {
+    let off = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = entry();
+        f(&mut v);
+        v.to_string()
+    };
+    for (text, why) in [
+        (
+            off(&|v| v["obeya"]["annex_release"] = "2.0".into()),
+            "unknown field",
+        ),
+        (
+            off(&|v| v["obeya"]["annex"] = "kanban".into()),
+            "names the annex kanban",
+        ),
+        (
+            off(&|v| v["obeya"]["tag"] = "v2.0".into()),
+            "no release tag",
+        ),
+        (
+            off(&|v| v["obeya"]["tag"] = "v2.0.0-foo.1".into()),
+            "no release tag",
+        ),
+        (
+            off(&|v| v["obeya"]["tag"] = "2.0.0".into()),
+            "no release tag",
+        ),
+        (
+            off(&|v| v["obeya"]["plugins"][0]["package_sha256"] = "abc".into()),
+            "not a sha256",
+        ),
+        ("not json".to_string(), "does not read"),
+    ] {
+        let (dir, uid, gid) = with("vouched-shape", &text, 0o600);
+        let said = finding(&dir, uid, gid).expect("refused");
+        assert!(said.contains(why), "{text}: {said}");
+        assert!(
+            said.starts_with("plugins: the vouched set is refused"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_set_and_an_entry_with_no_plugins_are_read_and_vouch_for_no_plugin() {
+    let mut empty = entry();
+    empty["obeya"]["plugins"] = serde_json::json!([]);
+    for text in ["{}".to_string(), empty.to_string()] {
+        let (dir, uid, gid) = with("vouched-empty", &text, 0o600);
+        assert_eq!(finding(&dir, uid, gid), None, "{text}");
+    }
+}

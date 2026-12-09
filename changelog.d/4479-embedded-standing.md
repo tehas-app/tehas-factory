@@ -9,5 +9,12 @@
   industry's set names its annex at the same release tag and key with a
   record equal in name, repository id, commit and package digest. A
   vouched set with any fault is refused whole, and a vouch never blesses
-  a plugin installed on its own. No command takes the set or a package
-  yet (#4479).
+  a plugin installed on its own (#4479).
+- `tehas update`, with plugins on, reads industry's vouched set from
+  `vouched.json` in the instance folder, which industry pushes as the
+  factory's account. A file of another owner, one another account can
+  write, a link in its place, or a set off the format is refused with
+  its reason as a finding, leaves no plugin standing embedded, and does
+  not change the update's exit. `tehas plugin --json` gains `standing`
+  and `standing_why` for each plugin; a plugin of `TEHAS_PLUGINS` stands
+  `none`, installed on its own (#4479).

@@ -406,9 +406,18 @@ standing as soon as industry no longer vouches for that release: the
 annex turned off or removed, a new release, or a new release key. The
 release its manifest claims in `requires.annex` is the major and minor
 of the release tag, `2.0` for `v2.0.0-rc.2`. A plugin installed on its
-own whose manifest names an annex is refused at the read. No command
-takes the vouched set or an annex package yet: this is the rule the host
-keeps once one does (tehas-app/tehas-factory#4479).
+own whose manifest names an annex is refused at the read.
+
+Industry pushes the vouched set as `vouched.json` into the instance
+folder, as the factory's account, mode 600, and that push is all the
+trust it has. `tehas update` reads it with plugins on and refuses it
+unless it is a regular file of this account that no other account can
+write; a link in its place is refused. A refused file is said by the
+update with its reason, leaves no plugin standing embedded, and changes
+nothing else. `tehas plugin --json` shows each plugin's `standing` and
+`standing_why`. No annex package reaches a factory yet, so a plugin of
+`TEHAS_PLUGINS` always stands `none`: it is installed on its own
+(tehas-app/tehas-factory#4479).
 
 ## The reference plugin: Floorplan
 

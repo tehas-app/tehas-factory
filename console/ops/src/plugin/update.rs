@@ -99,13 +99,21 @@ fn second_weighing<'a>(
 /// only when it runs, so a changed setting applies and nothing starts it.
 pub const GATE: &str = "tehas-plugin-gate.service";
 
-pub fn step(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String) -> Said {
+/// With the feature on, the step also reads industry's vouched set from
+/// the instance folder `instance` (2.2, "The embedded standing"): a
+/// refused file is a finding with its reason, and refuses no plugin, so
+/// the update's exit is unchanged. No annex package is delivered to the
+/// factory yet, so the set gives no plugin of TEHAS_PLUGINS a standing:
+/// each is installed on its own. With the feature off it is not read.
+pub fn step(x: &mut dyn Exec, home: &Path, instance: &Path, get: &dyn Fn(&str) -> String) -> Said {
     let mut said = Said::default();
     if !tehas_core::features::on_in("plugins", get) {
         menued(home, &[], &mut said);
         return said;
     }
     plugins(x, home, get, &mut said);
+    let (_, finding) = super::vouched::held(instance, crate::account::uid(), crate::account::gid());
+    said.lines.extend(finding);
     let args = ["--user", "try-restart", GATE];
     let d = x.run(&Cmd::new(
         "systemctl",
@@ -343,12 +351,35 @@ mod tests {
         vars(&all)
     }
 
+    /// A refused vouched set is a finding of the step, with its reason,
+    /// and refuses nothing: the update's exit stays as it was. With the
+    /// feature off the file is not read at all.
+    #[test]
+    fn a_refused_vouched_set_is_a_finding_and_no_refusal() {
+        let home = TestDir::new("plugin-update-vouched");
+        let instance = TestDir::new("plugin-update-vouched-instance");
+        fs::write(instance.join("vouched.json"), "{\"Obeya\":{}}").unwrap();
+        let mut x = Fake::new();
+        x.on("systemctl", ok(""));
+        let said = step(&mut x, &home, &instance, &on(&[]));
+        assert!(!said.refused);
+        assert!(
+            said.lines
+                .iter()
+                .any(|l| l.starts_with("plugins: the vouched set is refused")),
+            "{:?}",
+            said.lines
+        );
+        let mut x = Fake::new();
+        assert_eq!(step(&mut x, &home, &instance, &vars(&[])), Said::default());
+    }
+
     #[test]
     fn with_the_feature_off_nothing_is_run() {
         let home = TestDir::new("plugin-update-off");
         let mut x = Fake::new();
         let get = vars(&[("TEHAS_PLUGINS", format!("floorplan={URL}@{C}"))]);
-        assert_eq!(step(&mut x, &home, &get), Said::default());
+        assert_eq!(step(&mut x, &home, &home, &get), Said::default());
         assert!(x.ran.is_empty());
     }
 
@@ -370,7 +401,7 @@ mod tests {
                 format!("{C} product needs:specs"),
             ),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert!(said.refused);
         assert!(
             said.lines[0].contains("needs:specs: is not a grant 2.0 knows"),
@@ -397,7 +428,7 @@ mod tests {
         x.on("update-ref -d", ok(""));
         x.on("gc --prune=now", ok(""));
         assert_eq!(
-            step(&mut x, &home, &get),
+            step(&mut x, &home, &home, &get),
             Said {
                 lines: vec!["plugin floorplan: ready".to_string()],
                 refused: false
@@ -406,7 +437,7 @@ mod tests {
         assert!(x.ran_any(&format!("update-ref -d refs/tehas/{}", "f".repeat(40))));
         assert!(x.ran_any("gc --prune=now --quiet"));
         let get = on(&[("TEHAS_PLUGINS", format!("floorplan={URL}@{C}"))]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert!(said.refused);
         assert_eq!(
             said.lines,
@@ -420,7 +451,7 @@ mod tests {
         x.on("systemctl", ok(""));
         fs::create_dir_all(prepare::root(&home).join("not-a-name")).unwrap();
         let get = on(&[]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             ["plugin floorplan: removed, as TEHAS_PLUGINS no longer names it"]
@@ -435,18 +466,18 @@ mod tests {
         let (home, mut x) = good("plugin-update-gate", &[]);
         x.on("systemctl", ok(""));
         let get = on(&[]);
-        step(&mut x, &home, &get);
+        step(&mut x, &home, &home, &get);
         assert!(x.ran_any("systemctl --user try-restart tehas-plugin-gate.service"));
         let mut x = Fake::new();
         x.on("systemctl", fails("unit failed"));
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             ["plugins: systemctl could not restart tehas-plugin-gate.service: unit failed"]
         );
         assert!(!said.refused);
         let mut x = Fake::new();
-        step(&mut x, &home, &vars(&[]));
+        step(&mut x, &home, &home, &vars(&[]));
         assert!(!x.ran_any("systemctl"));
     }
 
@@ -486,7 +517,12 @@ mod tests {
             ])
         };
         // The manifest asks for debts too; a grant without it refuses the plugin.
-        let said = step(&mut x, &home, &set("menu view:map view:health view:debts"));
+        let said = step(
+            &mut x,
+            &home,
+            &home,
+            &set("menu view:map view:health view:debts"),
+        );
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         let base = "https://plugin-floorplan-demo.example.org";
         assert_eq!(
@@ -504,13 +540,18 @@ mod tests {
             0o644
         );
         // Refused at the pin, or the feature off: the file goes.
-        let said = step(&mut x, &home, &set("menu view:map"));
+        let said = step(&mut x, &home, &home, &set("menu view:map"));
         assert!(said.refused);
         assert_eq!(menu_file(&home), None);
-        step(&mut x, &home, &set("menu view:map view:health view:debts"));
+        step(
+            &mut x,
+            &home,
+            &home,
+            &set("menu view:map view:health view:debts"),
+        );
         assert!(menu_file(&home).is_some());
         let off = on(&[("TEHAS_PLUGIN", "off".to_string())]);
-        step(&mut x, &home, &off);
+        step(&mut x, &home, &home, &off);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -538,7 +579,7 @@ mod tests {
             domain.clone(),
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(
             menu_file(&home).unwrap(),
@@ -550,7 +591,7 @@ mod tests {
             ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
             domain.clone(),
         ]);
-        assert!(step(&mut x, &home, &get).refused);
+        assert!(step(&mut x, &home, &home, &get).refused);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -588,7 +629,7 @@ mod tests {
         )
         .unwrap();
         made(&old);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             [
@@ -599,12 +640,12 @@ mod tests {
         assert!(!runs::view(&home, "floorplan").exists());
         // A view made at the pin stays.
         made(C);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(runs::view_made_at(&home, "floorplan").as_deref(), Some(C));
         // A view that says no commit, from before the record, goes too.
         fs::remove_file(runs::view_commit(&runs::view(&home, "floorplan"))).unwrap();
-        step(&mut x, &home, &get);
+        step(&mut x, &home, &home, &get);
         assert!(!runs::view(&home, "floorplan").exists());
     }
 
@@ -661,7 +702,7 @@ mod tests {
                 .map(|p| p["name"].as_str().unwrap().to_string())
                 .collect()
         };
-        let said = step(&mut x, &home, &pins(true));
+        let said = step(&mut x, &home, &home, &pins(true));
         assert_eq!(
             said.lines,
             [
@@ -697,7 +738,7 @@ mod tests {
         assert_eq!(menu_names(&home), ["floorplan"]);
         // Out of the off list: the record flips to on, it builds, and its
         // entry joins the menu.
-        let said = step(&mut x, &home, &pins(false));
+        let said = step(&mut x, &home, &home, &pins(false));
         assert_eq!(
             said.lines,
             ["plugin github: ready", "plugin floorplan: ready"]
@@ -737,7 +778,7 @@ mod tests {
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
             ("TEHAS_PLUGINS_OFF", "floorplan".to_string()),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             ["plugin floorplan: off: named in TEHAS_PLUGINS_OFF"]
