@@ -93,6 +93,9 @@
   "requires-annex.json": [
     "requires.annex: not a part tehas knows: the word annex is reserved for an embedded plugin's annex claim"
   ],
+  "requires-keys-over.json": [
+    "requires: at most 4 keys: the parts it needs, one annex need, and the annex claim"
+  ],
   "requires-range.json": [
     "requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
   ],
