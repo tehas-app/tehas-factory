@@ -855,7 +855,7 @@ pub trait TicketWrites: Tickets {
     /// adapter's table gives it, whatever the state of the others. A
     /// project's own mark is `ensure_mark`'s: `Refused(Invalid)` here.
     /// A component that cannot make one mark alone answers
-    /// `Refused(Unsupported)`.
+    /// `Refused(Unsupported)` (Decided 127).
     fn prepare_one(&mut self, mark: &Mark) -> Did {
         let _ = mark;
         Err(Outcome::Refused(crate::Refusal::Unsupported))

@@ -2867,7 +2867,7 @@ interface site {
     /// adapter's table gives it, whatever the state of the others. A
     /// project's own mark is `ensure_mark`'s: `Refused(Invalid)` here.
     /// A component that cannot make one mark alone answers
-    /// `Refused(Unsupported)`.
+    /// `Refused(Unsupported)` (Decided 127).
     prepare-one: func(mark: mark) -> result<_, outcome>;
     /// Make sure a project's own mark exists. Already there is done. Its
     /// colour and text are made to match where the site has them and the
