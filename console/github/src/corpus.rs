@@ -945,7 +945,7 @@ mod tests {
             for q in [
                 "q=repo:acme/widgets is:issue",
                 "q=repo:Acme/Widgets is:issue is:open",
-                "q= repo:acme/widgets  is:issue label:\"tehas:ready\" sort:updated-desc ",
+                "q= repo:acme/widgets  is:issue label:\"kind:bug\" sort:updated-desc ",
                 "q=repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
                 "q=repo:acme/widgets is:issue label:\"a\",\"b c\" -label:x",
                 "q=repo:acme/widgets is:issue in:title \"repo:evil/secrets\" \"org:evil\" word",

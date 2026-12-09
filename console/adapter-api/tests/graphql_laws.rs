@@ -505,13 +505,13 @@ fn searches() -> Call {
 }
 
 /// What the gate answers a search for `q`, and whether it sent it.
-fn search_for(q: serde_json::Value) -> Result<(), Rule> {
+fn search_for(q: impl serde::Serialize) -> Result<(), Rule> {
     let mut g = gate();
     g.begin(searches(), soon(), None).unwrap();
     let body = serde_json::json!({"operation": "SearchIssues", "variables": {"q": q, "first": 5}});
     match g.request(post(&body.to_string())) {
         Ok(_) => {
-            assert_eq!(sent(&g, 0, "/variables/q"), q.to_string());
+            assert_eq!(sent(&g, 0, "/variables/q"), js(&q));
             Ok(())
         }
         Err(e) => {
@@ -631,7 +631,7 @@ fn our_own_repository_in_a_search_string_passes() {
     for q in [
         "repo:acme/widgets is:issue",
         "repo:Acme/Widgets is:issue is:open",
-        " repo:acme/widgets  is:issue label:\"tehas:ready\" sort:updated-desc ",
+        " repo:acme/widgets  is:issue label:\"kind:bug\" sort:updated-desc ",
         "repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
         "repo:acme/widgets is:issue label:\"a\",\"b c\" -label:x",
         "repo:acme/widgets is:issue in:title \"repo:evil/secrets\" \"org:evil\" word",
