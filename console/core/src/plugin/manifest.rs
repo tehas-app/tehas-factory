@@ -412,20 +412,6 @@ fn line(v: &Value, field: &str, max: usize, out: &mut Refusals) -> Option<String
     Some(s.to_string())
 }
 
-/// The commit an embedded plugin claims it was built from: 40 lowercase
-/// hex digits (std4 §4). Shape only: what it was built from is decided by
-/// the vouched set, not by this string.
-fn commit_hex(v: &Value, out: &mut Refusals) -> Option<String> {
-    let hex = |b: u8| b.is_ascii_hexdigit() && !b.is_ascii_uppercase();
-    match v.as_str() {
-        Some(s) if s.len() == 40 && s.bytes().all(hex) => Some(s.to_string()),
-        _ => {
-            out.say(format!("commit {v}: expected 40 lowercase hex digits"));
-            None
-        }
-    }
-}
-
 /// Whole seconds within `bounds`. A float is not whole seconds here:
 /// `as_u64` reads only what the JSON holds as a whole number, so a float
 /// is refused, not even a whole one, as the reader has always done.
@@ -1129,7 +1115,20 @@ fn read_at(
     let mut embedded = Embedded::default();
     if under.is_some() {
         embedded.repo_id = field("repo_id").and_then(|v| line(v, "repo_id", REPO_ID_MAX, &mut out));
-        embedded.commit = field("commit").and_then(|v| commit_hex(v, &mut out));
+        // The commit an embedded plugin claims it was built from: 40
+        // lowercase hex digits (std4 §4). Shape only: what it was built
+        // from is decided by the vouched set, not by this string.
+        if let Some(v) = field("commit") {
+            let hex = |b: u8| b.is_ascii_hexdigit() && !b.is_ascii_uppercase();
+            let holds = v
+                .as_str()
+                .is_some_and(|s| s.len() == 40 && s.bytes().all(hex));
+            if holds {
+                embedded.commit = v.as_str().map(str::to_string);
+            } else {
+                out.say(format!("commit {v}: expected 40 lowercase hex digits"));
+            }
+        }
     }
 
     let mut asks: Vec<String> = Vec::new();
