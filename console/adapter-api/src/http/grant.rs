@@ -196,6 +196,11 @@ impl Operation {
     /// The operation `name` of `kind`, whose text `text` is and whose
     /// sha256 `sha256` is: a text that defines exactly that one operation,
     /// with fragments beside it alone, or the reason it is not one.
+    ///
+    /// The hash check proves only that the text and the hash agree. The
+    /// caller takes `sha256` from the signed vetted entry or the host's
+    /// corpus, never from the plugin's own `dist/operations.json`, whose
+    /// text and hash a plugin writes together.
     pub fn new(name: &str, kind: Kind, sha256: &str, text: &str) -> Result<Operation, String> {
         let sum: String = Sha256::digest(text.as_bytes())
             .iter()
@@ -406,10 +411,14 @@ impl Call {
     /// write in a call of no writes, and no two routes of one origin and
     /// method of another class (write or idempotent) that can name one
     /// path, a trailing slash read as absent and a literal in any case, so
-    /// a request is charged the same whichever route names it. A route of a
-    /// persisted operation keeps the rules of one (`persisted_ok`), and no route of no
-    /// operation names its path: a mutation and a query on one path are
-    /// two classes, so one call never mixes them.
+    /// a request is charged the same whichever route names it.
+    ///
+    /// A route of a persisted operation has no path variable, takes a
+    /// body, fills its variables from the instance alone, each once, and
+    /// sends a mutation on a write route or a query on a read route; no
+    /// two routes send one operation, and no route of no operation names
+    /// its path. A mutation and a query on one path are two classes, so
+    /// one call never mixes them.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
         for (i, r) in self.routes.iter().enumerate() {
             let at = format!("{} {} {}", self.method, r.method, r.path);
