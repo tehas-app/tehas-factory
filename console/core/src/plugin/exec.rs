@@ -1,8 +1,13 @@
 //! The commands a plugin's fetch runs, behind one seam so the tests answer
 //! for git. [`Host`] runs them; a test's [`Exec`] records them and says what
-//! each answered.
+//! each answered. Here too are the fixed settings of a read of a clone
+//! ([`local_git`]) and the blob reader ([`Blobs`]), which the narrow view
+//! and the core's answers to a run's `git.*` calls share, so the rules of a
+//! fixed git run are written once.
 
-use std::process::{Command, Stdio};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// How a command's git is given the host's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +84,10 @@ fn last_of(err: &[u8]) -> String {
     s[at..].to_string()
 }
 
-pub(crate) fn command(cmd: &Cmd) -> Command {
+/// The [`Command`] of `cmd`: a git run loses the environment's `GIT_*`
+/// and gets no prompt, and a local read no config of the host's or the
+/// system's, so only the repository's own speaks.
+pub fn command(cmd: &Cmd) -> Command {
     let mut c = Command::new(&cmd.program);
     c.args(&cmd.args).stdin(Stdio::null());
     if cmd.git != Git::No {
@@ -114,6 +122,99 @@ impl Exec for Host {
                 err: format!("{}: {e}", cmd.program),
             },
         }
+    }
+}
+
+/// git on the clone with its fixed settings, then `args`: no replaced
+/// objects, `safe.directory` the clone alone, no hooks and no file system
+/// monitor, and (by [`Git::Local`]) no config of the host or the system.
+pub fn local_git(clone: &Path, args: &[&str]) -> Cmd {
+    let c = clone.display().to_string();
+    let mut all = vec![
+        "--no-replace-objects".to_string(),
+        "-C".to_string(),
+        c.clone(),
+        "-c".to_string(),
+        format!("safe.directory={c}"),
+        "-c".to_string(),
+        "core.hooksPath=/dev/null".to_string(),
+        "-c".to_string(),
+        "core.fsmonitor=false".to_string(),
+    ];
+    all.extend(args.iter().map(|a| a.to_string()));
+    Cmd::git(Git::Local, all)
+}
+
+/// `git cat-file --batch` on the clone: one blob at a time, streamed.
+pub struct Blobs {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+}
+
+impl Blobs {
+    pub fn open(clone: &Path) -> Result<Blobs, String> {
+        let mut child = command(&local_git(clone, &["cat-file", "--batch"]))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot read the blobs: {e}"))?;
+        let input = child.stdin.take();
+        let output = child.stdout.take().map(BufReader::new);
+        match (input, output) {
+            (Some(i), Some(o)) => Ok(Blobs {
+                child,
+                input: Some(i),
+                output: o,
+            }),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("the blob reader has no pipes".to_string())
+            }
+        }
+    }
+
+    /// The blob `object` into `to`. Ok(false): it is longer than `max`, and
+    /// nothing of it was written. Err: not a blob, or git stopped.
+    pub fn read(&mut self, object: &str, max: u64, to: &mut dyn Write) -> Result<bool, String> {
+        let fail = |e: io::Error| format!("blob {object}: {e}");
+        let input = self.input.as_mut().ok_or("the blob reader is closed")?;
+        input
+            .write_all(format!("{object}\n").as_bytes())
+            .and_then(|()| input.flush())
+            .map_err(fail)?;
+        let mut head = String::new();
+        self.output.read_line(&mut head).map_err(fail)?;
+        let words: Vec<&str> = head.trim_end().split(' ').collect();
+        let size = match words.as_slice() {
+            [o, "blob", size] if *o == object => size.parse::<u64>().ok(),
+            _ => None,
+        }
+        .ok_or_else(|| format!("{object} is not a blob: {}", head.trim_end()))?;
+        let body = (&mut self.output).take(size);
+        let kept = size <= max;
+        let copied = if kept {
+            io::copy(&mut { body }, to)
+        } else {
+            io::copy(&mut { body }, &mut io::sink())
+        }
+        .map_err(fail)?;
+        let mut end = [0u8; 1];
+        self.output.read_exact(&mut end).map_err(fail)?;
+        if copied != size || end != *b"\n" {
+            return Err(format!("blob {object} cut short"));
+        }
+        Ok(kept)
+    }
+}
+
+impl Drop for Blobs {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

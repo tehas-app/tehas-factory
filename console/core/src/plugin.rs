@@ -9,6 +9,7 @@
 pub mod dist;
 pub mod draft;
 pub mod enablement;
+pub mod exec;
 pub mod fetch;
 #[cfg(test)]
 pub(crate) mod fixtures;

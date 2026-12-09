@@ -5,13 +5,13 @@
 //! clone's config reaches it. git runs with no config but the repository's,
 //! `safe.directory` the clone alone, no hooks and no replaced objects.
 
-use super::exec::{command, Cmd, Git};
+use super::exec::{command, local_git as git, Blobs};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tehas_core::grammar::commit_id;
 use tehas_core::plugin::narrow::{self, Rules, LINK_MAX};
@@ -89,24 +89,6 @@ pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result
     }
 }
 
-/// git on the clone with its fixed settings, then `args`.
-fn git(clone: &Path, args: &[&str]) -> Cmd {
-    let c = clone.display().to_string();
-    let mut all = vec![
-        "--no-replace-objects".to_string(),
-        "-C".to_string(),
-        c.clone(),
-        "-c".to_string(),
-        format!("safe.directory={c}"),
-        "-c".to_string(),
-        "core.hooksPath=/dev/null".to_string(),
-        "-c".to_string(),
-        "core.fsmonitor=false".to_string(),
-    ];
-    all.extend(args.iter().map(|a| a.to_string()));
-    Cmd::git(Git::Local, all)
-}
-
 /// A directory made with mode 0755, its parents too when `all`.
 fn mkdir(path: &Path, all: bool) -> io::Result<()> {
     fs::DirBuilder::new()
@@ -132,79 +114,6 @@ fn write(blobs: &mut Blobs, tmp: &Path, p: &narrow::Placed) -> Result<(), String
         return Err(format!("blob of {} too long", p.path));
     }
     file.flush().map_err(fail)
-}
-
-/// `git cat-file --batch` on the clone: one blob at a time, streamed.
-struct Blobs {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-}
-
-impl Blobs {
-    fn open(clone: &Path) -> Result<Blobs, String> {
-        let mut child = command(&git(clone, &["cat-file", "--batch"]))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("cannot read the blobs: {e}"))?;
-        let input = child.stdin.take();
-        let output = child.stdout.take().map(BufReader::new);
-        match (input, output) {
-            (Some(i), Some(o)) => Ok(Blobs {
-                child,
-                input: Some(i),
-                output: o,
-            }),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err("the blob reader has no pipes".to_string())
-            }
-        }
-    }
-
-    /// The blob `object` into `to`. Ok(false): it is longer than `max`, and
-    /// nothing of it was written. Err: not a blob, or git stopped.
-    fn read(&mut self, object: &str, max: u64, to: &mut dyn Write) -> Result<bool, String> {
-        let fail = |e: io::Error| format!("blob {object}: {e}");
-        let input = self.input.as_mut().ok_or("the blob reader is closed")?;
-        input
-            .write_all(format!("{object}\n").as_bytes())
-            .and_then(|()| input.flush())
-            .map_err(fail)?;
-        let mut head = String::new();
-        self.output.read_line(&mut head).map_err(fail)?;
-        let words: Vec<&str> = head.trim_end().split(' ').collect();
-        let size = match words.as_slice() {
-            [o, "blob", size] if *o == object => size.parse::<u64>().ok(),
-            _ => None,
-        }
-        .ok_or_else(|| format!("{object} is not a blob: {}", head.trim_end()))?;
-        let body = (&mut self.output).take(size);
-        let kept = size <= max;
-        let copied = if kept {
-            io::copy(&mut { body }, to)
-        } else {
-            io::copy(&mut { body }, &mut io::sink())
-        }
-        .map_err(fail)?;
-        let mut end = [0u8; 1];
-        self.output.read_exact(&mut end).map_err(fail)?;
-        if copied != size || end != *b"\n" {
-            return Err(format!("blob {object} cut short"));
-        }
-        Ok(kept)
-    }
-}
-
-impl Drop for Blobs {
-    fn drop(&mut self) {
-        drop(self.input.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 #[cfg(test)]

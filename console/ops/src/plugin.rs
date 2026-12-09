@@ -6,7 +6,9 @@
 //! plugin's built tests on the operator against the fakes (test.rs).
 
 mod check;
-pub mod exec;
+/// The command seam lives in the core crate, beside the core's answers to
+/// a run's channel that run git through it.
+pub use tehas_core::plugin::exec;
 pub mod narrow;
 pub mod prepare;
 mod ready;
