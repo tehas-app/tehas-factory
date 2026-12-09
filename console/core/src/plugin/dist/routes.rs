@@ -793,6 +793,67 @@ mod tests {
         }
     }
 
+    const CLIMB: &str = "a route's path climbs above its root";
+
+    /// The path read whole: decoded, its `.` dropped and each `..` taken
+    /// back, then split, so an escaped `/` or a step up hides no segment.
+    #[test]
+    fn an_escaped_slash_or_a_step_up_hides_no_endpoint() {
+        let word = &endpoint()[1..];
+        for path in [
+            format!("/%2F{word}"),
+            format!("/%2f{word}"),
+            format!("/x/..%2F{word}"),
+            format!("/x/y/%2E%2E/..%2F{word}"),
+            format!("{}/.", endpoint()),
+            format!("{}/%2e/", endpoint()),
+            format!("{}/x/..", endpoint()),
+        ] {
+            assert_eq!(rest_at(&path, &[]).as_deref(), Some(ENDPOINT), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_slash_or_a_step_up_hides_no_search() {
+        let keys = &[("q", "text(256)"), ("title", "text(10)")];
+        for path in [
+            "/x/..%2Fsearch/issues",
+            "/a/%2E%2E/%2Fsearch/issues",
+            "/%2Fsearch/issues",
+            "/x/%2e/..%2fsearch",
+        ] {
+            assert_eq!(rest_at(path, keys).as_deref(), Some(SEARCH), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_climbs_above_its_root_is_refused() {
+        for path in [
+            format!("/%2e%2e{}", endpoint()),
+            "/..".to_string(),
+            "/x/../..".to_string(),
+            "/x/%2E%2E%2F%2e%2e/items".to_string(),
+        ] {
+            assert_eq!(rest_at(&path, &[]).as_deref(), Some(CLIMB), "{path}");
+        }
+    }
+
+    /// An escaped `/` that names no endpoint or search passes, and so does
+    /// a segment a `..` takes back.
+    #[test]
+    fn a_decoded_path_of_no_endpoint_or_search_passes() {
+        let text = &[("title", "text(10)"), ("Q", "number")];
+        for path in [
+            "/items/%2Fx/notes".to_string(),
+            "/items/a%2Fb/%2e/notes".to_string(),
+            "/search/..%2Fitems".to_string(),
+            "/x/%2E%2E/search%2F..".to_string(),
+            format!("{}/..%2Fitems", endpoint()),
+        ] {
+            assert_eq!(rest_at(&path, text), None, "{path}");
+        }
+    }
+
     /// Every route table in the tree still loads: the schema's sample.
     /// The built-in GitHub adapter is native and carries no routes.json.
     #[test]
