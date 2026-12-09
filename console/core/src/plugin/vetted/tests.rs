@@ -333,6 +333,18 @@ fn a_wrong_signer_is_refused_naming_its_field() {
 }
 
 #[test]
+fn the_sealed_token_answers_its_parts_to_the_module() {
+    // The accessors are the only way in to the token's parts, and the
+    // token answers exactly what the verifier put in.
+    let bytes = list_bytes_of(7);
+    let list = parse(&bytes).expect("the fixture parses");
+    let token = Verified::for_fixture(list.clone(), 7, signer());
+    assert_eq!(token.list(), &list);
+    assert_eq!(token.serial(), 7);
+    assert_eq!(token.signer(), &signer());
+}
+
+#[test]
 fn a_lower_serial_is_discarded() {
     let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
     let out = accept_candidate(

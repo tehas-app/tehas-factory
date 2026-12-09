@@ -153,7 +153,8 @@ pub enum VerifyFailure {
 /// the identity check, in one token no code outside the verifier can
 /// build. The two constructors are the only ones: `sealed`, the adapter
 /// of `verify.rs` alone, and `for_fixture`, the fixture verifier of the
-/// tests alone. A holder reads the parts and cannot make or change one.
+/// tests alone. This module's rules read the parts through the accessors
+/// here, and no one outside the two constructors makes or changes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verified {
     list: VettedList,
@@ -188,18 +189,23 @@ impl Verified {
         }
     }
 
-    /// The parsed list the verdict carries.
-    pub fn list(&self) -> &VettedList {
+    /// The parsed list the verdict carries. Read by the accept and
+    /// auto-approval rules alone: no code outside this module holds the
+    /// token's parts.
+    fn list(&self) -> &VettedList {
         &self.list
     }
 
     /// The serial the verifier read off the list.
-    pub fn serial(&self) -> Serial {
+    fn serial(&self) -> Serial {
         self.serial
     }
 
-    /// The certificate's claims the identity check accepted.
-    pub fn signer(&self) -> &SigningIdentity {
+    /// The certificate's claims the identity check accepted. Tests only
+    /// for now: the rules read the list and the serial, and a production
+    /// reader takes this accessor out of the gate when one arrives.
+    #[cfg(test)]
+    fn signer(&self) -> &SigningIdentity {
         &self.signer
     }
 }
@@ -739,8 +745,9 @@ pub struct Active {
 /// The accepted state: one record, written in one transaction (4.1).
 /// The record's keys are closed: only the accept rule of
 /// [`accept_candidate`] moves a record forward through `merged`, the
-/// constructors here start one, and the readers are the way in from
-/// outside. None of these compile, written from another crate:
+/// constructors here start one, and the fields are read through the
+/// accessors here, by this module's rules alone. None of these compile,
+/// written from another crate:
 ///
 /// Each forbidden line below sits in a snippet that is otherwise the
 /// same as the plain snippet that follows it, so a failure there is the
@@ -881,7 +888,7 @@ impl AcceptedRecord {
     /// Whether the host knows this commit of this repository as revoked.
     /// Only a validly signed list ever put it here (4.1).
     pub fn is_revoked(&self, repo: &str, commit: &str) -> bool {
-        self.revocations
+        self.revocations()
             .iter()
             .any(|r| r.repo == repo && r.commit == commit)
     }
@@ -889,13 +896,13 @@ impl AcceptedRecord {
     /// Whether new commits may be auto-approved: an expired list turns
     /// that off and nothing else (4.1).
     pub fn auto_approvable(&self, now: Now) -> bool {
-        now.0 < self.expires
+        now.0 < self.expires()
     }
 
     /// The list's age, from the host's last successful fetch and
     /// verification, never from the signing time.
     pub fn age(&self, now: Now) -> i64 {
-        now.0.saturating_sub(self.last_fetch)
+        now.0.saturating_sub(self.last_fetch())
     }
 
     /// Some(age) when the list is stale: 4 hours without a refresh warns
@@ -908,40 +915,40 @@ impl AcceptedRecord {
     /// What the record runs of one plugin, for an offline restart: the
     /// active commit with the hashes, read back with no list in reach.
     pub fn active(&self, plugin: &str) -> Option<&Active> {
-        self.actives.iter().find(|a| a.plugin == plugin)
+        self.actives().iter().find(|a| a.plugin == plugin)
     }
 
     /// The digest of the accepted list's bytes, as the edge computed it.
-    pub fn digest(&self) -> &str {
+    fn digest(&self) -> &str {
         &self.digest
     }
 
     /// The serial of the accepted list.
-    pub fn serial(&self) -> Serial {
+    fn serial(&self) -> Serial {
         self.serial
     }
 
     /// The accepted list's expiry, seconds since the epoch.
-    pub fn expires(&self) -> i64 {
+    fn expires(&self) -> i64 {
         self.expires
     }
 
     /// When the host last fetched and verified a list, seconds since the
     /// epoch. Zero when the record was rebuilt and none has been
     /// verified since.
-    pub fn last_fetch(&self) -> i64 {
+    fn last_fetch(&self) -> i64 {
         self.last_fetch
     }
 
     /// Every revocation the host has ever accepted, by repository and
     /// commit.
-    pub fn revocations(&self) -> &[Revocation] {
+    fn revocations(&self) -> &[Revocation] {
         &self.revocations
     }
 
     /// Each plugin the host runs: its active commit, hashes and the
     /// serial it was approved under.
-    pub fn actives(&self) -> &[Active] {
+    fn actives(&self) -> &[Active] {
         &self.actives
     }
 
@@ -1369,10 +1376,10 @@ pub fn accept_candidate(
             list.serial
         )));
     }
-    if list.serial < accepted.serial {
+    if list.serial < accepted.serial() {
         return Err(Discard::SerialLower {
             got: list.serial,
-            want: accepted.serial,
+            want: accepted.serial(),
         });
     }
     Ok(accepted.merged(list, digest, now))
@@ -1450,11 +1457,11 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
         VerifyOutcome::Rejected(f) => return AutoApproval::Refused(AutoApprovalRefusal::Verify(f)),
     };
     let (list, serial) = (verified.list(), verified.serial());
-    let same_list = candidate_digest == accepted.digest;
-    if list.serial < accepted.serial && !same_list {
+    let same_list = candidate_digest == accepted.digest();
+    if list.serial < accepted.serial() && !same_list {
         return AutoApproval::Refused(AutoApprovalRefusal::SerialLower {
             got: list.serial,
-            want: accepted.serial,
+            want: accepted.serial(),
         });
     }
     let expired = time::from_iso(&list.expires).is_none_or(|until| until <= now.0);
