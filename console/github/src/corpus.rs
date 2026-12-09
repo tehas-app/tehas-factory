@@ -10,8 +10,9 @@
 //! each document's operation name, its exact text and its sha256, the
 //! corpus a vetted entry names. [`refused`] is the gate check every
 //! GraphQL request of the adapter passes before gh is run: a document that
-//! is not in the corpus, a body given whole, or a request of anything but
-//! one document and its variables, is not sent.
+//! is not in the corpus, a body given whole, a request of anything but
+//! one document and its variables, or a search string that asks more than
+//! the handle's repository, is not sent.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
@@ -258,19 +259,32 @@ fn known() -> &'static HashSet<String> {
 /// The reason a GraphQL request that names another repository is not sent.
 const ANOTHER: &str = "a GraphQL request of another repository";
 
+/// The reason a search string that asks more than the handle's
+/// repository is not sent.
+const SEARCH: &str = "a GraphQL search of another repository";
+
 /// The gate check of a request gh is given, `args` the words after gh,
 /// `repo` the handle's `owner/name`: None for one that is no GraphQL
 /// request, or for one of a document of the corpus and its variables
-/// alone. Otherwise the reason it is not sent: a document not in the
+/// alone. Otherwise the reason it is not sent: the GraphQL endpoint named
+/// any way but gh's `graphql` right after `api`, a document not in the
 /// corpus, none or two, a body given whole (a batch is one), a word that
-/// is no field, or an `owner` or `name` field of another repository than
-/// `repo`.
+/// is no field, an `owner` or `name` field of another repository than
+/// `repo`, or a search string ([`searched`]) that is not
+/// [`one_repository`] of `repo`, given as anything but one `-f` field.
+///
+/// It checks a document against the whole corpus, not against the
+/// operations of the port method that sends it: keying the corpus per
+/// method is tehas-app/tehas-factory#4522.
 pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     if args.get(1) != Some(&"graphql") {
-        return None;
+        return endpoint(args)
+            .filter(|e| graphql(e))
+            .map(|_| "a GraphQL request at another spelling of its endpoint");
     }
     let mut documents = Vec::new();
+    let mut fields = Vec::new();
     let mut words = args[2..].iter();
     while let Some(flag) = words.next() {
         if !matches!(*flag, "-f" | "-F") {
@@ -283,15 +297,251 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
             Some(("query", text)) => documents.push(text),
             Some(("owner", v)) if v != owner => return Some(ANOTHER),
             Some(("name", v)) if v != name => return Some(ANOTHER),
-            Some((key, _)) if !key.is_empty() => {}
+            Some((key, v)) if !key.is_empty() => fields.push((*flag, key, v)),
             _ => return Some("a GraphQL request with a field that has no name"),
         }
     }
-    match documents.as_slice() {
-        [text] if known().contains(*text) => None,
-        [_] => Some("a GraphQL document outside the corpus"),
-        _ => Some("a GraphQL request of no document or of two"),
+    let text = match documents.as_slice() {
+        [text] if known().contains(*text) => *text,
+        [_] => return Some("a GraphQL document outside the corpus"),
+        _ => return Some("a GraphQL request of no document or of two"),
+    };
+    for var in searched(text) {
+        // gh makes `q[]` and `q[k]` fields the variable `q` too.
+        let given: Vec<_> = fields
+            .iter()
+            .filter(|(_, k, _)| k.split('[').next() == Some(var.as_str()))
+            .collect();
+        match given.as_slice() {
+            [("-f", k, q)] if *k == var && one_repository(q, repo) => {}
+            _ => return Some(SEARCH),
+        }
     }
+    None
+}
+
+/// The endpoint of gh's `api` words: the first that is no flag nor a
+/// flag's value.
+fn endpoint<'a>(args: &[&'a str]) -> Option<&'a str> {
+    const VALUED: [&str; 17] = [
+        "-X",
+        "--method",
+        "-H",
+        "--header",
+        "-f",
+        "--raw-field",
+        "-F",
+        "--field",
+        "--input",
+        "-q",
+        "--jq",
+        "-t",
+        "--template",
+        "--hostname",
+        "--cache",
+        "-p",
+        "--preview",
+    ];
+    if args.first() != Some(&"api") {
+        return None;
+    }
+    let mut words = args[1..].iter();
+    while let Some(w) = words.next() {
+        if VALUED.contains(w) {
+            words.next();
+        } else if !w.starts_with('-') {
+            return Some(w);
+        }
+    }
+    None
+}
+
+/// Whether gh's endpoint `e` is GitHub's GraphQL endpoint, however it is
+/// spelt: its last path segment, case and percent encoding aside, is
+/// `graphql`.
+fn graphql(e: &str) -> bool {
+    let bytes = e.as_bytes();
+    let mut plain = Vec::new();
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(h) if b == b'%' => {
+                plain.push(h);
+                i += 3;
+            }
+            _ => {
+                plain.push(b);
+                i += 1;
+            }
+        }
+    }
+    let plain = String::from_utf8_lossy(&plain).to_ascii_lowercase();
+    let path = plain.split(['?', '#']).next().unwrap_or("");
+    path.trim_end_matches('/').rsplit('/').next() == Some("graphql")
+}
+
+/// The variables operation `text` passes as the `query` of a `search`
+/// field: its search strings. The adapter's gate in tehas-adapter-api
+/// holds the same rule.
+fn searched(text: &str) -> Vec<String> {
+    #[derive(PartialEq)]
+    enum T {
+        Word(String),
+        Var(String),
+        Mark(char),
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let word = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
+    let at = |i: usize, s: &str| {
+        s.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(i + k) == Some(&c))
+    };
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        if c == '"' {
+            if at(i, "\"\"\"") {
+                i += 3;
+                while i < chars.len() && !at(i, "\"\"\"") {
+                    i += if at(i, "\\\"\"\"") { 4 } else { 1 };
+                }
+                i += 3;
+            } else {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    i += if chars[i] == '\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if word(&c) || c == '$' {
+            let start = i + usize::from(c == '$');
+            i = start;
+            while chars.get(i).is_some_and(word) {
+                i += 1;
+            }
+            let w: String = chars[start..i].iter().collect();
+            tokens.push(if c == '$' { T::Var(w) } else { T::Word(w) });
+            continue;
+        }
+        if !c.is_whitespace() && c != ',' {
+            tokens.push(T::Mark(c));
+        }
+        i += 1;
+    }
+    let mut found = Vec::new();
+    for (n, t) in tokens.iter().enumerate() {
+        if *t != T::Word("search".into()) || tokens.get(n + 1) != Some(&T::Mark('(')) {
+            continue;
+        }
+        let mut depth = 0;
+        for (k, t) in tokens[n + 1..].iter().enumerate() {
+            match t {
+                T::Mark('(' | '[' | '{') => depth += 1,
+                T::Mark(')' | ']' | '}') => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+            let at = n + 1 + k;
+            if depth == 1
+                && *t == T::Word("query".into())
+                && tokens.get(at + 1) == Some(&T::Mark(':'))
+            {
+                if let Some(T::Var(v)) = tokens.get(at + 2) {
+                    found.push(v.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The qualifiers a search string may hold beside its one `repo:`: none
+/// of them scopes a search to a repository or an account.
+const QUALIFIERS: [&str; 9] = [
+    "is", "label", "sort", "closed", "created", "updated", "in", "state", "no",
+];
+
+/// Whether search string `q` asks the issues of `repo` alone: one
+/// `repo:` qualifier of it, in any case, spelt plain and not negated,
+/// and beside it only the qualifiers of [`QUALIFIERS`], plain words and
+/// quoted phrases, split by spaces. A backslash, a control character,
+/// a quote that does not close, a boolean word, a bracket, `+`, `%` or
+/// any character outside printable ASCII outside quotes is text the
+/// gate does not read, and is refused with the rest.
+fn one_repository(q: &str, repo: &str) -> bool {
+    let mut terms: Vec<String> = vec![String::new()];
+    let mut quoted = false;
+    for c in q.chars() {
+        if c == '\\' || c.is_control() {
+            return false;
+        }
+        match c {
+            '"' => quoted = !quoted,
+            ' ' if !quoted => {
+                terms.push(String::new());
+                continue;
+            }
+            '(' | ')' | '+' | '%' if !quoted => return false,
+            '!'..='~' => {}
+            _ if !quoted => return false,
+            _ => {}
+        }
+        if let Some(t) = terms.last_mut() {
+            t.push(c);
+        }
+    }
+    if quoted {
+        return false;
+    }
+    let mut repos = 0;
+    for term in terms.iter().filter(|t| !t.is_empty()) {
+        // The colons outside quotes: the first ends the qualifier's name.
+        let mut quoted = false;
+        let colons: Vec<usize> = term
+            .char_indices()
+            .filter(|(_, c)| {
+                quoted ^= *c == '"';
+                *c == ':' && !quoted
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let Some(&at) = colons.first() else {
+            if ["OR", "AND", "NOT"]
+                .iter()
+                .any(|w| term.eq_ignore_ascii_case(w))
+            {
+                return false;
+            }
+            continue;
+        };
+        let (key, value) = (&term[..at], &term[at + 1..]);
+        if key == "repo" {
+            let plain = value.split('/').count() == 2
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
+            if !plain || !value.eq_ignore_ascii_case(repo) {
+                return false;
+            }
+            repos += 1;
+            continue;
+        }
+        let key = key.strip_prefix('-').unwrap_or(key);
+        let dated = matches!(key, "closed" | "created" | "updated");
+        if !QUALIFIERS.contains(&key) || (colons.len() > 1 && !dated) {
+            return false;
+        }
+    }
+    repos == 1
 }
 
 #[cfg(test)]
