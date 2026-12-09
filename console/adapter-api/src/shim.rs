@@ -3124,7 +3124,7 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 /// held to the poll's bound less one margin.
 #[cfg(test)]
 mod laws {
-    use super::{cap, remote_holds, secs, MARGIN, POLL_BOUND, SERVED_CALL_CAP};
+    use super::{cap, remote_authority, remote_holds, secs, MARGIN, POLL_BOUND, SERVED_CALL_CAP};
 
     /// The values are written here, not read from the constants, so a
     /// change of a constant fails the law: spec 10.9 fixes the poll's
@@ -3213,6 +3213,19 @@ mod laws {
             "",
         ] {
             assert!(!remote_holds(&allowed, text), "the rule let {text} through");
+        }
+    }
+
+    #[test]
+    fn a_remote_ssh_would_read_as_an_option_names_no_host() {
+        for text in [
+            "ssh://-good.example/r",
+            "ssh://git@-good.example/r",
+            "ssh://-git@good.example/r",
+            "git@-good.example:o/p",
+            "-git@good.example:o/p",
+        ] {
+            assert_eq!(remote_authority(text), None, "{text} names a host");
         }
     }
 }
