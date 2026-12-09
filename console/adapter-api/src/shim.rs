@@ -44,6 +44,12 @@
 //! `sent no`, as the gate holds each request to the deadline it opened
 //! with, and the epoch cuts the component's run there and it answers the
 //! same timeout.
+//! The host gives the id on record of setup's pin (#3437) to
+//! `Adapter::new`: before a write handle's first write the shim asks the
+//! project's id of the adapter, one read, and lets the write go only where
+//! it is the recorded one; another project writes nothing, the write is
+//! `Unread(Inconsistent)` and the handle reports it (`Handle::confirm`).
+//! An id not on record pins nothing.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -59,12 +65,12 @@ use tehas_ports::{
     CommentId, CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
     HappenedKind, Identity, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
     MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewRelease,
-    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectName, Proposal,
-    ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, Standing,
-    Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
-    WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectId,
+    ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote,
+    RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode,
+    SignInState, Site, Standing, Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit,
+    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
+    Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 use url::Url;
 use wasmtime::component::{Component, Linker, ResourceAny};
@@ -362,6 +368,9 @@ pub struct Adapter<T: 'static> {
     realms: Vec<Realm>,
     until: Option<At>,
     links: Arc<dyn Links>,
+    /// The project's id on record, which a write handle compares before
+    /// its first write; None where none is on record, which pins nothing.
+    pin: Option<ProjectId>,
 }
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
@@ -390,12 +399,18 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// imports alone: a component that asks for more than the host gives
     /// is refused before any of its code runs. `links` are the host's
     /// (`Links`, which the caller's store answers): the `Join` that answers
-    /// a board the adapter leaves to the host reads them.
+    /// a board the adapter leaves to the host reads them. `pin` is the
+    /// project's id on record of setup's record (#3437, `store
+    /// project-pin`): the write handles of the site refuse a write whose
+    /// project has another id, as `Handle::confirm` tells. None, where none
+    /// is on record, pins nothing: every write goes as it did before the
+    /// pin.
     pub fn new(
         mut store: Store<T>,
         component: &Component,
         linker: &Linker<T>,
         links: Arc<dyn Links>,
+        pin: Option<ProjectId>,
     ) -> wasmtime::Result<Adapter<T>> {
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
@@ -416,6 +431,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             realms,
             until: None,
             links,
+            pin,
         })
     }
 
@@ -467,10 +483,40 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 trapped: Cell::new(0),
                 past: Cell::new(0),
                 arm: bound_pass::<T>,
+                pin: None,
+                confirmed: Cell::new(false),
+                refused: Cell::new(0),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
         }
+    }
+
+    /// The write resource of `port`, as `open` makes it, held to the id on
+    /// record: where one is, the handle also holds a code host handle of
+    /// the same actor and caller, the one it asks the project's id through
+    /// before its first write (`Handle::confirm`). A handle of a site with
+    /// nothing on record asks nothing, as an unpinned site does.
+    fn write_open(
+        &self,
+        port: PortName,
+        by: &Actor,
+        caller: Caller,
+        open: impl FnOnce(
+            &Guest,
+            &mut Store<T>,
+            &w::Actor,
+            &String,
+        ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
+    ) -> Got<Handle<T>> {
+        let mut h = self.open(port, by, caller, open)?;
+        if let Some(id) = self.pin.clone() {
+            let ask = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+                g.code_host().call_open(s, by, caller)
+            })?;
+            h.pin = Some(Box::new(Pin { id, ask }));
+        }
+        Ok(h)
     }
 
     /// What a site entry that gave no answer at or past the view's time
@@ -518,7 +564,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let reads = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
             g.tickets().call_open(s, by, caller)
         })?;
-        let writes = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
+        let writes = self.write_open(PortName::Tickets, by, caller, |g, s, by, caller| {
             g.ticket_writes().call_open(s, by, caller)
         })?;
         Ok(Box::new(TicketWritesHandle {
@@ -540,7 +586,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let reads = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
             g.blueprints().call_open(s, by, caller)
         })?;
-        let writes = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+        let writes = self.write_open(PortName::Blueprints, by, caller, |g, s, by, caller| {
             g.blueprint_writes().call_open(s, by, caller)
         })?;
         Ok(Box::new(BlueprintWritesHandle {
@@ -553,7 +599,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host().call_open(s, by, caller)
         })?;
-        Ok(Box::new(CodeHostHandle(h)))
+        Ok(Box::new(CodeHostHandle(h, self.pin.clone())))
     }
 
     /// The write resource, beside the read handle this site opens for the
@@ -562,12 +608,12 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let reads = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host().call_open(s, by, caller)
         })?;
-        let writes = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+        let writes = self.write_open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host_writes().call_open(s, by, caller)
         })?;
         Ok(Box::new(CodeHostWritesHandle {
             writes,
-            reads: CodeHostHandle(reads),
+            reads: CodeHostHandle(reads, None),
         }))
     }
 
@@ -642,6 +688,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             realms: self.realms.clone(),
             until: Some(until),
             links: Arc::clone(&self.links),
+            pin: self.pin.clone(),
         })
     }
 }
@@ -661,6 +708,24 @@ struct Handle<T: 'static> {
     /// `Drop` may not name the store's `Given`, and the release is armed
     /// as every other entry is.
     arm: fn(&mut Pass<T>, Option<At>),
+    /// The id on record and the handle to ask the project's id through,
+    /// on a write handle of a site pinned to the id (`Adapter::write_open`,
+    /// #3437). None on a read handle, on a handle of an identity that
+    /// writes nothing, and on any handle of a site with nothing on record.
+    pin: Option<Box<Pin<T>>>,
+    /// A write found the project's id to be the recorded one, so the
+    /// handle's later writes ask no more.
+    confirmed: Cell<bool>,
+    /// Writes refused because the project's id was not the recorded one,
+    /// for the reports.
+    refused: Cell<u32>,
+}
+
+/// What a pinned write handle compares: the project's id the instance has
+/// on record, and the code host handle it asks that project's id through.
+struct Pin<T: 'static> {
+    id: ProjectId,
+    ask: Handle<T>,
 }
 
 impl<T> Drop for Handle<T> {
@@ -678,14 +743,53 @@ impl<T> Drop for Handle<T> {
 
 impl<T: Given + Send + 'static> Handle<T> {
     /// A call of the handle's resource. Its answer is read by `read`; a
-    /// trap is counted. At or past the handle's deadline it is not made.
+    /// trap is counted. At or past the handle's deadline it is not made,
+    /// and a pinned handle whose id is not confirmed asks before the call
+    /// is made (`confirm`).
     fn ask<W, R>(&mut self, call: Call<'_, T, W>, read: impl FnOnce(W) -> Got<R>) -> Got<R> {
         past(self.until)?;
+        self.confirm()?;
         match self.raw(call) {
             Ok(Ok(value)) => read(value),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&fault)),
         }
+    }
+
+    /// The pin's law before a write, as the fake keeps it
+    /// (`fake::Handle::confirm_pin`, `laws::pin`): the first write of a
+    /// pinned handle asks the project's id, one read of the code host, and
+    /// goes on only where it is the recorded one; where it is not, the
+    /// write is `Unread(Inconsistent)`, nothing is sent, and the next
+    /// write asks again. A failed question is its own outcome. Once
+    /// confirmed, a handle's later writes ask no more; an unpinned handle
+    /// asks nothing. The question is a read, never a write: the law counts
+    /// no write sent while the project differs.
+    fn confirm(&mut self) -> Got<()> {
+        let Some(pin) = &mut self.pin else {
+            return Ok(());
+        };
+        if self.confirmed.get() {
+            return Ok(());
+        }
+        let facts = pin.ask.ask(
+            Box::new(|g, s, h| g.code_host().call_facts(s, h)),
+            from::facts,
+        );
+        let id = pin.id.clone();
+        self.held(&id, facts)
+    }
+
+    /// What the project's facts asked for the pin tell of `id`: a failed
+    /// question is its own outcome, another id is refused and counted for
+    /// the reports, and the recorded one confirms the handle.
+    fn held(&self, id: &ProjectId, facts: Got<Facts>) -> Got<()> {
+        if let Err(refused) = crate::pin_holds(id, &facts?) {
+            self.refused.set(self.refused.get().saturating_add(1));
+            return Err(refused);
+        }
+        self.confirmed.set(true);
+        Ok(())
     }
 
     /// What a call that gave no answer at or past its deadline is: the
@@ -765,8 +869,8 @@ impl<T: Given + Send + 'static> Handle<T> {
         matched(keys, answered, read)
     }
 
-    /// The reports of the resource, with this handle's own of its traps
-    /// and of its answers past `ANSWER`.
+    /// The reports of the resource, with this handle's own of its traps,
+    /// of its answers past `ANSWER`, and of its writes refused by the pin.
     fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Vec<Report> {
         let mut reports: Vec<Report> = match self.raw(take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
@@ -781,6 +885,12 @@ impl<T: Given + Send + 'static> Handle<T> {
                 own.calls = calls;
                 reports.push(own);
             }
+        }
+        let refused = self.refused.take();
+        if refused > 0 {
+            let mut own = Report::new(self.port, crate::PIN_REFUSED);
+            own.calls = refused;
+            reports.push(own);
         }
         reports
     }
@@ -1506,6 +1616,9 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         if let Err(o) = past(self.writes.until) {
             return stopped(o);
         }
+        if let Err(o) = self.writes.confirm() {
+            return stopped(o);
+        }
         let key = to::ticket_key(key);
         let step = to::step(step);
         match self.writes.raw(Box::new(move |g, s, h| {
@@ -1530,6 +1643,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
 
     fn prepare(&mut self) -> Result<(), Unprepared> {
         past(self.writes.until).map_err(Unprepared::from)?;
+        self.writes.confirm().map_err(Unprepared::from)?;
         match self.writes.raw(Box::new(|g, s, h| {
             g.ticket_writes().call_prepare(s, h).map(Ok)
         })) {
@@ -2175,8 +2289,11 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
     }
 }
 
-/// A code host read handle over the adapter's `code-host` resource.
-struct CodeHostHandle<T: 'static>(Handle<T>);
+/// A code host read handle over the adapter's `code-host` resource, and
+/// the id on record its push remote is held to (#3437): a push is a
+/// write. None beside a write handle, which holds the push to its own
+/// pin, and on a site with nothing on record.
+struct CodeHostHandle<T: 'static>(Handle<T>, Option<ProjectId>);
 
 impl<T: Given + Send + 'static> Reports for CodeHostHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
@@ -2581,8 +2698,16 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     /// answered here holds none. The host of the URL must be one the site
     /// names before the answer leaves the host: the credential is the
     /// site's, and the remote is read with it, so a URL of another host
-    /// answers the refusal outcome and crosses nowhere.
+    /// answers the refusal outcome and crosses nowhere. A push remote of a
+    /// pinned handle confirms the project's id first, once, as a write
+    /// handle's first write does.
     fn remote(&mut self, access: Access) -> Got<Remote> {
+        if let (Access::Push, Some(id)) = (access, self.1.clone()) {
+            if !self.0.confirmed.get() {
+                let facts = self.facts();
+                self.0.held(&id, facts)?;
+            }
+        }
         let access = to::access(access);
         let remote = self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_remote(s, h, access)),
@@ -2760,7 +2885,11 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
         self.reads.delta(from_, bound)
     }
 
+    /// A push remote is held to the write handle's own pin.
     fn remote(&mut self, access: Access) -> Got<Remote> {
+        if access == Access::Push {
+            self.writes.confirm()?;
+        }
         self.reads.remote(access)
     }
 }
@@ -2869,6 +2998,7 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
             out
         };
         past(self.writes.until).map_err(stopped)?;
+        self.writes.confirm().map_err(stopped)?;
         let sums: Vec<&Sum> = p.files.iter().map(|(_, sum)| sum).collect();
         let proposal = to::proposal(p);
         match self
@@ -2927,6 +3057,7 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         files: &dyn Blobs,
     ) -> Did {
         past(self.writes.until)?;
+        self.writes.confirm()?;
         let id = release.as_str().to_string();
         let name = name.as_str().to_string();
         let sum = to::sum(file);

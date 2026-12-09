@@ -149,6 +149,19 @@ pub struct GitHub {
     named: Option<(u64, String)>,
     /// A write of this handle confirmed the repository: none asks again.
     confirmed: bool,
+    /// The project's id on record of setup's record (#3437, `store
+    /// project-pin`), given by the site that pinned this handle:
+    /// `confirm_here` compares the answer of the question of the name
+    /// against it before any write, and refuses where it differs, fails
+    /// or does not read. Only a write handle of a pinned site, and a code
+    /// host handle asked for a push remote, carry it; None pins nothing,
+    /// and every write goes as it did before the pin.
+    pub(crate) pin: Option<tehas_ports::ProjectId>,
+    /// The id on record could not be read from the store: every write of
+    /// this handle is refused with the pin's own outcome, before anything
+    /// is asked. The pin fails closed on its own read as it does on
+    /// GitHub's (#3437, [`crate::project_pin`]).
+    pub(crate) pin_refused: bool,
     /// The verdict of the repository's own read, once a 404 has asked for
     /// it: a token that cannot see the repository must not have its
     /// refusal answer as absence (#4083). None until a 404 asks.
@@ -201,6 +214,8 @@ impl GitHub {
             asked_name: false,
             named: None,
             confirmed: false,
+            pin: None,
+            pin_refused: false,
             seen: None,
             accounts: None,
         }
@@ -210,6 +225,28 @@ impl GitHub {
     /// fixed time.
     pub fn on_clock(self, now: fn() -> i64) -> GitHub {
         GitHub { now, ..self }
+    }
+
+    /// The same adapter pinned by what [`crate::project_pin`] read of the
+    /// project's id setup recorded (#3437): its first write reads the
+    /// repository behind its name, and is refused with nothing sent where
+    /// GitHub answers another id, or the read fails or answers none
+    /// (`GitHub::confirm_here`). This is the check a write handle of a
+    /// pinned site is held to, on a handle made without a site. Ok(None),
+    /// where no id is on record, pins nothing, and every write goes as it
+    /// did before the pin. Err, where the store could not be read at all,
+    /// is the write refused too, before anything is asked: the pin fails
+    /// closed on its own read as it does on GitHub's.
+    pub fn with_pin(self, pin: Result<Option<tehas_ports::ProjectId>, String>) -> GitHub {
+        let (id, refused) = match pin {
+            Ok(id) => (id, false),
+            Err(_) => (None, true),
+        };
+        GitHub {
+            pin: id,
+            pin_refused: refused,
+            ..self
+        }
     }
 
     /// The names the site gave that no mark or kind can have, each once, since the
@@ -370,19 +407,34 @@ impl GitHub {
     /// Before a write: the repository the configured name resolves to is
     /// this project's. Its name must have the configured owner, and its id
     /// be the one the handle holds: `Unread(Inconsistent)` with nothing sent
-    /// otherwise. The question of the name is asked unless the handle has
-    /// its answer already; once a write confirms, the handle's later writes
-    /// ask nothing. A failure of the question is its outcome, the write not
-    /// sent, and the next write asks again.
+    /// otherwise. Where the site pinned the handle to the id setup recorded
+    /// (#3437), that id must be the answered one too, and a read that
+    /// fails or does not answer the id is the write refused with nothing
+    /// sent: the pin fails closed. Where the store of the record could not
+    /// be read at all (`GitHub::with_pin`), every write is refused with
+    /// that outcome before anything is asked. The question of the name is
+    /// asked unless the handle has its answer already; once a write
+    /// confirms, the handle's later writes ask nothing. A failure of the
+    /// question is its outcome, the write not sent, and the next write
+    /// asks again.
     pub(crate) fn confirm_here(&mut self) -> tehas_ports::Did {
         if self.confirmed {
             return Ok(());
+        }
+        if self.pin_refused {
+            return Err(tehas_ports::Outcome::Unread(
+                tehas_ports::Unread::Inconsistent,
+            ));
         }
         let (id, name) = match self.named.clone() {
             Some(named) => named,
             None => self.ask_name()?,
         };
-        if !self.is_here_id(Some(id))? || !self.owns(&name) {
+        let pinned = self
+            .pin
+            .as_ref()
+            .is_some_and(|pin| pin.as_str() != id.to_string());
+        if pinned || !self.is_here_id(Some(id))? || !self.owns(&name) {
             return Err(tehas_ports::Outcome::Unread(
                 tehas_ports::Unread::Inconsistent,
             ));

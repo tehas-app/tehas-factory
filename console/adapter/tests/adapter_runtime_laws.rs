@@ -76,7 +76,7 @@ fn a_looping_export_is_cut_at_its_deadline_and_answered_as_timeout() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
     let rt = runtime(&cfg);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-    let site = operator::site_at(&sock, Socket::Dispatch);
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     // A view of two seconds: the list enters before it and the epoch
     // cuts it there, so the answer is the ports' timeout, unsent.
     let view = site.until(At::new(secs() + 2));
@@ -95,7 +95,7 @@ fn a_looping_export_is_cut_at_its_deadline_and_answered_as_timeout() {
     // handle and is served.
     drop(h);
     drop(site);
-    let next = operator::site_at(&sock, Socket::Dispatch);
+    let next = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     assert!(
         next.tickets(&full(), C).is_ok(),
         "a further connection is served after the cut"
@@ -113,7 +113,7 @@ fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() 
         .map(|_| {
             let sock = sock.0.clone();
             std::thread::spawn(move || {
-                let site = operator::site_at(&sock, Socket::Dispatch);
+                let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
                 let view = site.until(At::new(secs() + 2));
                 let mut h = view
                     .tickets(&full(), C)
@@ -132,7 +132,7 @@ fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() 
     let mut served = false;
     let mut last = None;
     for _ in 0..100 {
-        let ninth = operator::site_at(&sock, Socket::Dispatch);
+        let ninth = operator::site_at(&sock, Socket::Dispatch, Ok(None));
         match ninth.tickets(&full(), C) {
             Ok(_) => {
                 served = true;
@@ -143,7 +143,7 @@ fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() 
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(served, "the ninth call finds its places free: {last:?}");
-    let ninth = operator::site_at(&sock, Socket::Dispatch);
+    let ninth = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     assert!(!ninth.realms().is_empty(), "the realm the fixture serves");
 }
 
@@ -154,7 +154,7 @@ fn a_component_past_its_memory_bound_is_answered_and_frees_its_place() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
     let rt = runtime(&cfg);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-    let site = operator::site_at(&sock, Socket::Dispatch);
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     let mut h = site.tickets(&full(), C).expect("the handle opens");
     let got = h.list(&p::Filter::default(), bound(4));
     // The two growths are each of one memory alone: only a bound summed
@@ -172,7 +172,7 @@ fn a_component_past_its_memory_bound_is_answered_and_frees_its_place() {
     );
     drop(h);
     drop(site);
-    let next = operator::site_at(&sock, Socket::Dispatch);
+    let next = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     assert!(
         next.tickets(&full(), C).is_ok(),
         "the place of the trapped call came back"
@@ -205,7 +205,7 @@ fn every_entry_that_lets_guest_code_run_is_armed() {
         let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
         let rt = runtime(&cfg);
         let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-        let plain = operator::site_at(&sock, Socket::Dispatch);
+        let plain = operator::site_at(&sock, Socket::Dispatch, Ok(None));
         let view = plain.until(At::new(secs() + 2));
         match entry {
             "open" => {
@@ -262,6 +262,7 @@ fn the_making_of_an_instance_is_armed() {
         &component,
         &linker,
         std::sync::Arc::new(p::SameItem),
+        None,
     );
     let took = at.elapsed();
     assert!(got.is_err(), "the instance was never made");
@@ -447,7 +448,7 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
         .map(|_| {
             let sock = sock.0.clone();
             std::thread::spawn(move || {
-                let site = operator::site_at(&sock, Socket::Dispatch);
+                let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
                 let view = site.until(At::new(secs() + 12));
                 let got = view.board(&full(), C);
                 assert!(got.is_err(), "the board's maker loops");
@@ -455,7 +456,7 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
         })
         .collect();
     std::thread::sleep(Duration::from_millis(300)); // the seven are in
-    let site = operator::site_at(&sock, Socket::Dispatch);
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     let mut h = site.tickets(&full(), C).expect("the handle opens");
     let got = h.list(&p::Filter::default(), bound(4));
     assert!(
@@ -475,7 +476,7 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
     let mut served = false;
     let mut last = None;
     for _ in 0..40 {
-        let ninth = operator::site_at(&sock, Socket::Dispatch);
+        let ninth = operator::site_at(&sock, Socket::Dispatch, Ok(None));
         match ninth.tickets(&full(), C) {
             Ok(_) => {
                 served = true;
@@ -505,7 +506,7 @@ fn a_remote_crosses_only_for_a_host_the_site_names() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
     let rt = runtime_hosts(&cfg, &["good.example"]);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-    let site = operator::site_at(&sock, Socket::Dispatch);
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     let mut h = site.code_host(&full(), C).expect("the handle opens");
     let got = h.remote(Access::Fetch);
     assert_eq!(
@@ -527,7 +528,7 @@ fn a_remote_crosses_only_for_a_host_the_site_names() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
     let rt = runtime_hosts(&cfg, &["good.example"]);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-    let site = operator::site_at(&sock, Socket::Dispatch);
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     let mut h = site.code_host(&full(), C).expect("the handle opens");
     let got = h.remote(Access::Fetch);
     assert_eq!(
