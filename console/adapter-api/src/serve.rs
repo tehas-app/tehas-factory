@@ -16,7 +16,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -28,6 +28,14 @@ use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
+
+/// The host's wall clock, seconds since the epoch: the component keeps no
+/// clock of its own, so the call's deadline is read here and in the shim.
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
 
 /// The live connections one served socket holds at a time: past it a
 /// connection is closed on sight, so callers past their number cannot
@@ -753,6 +761,22 @@ impl Peer<'_> {
 
     /// One call: its answer, from the site or the handle it names.
     fn answer(&mut self, body: &Body) -> Answer {
+        // 10.6: a call carries its clock keys with it, and they hold on
+        // the host's side as on the caller's: at or past the earlier of
+        // the two, the call is not made and answers the ports' timeout
+        // with nothing sent. One entered before it runs to that time and
+        // no further: the adapter host bounds the component with it.
+        let at = [body.int("until"), body.int("deadline")]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(p::At::new);
+        if at.is_some_and(|at| at.secs() <= now_secs()) {
+            return Err(p::Outcome::Unavailable {
+                why: p::Passing::Timeout,
+                sent: p::Sent::No,
+            });
+        }
         let port = body
             .text("port")
             .and_then(Port::parse)
@@ -766,7 +790,7 @@ impl Peer<'_> {
             return self.site_call(&method, &args);
         }
         if method == "open" {
-            return self.open(port, body);
+            return self.open(port, body, at);
         }
         let handle = body
             .int("handle")
@@ -826,7 +850,7 @@ impl Peer<'_> {
     /// call carries one, so the deadline holds on the host's side too.
     /// Past the bound of `MAX_HANDLES` on this connection an open is
     /// refused with nothing spent, never held on the host for ever.
-    fn open(&mut self, port: Port, body: &Body) -> Answer {
+    fn open(&mut self, port: Port, body: &Body, at: Option<p::At>) -> Answer {
         if self.open.len() >= MAX_HANDLES {
             return Err(p::Outcome::Unavailable {
                 why: p::Passing::Server,
@@ -839,9 +863,9 @@ impl Peer<'_> {
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
         let caller = crate::cross::from::caller(body.text("caller").unwrap_or_default());
         let view;
-        let site: &dyn p::Site = match body.int("until") {
+        let site: &dyn p::Site = match at {
             Some(until) => {
-                view = self.site.until(p::At::new(until));
+                view = self.site.until(until);
                 view.as_ref()
             }
             None => self.site,
