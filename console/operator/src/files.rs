@@ -14,8 +14,9 @@
 //! The port answers as the fakes of `tehas_plugin_api::fake` do, from
 //! bytes on disk instead of a map: `missing` for no file, `refused` for a
 //! directory asked as a file, `too-large` for a write over its cap or
-//! past the `/state` total, and `budget` for a read past the run's read
-//! pool.
+//! past a `/state` bound of bytes, entries or depth, `unavailable` when
+//! the operator cannot count `/state`, and `budget` for a read past the
+//! run's read pool.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -259,29 +260,37 @@ impl Files {
         shown: &dyn Fn(&str, Kind) -> bool,
         found: &mut BTreeMap<String, Kind>,
     ) {
-        let Ok(read) = fs::read_dir(dir) else { return };
-        for child in read.flatten() {
-            let Some(name) = child.file_name().to_str().map(str::to_string) else {
+        // Iterative, like the walk of `/state`: each directory is read
+        // whole before any of its children is entered, so the listing
+        // holds one descriptor at a time, not one per level.
+        let mut stack = vec![(dir.to_path_buf(), prefix.to_string())];
+        while let Some((here, prefix)) = stack.pop() {
+            let Ok(read) = fs::read_dir(&here) else {
                 continue;
             };
-            let Ok(kind) = child.file_type().map(|t| {
-                if t.is_symlink() {
-                    Kind::Other
-                } else if t.is_dir() {
-                    Kind::Dir
-                } else {
-                    Kind::File
+            for child in read.flatten() {
+                let Some(name) = child.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                let Ok(kind) = child.file_type().map(|t| {
+                    if t.is_symlink() {
+                        Kind::Other
+                    } else if t.is_dir() {
+                        Kind::Dir
+                    } else {
+                        Kind::File
+                    }
+                }) else {
+                    continue;
+                };
+                if !shown(&name, kind) {
+                    continue;
                 }
-            }) else {
-                continue;
-            };
-            if !shown(&name, kind) {
-                continue;
-            }
-            let run = format!("{prefix}/{name}");
-            found.insert(run.clone(), kind);
-            if recursive && kind == Kind::Dir {
-                self.entries(&child.path(), &run, true, shown, found);
+                let run = format!("{prefix}/{name}");
+                found.insert(run.clone(), kind);
+                if recursive && kind == Kind::Dir {
+                    stack.push((child.path(), run));
+                }
             }
         }
     }
@@ -423,9 +432,13 @@ impl Fs for Files {
                         adds += 1;
                     }
                 }
-                let (used, entries) = dir_bytes(dir, self.state_entries).map_err(|why| {
-                    Error::TooLarge(format!("{path}: /state could not be counted: {why}"))
-                })?;
+                let (used, entries) =
+                    dir_bytes(dir, self.state_entries).map_err(|why| match why {
+                        CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
+                        CountFail::Io(why) => Error::Unavailable(format!(
+                            "{path}: the operator could not count /state: {why}"
+                        )),
+                    })?;
                 let used = used.saturating_sub(replaces);
                 if used.saturating_add(data.len()) > self.state_total {
                     return Err(Error::TooLarge(format!(
@@ -504,47 +517,66 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
     }
 }
 
-/// The bytes and the entries a directory holds, all the way down,
-/// files and directories counted together. The walk is iterative: each
-/// directory is read whole before any of its children is entered, so
-/// it holds no descriptor while it descends. It fails closed: an entry
-/// it cannot read, a tree deeper than [`STATE_DEPTH_MAX`] or more than
-/// `entries_max` entries make the total unknown, and the answer then
-/// is the error of what could not be counted, never a smaller number.
-/// A state directory not made yet holds nothing, which is the one
-/// reading of nothing that is sure.
-fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), String> {
+/// Why the walk of `/state` could not give a total, as the answer the
+/// call must take: a bound passed is `too-large` (the tree is over
+/// what `/state` may hold), and a disk that failed the walk is a
+/// host-side failure, `unavailable`.
+enum CountFail {
+    /// Past a bound of `/state` itself.
+    Past(String),
+    /// The operator could not read its own directory.
+    Io(String),
+}
+
+/// The bytes and the entries a `/state` directory holds, all the way
+/// down, files and directories counted together. The walk is
+/// iterative: each directory is read whole before any of its children
+/// is entered, so it holds no descriptor while it descends. It fails
+/// closed: an entry it cannot read, a tree deeper than
+/// [`STATE_DEPTH_MAX`] or more than `entries_max` entries make the
+/// total unknown, and the answer then is the [`CountFail`] of what
+/// could not be counted, never a smaller number. Names are given as
+/// `/state` paths: the operator's absolute directory is none of the
+/// plugin's business. A state directory not made yet holds nothing,
+/// which is the one reading of nothing that is sure.
+fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), CountFail> {
     let mut total = 0usize;
     let mut entries = 0usize;
-    let mut stack = vec![(dir.to_path_buf(), 0usize)];
-    while let Some((here, depth)) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), String::from("/state"), 0usize)];
+    while let Some((here, run, depth)) = stack.pop() {
         if depth > STATE_DEPTH_MAX {
-            return Err(format!(
-                "{} is deeper than the {} levels the walk enters",
-                here.display(),
+            return Err(CountFail::Past(format!(
+                "{run} is deeper than the {} levels the walk enters",
                 STATE_DEPTH_MAX
-            ));
+            )));
         }
         let read = match fs::read_dir(&here) {
             Ok(read) => read,
             Err(e) if depth == 0 && e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
-            Err(e) => return Err(format!("{}: {e}", here.display())),
+            Err(e) => return Err(CountFail::Io(format!("{run}: {e}"))),
         };
         for child in read {
-            let child = child.map_err(|e| format!("{}: {e}", here.display()))?;
+            let name = child
+                .as_ref()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let child = child.map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
             entries += 1;
             if entries > entries_max {
-                return Err(format!("the directory holds over {entries_max} entries"));
+                return Err(CountFail::Past(format!(
+                    "/state holds over {entries_max} entries"
+                )));
             }
+            let run = format!("{run}/{name}");
             let kind = child
                 .file_type()
-                .map_err(|e| format!("{}: {e}", child.path().display()))?;
+                .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
             if kind.is_dir() {
-                stack.push((child.path(), depth + 1));
+                stack.push((child.path(), run, depth + 1));
             } else if kind.is_file() {
                 let len = child
                     .metadata()
-                    .map_err(|e| format!("{}: {e}", child.path().display()))?
+                    .map_err(|e| CountFail::Io(format!("{run}: {e}")))?
                     .len();
                 total = total.saturating_add(len as usize);
             }
@@ -1023,17 +1055,144 @@ mod tests {
         let mut files = port(roots).with_state_total(8);
         let answer = files.write(&path("/state/top"), b"12".to_vec());
         fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).expect("open it again");
-        // A user the mode does not stop (root) sees no error to answer.
+        // A user the mode does not stop (root) sees no error to answer;
+        // the law below holds however the user, and the walk's own
+        // bound law fails closed on every host.
         if probe.is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
             assert!(
-                matches!(&answer, Err(Error::TooLarge(why)) if why.contains("hidden")),
-                "an unreadable directory counted as nothing: {answer:?}"
+                matches!(
+                    &answer,
+                    Err(Error::Unavailable(why)) if why.contains("/state/hidden")
+                ),
+                "an unreadable directory answered a cap: {answer:?}"
             );
             assert!(
                 !state.join("top").exists(),
                 "the refused write wrote nothing"
             );
+            assert!(
+                !answer_text(&answer).contains(&keep.path().display().to_string()),
+                "the answer named the operator's disk: {answer:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_state_the_operator_cannot_walk_answers_unavailable_however_the_user() {
+        // The unreadable-directory law needs a user the mode stops;
+        // this one holds as root too: a `/state` that cannot be walked
+        // is a host-side failure, and the answer is `unavailable`, not
+        // a cap nothing here is over.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(state.parent().expect("the run's place")).expect("the run's place");
+        fs::write(&state, b"not a directory").expect("a file where /state should be");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let answer = files.write(&path("/state/top"), b"1".to_vec());
+        assert!(
+            matches!(&answer, Err(Error::Unavailable(why)) if why.contains("/state")),
+            "an uncountable /state answered a cap: {answer:?}"
+        );
+        assert_eq!(
+            fs::read(&state).expect("the file stays"),
+            b"not a directory",
+            "the refused write touched the operator's file"
+        );
+    }
+
+    fn answer_text(answer: &Result<(), Error>) -> String {
+        match answer {
+            Ok(()) => String::new(),
+            Err(Error::TooLarge(why))
+            | Err(Error::Unavailable(why))
+            | Err(Error::Refused(why))
+            | Err(Error::Missing(why))
+            | Err(Error::Budget(why)) => why.clone(),
+            Err(other) => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_state_answer_names_the_run_path_and_never_the_operators_disk() {
+        // The walk's own bound refuses from the plugin's side of the
+        // port: the answer names the /state path, as the plugin named
+        // it, and never the operator's absolute directory.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        let mut deep = state.clone();
+        for _ in 0..=STATE_DEPTH_MAX {
+            deep.push("a");
+        }
+        fs::create_dir_all(&deep).expect("the deep tree");
+        fs::write(deep.join("bottom"), b"12").expect("a file at the bottom");
+        let roots = Roots {
+            state: Some(state),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let answer = files.write(&path("/state/top"), b"1".to_vec());
+        let why = answer_text(&answer);
+        assert!(
+            why.contains("deeper"),
+            "the bound did not answer: {answer:?}"
+        );
+        assert!(
+            why.contains("/state/a"),
+            "the answer lost the run path: {why}"
+        );
+        assert!(
+            !why.contains(&keep.path().display().to_string()),
+            "the answer named the operator's disk: {why}"
+        );
+    }
+
+    #[test]
+    fn a_recursive_listing_of_a_deep_tree_holds_few_descriptors() {
+        // The recursive listing enters every directory of a chain 1500
+        // levels deep. A listing that kept a descriptor per level
+        // would hold 1500 at once and starve the process of them; the
+        // port reads each directory whole before entering any child,
+        // so a few stand open at a time.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let out = keep.path().join("once/out");
+        fs::create_dir_all(&out).expect("the run's out");
+        let mut chain = out.clone();
+        for _ in 0..1500 {
+            chain.push("a");
+        }
+        fs::create_dir_all(&chain).expect("the deep chain");
+        fs::write(chain.join("bottom"), b"deep").expect("a file at the bottom");
+        let mut files = port(Roots::new(out));
+        let base = open_descriptors();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (s, p) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&peak));
+        let poller = std::thread::spawn(move || {
+            while !s.load(std::sync::atomic::Ordering::Relaxed) {
+                p.fetch_max(open_descriptors(), std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_micros(50));
+            }
+        });
+        let entries = files
+            .list(&path("/out"), true)
+            .expect("the deep tree lists");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        poller.join().expect("the poller ends");
+        assert_eq!(entries.len(), 1501, "the deep tree did not list whole");
+        let held = peak
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(base);
+        assert!(held <= 64, "the listing held {held} descriptors at once");
+    }
+
+    fn open_descriptors() -> usize {
+        fs::read_dir("/proc/self/fd")
+            .map(|read| read.count())
+            .expect("the process says how many descriptors stand open")
     }
 
     #[test]
