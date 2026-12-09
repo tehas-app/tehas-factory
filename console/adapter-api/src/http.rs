@@ -291,8 +291,8 @@ fn repository(call: &Call) -> Option<String> {
 /// would carry a document or a search past the search rule: `Route` for
 /// the GraphQL endpoint on a route of no persisted operation; `Query` for
 /// a search in a call of no repository, or whose `q` is not
-/// [`one_repository`] of it, or is given twice, or that takes another key
-/// [`search_key`] refuses.
+/// [`one_repository`] of it, or that takes another key [`search_key`]
+/// refuses. Its callers refuse a key given twice before it.
 fn unheld(call: &Call, route: &Route, path: &str, query: &[(String, String)]) -> Option<Rule> {
     if route.persisted.is_none() && documents(path) {
         return Some(Rule::Route);
@@ -303,7 +303,6 @@ fn unheld(call: &Call, route: &Route, path: &str, query: &[(String, String)]) ->
     let Some(repo) = repository(call) else {
         return Some(Rule::Query);
     };
-    let once = query.iter().filter(|(k, _)| k == "q").count() <= 1;
     let held = query.iter().all(|(k, v)| {
         let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
         match ty {
@@ -312,7 +311,7 @@ fn unheld(call: &Call, route: &Route, path: &str, query: &[(String, String)]) ->
             None => false,
         }
     });
-    (!once || !held).then_some(Rule::Query)
+    (!held).then_some(Rule::Query)
 }
 
 /// Whether a variable is named like a repository's locator, case and `_`
