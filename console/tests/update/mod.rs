@@ -206,6 +206,7 @@ if [ "${STORE_RC:-0}" != 0 ]; then echo "store: corrupt the database: a stand-in
 case $1 in
   init) echo "store: made $TEHAS_HOME/@DB@" ;;
   migrate) echo "store: $TEHAS_HOME/@DB@ at schema 1, backup $3/tehas-1-0.db" ;;
+  project-pin) echo '{"api":1,"verb":"project-pin","ok":true,"id":null,"changed":false}' ;;
 esac
 "##;
 
