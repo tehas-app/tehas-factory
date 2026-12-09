@@ -985,6 +985,30 @@ fn a_rest_search_of_no_repository_or_a_filled_search_path_is_refused() {
     );
     assert_eq!(refused(g.request(req)), Rule::Query);
     nothing_sent(&g, Rule::Query);
+    let mut filled = plain(
+        "GET",
+        "/{x}/issues",
+        vec![(s("q"), Type::Text(256)), (s("about"), Type::Text(256))],
+    );
+    filled.vars = vec![(s("x"), Var::Adapter(Type::Label))];
+    let mut g = gate();
+    g.begin(call(vec![filled, ours()], 0), soon(), None)
+        .unwrap();
+    let req = ask(
+        "GET",
+        "/{x}/issues",
+        &[("x", "search")],
+        &[("q", "repo:acme/widgets"), ("about", "repo:evil/secrets")],
+    );
+    assert_eq!(refused(g.request(req)), Rule::Query);
+    nothing_sent(&g, Rule::Query);
+    let req = ask(
+        "GET",
+        "/{x}/issues",
+        &[("x", "items")],
+        &[("q", "repo:evil/secrets"), ("about", "x")],
+    );
+    g.request(req).unwrap();
 }
 
 /// A search route takes no key the rule cannot hold: a `q` in another
@@ -1000,7 +1024,9 @@ fn a_search_route_with_a_key_the_rule_cannot_hold_never_begins() {
     for extra in [
         ("q[]", Type::Text(256)),
         ("q[k]", Type::Text(256)),
+        ("q[]", Type::Number),
         ("Q", Type::Text(256)),
+        ("Q", Type::Label),
         ("q", Type::Text(256)),
         ("q", Type::Label),
         ("sort", Type::Text(20)),

@@ -1295,6 +1295,8 @@ mod tests {
                 "--force",
             ],
             &["api", "repos/acme/widgets/issues/1"],
+            &["release", "download", "-Racme/widgets", "--", "v1"],
+            &["release", "download", "-R", "acme/widgets", "--", "v1"],
         ] {
             assert_eq!(refused(args, "acme/widgets"), None, "{args:?}");
         }
@@ -1353,6 +1355,13 @@ mod tests {
             Some(vec!["q".to_string()])
         );
         assert_eq!(searched("query S($q: String!) { search(query: $q"), None);
+        for text in [
+            "query A { a(b: [ }",
+            "query A { a) }",
+            "query S($q: String!) { search(query: $q)) { n } }",
+        ] {
+            assert_eq!(searched(text), None, "{text:?}");
+        }
     }
 
     /// A batched body, an array of operations, can only be given whole:
