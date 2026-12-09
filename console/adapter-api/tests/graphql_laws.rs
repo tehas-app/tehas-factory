@@ -479,6 +479,12 @@ fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
         "query A @live { a }",
         "query A B { a }",
         "query A { a } junk",
+        "query A [x] { a }",
+        "query A (x) (y) { a }",
+        "query A ( mutation B { x } ) { a }",
+        "query A { a } ( subscription S { e } )",
+        "query A { a } [x]",
+        "query (x) A { a }",
         "",
     ] {
         assert!(
@@ -486,6 +492,179 @@ fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
             "{text}"
         );
     }
+}
+
+const SEARCH: &str = "query SearchIssues($q: String!, $first: Int!) { hits: search(type: ISSUE, first: $first, query: $q) { issueCount } }";
+
+/// A read call of the search, on the repository `acme/widgets`.
+fn searches() -> Call {
+    call(
+        vec![persisted(op("SearchIssues", Kind::Query, SEARCH), false)],
+        0,
+    )
+}
+
+/// What the gate answers a search for `q`, and whether it sent it.
+fn search_for(q: serde_json::Value) -> Result<(), Rule> {
+    let mut g = gate();
+    g.begin(searches(), soon(), None).unwrap();
+    let body = serde_json::json!({"operation": "SearchIssues", "variables": {"q": q, "first": 5}});
+    match g.request(post(&body.to_string())) {
+        Ok(_) => {
+            assert_eq!(sent(&g, 0, "/variables/q"), q.to_string());
+            Ok(())
+        }
+        Err(e) => {
+            let rule = refused(Err(e));
+            nothing_sent(&g, rule);
+            Err(rule)
+        }
+    }
+}
+
+/// The search strings that ask another repository's issues, or more than
+/// this one's, or that the host cannot read as one repository's.
+const WIDER: [&str; 30] = [
+    "repo:evil/secrets is:issue",
+    "is:issue repo:evil/secrets",
+    "repo:acme/widgets-evil is:issue",
+    "repo:acme/widgets/extra is:issue",
+    "repo:acme/widgets,evil/secrets is:issue",
+    "repo:\"acme/widgets\" is:issue",
+    "repo:\"evil/secrets\" is:issue",
+    "-repo:acme/widgets is:issue",
+    "REPO:evil/secrets repo:acme/widgets",
+    "Repo:acme/widgets is:issue",
+    "repo:acme/widgets OR is:open",
+    "repo:acme/widgets or label:x",
+    "repo:acme/widgets NOT is:open",
+    "repo:acme/widgets (is:open)",
+    "repo:acme/widgets\tis:issue",
+    "repo:acme/widgets\nrepo:evil/secrets",
+    "repo:acme/widgets\u{a0}repo:evil/secrets",
+    "repo:acme/widgets+repo:evil/secrets",
+    "repo:acme/widgets%20repo:evil/secrets",
+    "repo:acme/widgets is:issue \"open",
+    "repo:acme/widgets label:\"a\\\" repo:evil/secrets \\\"b\"",
+    "repo:acme/widgets label:x:repo:evil/secrets",
+    "repo:acme/widgets \"x\"repo:evil/secrets",
+    "repo:acme/widgets owner:evil",
+    "repo:acme/widgets fork:true",
+    "repo:acme/widgets :evil",
+    "repo:",
+    "repo:acme",
+    "\"repo:acme/widgets\" is:issue",
+    "",
+];
+
+/// A search string names the handle's repository: one with another
+/// repository in it is not sent.
+#[test]
+fn another_repository_in_a_search_string_is_refused() {
+    for q in ["repo:evil/secrets is:issue", "is:issue repo:evil/secrets"] {
+        assert_eq!(search_for(serde_json::json!(q)), Err(Rule::Body), "{q}");
+    }
+    for q in WIDER {
+        assert_eq!(search_for(serde_json::json!(q)), Err(Rule::Body), "{q:?}");
+    }
+}
+
+/// A search string with no repository searches every repository the
+/// token sees: it is not sent, and nor is a search variable left out or
+/// given as no string.
+#[test]
+fn a_search_string_with_no_repository_is_refused() {
+    for q in [
+        "is:issue",
+        "is:issue label:\"repo:acme/widgets\"",
+        "widgets",
+    ] {
+        assert_eq!(search_for(serde_json::json!(q)), Err(Rule::Body), "{q}");
+    }
+    for q in [
+        serde_json::json!(null),
+        serde_json::json!(7),
+        serde_json::json!(["repo:acme/widgets"]),
+    ] {
+        assert_eq!(search_for(q.clone()), Err(Rule::Body), "{q}");
+    }
+    let mut g = gate();
+    g.begin(searches(), soon(), None).unwrap();
+    let body = r#"{"operation":"SearchIssues","variables":{"first":5}}"#;
+    assert_eq!(refused(g.request(post(body))), Rule::Body);
+    nothing_sent(&g, Rule::Body);
+}
+
+/// Two repository qualifiers search both: one ours and one not is refused,
+/// and so is ours twice.
+#[test]
+fn a_search_string_with_two_repositories_is_refused() {
+    for q in [
+        "repo:acme/widgets repo:evil/secrets is:issue",
+        "repo:evil/secrets repo:acme/widgets",
+        "repo:acme/widgets repo:acme/widgets",
+    ] {
+        assert_eq!(search_for(serde_json::json!(q)), Err(Rule::Body), "{q}");
+    }
+}
+
+/// An `org:` or `user:` qualifier scopes a search to an account's
+/// repositories: it is refused beside our repository and alone.
+#[test]
+fn an_org_or_user_qualifier_in_a_search_string_is_refused() {
+    for q in [
+        "repo:acme/widgets org:evil",
+        "repo:acme/widgets user:evil",
+        "org:acme is:issue",
+        "user:acme is:issue",
+        "repo:acme/widgets -org:acme",
+        "repo:acme/widgets ORG:evil",
+    ] {
+        assert_eq!(search_for(serde_json::json!(q)), Err(Rule::Body), "{q}");
+    }
+}
+
+/// Our own repository, in any case, beside the qualifiers the adapter's
+/// searches use and quoted words, is sent as the adapter gave it.
+#[test]
+fn our_own_repository_in_a_search_string_passes() {
+    for q in [
+        "repo:acme/widgets is:issue",
+        "repo:Acme/Widgets is:issue is:open",
+        " repo:acme/widgets  is:issue label:\"tehas:ready\" sort:updated-desc ",
+        "repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
+        "repo:acme/widgets is:issue label:\"a\",\"b c\" -label:x",
+        "repo:acme/widgets is:issue in:title \"repo:evil/secrets\" \"org:evil\" word",
+    ] {
+        assert_eq!(search_for(serde_json::json!(q)), Ok(()), "{q}");
+    }
+}
+
+/// A route that does not say which repository it is of cannot hold a
+/// search to one: its search is refused.
+#[test]
+fn a_search_on_a_route_of_no_repository_is_refused() {
+    let mut route = persisted(op("SearchIssues", Kind::Query, SEARCH), false);
+    route.vars.retain(|(k, _)| k != "name");
+    let mut g = gate();
+    g.begin(call(vec![route], 0), soon(), None).unwrap();
+    let body = r#"{"operation":"SearchIssues","variables":{"q":"repo:acme/widgets","first":5}}"#;
+    assert_eq!(refused(g.request(post(body))), Rule::Body);
+    nothing_sent(&g, Rule::Body);
+}
+
+/// A body past the route's cap is refused before the host reads it: a
+/// long body naming no operation of the call is a body refused, not a
+/// route.
+#[test]
+fn an_oversized_adapter_body_is_refused_before_it_is_read() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    let long = serde_json::json!({"operation": "Nothing", "variables": {"pad": "x".repeat(5000)}});
+    assert_eq!(refused(g.request(post(&long.to_string()))), Rule::Body);
+    nothing_sent(&g, Rule::Body);
+    let short = serde_json::json!({"operation": "Nothing"});
+    assert_eq!(refused(g.request(post(&short.to_string()))), Rule::Route);
 }
 
 /// Every document the GitHub adapter sends, as its corpus file holds it,

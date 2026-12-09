@@ -529,6 +529,233 @@ mod tests {
         );
     }
 
+    /// The text of the corpus operation `name`.
+    fn document(name: &str) -> String {
+        operations()
+            .expect("the corpus")
+            .into_iter()
+            .find(|o| o.name == name)
+            .expect(name)
+            .text
+    }
+
+    /// What the gate answers a search of `name` for `fields`, on the
+    /// handle `acme/widgets`.
+    fn search(name: &str, fields: &[&str]) -> Option<&'static str> {
+        let query = format!("query={}", document(name));
+        let mut args = vec!["api", "graphql"];
+        for f in fields {
+            args.extend(["-f", f]);
+        }
+        args.extend(["-f", query.as_str()]);
+        refused(&args, "acme/widgets")
+    }
+
+    /// The search operations of the corpus and a variable each needs
+    /// beside its search string.
+    const SEARCHES: [(&str, &str); 4] = [
+        ("SearchCount", "x=y"),
+        ("SearchIssues", "first=5"),
+        ("SearchIssuesPage", "cursor=c"),
+        ("ClosedMarked", "cursor=c"),
+    ];
+
+    /// The search strings that ask another repository's issues, or more
+    /// than this one's, or that the gate cannot read as one repository's.
+    const WIDER: [&str; 30] = [
+        "repo:evil/secrets is:issue",
+        "is:issue repo:evil/secrets",
+        "repo:acme/widgets-evil is:issue",
+        "repo:acme/widgets/extra is:issue",
+        "repo:acme/widgets,evil/secrets is:issue",
+        "repo:\"acme/widgets\" is:issue",
+        "repo:\"evil/secrets\" is:issue",
+        "-repo:acme/widgets is:issue",
+        "REPO:evil/secrets repo:acme/widgets",
+        "Repo:acme/widgets is:issue",
+        "repo:acme/widgets OR is:open",
+        "repo:acme/widgets or label:x",
+        "repo:acme/widgets NOT is:open",
+        "repo:acme/widgets (is:open)",
+        "repo:acme/widgets\tis:issue",
+        "repo:acme/widgets\nrepo:evil/secrets",
+        "repo:acme/widgets\u{a0}repo:evil/secrets",
+        "repo:acme/widgets+repo:evil/secrets",
+        "repo:acme/widgets%20repo:evil/secrets",
+        "repo:acme/widgets is:issue \"open",
+        "repo:acme/widgets label:\"a\\\" repo:evil/secrets \\\"b\"",
+        "repo:acme/widgets label:x:repo:evil/secrets",
+        "repo:acme/widgets \"x\"repo:evil/secrets",
+        "repo:acme/widgets owner:evil",
+        "repo:acme/widgets fork:true",
+        "repo:acme/widgets :evil",
+        "repo:",
+        "repo:acme",
+        "\"repo:acme/widgets\" is:issue",
+        "",
+    ];
+
+    const SEARCH_REFUSED: Option<&str> = Some("a GraphQL search of another repository");
+
+    /// A search string names the handle's repository: one with another
+    /// repository in it is not sent, by any search of the corpus.
+    #[test]
+    fn another_repository_in_a_search_string_is_refused() {
+        for (name, other) in SEARCHES {
+            let q = "q=repo:evil/secrets is:issue";
+            assert_eq!(search(name, &[q, other]), SEARCH_REFUSED, "{name}");
+            for q in WIDER {
+                let q = format!("q={q}");
+                assert_eq!(search(name, &[&q, other]), SEARCH_REFUSED, "{name} {q:?}");
+            }
+        }
+        let count = format!("query={}", document("SearchCount"));
+        assert_eq!(
+            refused(
+                &[
+                    "api",
+                    "graphql",
+                    "-f",
+                    "q=repo:evil/secrets is:issue",
+                    "-f",
+                    &count
+                ],
+                "acme/widgets"
+            ),
+            SEARCH_REFUSED
+        );
+    }
+
+    /// A search string with no repository searches every repository the
+    /// token sees; a search variable left out, given twice, given as a
+    /// list or as a typed field (`-F` reads `@file`) is not read.
+    #[test]
+    fn a_search_string_with_no_repository_is_refused() {
+        for q in [
+            "q=is:issue",
+            "q=is:issue label:\"repo:acme/widgets\"",
+            "q=widgets",
+        ] {
+            assert_eq!(search("SearchCount", &[q]), SEARCH_REFUSED, "{q}");
+        }
+        assert_eq!(search("SearchCount", &[]), SEARCH_REFUSED);
+        let ours = "q=repo:acme/widgets is:issue";
+        for fields in [
+            &[ours, ours][..],
+            &[ours, "q=repo:evil/secrets"],
+            &[ours, "q[]=repo:evil/secrets"],
+            &["q[]=repo:acme/widgets"],
+            &[ours, "q[x]=repo:evil/secrets"],
+        ] {
+            assert_eq!(search("SearchCount", fields), SEARCH_REFUSED, "{fields:?}");
+        }
+        let count = format!("query={}", document("SearchCount"));
+        assert_eq!(
+            refused(
+                &["api", "graphql", "-F", ours, "-f", &count],
+                "acme/widgets"
+            ),
+            SEARCH_REFUSED
+        );
+    }
+
+    /// Two repository qualifiers search both.
+    #[test]
+    fn a_search_string_with_two_repositories_is_refused() {
+        for q in [
+            "q=repo:acme/widgets repo:evil/secrets is:issue",
+            "q=repo:evil/secrets repo:acme/widgets",
+            "q=repo:acme/widgets repo:acme/widgets",
+        ] {
+            assert_eq!(search("SearchCount", &[q]), SEARCH_REFUSED, "{q}");
+        }
+    }
+
+    /// An `org:` or `user:` qualifier scopes a search to an account's
+    /// repositories.
+    #[test]
+    fn an_org_or_user_qualifier_in_a_search_string_is_refused() {
+        for q in [
+            "q=repo:acme/widgets org:evil",
+            "q=repo:acme/widgets user:evil",
+            "q=org:acme is:issue",
+            "q=user:acme is:issue",
+            "q=repo:acme/widgets -org:acme",
+            "q=repo:acme/widgets ORG:evil",
+        ] {
+            assert_eq!(search("SearchCount", &[q]), SEARCH_REFUSED, "{q}");
+        }
+    }
+
+    /// Our own repository, in any case, beside the qualifiers the
+    /// adapter's searches use and quoted words, passes, by every search.
+    #[test]
+    fn our_own_repository_in_a_search_string_passes() {
+        for (name, other) in SEARCHES {
+            for q in [
+                "q=repo:acme/widgets is:issue",
+                "q=repo:Acme/Widgets is:issue is:open",
+                "q= repo:acme/widgets  is:issue label:\"tehas:ready\" sort:updated-desc ",
+                "q=repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
+                "q=repo:acme/widgets is:issue label:\"a\",\"b c\" -label:x",
+                "q=repo:acme/widgets is:issue in:title \"repo:evil/secrets\" \"org:evil\" word",
+            ] {
+                assert_eq!(search(name, &[q, other]), None, "{name} {q}");
+            }
+        }
+    }
+
+    /// The GraphQL endpoint spelt any way but gh's `graphql`, or named
+    /// after a flag, is refused: no spelling skips the checks.
+    #[test]
+    fn a_graphql_endpoint_spelt_another_way_is_refused() {
+        let count = format!("query={}", document("SearchCount"));
+        for endpoint in [
+            "/graphql",
+            "graphql/",
+            "GraphQL",
+            "/GRAPHQL",
+            "https://api.github.com/graphql",
+            "https://api.github.com/graphql?x=1",
+            "https://ghe.example/api/graphql",
+            "api.github.com/graphql",
+            "/%67raphql",
+            "graphql#x",
+        ] {
+            assert_eq!(
+                refused(
+                    &["api", endpoint, "-f", "q=repo:evil/secrets", "-f", &count],
+                    "acme/widgets"
+                ),
+                Some("a GraphQL request at another spelling of its endpoint"),
+                "{endpoint}"
+            );
+        }
+        for args in [
+            &["api", "-X", "POST", "graphql", "-f", &count][..],
+            &["api", "--method", "POST", "/graphql", "-f", &count],
+            &["api", "-H", "Accept: x", "https://api.github.com/graphql"],
+            &["api", "--paginate", "graphql", "-f", &count],
+        ] {
+            assert_eq!(
+                refused(args, "acme/widgets"),
+                Some("a GraphQL request at another spelling of its endpoint"),
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            refused(&["api", "repos/acme/widgets/issues"], "acme/widgets"),
+            None
+        );
+        assert_eq!(
+            refused(
+                &["api", "-X", "GET", "search/issues", "-f", "q=x/graphql"],
+                "acme/widgets"
+            ),
+            None
+        );
+    }
+
     /// A batched body, an array of operations, can only be given whole:
     /// gh's `--input`. No word but a field passes.
     #[test]
