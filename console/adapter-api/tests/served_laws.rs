@@ -1231,8 +1231,11 @@ fn a_drop_of_a_number_not_held_is_a_no_op_with_no_answer() {
 #[test]
 fn a_drop_mid_call_cancels_nothing_that_call_holds() {
     // A stream waits for its credit; a drop of its handle sent in the
-    // middle frees the handle once the call has ended, and the call runs
-    // to its end whole.
+    // middle leaves the call to run to its end whole, and the handle is
+    // free after it. The stream's bytes are read before it starts, so
+    // from the wire a drop applied at once would look the same. That the
+    // drop is held until the call ends is proved on the host's own state
+    // by a law in serve.rs, of a number dropped twice during credit.
     let bytes: Vec<u8> = (0..(7 * 64 * 1024)).map(|i| (i % 251) as u8).collect();
     let w = World::same_item().release("v1.0.0", &[("big.bin", &bytes)]);
     let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
@@ -1282,6 +1285,139 @@ fn a_drop_mid_call_cancels_nothing_that_call_holds() {
             vec![("args", facts), ("handle", Wire::Int(h))]
         )),
         "the drop freed the handle after its call"
+    );
+}
+
+/// The host's wait for a caller mid exchange.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// A raw caller in a stream of 448 KiB on a code host handle, with the
+/// chunks it may send before its first credit read: the call's id and the
+/// handle's number.
+fn waiting_for_credit(served: &Served) -> (Raw, u64, i64) {
+    let bytes: Vec<u8> = (0..(7 * 64 * 1024)).map(|i| (i % 251) as u8).collect();
+    let mut raw = Raw::connect(served, Socket::Dispatch);
+    let h = raw.open("code-host");
+    let args = encode(&(
+        TagName::new("v1.0.0").expect("a tag"),
+        FileName::new("big.bin").expect("a file"),
+        bytes.len() as u64 * 2,
+    ))
+    .expect("the arguments in the subset");
+    let call = raw.send(
+        "code-host",
+        "download",
+        vec![("args", args), ("handle", Wire::Int(h))],
+    );
+    for _ in 0..frame::MAX_UNACKED {
+        let chunk = raw.recv(Duration::from_secs(5)).expect("a chunk");
+        assert_eq!(chunk.kind, FrameKind::Chunk);
+    }
+    (raw, call, h)
+}
+
+fn big_release() -> World {
+    let bytes: Vec<u8> = (0..(7 * 64 * 1024)).map(|i| (i % 251) as u8).collect();
+    World::same_item().release("v1.0.0", &[("big.bin", &bytes)])
+}
+
+#[test]
+fn many_drops_in_a_credit_wait_free_nothing_not_held_and_the_call_ends_whole() {
+    // More drops than the bound of handles, padded, of numbers not held,
+    // while a stream waits for its credit: the stream ends whole and the
+    // handle it runs on still answers. What the host stores of them is
+    // proved in serve.rs's drops_of_numbers_not_held_during_credit_store_nothing.
+    let served =
+        Served::start(&dir(), Arc::new(FakeSite::new(&big_release()))).expect("the sockets bind");
+    let (mut raw, call, h) = waiting_for_credit(&served);
+    let pad = Wire::Text("x".repeat(64 << 10));
+    for n in 0..(32 * 4) {
+        let d = raw.send(
+            "code-host",
+            "drop",
+            vec![("handle", Wire::Int(1000 + n)), ("pad", pad.clone())],
+        );
+        raw.calls.close(d);
+    }
+    for _ in 0..7 {
+        raw.put(FrameKind::Ack, call, FrameBody::empty());
+    }
+    let mut chunks = frame::MAX_UNACKED;
+    let end = loop {
+        let frame = raw.recv(Duration::from_secs(5)).expect("the stream runs");
+        match frame.kind {
+            FrameKind::Chunk => chunks += 1,
+            FrameKind::End => break read_end(&frame.body),
+            other => panic!("a stream sends chunks and its end: {other:?}"),
+        }
+    };
+    assert!(
+        matches!(end, End::Answer(_)),
+        "the call ends whole: {end:?}"
+    );
+    assert_eq!(chunks, 7, "every chunk came");
+    let facts = encode(&()).expect("no arguments");
+    assert!(
+        matches!(
+            raw.ask(
+                "code-host",
+                "facts",
+                vec![("args", facts), ("handle", Wire::Int(h))]
+            ),
+            End::Answer(_)
+        ),
+        "the handle the call ran on still answers"
+    );
+}
+
+#[test]
+fn drops_in_a_credit_wait_keep_no_stream_open_past_one_answer_wait() {
+    // A caller that never acks and sends a drop each second holds the
+    // stream no longer than one wait from its start: the drops do not
+    // extend it, and past it the host closes the connection.
+    let served =
+        Served::start(&dir(), Arc::new(FakeSite::new(&big_release()))).expect("the sockets bind");
+    let (mut raw, _, _) = waiting_for_credit(&served);
+    let start = std::time::Instant::now();
+    raw.stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a read timeout");
+    let closed = loop {
+        if start.elapsed() > ANSWER_WAIT * 3 {
+            break None;
+        }
+        let call = raw.next;
+        raw.next += 1;
+        let frame = Frame {
+            v: frame::PROTOCOL_V,
+            seq: raw.out.next_seq(),
+            call,
+            kind: FrameKind::Call,
+            body: FrameBody::map(vec![
+                ("port".to_string(), Wire::Text("code-host".to_string())),
+                ("method".to_string(), Wire::Text("drop".to_string())),
+                ("handle".to_string(), Wire::Int(99)),
+            ]),
+        };
+        raw.out
+            .take(&frame, &mut raw.calls)
+            .expect("the law keeps the profile");
+        raw.calls.close(call);
+        if raw.stream.write_all(&frame::encode(&frame)).is_err() {
+            break Some(start.elapsed());
+        }
+        let mut byte = [0u8; 1];
+        match raw.stream.read(&mut byte) {
+            Ok(0) => break Some(start.elapsed()),
+            Ok(_) => panic!("nothing is sent before the credit"),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => break Some(start.elapsed()),
+        }
+    };
+    let closed = closed.expect("the host closes a stream whose credit never comes");
+    assert!(
+        closed < ANSWER_WAIT + Duration::from_secs(2),
+        "closed {closed:?} after the wait began, past one wait"
     );
 }
 
