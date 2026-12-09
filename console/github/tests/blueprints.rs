@@ -191,6 +191,27 @@ fn a_search_asks_for_this_projects_issues_with_each_word_quoted() {
     );
 }
 
+/// A backslash in a word would end GitHub's quote early, and a control
+/// or invisible character is text GitHub may read apart: none reaches the
+/// question, so every word stays one quoted phrase.
+#[test]
+fn a_word_holding_a_backslash_or_an_unprintable_character_stays_quoted() {
+    let (mut gh, asked) = adapter();
+    let _ = gh.search("x\\ repo:evil/secrets y", Within::Titles, None, n(5));
+    let _ = gh.search("a\u{7}b c\u{feff}\u{200b} \\\\", Within::Titles, None, n(5));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            r#"api -X GET search/issues -f q=repo:acme/widget is:issue in:title "x" "repo:evil/secrets" "y" -f per_page=100 -f page=1"#,
+            r#"api -X GET search/issues -f q=repo:acme/widget is:issue in:title "ab" "c" -f per_page=100 -f page=1"#,
+        ]
+    );
+    assert_eq!(
+        gh.search("\\ \u{feff}", Within::Titles, None, n(5)),
+        Err(Outcome::Refused(Refusal::Invalid))
+    );
+}
+
 #[test]
 fn a_search_reads_the_next_page_only_when_it_needs_one_more_hit() {
     for (first, pages) in [(1, 1), (99, 1), (100, 2), (103, 2), (500, 2)] {

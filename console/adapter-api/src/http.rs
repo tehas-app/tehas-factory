@@ -798,6 +798,44 @@ mod tests {
         }
     }
 
+    /// An operation whose search string is not one variable is refused at
+    /// the gate too, should a route hold one that `Operation::new` did not
+    /// make.
+    #[test]
+    fn a_search_given_any_way_but_one_variable_is_a_body_refused() {
+        for text in [
+            "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
+            "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S { search(type: ISSUE, query\u{feff}: \"repo:evil/secrets\", first: 5) { issueCount } }",
+        ] {
+            let route = Route {
+                origin: "api".to_string(),
+                method: "POST".to_string(),
+                path: "/graphql".to_string(),
+                vars: vec![
+                    ("owner".to_string(), Var::Instance("acme".to_string())),
+                    ("name".to_string(), Var::Instance("widgets".to_string())),
+                ],
+                query: vec![],
+                body: Some(4096),
+                write: false,
+                idempotent: false,
+                persisted: Some(grant::Operation {
+                    name: "S".to_string(),
+                    kind: grant::Kind::Query,
+                    text: text.to_string(),
+                }),
+            };
+            let body = br#"{"operation":"S","variables":{"q":"repo:acme/widgets"}}"#;
+            assert_eq!(
+                operation_body([&route].into_iter(), Some(body)).map(|_| ()),
+                Err(Rule::Body),
+                "{text:?}"
+            );
+        }
+    }
+
     #[test]
     fn end_never_passes_the_bounds_of_its_counts() {
         let limits = Limits {

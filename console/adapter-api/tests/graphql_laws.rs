@@ -526,7 +526,7 @@ fn search_for(q: impl serde::Serialize) -> Result<(), Rule> {
 
 /// The search strings that ask another repository's issues, or more than
 /// this one's, or that the host cannot read as one repository's.
-const WIDER: [&str; 30] = [
+const WIDER: [&str; 39] = [
     "repo:evil/secrets is:issue",
     "is:issue repo:evil/secrets",
     "repo:acme/widgets-evil is:issue",
@@ -557,7 +557,62 @@ const WIDER: [&str; 30] = [
     "repo:acme",
     "\"repo:acme/widgets\" is:issue",
     "",
+    "repo:acme/widgets a\"b repo:evil/secrets c\"",
+    "repo:acme/widgets label:\"x\"y\" repo:evil/secrets \"",
+    "repo:acme/widgets is:issue\" repo:evil/secrets \"",
+    "repo:acme/widgets label:a\"b repo:evil/secrets \"c",
+    "repo:acme/widgets sort:x\"y repo:evil/secrets\"",
+    "repo:acme/widgets created:\"x\"repo:evil/secrets",
+    "repo:acme/widgets created:repo:evil/secrets",
+    "repo:acme/widgets created:x:repo:evil/secrets",
+    "repo:acme/widgets created:2020,repo:evil/secrets",
 ];
+
+/// Texts that search with anything but one variable as the `query` of
+/// `search`: a string in the text, a block string, a `search` or a
+/// `query` split by a character GraphQL ignores, no `query`, two, or a
+/// variable with a default. The tehas-github gate's laws run the same.
+const HIDDEN: [&str; 8] = [
+    "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+    "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
+    "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+    "query S { search(type: ISSUE, query\u{feff}: \"repo:evil/secrets\", first: 5) { issueCount } }",
+    "query S { search(type: ISSUE, first: 5) { issueCount } }",
+    "query S($q: String!) { search(type: ISSUE, query: $q, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+    "query S($q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
+    "query S($q: String!) { search(type: ISSUE, query: $q, first: 5) { issueCount } a: search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+];
+
+/// A search whose string is not the adapter's one variable cannot be held
+/// to the repository: the host makes no operation of its text. A
+/// character outside a string that is not printable ASCII or GraphQL's
+/// whitespace is refused anywhere. One variable, however it is spaced,
+/// and such a character inside a string pass.
+#[test]
+fn a_search_given_any_way_but_one_variable_is_refused() {
+    for text in HIDDEN.iter().chain(&[
+        "query A { a\u{feff} }",
+        "query A { a\u{a0}b }",
+        "query A\u{2028}{ a }",
+    ]) {
+        assert!(
+            Operation::new("S", Kind::Query, &sum(text), text).is_err()
+                && Operation::new("A", Kind::Query, &sum(text), text).is_err(),
+            "{text:?}"
+        );
+    }
+    for text in [
+        SEARCH,
+        "query S($q: String!) {\n\tsearch ,(query:$q,type: ISSUE) { issueCount }\r\n}",
+        "query S($q: String!) { a(b: \"\u{feff}\u{a0}\") search(query: $q, type: ISSUE) { issueCount } }",
+    ] {
+        let name = if text == SEARCH { "SearchIssues" } else { "S" };
+        assert!(
+            Operation::new(name, Kind::Query, &sum(text), text).is_ok(),
+            "{text:?}"
+        );
+    }
+}
 
 /// A search string names the handle's repository: one with another
 /// repository in it is not sent.

@@ -657,7 +657,7 @@ mod tests {
 
     /// The search strings that ask another repository's issues, or more
     /// than this one's, or that the gate cannot read as one repository's.
-    const WIDER: [&str; 30] = [
+    const WIDER: [&str; 39] = [
         "repo:evil/secrets is:issue",
         "is:issue repo:evil/secrets",
         "repo:acme/widgets-evil is:issue",
@@ -688,6 +688,15 @@ mod tests {
         "repo:acme",
         "\"repo:acme/widgets\" is:issue",
         "",
+        "repo:acme/widgets a\"b repo:evil/secrets c\"",
+        "repo:acme/widgets label:\"x\"y\" repo:evil/secrets \"",
+        "repo:acme/widgets is:issue\" repo:evil/secrets \"",
+        "repo:acme/widgets label:a\"b repo:evil/secrets \"c",
+        "repo:acme/widgets sort:x\"y repo:evil/secrets\"",
+        "repo:acme/widgets created:\"x\"repo:evil/secrets",
+        "repo:acme/widgets created:repo:evil/secrets",
+        "repo:acme/widgets created:x:repo:evil/secrets",
+        "repo:acme/widgets created:2020,repo:evil/secrets",
     ];
 
     const SEARCH_REFUSED: Option<&str> = Some("a GraphQL search of another repository");
@@ -883,10 +892,206 @@ mod tests {
         );
         assert_eq!(
             refused(
-                &["api", "-X", "GET", "search/issues", "-f", "q=x/graphql"],
+                &[
+                    "api",
+                    "-X",
+                    "GET",
+                    "search/issues",
+                    "-f",
+                    "q=repo:acme/widgets x/graphql"
+                ],
                 "acme/widgets"
             ),
             None
+        );
+    }
+
+    /// An endpoint with a `.` or `..` segment names another path than its
+    /// words: it is refused before any other check, the GraphQL endpoint's
+    /// too.
+    #[test]
+    fn an_endpoint_with_a_dot_segment_is_refused() {
+        for endpoint in [
+            "graphql/.",
+            "graphql/x/..",
+            "/graphql/./",
+            "./graphql",
+            "repos/acme/widgets/../../evil/secrets/issues",
+            "repos/acme/widgets/%2e%2e/%2E%2E/evil/secrets/issues",
+            "https://api.github.com/./graphql",
+            "search/issues/.",
+        ] {
+            assert_eq!(
+                refused(&["api", endpoint], "acme/widgets"),
+                Some("an endpoint with a dot segment"),
+                "{endpoint}"
+            );
+        }
+        assert_eq!(
+            refused(&["api", "repos/acme/my.widgets/issues"], "acme/widgets"),
+            None
+        );
+    }
+
+    /// A group of gh's short flags whose last takes a value takes the next
+    /// word: the endpoint is not where a lone flag would leave it.
+    #[test]
+    fn a_group_of_flags_that_takes_a_value_is_refused() {
+        let count = format!("query={}", document("SearchCount"));
+        for args in [
+            &["api", "-iX", "POST", "/graphql", "-f", &count][..],
+            &["api", "-iH", "Accept: x", "https://api.github.com/graphql"],
+            &["api", "-if", "x=y", "repos/acme/widgets/issues"],
+        ] {
+            assert_eq!(
+                refused(args, "acme/widgets"),
+                Some("a group of gh's flags that takes a value"),
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            refused(
+                &["api", "-XGET", "repos/acme/widgets/issues"],
+                "acme/widgets"
+            ),
+            None
+        );
+    }
+
+    /// The reason a REST search that asks more than the handle's
+    /// repository is not sent.
+    const REST_REFUSED: Option<&str> = Some("a search of another repository");
+
+    /// The REST search as the blueprint search sends it, for `q`.
+    fn rest(q: &str) -> Option<&'static str> {
+        let q = format!("q={q}");
+        refused(
+            &[
+                "api",
+                "-X",
+                "GET",
+                "search/issues",
+                "-f",
+                &q,
+                "-f",
+                "per_page=100",
+                "-f",
+                "page=1",
+            ],
+            "acme/widgets",
+        )
+    }
+
+    /// The REST issue search is held to the handle's repository by the
+    /// same rule as a GraphQL search: its `q` is one `-f` field, and its
+    /// endpoint is spelt `search/issues` alone.
+    #[test]
+    fn a_rest_search_of_another_repository_is_refused() {
+        for q in WIDER {
+            assert_eq!(rest(q), REST_REFUSED, "{q:?}");
+        }
+        for q in OURS.iter().chain(&[
+            "repo:acme/widgets is:issue in:title \"fix\" \"label:bug\" \"now\" is:open",
+            "repo:acme/widgets is:issue in:title,body \"alpha\" is:closed",
+        ]) {
+            assert_eq!(rest(q), None, "{q:?}");
+        }
+        let ours = "q=repo:acme/widgets is:issue";
+        for args in [
+            &["api", "-X", "GET", "search/issues"][..],
+            &["api", "-X", "GET", "search/issues", "-f", ours, "-f", ours],
+            &[
+                "api",
+                "-X",
+                "GET",
+                "search/issues",
+                "-f",
+                ours,
+                "-f",
+                "q[]=repo:evil/secrets",
+            ],
+            &["api", "-X", "GET", "search/issues", "-F", ours],
+            &["api", "-X", "GET", "search/issues", "--raw-field", ours],
+            &[
+                "api",
+                "-X",
+                "GET",
+                "search/issues",
+                "-f",
+                ours,
+                "--input",
+                "x",
+            ],
+            &[
+                "api",
+                "-X",
+                "GET",
+                "search/issues",
+                "-f",
+                ours,
+                "-H",
+                "x: y",
+            ],
+            &[
+                "api",
+                "-X",
+                "GET",
+                "search/issues?q=repo:evil/secrets",
+                "-f",
+                ours,
+            ],
+            &["api", "-X", "GET", "/search/issues", "-f", ours],
+            &["api", "-X", "GET", "SEARCH/issues", "-f", ours],
+            &["api", "-X", "GET", "search/%69ssues", "-f", ours],
+            &["api", "-X", "GET", "search/issues/", "-f", ours],
+            &[
+                "api",
+                "-X",
+                "GET",
+                "https://api.github.com/search/issues",
+                "-f",
+                ours,
+            ],
+            &["api", "-X", "GET", "search/code", "-f", ours],
+            &["api", "-X", "POST", "search/issues", "-f", ours],
+        ] {
+            assert!(refused(args, "acme/widgets").is_some(), "{args:?}");
+        }
+        assert_eq!(
+            refused(&["api", "repos/acme/search/issues/1"], "acme/widgets"),
+            None
+        );
+    }
+
+    /// A text that searches with anything but one variable as the `query`
+    /// of `search` gives the rule no string to hold: the rule refuses the
+    /// text, and so does the gate. The adapter's laws run the same texts.
+    #[test]
+    fn a_search_given_any_way_but_one_variable_is_refused() {
+        for text in [
+            "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
+            "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S { search(type: ISSUE, query\u{feff}: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S { search(type: ISSUE, first: 5) { issueCount } }",
+            "query S($q: String!) { search(type: ISSUE, query: $q, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S($q: String = \"repo:evil/secrets\") { search(type: ISSUE, query: $q, first: 5) { issueCount } }",
+            "query S($q: String!) { search(type: ISSUE, query: $q, first: 5) { issueCount } a: search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S($q: String!) { a\u{a0}search(type: ISSUE, query: $q) { issueCount } }",
+        ] {
+            assert_eq!(searched(text), None, "{text:?}");
+            assert_eq!(twin::found(text), None, "{text:?}");
+            let query = format!("query={text}");
+            assert!(
+                refused(&["api", "graphql", "-f", &query], "acme/widgets").is_some(),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            searched(
+                "query S($q: String!) {\n\tsearch ,(query:$q,type: ISSUE) { issueCount }\r\n}"
+            ),
+            Some(vec!["q".to_string()])
         );
     }
 
