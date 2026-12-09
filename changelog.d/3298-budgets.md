@@ -12,6 +12,12 @@
 - The fixed fuzz corpora of the plugin path parsers now run as ordinary
   tests of the gate, so a parser that starts accepting what the spec
   refuses fails the gate without a campaign.
+- A `/state` the operator cannot count now answers `unavailable`, no
+  longer `too-large`. Removing the last file of a `/state` directory
+  also removes the directories it left empty, so a later list or stat
+  of such a directory answers missing.
+- A write or remove of `/state` itself answers `refused`, as a
+  directory does.
 
 ### Adopter action
 
@@ -19,7 +25,9 @@ A plugin's `/state` now holds at most 256 MiB in all, at most 10,000
 files and directories in all, and nothing past 64 levels below
 `/state`: a write past any of these answers `too-large` and leaves
 nothing behind, so a plugin that keeps more than that between runs
-must keep the rest of its files elsewhere. The total is checked per
-write, not across writes that race: racing writers can take `/state`
-past its total by at most the 256 MiB cap of a write per racing
-writer.
+must keep the rest of its files elsewhere. The total and the 10,000
+entries are checked per write, not across writes that race: racing
+writers can take `/state` past its total by at most the 256 MiB cap of
+a write per racing writer, and past 10,000 entries by at most the 65
+entries of a write per racing writer. Past a bound every new write answers `too-large`
+until the plugin removes files, which its `keep` grant lets it do.

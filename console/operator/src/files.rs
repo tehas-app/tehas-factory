@@ -13,10 +13,11 @@
 //!
 //! The port answers as the fakes of `tehas_plugin_api::fake` do, from
 //! bytes on disk instead of a map: `missing` for no file, `refused` for a
-//! directory asked as a file, `too-large` for a write over its cap or
-//! past a `/state` bound of bytes, entries or depth, `unavailable` when
-//! the operator cannot count `/state`, and `budget` for a read past the
-//! run's read pool.
+//! directory asked as a file (a root among them), `too-large` for a write
+//! over its cap, and `budget` for a read past the run's read pool. The
+//! fakes hold no `/state` bounds; here a write past a `/state` bound of
+//! bytes, entries or depth answers `too-large`, and one the operator
+//! cannot count `/state` for answers `unavailable`.
 
 use std::collections::BTreeMap;
 use std::fs;
