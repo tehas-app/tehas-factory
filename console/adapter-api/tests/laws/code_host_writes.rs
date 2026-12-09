@@ -1391,6 +1391,17 @@ fn pin_another_projects_id_writes_nothing() {
 }
 
 #[test]
+fn pin_another_projects_id_gives_no_push_remote() {
+    for w in both() {
+        let adapter = probe::pinned(FakeSite::new(&w), Lie::None, ProjectId::new("recorded"));
+        ok(laws::pin::another_projects_id_gives_no_push_remote(
+            &adapter, C,
+        ));
+        assert!(w.wrote().is_empty(), "a write crossed past the pin");
+    }
+}
+
+#[test]
 fn pin_a_project_made_again_under_its_name_writes_nothing() {
     for w in both() {
         let (w, ticket, blueprint, change) = pin_world(w);

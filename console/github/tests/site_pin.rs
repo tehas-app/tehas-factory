@@ -323,3 +323,20 @@ fn a_site_whose_store_could_not_be_read_refuses_a_push_remote_too() {
         "a remote was built on an unreadable record: {calls:?}"
     );
 }
+
+#[test]
+fn the_ports_push_remote_law_of_the_pin_holds_on_the_site() {
+    // The law every site is held to (`laws::pin`): the site pinned to an
+    // id GitHub does not give offers no push remote through either code
+    // host handle, and a fetch remote still goes.
+    let (site, calls) = site(Ok(Some("999")), Some(HERE), false);
+    if let Err(e) = tehas_ports::laws::pin::another_projects_id_gives_no_push_remote(&site, CALLER)
+    {
+        panic!("{}: {}", e.law, e.what);
+    }
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.iter().all(|c| is_name_of(c)),
+        "beyond the reads of the pin: {calls:?}"
+    );
+}
