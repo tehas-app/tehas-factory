@@ -5,8 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use tehas_adapter_api::site::Lender;
 
-use super::lend::Minted;
-use super::{Caller, Narrowing};
+use super::{Caller, Minted, Narrowing};
 use tehas_core::time;
 
 /// A mint that answers in turn from `answers`, and keeps the body of

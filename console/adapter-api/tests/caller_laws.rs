@@ -1115,9 +1115,7 @@ fn the_operators_site_lends_from_the_lender_it_is_given_and_none_without() {
         let secret = open
             .body
             .get("token")
-            .and_then(|t| t.get("secret"))
-            .and_then(Item::text)
-            .map(str::to_string);
+            .and_then(|t| t.get("secret").and_then(Item::text).map(str::to_string));
         assert_eq!(secret, lends.then(|| "tok-op".to_string()), "{lends}");
         assert_eq!(keys.asked.load(Ordering::Relaxed), u32::from(lends));
         drop(host);

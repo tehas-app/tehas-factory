@@ -347,8 +347,8 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
 }
 
 /// Where a caller takes the token it lends the host with each port call,
-/// and the fresh one the host's renewal asks for (10.4). No program has
-/// one yet: each connects with none, and the host then sends nothing that
+/// and the fresh one the host's renewal asks for (10.4). A program that
+/// connects with none lends nothing, and the host then sends nothing that
 /// needs the factory's token.
 pub trait Lender: Send + Sync {
     /// A token for one port call, with its expiry; None when core has none

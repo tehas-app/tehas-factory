@@ -550,6 +550,9 @@ fn adapter_site(
         lookup,
         tehas_adapter_api::sockets::Socket::Cycle,
         tehas_github::project_pin(home),
+        // The supervisor cannot reach the app's mint, which is ops': it
+        // lends nothing yet.
+        None,
     )
     .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)

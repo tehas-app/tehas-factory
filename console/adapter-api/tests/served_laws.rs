@@ -306,7 +306,7 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
     };
     assert_eq!(site.tickets(&full(), C).err(), Some(unreached.clone()));
     assert_eq!(site.ticket_writes(&full(), C).err(), Some(unreached));
-    let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None));
+    let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None);
     assert!(down.err().is_some_and(|d| d.why.contains(SOCK_DIR)));
     // A directory with no host in it is the same.
     let empty = dir();
