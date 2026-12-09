@@ -93,7 +93,7 @@ pub fn instance_dir(record: &str) -> Option<String> {
 
 /// The component beside the program, where the unit binds it read-only.
 fn component_beside(exe: &Path) -> Option<PathBuf> {
-    Some(exe.parent()?.join("adapter").join("adapter.wasm"))
+    Some(exe.parent()?.join(tehas_core::features::ADAPTER_COMPONENT))
 }
 
 /// The config of `lookup`, the host running as `own_uid`, with the
