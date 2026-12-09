@@ -384,165 +384,7 @@ fn graphql(e: &str) -> bool {
     path.trim_end_matches('/').rsplit('/').next() == Some("graphql")
 }
 
-/// The variables operation `text` passes as the `query` of a `search`
-/// field: its search strings. The adapter's gate in tehas-adapter-api
-/// holds the same rule.
-fn searched(text: &str) -> Vec<String> {
-    #[derive(PartialEq)]
-    enum T {
-        Word(String),
-        Var(String),
-        Mark(char),
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let word = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
-    let at = |i: usize, s: &str| {
-        s.chars()
-            .enumerate()
-            .all(|(k, c)| chars.get(i + k) == Some(&c))
-    };
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while let Some(&c) = chars.get(i) {
-        if c == '"' {
-            if at(i, "\"\"\"") {
-                i += 3;
-                while i < chars.len() && !at(i, "\"\"\"") {
-                    i += if at(i, "\\\"\"\"") { 4 } else { 1 };
-                }
-                i += 3;
-            } else {
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    i += if chars[i] == '\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if word(&c) || c == '$' {
-            let start = i + usize::from(c == '$');
-            i = start;
-            while chars.get(i).is_some_and(word) {
-                i += 1;
-            }
-            let w: String = chars[start..i].iter().collect();
-            tokens.push(if c == '$' { T::Var(w) } else { T::Word(w) });
-            continue;
-        }
-        if !c.is_whitespace() && c != ',' {
-            tokens.push(T::Mark(c));
-        }
-        i += 1;
-    }
-    let mut found = Vec::new();
-    for (n, t) in tokens.iter().enumerate() {
-        if *t != T::Word("search".into()) || tokens.get(n + 1) != Some(&T::Mark('(')) {
-            continue;
-        }
-        let mut depth = 0;
-        for (k, t) in tokens[n + 1..].iter().enumerate() {
-            match t {
-                T::Mark('(' | '[' | '{') => depth += 1,
-                T::Mark(')' | ']' | '}') => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                break;
-            }
-            let at = n + 1 + k;
-            if depth == 1
-                && *t == T::Word("query".into())
-                && tokens.get(at + 1) == Some(&T::Mark(':'))
-            {
-                if let Some(T::Var(v)) = tokens.get(at + 2) {
-                    found.push(v.clone());
-                }
-            }
-        }
-    }
-    found
-}
-
-/// The qualifiers a search string may hold beside its one `repo:`: none
-/// of them scopes a search to a repository or an account.
-const QUALIFIERS: [&str; 9] = [
-    "is", "label", "sort", "closed", "created", "updated", "in", "state", "no",
-];
-
-/// Whether search string `q` asks the issues of `repo` alone: one
-/// `repo:` qualifier of it, in any case, spelt plain and not negated,
-/// and beside it only the qualifiers of [`QUALIFIERS`], plain words and
-/// quoted phrases, split by spaces. A backslash, a control character,
-/// a quote that does not close, a boolean word, a bracket, `+`, `%` or
-/// any character outside printable ASCII outside quotes is text the
-/// gate does not read, and is refused with the rest.
-fn one_repository(q: &str, repo: &str) -> bool {
-    let mut terms: Vec<String> = vec![String::new()];
-    let mut quoted = false;
-    for c in q.chars() {
-        if c == '\\' || c.is_control() {
-            return false;
-        }
-        match c {
-            '"' => quoted = !quoted,
-            ' ' if !quoted => {
-                terms.push(String::new());
-                continue;
-            }
-            '(' | ')' | '+' | '%' if !quoted => return false,
-            '!'..='~' => {}
-            _ if !quoted => return false,
-            _ => {}
-        }
-        if let Some(t) = terms.last_mut() {
-            t.push(c);
-        }
-    }
-    if quoted {
-        return false;
-    }
-    let mut repos = 0;
-    for term in terms.iter().filter(|t| !t.is_empty()) {
-        // The colons outside quotes: the first ends the qualifier's name.
-        let mut quoted = false;
-        let colons: Vec<usize> = term
-            .char_indices()
-            .filter(|(_, c)| {
-                quoted ^= *c == '"';
-                *c == ':' && !quoted
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let Some(&at) = colons.first() else {
-            if ["OR", "AND", "NOT"]
-                .iter()
-                .any(|w| term.eq_ignore_ascii_case(w))
-            {
-                return false;
-            }
-            continue;
-        };
-        let (key, value) = (&term[..at], &term[at + 1..]);
-        if key == "repo" {
-            let plain = value.split('/').count() == 2
-                && value
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
-            if !plain || !value.eq_ignore_ascii_case(repo) {
-                return false;
-            }
-            repos += 1;
-            continue;
-        }
-        let key = key.strip_prefix('-').unwrap_or(key);
-        let dated = matches!(key, "closed" | "created" | "updated");
-        if !QUALIFIERS.contains(&key) || (colons.len() > 1 && !dated) {
-            return false;
-        }
-    }
-    repos == 1
-}
+include!("corpus/search_rule.rs");
 
 #[cfg(test)]
 mod tests {
@@ -937,21 +779,60 @@ mod tests {
         }
     }
 
+    /// The search strings of our own repository the adapter's searches
+    /// send.
+    const OURS: [&str; 6] = [
+        "repo:acme/widgets is:issue",
+        "repo:Acme/Widgets is:issue is:open",
+        " repo:acme/widgets  is:issue label:\"kind:bug\" sort:updated-desc ",
+        "repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
+        "repo:acme/widgets is:issue label:\"a\",\"b c\" -label:x",
+        "repo:acme/widgets is:issue in:title \"repo:evil/secrets\" \"org:evil\" word",
+    ];
+
     /// Our own repository, in any case, beside the qualifiers the
     /// adapter's searches use and quoted words, passes, by every search.
     #[test]
     fn our_own_repository_in_a_search_string_passes() {
         for (name, other) in SEARCHES {
-            for q in [
-                "q=repo:acme/widgets is:issue",
-                "q=repo:Acme/Widgets is:issue is:open",
-                "q= repo:acme/widgets  is:issue label:\"kind:bug\" sort:updated-desc ",
-                "q=repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
-                "q=repo:acme/widgets is:issue label:\"a\",\"b c\" -label:x",
-                "q=repo:acme/widgets is:issue in:title \"repo:evil/secrets\" \"org:evil\" word",
-            ] {
-                assert_eq!(search(name, &[q, other]), None, "{name} {q}");
+            for q in OURS {
+                let q = format!("q={q}");
+                assert_eq!(search(name, &[&q, other]), None, "{name} {q}");
             }
+        }
+    }
+
+    /// The adapter's gate in tehas-adapter-api, compiled here beside this
+    /// crate's own copy.
+    mod twin {
+        include!("../../adapter-api/src/http/search_rule.rs");
+
+        pub(super) fn verdict(q: &str, repo: &str) -> bool {
+            one_repository(q, repo)
+        }
+
+        pub(super) fn found(text: &str) -> Vec<String> {
+            searched(text)
+        }
+    }
+
+    /// The search rule is written twice, once for each gate: the two are
+    /// the same bytes and answer every string and text alike.
+    #[test]
+    fn the_two_copies_of_the_search_rule_agree() {
+        assert_eq!(
+            include_str!("corpus/search_rule.rs"),
+            include_str!("../../adapter-api/src/http/search_rule.rs")
+        );
+        for q in WIDER.iter().chain(&OURS) {
+            assert_eq!(
+                one_repository(q, "acme/widgets"),
+                twin::verdict(q, "acme/widgets"),
+                "{q:?}"
+            );
+        }
+        for op in operations().expect("the corpus") {
+            assert_eq!(searched(&op.text), twin::found(&op.text), "{}", op.name);
         }
     }
 
