@@ -118,7 +118,7 @@ the line of this table. Read it before you write the grant.
 | Capability | What it lets the plugin do |
 | --- | --- |
 | `view` | Its /out is served behind the sign-in, and a view in the plugins menu that opens in the dock: everyone the sign-in lets in sees it |
-| `view:<id>` | One of its views, the part of its /out at that view's path, is served behind the sign-in and, when the plugin is granted `menu`, opens from the plugins menu: everyone the sign-in lets in sees it |
+| `view:<id>` | One of its views, the part of its /out at that view's path, is served behind the sign-in and opens from the plugins menu: everyone the sign-in lets in sees it |
 | `menu` | Its granted views are listed in the plugins menu of the front page, by its name and their labels, each in the dock or a new tab: names and labels are public, as live/ is |
 | `product` | Reads all of the product's code, read only, in every run |
 | `model:<tokens>` | Chat completions through a socket, up to the tokens of the grant a run |
@@ -304,10 +304,11 @@ again, when a setting or the App's client files are missing.
 ### The plugins menu
 
 `tehas update` lists each ready plugin granted `menu` or the bare v1 word
-`view` in `live/plugins.json`: its name, its label, and each of its views
-it is granted, with the view's label, its address and whether it opens in
-the dock or a new tab. A `view:<id>` granted without `menu` is still served
-behind the sign-in but is not in the menu. v1's `view` is the view `view`,
+`view` in `live/plugins.json`: its name, its label, and the views that
+open from the menu, each with its label, its address and whether it opens
+in the dock or a new tab. A `view:<id>` opens from the menu only when the
+plugin is granted `menu`: granted without it, the view is still served
+behind the sign-in but is not listed. v1's `view` is the view `view`,
 labelled from the manifest, and opens in the dock: a plugin granted only
 that word is listed in place of a panel, as 2.0 promised. A plugin that
 goes or is refused leaves the file.
