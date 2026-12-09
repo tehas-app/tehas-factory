@@ -571,7 +571,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// Every hop, the first included, is charged to the routes its path
     /// names, a write to the call's writes and a read to the pass's budget;
     /// a redirect never changes that class. Once a hop went out, no exit
-    /// says that nothing was sent.
+    /// says that nothing was sent. The answer is refused where it carries
+    /// the factory's token of any hop of the request.
     fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
@@ -580,6 +581,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let write = b.hit.write;
         let mut hit = b.hit;
         let mut hops = 0;
+        // The factory's tokens this request's hops carried, held until it
+        // is answered and dropped with it.
+        let mut carried: Vec<Token> = Vec::new();
         loop {
             let path = url.path().to_string();
             let Some(f) = self.call.as_mut() else {
@@ -628,7 +632,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 Credential::None
             };
             // The factory's token is the keys' to keep: the gate asks
-            // for it at each hop and holds it for that hop alone.
+            // for it at each hop, sends it with that hop alone, and keeps
+            // it only to check the request's answer.
             let lent = (kind == Credential::Factory)
                 .then(|| self.keys.factory(&f.call.method, end))
                 .flatten();
@@ -659,6 +664,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 answer: self.limits.answer,
             };
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);
+            if let Some(t) = credential.filter(|_| kind == Credential::Factory) {
+                carried.push(t.clone());
+            }
             let got = self.wire.send(&out);
             f.made += 1;
             if write {
@@ -714,7 +722,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             if incoming.body.len() > self.limits.answer as usize {
                 return Err(Error::TooLarge);
             }
-            if self.holds_secret(&incoming, lent.as_ref()) {
+            if self.holds_secret(&incoming, &carried) {
                 self.refuse_last(Rule::Secret);
                 return Err(Error::RefusedAfterSend(Rule::Secret));
             }
@@ -846,10 +854,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     }
 
     /// Whether an answer holds the person's token, the factory's token
-    /// `lent` for its hop, or a secret the keys know of.
-    fn holds_secret(&self, a: &wire::Incoming, lent: Option<&Token>) -> bool {
+    /// `carried` by the request's hops, or a secret the keys know of.
+    fn holds_secret(&self, a: &wire::Incoming, carried: &[Token]) -> bool {
         let person = self.call.as_ref().and_then(|f| f.person.as_ref());
-        let tokens = [person, lent].into_iter().flatten();
+        let tokens = person.into_iter().chain(carried);
         let mut texts: Vec<&[u8]> = vec![&a.body];
         texts.extend(a.headers.iter().map(|(_, v)| v.as_bytes()));
         tokens

@@ -679,7 +679,9 @@ impl Default for Limits {
             pass: 1000,
             redirects: 2,
             unsent: 100,
-            renew: Duration::from_secs(600),
+            // 10.4: renewed with fewer than ten minutes left, as the
+            // adapter host's caps say.
+            renew: Duration::from_secs(540),
         }
     }
 }
