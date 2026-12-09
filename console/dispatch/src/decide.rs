@@ -171,15 +171,19 @@ enum Choice {
 }
 
 impl Choice {
-    /// The action of a classic start names no driver. A lean start takes
-    /// `needs-human-attention` off with its other labels: classic's
-    /// `--restart` clears it in the cycle, and work-lean has no restart. A
-    /// lean start no label chose says so in its record.
+    /// Every start names its driver in its record: since 2.2 a start with no
+    /// driver on record is not to exist, and readers still read an old
+    /// unnamed row as lean. A lean start takes `needs-human-attention` off
+    /// with its other labels: classic's `--restart` clears it in the cycle,
+    /// and work-lean has no restart. A lean start no label chose says so in
+    /// its record.
     fn bind(&self, extra: &mut StartExtra, remove: &mut Vec<String>, labels: &[String]) {
-        if let Choice::Run(Driver::Lean, by) = self {
-            extra.driver = Some(Driver::Lean);
-            extra.driver_by_default = *by == By::Default;
-            unpark(remove, labels);
+        if let Choice::Run(d, by) = self {
+            extra.driver = Some(*d);
+            extra.driver_by_default = *d == Driver::Lean && *by == By::Default;
+            if *d == Driver::Lean {
+                unpark(remove, labels);
+            }
         }
     }
 }
@@ -1825,7 +1829,8 @@ impl<'a> Poll<'a> {
     /// ([`driver_labels`]) and never of the label alone. With no label a
     /// start runs the default, whatever the last one ran, unless an account
     /// outside the list took an allowed account's choice off. The default is
-    /// classic, or under `TEHAS_DRIVER=lean` what the issue's text gives
+    /// what `TEHAS_DRIVER` says; under lean an issue without a `pi-spec v1`
+    /// block is held by `spec_ok` before a start asked for by a label
     /// (`default_driver`). With a label on, a start that rests on an earlier
     /// approval (`retry`) keeps the driver on that record, so a label added
     /// since changes nothing until a person approves a new start. With both on
@@ -1862,9 +1867,10 @@ impl<'a> Poll<'a> {
             }
             // No start on record to follow: this one is the first.
             Some(Ok(None)) => Ok(chosen),
-            // Only a record that names lean runs lean; any other runs
-            // classic. A standing `tehas:lean` chose it; under `tehas:classic`
-            // it is chosen as the record says.
+            // A record that names lean runs lean, and so does an old one that
+            // names none. A record that names classic, or a word this tehas
+            // does not know, runs classic. A standing `tehas:lean` chose it;
+            // under `tehas:classic` it is chosen as the record says.
             Some(Ok(Some(r))) if r.driver == Some(Driver::Lean) => Ok(Choice::Run(
                 Driver::Lean,
                 if r.driver_by_default && matches!(chosen, Choice::Run(Driver::Classic, _)) {
@@ -1937,11 +1943,12 @@ impl<'a> Poll<'a> {
         Ok(Some(Choice::Run(driver, By::Label)))
     }
 
-    /// default_driver: the driver of a start no label chose. Classic, or under
-    /// `TEHAS_DRIVER=lean` lean when the issue's text holds a `pi-spec v1`
-    /// block and classic when it does not: lean declines an issue without
-    /// one. A body that was not read chooses nothing: the start waits rather
-    /// than run a driver nobody chose.
+    /// default_driver: the driver of a start no label chose. Classic while
+    /// the setting says classic, and lean under `TEHAS_DRIVER=lean`: lean is
+    /// the only driver a default can choose. An issue whose text holds no
+    /// `pi-spec v1` block is held by [`Poll::spec_ok`] before a start asked
+    /// for by a label, not sent to classic here. A body that was not read
+    /// chooses nothing: the start waits rather than run a driver nobody chose.
     fn default_driver(&mut self, n: u64) -> Choice {
         if self.c.driver_default != Driver::Lean {
             return Choice::Run(Driver::Classic, By::Default);
@@ -1959,14 +1966,8 @@ impl<'a> Poll<'a> {
                 "start #{n} on lean: TEHAS_DRIVER=lean and its text holds a {} block",
                 text::SPEC_INFO
             ));
-            Choice::Run(Driver::Lean, By::Default)
-        } else {
-            self.log(format!(
-                "start #{n} on classic: TEHAS_DRIVER=lean and its text holds no {} block lean can read",
-                text::SPEC_INFO
-            ));
-            Choice::Run(Driver::Classic, By::Default)
         }
+        Choice::Run(Driver::Lean, By::Default)
     }
 
     /// The labels that ask for a start come off, and the issue says why once:

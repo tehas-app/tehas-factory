@@ -2287,7 +2287,7 @@ fn a_start_records_marks_says_and_starts_in_that_order() {
 }
 
 #[test]
-fn a_start_binds_its_driver_in_the_record_and_a_classic_one_names_none() {
+fn a_start_binds_its_driver_in_the_record_and_a_classic_one_names_it_too() {
     let mut t = world();
     let mut a = start_of(7, "approved");
     a["driver"] = json!("lean");
@@ -2295,6 +2295,12 @@ fn a_start_binds_its_driver_in_the_record_and_a_classic_one_names_none() {
     let input: Value =
         serde_json::from_str(&fs::read_to_string(t.dir.join("input.json")).unwrap()).unwrap();
     assert_eq!(input["driver"], "lean");
+    let mut b = start_of(8, "approved");
+    b["driver"] = json!("classic");
+    t.apply(json!([b]));
+    let input: Value =
+        serde_json::from_str(&fs::read_to_string(t.dir.join("input.json")).unwrap()).unwrap();
+    assert_eq!(input["driver"], "classic");
 }
 
 #[test]

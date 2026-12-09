@@ -11,8 +11,9 @@
 //!   where tehas stopped it. The run is not recorded without it.
 //! - attempt: how many runs of the issue there have been, this one with them.
 //! - approval: {at, how, driver} of the approval the run started on, or null:
-//!   how, at, when tehas:ready was accepted (ISO 8601), and the driver it bound,
-//!   absent or null on a classic start.
+//!   how, at, when tehas:ready was accepted (ISO 8601), and the driver it
+//!   bound. Since 2.2 every start names its driver; absent or null is an
+//!   older start, kept in the rows of history.
 //! - settings: {container: {PI_ENSEMBLE_*: value}, host: {TEHAS_*: value},
 //!   concurrentCycles} as tehas-cycle work snapshot them for this run, values
 //!   already reduced to safe words, or null. The model and provider of each
@@ -91,8 +92,9 @@ pub(crate) const MAX_GATE_RUNS: usize = 500;
 // rather than trusted from the stream.
 pub(crate) const MAX_GATE_MS: i64 = 5_400_000;
 const CAUSE_CHARS: usize = 200;
-/// The words of `runs.driver`. A run with
-/// no driver on record is classic.
+/// The words of `runs.driver`, both kept in the CHECK for history. A row
+/// with no driver on record is a classic-era one and reads as classic; a
+/// start of 2.2 names its driver, as the store writes it.
 pub(crate) const DRIVERS: [&str; 2] = ["classic", "lean"];
 
 #[derive(Debug, Default, Clone, PartialEq)]

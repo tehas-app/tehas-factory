@@ -8580,7 +8580,7 @@
      "refresh_head": null,
      "used_at": 1793526243,
      "used_by": 1,
-     "input": null,
+     "input": {"driver": "classic", "links": []},
      "easy": false
     },
     "rests_on": {

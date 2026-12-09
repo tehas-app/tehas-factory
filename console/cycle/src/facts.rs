@@ -412,37 +412,51 @@ impl Facts {
         Ok(self)
     }
 
-    /// Whether the cycle's approval bound the lean driver: the store keeps the
-    /// driver with the approval's inputs, and writes it only for lean, so a
-    /// record with none anywhere is classic. The copy of the driver's record is
-    /// kept for a lean run alone.
+    /// Whether the cycle's approval bound the lean driver: since 2.2 every
+    /// start writes its driver with the approval's inputs, and a record that
+    /// names none is an old one, which runs lean now. The copy of the
+    /// driver's record is kept for a lean run alone.
     ///
     /// The facts hold the answer of `approval-current`, which names the two
     /// rows of the issue's latest start: `approval`, an unused one, and
     /// `current`, the one a run took. Either may be the row that bound the
     /// driver, so both are read. The `view` shape is that of `approval-view`,
     /// `{at, how, driver}`, which a reader of the published approval holds
-    /// instead. An answer that is none of these, or the word of the store's
-    /// failure, is classic: the cycle keeps no record rather than guessing at
-    /// one.
+    /// instead. A row that is there and names no driver is lean; one that
+    /// names `classic` is classic. An answer that holds no such row, or the
+    /// word of the store's failure, is no record: the cycle keeps none rather
+    /// than guessing at one.
     pub(crate) fn approved_lean(&self) -> bool {
         let Ok(a) = &self.approval else {
             return false;
         };
-        [Some(a), a.get("approval"), a.get("current"), a.get("view")]
+        // The object a row names its driver in: the word on the row's own, as
+        // `approval-view` writes it, or the one among the row's inputs, which
+        // the store writes with its inputs (console/store/src/approval.rs,
+        // `approval_json`). A row that holds neither names no driver, which is
+        // lean.
+        let no_driver = Value::Null;
+        let reads_lean = |a: &Value| {
+            let holder = match a.get("driver") {
+                Some(_) => a,
+                None => match a.get("input") {
+                    Some(i @ Value::Object(_)) => i,
+                    // A row whose inputs are no object says nothing: keep no
+                    // record rather than guess at one.
+                    Some(_) => return false,
+                    None => &no_driver,
+                },
+            };
+            Driver::of_record(holder) == Some(Driver::Lean)
+        };
+        let whole = (a.get("driver").is_some() || a.get("input").is_some()).then_some(a);
+        [a.get("approval"), a.get("current"), a.get("view")]
             .into_iter()
             .flatten()
-            .any(|a| driver_of(a) == Some("lean"))
+            .filter(|a| a.is_object())
+            .chain(whole.filter(|a| a.is_object()))
+            .any(reads_lean)
     }
-}
-
-/// The driver word of an approval row: the store writes a row with its inputs
-/// under `input` and the word at `input.driver` (console/store/src/approval.rs,
-/// `approval_json`), and `approval-view` writes one with the word on its own.
-fn driver_of(a: &Value) -> Option<&str> {
-    a.get("driver")
-        .and_then(Value::as_str)
-        .or_else(|| a["input"].get("driver").and_then(Value::as_str))
 }
 
 /// `read -r -n <n>` of a file's first line, as bash reads it into one
@@ -769,7 +783,8 @@ mod tests {
             facts_of(&v.to_string()).approved_lean()
         };
         // The answer of `approval-current`: the row of the latest start under
-        // `current`, its inputs under `input`, the driver only for lean.
+        // `current`, its inputs under `input`. A 2.2 row names its driver; an
+        // older row that names none reads lean.
         let current = |driver: Option<&str>| {
             let input = match driver {
                 Some(d) => serde_json::json!({"driver": d}),
@@ -782,7 +797,7 @@ mod tests {
         };
         assert!(lean(current(Some("lean"))));
         assert!(!lean(current(Some("classic"))));
-        assert!(!lean(current(None)));
+        assert!(lean(current(None)));
         // An approval taken by a run: the same row under `approval`, which is
         // what the facts hold when the start's row is still unused.
         let unused = |driver: &str| {
@@ -793,20 +808,29 @@ mod tests {
         };
         assert!(lean(unused("lean")));
         assert!(!lean(unused("classic")));
-        // The approval-view's shape, which holds the word on its own.
+        assert!(lean(unused("")));
+        // The approval-view's shape, which holds the word on its own. A view
+        // that names none is lean, like any record that names none.
         assert!(lean(Some(
             serde_json::json!({"view": {"at": "9", "how": "approved", "driver": "lean"}})
         )));
-        assert!(!lean(Some(
+        assert!(lean(Some(
             serde_json::json!({"view": {"at": "9", "how": "approved"}})
         )));
-        // No answer at all, or one of the store's errors, is classic: no record
+        assert!(!lean(Some(
+            serde_json::json!({"view": {"at": "9", "how": "approved", "driver": "classic"}})
+        )));
+        // No answer at all, or one of the store's errors, is no record: none
         // is kept on a guess.
         assert!(!lean(None));
         assert!(!lean(Some(Value::Null)));
         assert!(!lean(Some(serde_json::json!({"error": "store"}))));
-        // A word of another type, or of another shape, is no driver.
+        // A word of another type, or of another shape, names no driver.
         assert!(!lean(Some(serde_json::json!({"input": {"driver": true}}))));
+        // An answer that holds no row is no record either.
+        assert!(!lean(Some(
+            serde_json::json!({"api": 1, "verb": "approval-current", "ok": true})
+        )));
     }
 
     #[test]

@@ -701,7 +701,7 @@ fn approval_record_refuses_an_input_file_it_cannot_take() {
             "holds refresh_of of another type",
         ),
         (
-            write_file(&home, "driver.json", br#"{"driver":"classic"}"#),
+            write_file(&home, "driver.json", br#"{"driver":"other"}"#),
             "holds driver of another type",
         ),
         (
@@ -768,8 +768,9 @@ fn approval_record_input_file_usage() {
     .contains("--input-file is not taken with --undo"));
 }
 
-/// The driver lives in the inputs, so no schema changes: a record with none is
-/// classic and the store answers it as it always has.
+/// The driver lives in the inputs, so no schema changes: since 2.2 every
+/// start names one, and the store answers a row that names none as it always
+/// has. Readers take an unnamed row as lean.
 #[test]
 fn the_driver_is_kept_with_the_inputs_and_a_record_without_one_names_none() {
     let home = home("approval-driver");

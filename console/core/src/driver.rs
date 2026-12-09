@@ -65,13 +65,17 @@ impl Driver {
         }
     }
 
-    /// The driver a record binds: none is classic, and so is a record that
-    /// is no object. None for one this tehas does not know, which never runs
-    /// as classic.
+    /// The driver a record binds: since 2.2 a record that names none is
+    /// lean, and so is a record that is no object. Lean is the only driver,
+    /// and every 2.2 start writes its driver: a record that names none is an
+    /// old one, and old records run lean now. None for one this tehas does
+    /// not know, which never runs as classic. `classic` names Classic
+    /// through 2.x as an inert word, kept for the classic start a person can
+    /// still ask for.
     pub fn of_record(record: &Value) -> Option<Driver> {
         match record.get("driver") {
-            None | Some(Value::Null) | Some(Value::Bool(false)) => Some(Driver::Classic),
-            Some(Value::String(s)) if s.is_empty() => Some(Driver::Classic),
+            None | Some(Value::Null) | Some(Value::Bool(false)) => Some(Driver::Lean),
+            Some(Value::String(s)) if s.is_empty() => Some(Driver::Lean),
             Some(Value::String(s)) => Driver::named(s),
             Some(_) => None,
         }
@@ -118,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_with_no_driver_is_classic_and_an_unknown_one_is_none() {
+    fn a_record_with_no_driver_is_lean_and_an_unknown_one_is_none() {
         assert_eq!(
             Driver::of_record(&json!({"driver": "lean"})),
             Some(Driver::Lean)
@@ -127,13 +131,15 @@ mod tests {
             Driver::of_record(&json!({"driver": "classic"})),
             Some(Driver::Classic)
         );
+        // A record that names none is one from before 2.2 wrote drivers:
+        // it runs lean now, the owner's ruling for 2.2.
         for no in [
             json!({}),
             json!({"driver": null}),
             json!({"driver": false}),
             json!({"driver": ""}),
         ] {
-            assert_eq!(Driver::of_record(&no), Some(Driver::Classic), "{no}");
+            assert_eq!(Driver::of_record(&no), Some(Driver::Lean), "{no}");
         }
         for odd in [
             json!({"driver": "other"}),
@@ -147,10 +153,10 @@ mod tests {
 
     #[test]
     fn a_record_of_an_odd_shape_is_read_as_before() {
-        // A record that is no object names no driver; a driver of no word is
-        // none, never classic.
+        // A record that is no object names no driver, and a record that names
+        // none is lean; a driver of no word is none, and never runs.
         for no in [json!(null), json!(["lean"]), json!("lean"), json!(7)] {
-            assert_eq!(Driver::of_record(&no), Some(Driver::Classic), "{no}");
+            assert_eq!(Driver::of_record(&no), Some(Driver::Lean), "{no}");
         }
         for odd in [
             json!({"driver": 0}),

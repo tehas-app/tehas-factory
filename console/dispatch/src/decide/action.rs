@@ -350,7 +350,8 @@ pub struct CycleStart {
 /// What a start of its kind adds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StartExtra {
-    /// Only a lean start names its driver.
+    /// The driver the start runs, named in its record: since 2.2 every start
+    /// names one.
     pub driver: Option<Driver>,
     /// A lean start the host's default chose, not a label.
     pub driver_by_default: bool,

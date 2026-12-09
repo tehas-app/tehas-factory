@@ -162,9 +162,10 @@ pub struct Recorded {
 
 /// The `record` step, or the exit status. A driver `asked` for by hand wins
 /// over the approval's; with neither, or with a record that names no driver,
-/// the environment's `TEHAS_DRIVER` says. A record that names no driver is
-/// the four words that read as classic because nothing was said: those, and
-/// no record at all, leave the choice to the environment.
+/// the environment's `TEHAS_DRIVER` says. A record that names no driver is an
+/// old row, from before every start wrote its driver: those, and no record at
+/// all, leave the choice to the environment, where the classic door keeps its
+/// starts classic.
 pub fn record(
     home: &Path,
     issue: u64,

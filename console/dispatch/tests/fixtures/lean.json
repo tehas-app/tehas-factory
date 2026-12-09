@@ -7,7 +7,7 @@
  },
  "cases": [
   {
-   "case": "no label gives a start with no driver",
+   "case": "no label gives a start on classic while the setting says classic, and it names that driver",
    "queue": [
     "7"
    ],
@@ -19,7 +19,8 @@
     "actions": [
      {
       "start": 7,
-      "given": "approved"
+      "given": "approved",
+      "driver": "classic"
      }
     ],
     "no_actions": [
@@ -458,7 +459,8 @@
        "by": "alice",
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": []
+       "links": [],
+       "driver": "classic"
       }
      }
     }
@@ -1907,7 +1909,8 @@
        "by": "alice",
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": []
+       "links": [],
+       "driver": "classic"
       }
      }
     }
@@ -1987,7 +1990,8 @@
        "by": "alice",
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": []
+       "links": [],
+       "driver": "classic"
       }
      }
     }
@@ -2231,7 +2235,8 @@
        "by": "alice",
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": []
+       "links": [],
+       "driver": "classic"
       }
      }
     }
@@ -2411,7 +2416,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: its text holds no `pi-spec v1` block for the lean driver to read: it is not there, or it is not the one block of valid JSON lean needs. A person writes that block, and applies `tehas:ready` again."
+     "skip #7: its text holds no `pi-spec v1` block for the lean driver to read"
     ],
     "actions": [
      {
@@ -2632,7 +2637,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: its text holds no `pi-spec v1` block for the lean driver to read: it is not there, or it is not the one block of valid JSON lean needs. A person writes that block, and applies `tehas:ready` again.",
+     "skip #7: its text holds no `pi-spec v1` block for the lean driver to read",
      "would take tehas:ready off #7: its text holds no pi-spec v1 block"
     ],
     "actions": []
@@ -2874,7 +2879,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: no label and no pi-spec v1 block gives a classic start",
+   "case": "TEHAS_DRIVER=lean: no label and no pi-spec v1 block starts nothing: the block is asked for",
    "settings": {
     "TEHAS_DRIVER": "lean"
    },
@@ -2886,13 +2891,10 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
-    ],
+    "picked": [],
     "actions": [
      {
-      "start": 7,
-      "given": "approved",
+      "issue": 7,
       "remove": [
        "tehas:ready"
       ]
@@ -2900,16 +2902,16 @@
     ],
     "no_actions": [
      {
-      "driver": "lean"
+      "start": 7
      }
     ],
     "log": [
-     "start #7 on classic: TEHAS_DRIVER=lean and its text holds no pi-spec v1 block lean can read"
+     "skip #7: its text holds no `pi-spec v1` block for the lean driver to read"
     ]
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: tehas:classic from an allowed account gives a start with no driver",
+   "case": "TEHAS_DRIVER=lean: tehas:classic from an allowed account gives a start on classic that names its driver",
    "settings": {
     "TEHAS_DRIVER": "lean"
    },
@@ -2932,7 +2934,8 @@
     "actions": [
      {
       "start": 7,
-      "given": "approved"
+      "given": "approved",
+      "driver": "classic"
      }
     ],
     "no_actions": [
@@ -3185,7 +3188,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: tehas:classic taken off by an allowed account with no pi-spec v1 block is classic",
+   "case": "TEHAS_DRIVER=lean: tehas:classic taken off by an allowed account with no pi-spec v1 block starts nothing: the block is asked for",
    "settings": {
     "TEHAS_DRIVER": "lean"
    },
@@ -3203,21 +3206,22 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
-    ],
+    "picked": [],
     "actions": [
      {
-      "start": 7
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ]
      }
     ],
     "no_actions": [
      {
-      "driver": "lean"
+      "start": 7
      }
     ],
     "log": [
-     "start #7 on classic: TEHAS_DRIVER=lean and its text holds no pi-spec v1 block lean can read"
+     "skip #7: its text holds no `pi-spec v1` block for the lean driver to read"
     ]
    }
   },
@@ -3385,7 +3389,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=classic is the classic default: no label gives a start with no driver",
+   "case": "TEHAS_DRIVER=classic is the classic default: no label gives a start on classic that names its driver",
    "settings": {
     "TEHAS_DRIVER": "classic"
    },
@@ -3400,7 +3404,8 @@
     "actions": [
      {
       "start": 7,
-      "given": "approved"
+      "given": "approved",
+      "driver": "classic"
      }
     ],
     "no_actions": [
@@ -3778,7 +3783,8 @@
        "by": "alice",
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": []
+       "links": [],
+       "driver": "classic"
       }
      }
     }
@@ -4267,7 +4273,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: a pi-spec v1 block that is no JSON gives a classic start",
+   "case": "TEHAS_DRIVER=lean: a pi-spec v1 block that is no JSON starts nothing: the block is asked for",
    "settings": {
     "TEHAS_DRIVER": "lean"
    },
@@ -4279,18 +4285,22 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
-    ],
+    "picked": [],
     "actions": [
      {
-      "start": 7
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ]
      }
     ],
     "no_actions": [
      {
-      "driver": "lean"
+      "start": 7
      }
+    ],
+    "log": [
+     "skip #7: its text holds no `pi-spec v1` block for the lean driver to read"
     ]
    }
   },
@@ -4456,7 +4466,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: a retry tick with no label and no pi-spec v1 block is classic, whatever the last start ran",
+   "case": "TEHAS_DRIVER=lean: a retry tick with no label and no pi-spec v1 block follows the record and runs lean",
    "world": "parked",
    "park_q": [
     "x",
@@ -4474,12 +4484,9 @@
       "start": 7,
       "given": "reply",
       "remove": [
-       "tehas:question"
-      ]
-     }
-    ],
-    "no_actions": [
-     {
+       "tehas:question",
+       "needs-human-attention"
+      ],
       "driver": "lean"
      }
     ]
@@ -4520,7 +4527,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: a refresh with no label and no pi-spec v1 block is classic",
+   "case": "TEHAS_DRIVER=lean: a refresh with no label and no pi-spec v1 block follows the old record, which reads lean",
    "settings": {
     "TEHAS_MAX_CYCLES": 2,
     "TEHAS_DRIVER": "lean"
@@ -4624,11 +4631,7 @@
     "actions": [
      {
       "start": 7,
-      "given": "refresh"
-     }
-    ],
-    "no_actions": [
-     {
+      "given": "refresh",
       "driver": "lean"
      }
     ]

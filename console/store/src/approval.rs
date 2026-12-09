@@ -70,13 +70,13 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 
 /// The keys `--input-file` may hold: what the cycle is given with the
 /// approval. Each list is a JSON array and `refresh_of` an object or null;
-/// the readers check the entries. `driver` is written only when it is
-/// `DRIVER`: no driver means classic, which is every record written before it
-/// existed. `driver_by` is written only when it is `BY_DEFAULT`: the host's
-/// default chose lean, and no label did.
+/// the readers check the entries. `driver` names the word of a start's
+/// driver: since 2.2 every start writes one, and a row that names none is
+/// from before it existed, which readers take as lean. `driver_by` is written
+/// only when it is `BY_DEFAULT`: the host's default chose lean, and no label
+/// did.
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
 const INPUT_BOUND: u64 = tehas_core::file::READ_BOUND;
-const DRIVER: &str = "lean";
 /// The key that says the start's decision saw the attention label on a
 /// label list read whole, and this approval answers it. Only true is
 /// written: a start without it may not take the label off.
@@ -343,7 +343,9 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
         } else if key == "refresh_of" {
             value.is_object() || value.is_null()
         } else if key == "driver" {
-            value == DRIVER
+            value
+                .as_str()
+                .is_some_and(|s| tehas_core::driver::Driver::named(s).is_some())
         } else if key == ATTENTION {
             value == &Value::Bool(true)
         } else if key == "driver_by" {

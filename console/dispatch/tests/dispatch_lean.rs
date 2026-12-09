@@ -76,11 +76,23 @@ fn a_retry_tick_reads_the_record_of_an_issue_that_is_no_candidate_and_keeps_its_
 #[test]
 fn a_retry_tick_of_a_classic_start_stays_classic_through_the_same_read() {
     let w = World::new("lean");
+    lean_parked(&w, r#"{"links":[],"driver":"classic"}"#, "failed");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ");
+    assert_eq!(w.approval(".driver", 7), "classic");
+}
+
+#[test]
+fn a_retry_tick_of_a_record_that_names_no_driver_runs_lean() {
+    // A record from before every start wrote its driver reads lean: that is
+    // what a record that names none says in 2.2.
+    let w = World::new("lean");
     lean_parked(&w, r#"{"links":[]}"#, "failed");
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "7 ");
-    assert_eq!(w.approval(".driver", 7), "null");
+    assert_eq!(w.approval(".driver", 7), "lean");
 }
 
 #[test]
@@ -121,7 +133,7 @@ fn the_same_tick_starts_the_cycle_on_classic_once_tehas_lean_is_off() {
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "7 ");
-    assert_eq!(w.approval(".driver", 7), "null");
+    assert_eq!(w.approval(".driver", 7), "classic");
 }
 
 #[test]
@@ -269,7 +281,7 @@ fn a_fresh_ready_after_a_classic_cycle_under_a_lean_default_starts_on_classic_ag
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, &spent_line(classic()));
     assert_eq!(w.started(), "7 ");
-    assert_eq!(w.approval(".driver", 7), "null");
+    assert_eq!(w.approval(".driver", 7), "classic");
 }
 
 /// lean_parked, but the start on record used up every label event of #7
