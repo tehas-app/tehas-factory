@@ -333,7 +333,7 @@ fn main() {
             if start.console.is_empty() || start.status_cmd.is_empty() {
                 wrong(&args);
             }
-            ports_start();
+            ports_start(&home);
             std::process::exit(apply::run(&home, &start, handles));
         }
         ["clock", "now"] => {
@@ -493,7 +493,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         after::log("ERROR: the state store is not installed (run install.sh)");
         std::process::exit(78);
     }
-    ports_start();
+    ports_start(home);
     let cycles = Home::new(home).cycles_dir();
     let _ = std::fs::create_dir_all(&cycles);
     let _ = std::fs::create_dir_all(home.join("logs"));
@@ -540,13 +540,19 @@ static OPERATOR: std::sync::Mutex<Option<Arc<dyn tehas_ports::Site>>> = std::syn
 /// The cycle caller's site over the socket directory the operator gives in
 /// the environment (10.6, `Socket::Cycle`). The realm question is the
 /// preflight, asked on the bare connection before any handle opens: `Err`
-/// names a host that is down, silent or unreadable.
+/// names a host that is down, silent or unreadable. Its writes are pinned
+/// by the id on record under `home`, as the built-in site's are (#3437).
 fn adapter_site(
     lookup: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
 ) -> Result<Arc<dyn tehas_ports::Site>, String> {
-    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Cycle)
-        .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
-        .map_err(|down| down.why)
+    tehas_adapter_api::operator::connect_with(
+        lookup,
+        tehas_adapter_api::sockets::Socket::Cycle,
+        tehas_github::project_pin(home),
+    )
+    .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
+    .map_err(|down| down.why)
 }
 
 /// The operator's adapter, asked before the verb's work: with the setting
@@ -555,20 +561,21 @@ fn adapter_site(
 /// the `Err` the verb stops on with 78, with no request of its own sent and
 /// no write handle asked anywhere. With the setting off this asks the
 /// environment for the setting alone and keeps no site.
-fn preflight(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(), String> {
     if !adapter_on(lookup) {
         return Ok(());
     }
-    let site = adapter_site(lookup)?;
+    let site = adapter_site(lookup, home)?;
     *OPERATOR.lock().unwrap() = Some(site);
     Ok(())
 }
 
 /// What the verbs start their ports on: the operator's preflight when the
 /// setting is on. It is the same question for the whole process, asked
-/// before the verb's first write.
-fn ports_start() {
-    if let Err(why) = preflight(&|name| std::env::var(name).ok()) {
+/// before the verb's first write. `home` is the one the verb's built-in
+/// site is pinned by.
+fn ports_start(home: &Path) {
+    if let Err(why) = preflight(&|name| std::env::var(name).ok(), home) {
         stop(&format!("the adapter is not reachable: {why}"));
     }
 }
@@ -608,6 +615,7 @@ fn writes(
                     )
                 });
             tehas_github::GitHubSite::new(repo, &login, id, make)
+                .with_pin(tehas_github::project_pin(home))
         });
     let writes: Box<dyn tehas_ports::BlueprintWrites> =
         site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("relay"))?;
@@ -636,7 +644,9 @@ fn finish_ports(
         // accounts, the ids under --home, never by TEHAS_HOME's. The
         // accounts and the bot's id are the run's own facts either way:
         // they count the open pull requests on both branches.
-        tehas_github::GitHubSite::new(repo, &login, id, make).with_accounts(accounts.clone())
+        tehas_github::GitHubSite::new(repo, &login, id, make)
+            .with_accounts(accounts.clone())
+            .with_pin(tehas_github::project_pin(home))
     });
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
@@ -664,7 +674,7 @@ fn host_site(
         b.grace = grace;
         Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
     });
-    tehas_github::GitHubSite::new(repo, &login, id, make)
+    tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(tehas_github::project_pin(home))
 }
 
 /// The handles a cycle's report writes through, from the GitHub adapter, its
@@ -740,7 +750,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     if g.console.is_empty() || !home.is_absolute() {
         wrong(args);
     }
-    ports_start();
+    ports_start(home);
     // Under tehasbot cycle the lock comes down already held. Taken here, it is
     // handed down: every program of the cycle, the docker client among them,
     // holds it, so a run by hand and the unit's cycle never share a workspace.
@@ -972,7 +982,7 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             std::process::exit(78);
         }
     };
-    ports_start();
+    ports_start(&plan.home);
     let mut host = match finish::Live::new() {
         Ok(host) => host,
         Err(e) => fail(e),
@@ -1279,7 +1289,7 @@ mod tests {
         let _serial = ADAPTER_TEST.lock().unwrap();
         clear();
         ASKED.lock().unwrap().clear();
-        preflight(&asked_nothing()).expect("the built-in branch needs no adapter");
+        preflight(&asked_nothing(), &temp("pin")).expect("the built-in branch needs no adapter");
         // The one question the environment was asked was the setting: the
         // built-in branch looks for no socket directory of the operator,
         // and keeps no site: the wiring builds its own.
@@ -1300,10 +1310,10 @@ mod tests {
         w.push("finish/issue-7", "the work", "millwright");
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
-        preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (name, dir.to_str().unwrap()),
-        ]))
+        preflight(
+            &lookup(&[("TEHAS_ADAPTER", "1"), (name, dir.to_str().unwrap())]),
+            &temp("pin"),
+        )
         .expect("the operator answers");
         // The realms came from the preflight on the bare connection.
         let held = super::OPERATOR
@@ -1367,23 +1377,23 @@ mod tests {
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
 
         // The setting is on and the operator gave no directory.
-        assert!(preflight(&lookup(&[("TEHAS_ADAPTER", "1")])).is_err());
+        assert!(preflight(&lookup(&[("TEHAS_ADAPTER", "1")]), &temp("pin")).is_err());
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
-        assert!(preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (SOCK_DIR, empty.to_str().unwrap())
-        ]))
+        assert!(preflight(
+            &lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, empty.to_str().unwrap())]),
+            &temp("pin")
+        )
         .is_err());
 
         // A host bound that takes the bytes and answers nothing.
         let broken = broken_host();
-        let Err(why) = preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (SOCK_DIR, broken.to_str().unwrap()),
-        ])) else {
+        let Err(why) = preflight(
+            &lookup(&[("TEHAS_ADAPTER", "1"), (SOCK_DIR, broken.to_str().unwrap())]),
+            &temp("pin"),
+        ) else {
             panic!("a silent host answered");
         };
         // The realm preflight refused it, before any handle of the caller.
@@ -1446,10 +1456,10 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
-        preflight(&lookup(&[
-            ("TEHAS_ADAPTER", "1"),
-            (name, dir.to_str().unwrap()),
-        ]))
+        preflight(
+            &lookup(&[("TEHAS_ADAPTER", "1"), (name, dir.to_str().unwrap())]),
+            &temp("pin"),
+        )
         .expect("the operator answers");
         // A recording site in the caller's place, so the handles the wiring
         // asks for are named port by port.

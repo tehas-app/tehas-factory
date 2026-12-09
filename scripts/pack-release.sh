@@ -27,6 +27,7 @@
 #                               [--store <path>] [--attach <path>]
 #                               [--dispatch <path>] [--cycle <path>]
 #                               [--plugin-gate <path>]
+#                               [--adapter <path> --component <path>]
 #                               [--commit <40 hex>]
 #                               [--rukas-commit <40 hex>]
 #                               [--rukas-digest sha256:<64 hex>]
@@ -58,6 +59,14 @@
 #   --plugin-gate the built tehas-plugin-gate, copied to
 #                libexec/tehas-plugin-gate: the gate of the plugins' views.
 #                install.sh installs it only while TEHAS_PLUGIN is on
+#   --adapter    the built tehas-adapter, copied to libexec/tehas-adapter: the
+#                adapter host. install.sh installs it only while TEHAS_ADAPTER
+#                is on. It needs --component, and --component needs it
+#   --component  the adapter's component, copied to libexec/adapter/adapter.wasm,
+#                where the host reads it. It is never built here: it is the one
+#                the github plugin released, and its sha256 has to be the one
+#                api/adapter/component.pin in the tree names. It is held to the
+#                adapter's world in api/adapter, as xtask adapter-component holds it
 #   --commit     the commit of tehas the tree is, 40 hex digits, written to
 #                COMMIT. A tree with no git has no other way to say it, and
 #                install.sh refuses a tree whose commit it cannot read
@@ -82,12 +91,15 @@
 # Exit: 0 the tarball and its .sha256 are written, their paths on two lines;
 #       64 a bad argument (the tag is not vX.Y.Z or a prerelease, --arch names neither
 #       architecture, --console is missing, is not a file or is the tree's own
-#       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle or --plugin-gate names no program,
+#       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate or --adapter names no program,
+#       --adapter or --component is given without the other, --component names no file,
 #       --rukas-digest is given without --rukas-commit, the tree does not answer to TEHAS_PACK_ROOT, or an
 #       out dir cannot be made or already holds that tarball); 1 the tree is
 #       missing something install.sh reads, one of the programs given is no ELF
 #       for the architecture named, a pin's or --commit's value has the wrong
-#       shape, or staging, tar or the hash failed; another status when cargo
+#       shape, the component pin is missing or malformed, the component is not
+#       the one it pins or not of the adapter's world, or staging, tar or the
+#       hash failed; another status when cargo
 #       cannot build the task.
 set -uo pipefail
 

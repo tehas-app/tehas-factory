@@ -473,12 +473,17 @@ fn the_keywords_of_the_manifest_schema_are_checked_both_ways() {
 #[test]
 fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
     let id = |n: &str| format!("https://github.com/tehas-app/tehas-factory/api/{n}.schema.json");
-    let samples: [(&str, &[&str]); 5] = [
+    let samples: [(&str, &[&str]); 10] = [
         ("plugin-view-ready", &["sample"]),
         ("plugin-view-press", &["sample"]),
         ("plugin-view-output", &["sample", "empty"]),
         ("plugin-view-answer", &["result", "refused"]),
         ("plugin-view-error", &["sample"]),
+        ("plugin-view-request", &["sample", "upload"]),
+        ("plugin-view-subscribe", &["sample"]),
+        ("plugin-view-response", &["sample"]),
+        ("plugin-view-event", &["sample"]),
+        ("plugin-view-end", &["refused"]),
     ];
     for (name, of) in samples {
         let s = api(&format!("{name}.schema.json"));
@@ -562,4 +567,135 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
     let mut at = api("plugin-view-output.sample.json");
     at["run"]["at"] = json!("yesterday");
     assert!(!fits(&at, &output));
+}
+
+/// A view's annex calls (`request` and `subscribe`) are closed, and a path
+/// is relative to the annex's own API root: a letter or a digit first, no
+/// scheme, authority, fragment, backslash, whitespace or control character,
+/// and no dot or dot dot segment. A query may follow `?`. Only the five
+/// methods are taken.
+#[test]
+fn a_views_annex_calls_are_closed_and_relative() {
+    let request = api("plugin-view-request.schema.json");
+    closed(&request);
+    assert_eq!(request["additionalProperties"], json!(false));
+    let subscribe = api("plugin-view-subscribe.schema.json");
+    closed(&subscribe);
+    assert_eq!(subscribe["additionalProperties"], json!(false));
+    let sample = api("plugin-view-request.sample.json");
+    let path = |schema: &Value, base: &Value, p: &str| {
+        let mut v = base.clone();
+        v["path"] = json!(p);
+        fits(&v, schema)
+    };
+    let takes = |p: &str| path(&request, &sample, p);
+    assert!(takes("f/1/t/2"));
+    assert!(takes("f/1/live?since=3"));
+    for bad in [
+        "/api/x",
+        "//evil.example/x",
+        "https://evil.example/x",
+        "http:x",
+        "../x",
+        "a/../b",
+        "./a",
+        "a/./b",
+        "a\\b",
+        "a b",
+        "a#f",
+        "a\u{1}b",
+        "",
+    ] {
+        assert!(!takes(bad), "{bad}");
+    }
+    assert!(takes(&format!("f/{}", "x".repeat(2046))), "at 2048");
+    assert!(
+        !takes(&format!("f/{}", "x".repeat(2047))),
+        "a path over 2048"
+    );
+    // The method is one of the five, in their own case.
+    for method in ["get", "CONNECT"] {
+        let mut m = sample.clone();
+        m["method"] = json!(method);
+        assert!(!fits(&m, &request), "method {method}");
+    }
+    // Closed: a field of the view's own, a credential among them, is refused.
+    let mut extra = sample.clone();
+    extra["credential"] = json!("x");
+    assert!(!fits(&extra, &request));
+    let mut bad_id = sample.clone();
+    bad_id["id"] = json!("a.b");
+    assert!(!fits(&bad_id, &request), "an id with a dot");
+    let mut long_id = sample.clone();
+    long_id["id"] = json!("a".repeat(33));
+    assert!(!fits(&long_id, &request), "an id over 32");
+    // A subscribe is a call of the same shape: closed, the same path law,
+    // and no method of its own.
+    let sub = api("plugin-view-subscribe.sample.json");
+    assert!(path(&subscribe, &sub, "f/1/live"));
+    for bad in ["/live", "a/../b", "https://evil.example/x", "a#f"] {
+        assert!(!path(&subscribe, &sub, bad), "subscribe {bad}");
+    }
+    let mut method = sub.clone();
+    method["method"] = json!("GET");
+    assert!(!fits(&method, &subscribe), "a subscribe names no method");
+}
+
+/// The host's annex answers (`response`, `event` and `end`) are open: a
+/// field may be added in a later release. A status is a number of the
+/// class range, an event's data is the annex's own text, and `end` takes a
+/// code of the error grammar, one it does not list among them.
+#[test]
+fn an_annex_answer_and_stream_are_open_and_bounded() {
+    let response = api("plugin-view-response.schema.json");
+    let event = api("plugin-view-event.schema.json");
+    let end = api("plugin-view-end.schema.json");
+    // A status is an integer of 100 to 599, the class range the annex's
+    // own HTTP answers.
+    let status = |v: Value| {
+        let mut r = api("plugin-view-response.sample.json");
+        r["status"] = v;
+        fits(&r, &response)
+    };
+    assert!(status(json!(100)));
+    assert!(status(json!(599)));
+    assert!(!status(json!(99)), "a status under 100");
+    assert!(!status(json!(600)), "a status over 599");
+    assert!(!status(json!("200")), "a status that is text");
+    // A response's body is any JSON value.
+    let mut body = api("plugin-view-response.sample.json");
+    for value in [json!(null), json!([1, 2]), json!("text")] {
+        body["body"] = value.clone();
+        assert!(fits(&body, &response), "a body of {value}");
+    }
+    // An event's data is a string, the bytes of the annex's event as sent.
+    let mut data = api("plugin-view-event.sample.json");
+    data["data"] = json!(1);
+    assert!(!fits(&data, &event), "data that is a number");
+    data["data"] = json!({"at": 1});
+    assert!(!fits(&data, &event), "data that is an object");
+    // A word of the error grammar: a code the release does not list fits,
+    // so a view reads it as an end and not a misfit, and only this grammar.
+    let mut why = api("plugin-view-end.refused.json");
+    why["why"] = json!("refused");
+    assert!(fits(&why, &end));
+    why["why"] = json!("later-reason");
+    assert!(fits(&why, &end), "a reason added in a later release");
+    why["why"] = json!("Refused");
+    assert!(!fits(&why, &end), "a reason with a capital");
+    // Host messages are open: a field may be added in a later release, and
+    // a view ignores one it does not know.
+    for (name, schema, base) in [
+        (
+            "response",
+            &response,
+            api("plugin-view-response.sample.json"),
+        ),
+        ("event", &event, api("plugin-view-event.sample.json")),
+        ("end", &end, api("plugin-view-end.refused.json")),
+    ] {
+        let mut later = base.clone();
+        later["later"] = json!(1);
+        assert!(fits(&later, schema), "a field added on {name}");
+    }
 }

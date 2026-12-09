@@ -20,7 +20,9 @@
 //!
 //! `featured` prints what the features that are on install besides the rest
 //! (core/src/features.rs), one per line: `program <name>` for a program of the
-//! workspace, `unit <name>` for a unit of host/systemd. It reads the settings
+//! workspace, `file <path>` for a file a release carries beside one, its path
+//! under the tree and under the home alike, `unit <name>` for a unit of
+//! host/systemd. It reads the settings
 //! from its environment. Exit 0, 64 usage.
 //!
 //! `login` compares the command root installed for the other accounts,
@@ -174,8 +176,13 @@ pub fn featured_verb(given: &[String]) -> u8 {
 
 fn featured(get: &dyn Fn(&str) -> String) -> Vec<String> {
     let (programs, units) = features::installs_in(get);
-    let programs = programs.into_iter().map(|p| format!("program {p}"));
+    // The adapter host reads its component beside it.
+    let files = programs
+        .contains(&"tehas-adapter")
+        .then(|| format!("file libexec/{}", features::ADAPTER_COMPONENT));
+    let programs = programs.iter().map(|p| format!("program {p}"));
     programs
+        .chain(files)
         .chain(units.into_iter().map(|u| format!("unit {u}")))
         .collect()
 }
@@ -427,6 +434,14 @@ mod tests {
                 "program tehas-plugin-gate",
                 "unit tehas-plugin-gate.service"
             ]
+        );
+        // On, the adapter host is installed and its component beside it.
+        assert_eq!(
+            featured(&get(&[
+                ("TEHAS_ADAPTER", "on"),
+                ("TEHAS_TEST_FEATURES", "adapter")
+            ])),
+            ["program tehas-adapter", "file libexec/adapter/adapter.wasm"]
         );
         assert_eq!(featured_verb(&["x".to_string()]), 64);
     }
