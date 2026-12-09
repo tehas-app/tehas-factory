@@ -932,6 +932,61 @@ mod tests {
             assert!(ok.writable(), "{clause}: {ok:?}");
             assert!(!bad.writable(), "{clause}: {bad:?}");
         }
+        // Every kind, by a match with no catch-all: a new kind does not
+        // build here until it has a row. Each row is a sample of the kind,
+        // what the rule says of its writing, and the kind after it.
+        let row = |kind: &MarkerKind| -> (Marker, bool, Option<MarkerKind>) {
+            match kind {
+                MarkerKind::Question => (
+                    question(QuestionKind::Plan, 7, 1),
+                    true,
+                    Some(MarkerKind::Blocked),
+                ),
+                MarkerKind::Blocked => (
+                    blocked(vec![ticket(1)]),
+                    true,
+                    Some(MarkerKind::HoldCleared),
+                ),
+                MarkerKind::HoldCleared => (Marker::HoldCleared, true, Some(MarkerKind::Park)),
+                MarkerKind::Park => (park(7), true, Some(MarkerKind::Finish)),
+                MarkerKind::Finish => (finish(7), true, Some(MarkerKind::LastAttempt)),
+                MarkerKind::LastAttempt => (
+                    Marker::LastAttempt(LastAttemptMarker::new(sha('b'))),
+                    true,
+                    Some(MarkerKind::Millwright),
+                ),
+                MarkerKind::Millwright => (millwright(7), true, Some(MarkerKind::TicketOf)),
+                MarkerKind::TicketOf => (Marker::TicketOf(ticket(7)), true, Some(MarkerKind::Link)),
+                MarkerKind::Link => (link(7), true, Some(MarkerKind::Declined)),
+                MarkerKind::Declined => (
+                    declined("4001"),
+                    true,
+                    Some(MarkerKind::Project(MarkName::new("spike").unwrap())),
+                ),
+                // Writable, though the table has no row for it: its text is
+                // the consumer's, and a cite of it is `""`.
+                MarkerKind::Project(name) => (
+                    Marker::Project {
+                        name: name.clone(),
+                        key: None,
+                        fields: vec![],
+                    },
+                    true,
+                    Some(MarkerKind::Unknown),
+                ),
+                MarkerKind::Unknown => (Marker::Unknown, false, None),
+            }
+        };
+        let mut kinds = 0;
+        let mut kind = Some(MarkerKind::Question);
+        while let Some(k) = kind {
+            let (sample, writable, next) = row(&k);
+            assert_eq!(sample.kind(), k);
+            assert_eq!(sample.writable(), writable, "{k:?}");
+            kinds += 1;
+            kind = next;
+        }
+        assert_eq!(kinds, 12);
     }
 
     #[test]
