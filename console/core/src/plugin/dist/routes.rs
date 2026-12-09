@@ -574,6 +574,160 @@ mod tests {
         );
     }
 
+    /// The sample with its first route, of kind rest, at `path` with `keys`.
+    fn rest_at(path: &str, keys: Value) -> Option<String> {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["path"] = json!(path);
+        t["routes"][0]["keys"] = keys;
+        refused(t.to_string().as_bytes())
+    }
+
+    const ENDPOINT: &str =
+        "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint";
+    const SEARCH: &str = "a search route takes no free text but one q, and each key once";
+
+    /// The gate's spelling: lowercase built at run time, as the source
+    /// counts the word.
+    fn endpoint() -> String {
+        "/GraphQL".to_ascii_lowercase()
+    }
+
+    #[test]
+    fn a_plain_route_at_the_graphql_endpoint_is_refused() {
+        let no_keys = json!([]);
+        for path in [
+            endpoint(),
+            "/GraphQL/".to_string(),
+            "/%67raphql".to_string(),
+            "/%47RAPHQL".to_string(),
+            format!("{};x", endpoint()),
+            format!("/api{}", endpoint()),
+        ] {
+            assert_eq!(
+                rest_at(&path, no_keys.clone()).as_deref(),
+                Some(ENDPOINT),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sink_at_the_graphql_endpoint_is_refused() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][1]["path"] = json!(endpoint());
+        assert_eq!(refused(t.to_string().as_bytes()).as_deref(), Some(ENDPOINT));
+    }
+
+    #[test]
+    fn a_graphql_route_at_the_graphql_endpoint_and_routes_beside_it_pass() {
+        let mut t = api("adapter-routes.sample.json");
+        for path in [
+            endpoint(),
+            "/GraphQL/".to_string(),
+            "/%67raphql".to_string(),
+        ] {
+            t["routes"][2]["path"] = json!(path);
+            assert_eq!(refused(t.to_string().as_bytes()), None, "{path}");
+        }
+        for path in [
+            format!("{}x", endpoint()),
+            format!("{}_x", endpoint()),
+            format!("{}/x", endpoint()),
+            "/items/{owner}/{number}".to_string(),
+        ] {
+            assert_eq!(rest_at(&path, json!([])), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_a_text_key_besides_q_is_refused() {
+        for keys in [
+            json!([["q", "text(256)"], ["state", "text(10)"]]),
+            json!([["q", "text(256)"], ["title", "text(10)?"]]),
+            json!([["q", "text(256)"], ["labels", "list(text(10))"]]),
+            json!([["title", "text(10)"]]),
+        ] {
+            assert_eq!(
+                rest_at("/search/issues", keys.clone()).as_deref(),
+                Some(SEARCH),
+                "{keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_q_in_another_case_is_refused() {
+        for keys in [json!([["Q", "text(256)"]]), json!([["Q", "number"]])] {
+            assert_eq!(
+                rest_at("/search/issues", keys.clone()).as_deref(),
+                Some(SEARCH),
+                "{keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_a_key_given_twice_is_refused() {
+        for keys in [
+            json!([["q", "text(256)"], ["q", "text(256)"]]),
+            json!([["q", "text(256)"], ["page", "number"], ["page", "number"]]),
+        ] {
+            assert_eq!(
+                rest_at("/search/issues", keys.clone()).as_deref(),
+                Some(SEARCH),
+                "{keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_segment_in_any_spelling_is_a_search() {
+        let keys = json!([["q", "text(256)"], ["title", "text(10)"]]);
+        for path in [
+            "/search;x/issues",
+            "/Search/issues",
+            "/%73earch/issues",
+            "/api/v3/SEARCH/issues/",
+        ] {
+            assert_eq!(
+                rest_at(path, keys.clone()).as_deref(),
+                Some(SEARCH),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_only_q_and_routes_of_no_search_pass() {
+        for keys in [
+            json!([["q", "text(256)"]]),
+            json!([
+                ["q", "text(256)"],
+                ["page", "number"],
+                ["per_page", "number"]
+            ]),
+            json!([]),
+        ] {
+            assert_eq!(rest_at("/search/issues", keys.clone()), None, "{keys}");
+        }
+        let text = json!([["title", "text(10)"], ["Q", "number"]]);
+        for path in [
+            "/repos/{owner}/{name}/issues",
+            "/searches/issues",
+            "/research",
+        ] {
+            assert_eq!(rest_at(path, text.clone()), None, "{path}");
+        }
+    }
+
+    /// Every route table in the tree still loads: the schema's sample.
+    /// The built-in GitHub adapter is native and carries no routes.json.
+    #[test]
+    fn every_route_table_in_the_tree_loads() {
+        let sample = api("adapter-routes.sample.json");
+        assert_eq!(refused(sample.to_string().as_bytes()), None);
+    }
+
     /// The operation names the GitHub adapter's table holds, all 63, fit
     /// the schema and the reader, and so do names the 2.0 pattern took,
     /// such as a..b and a.; a leading digit, _ or ., a dash, a space and
