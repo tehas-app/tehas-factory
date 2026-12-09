@@ -5,6 +5,7 @@
 //! fetches a commit and reads it for a person to grant. `test` runs a
 //! plugin's built tests on the operator against the fakes (test.rs).
 
+mod annexes;
 mod check;
 pub mod exec;
 pub mod narrow;
