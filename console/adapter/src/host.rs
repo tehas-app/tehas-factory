@@ -13,19 +13,23 @@
 //! reads a value and nothing is ever sent (10.7).
 //!
 //! The component runs under the store's limits (10.9): [`MEMORY`] of wasm
-//! memory per memory, [`MEMORIES`] memories, [`TABLES`] tables of at most
-//! [`TABLE_ELEMENTS`] elements, [`INSTANCES`] core instances, and the
-//! answer budgets the shim holds itself. Nothing of its run is unbounded
-//! either: the engine has epoch interruption on, one ticker thread
-//! advances it by [`shim::TICK`], and the shim arms every entry of the
-//! component with the call's deadline, the earlier of the caller's and
-//! the view's: a component that runs past it is cut there and its call
-//! answers the ports' timeout with nothing sent. The
+//! memory for one instance, all its linear memories summed, [`MEMORIES`]
+//! memories, [`TABLES`] tables of at most [`TABLE_ELEMENTS`] elements,
+//! [`INSTANCES`] core instances, and the answer budgets the shim holds
+//! itself. Nothing of its run is unbounded either: the engine has epoch
+//! interruption on, one ticker thread advances it by [`shim::TICK`], and
+//! the shim arms every entry of the component with the call's bound, the
+//! earlier of the caller's deadline, the view's, and the cap of a served
+//! call: a component that runs past it is cut there and its call answers
+//! the ports' timeout, with nothing sent where the gate made no request
+//! in the call and with the request maybe sent where it did. The
 //! `http` import answers from a gate with no granted origins: the
 //! adapter's settings, its upstream and its tokens come with each call
 //! once the selector lands (10.5, #3338), and until then every request
 //! the adapter asks for is refused as off its routes, which is the same
-//! answer the gate gives a request past its grant today.
+//! answer the gate gives a request past its grant today. A remote answers
+//! only a URL whose host one of the site's hosts is, judged by the gate's
+//! own origin rule (10.7); with no site named yet, no remote crosses.
 
 use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
@@ -38,8 +42,8 @@ use std::time::Duration;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
-use tehas_adapter_api::http::grant::{Grant, Limits};
-use tehas_adapter_api::http::wire::{Fault, Incoming, Keys, Outgoing, Wire};
+use tehas_adapter_api::http::grant::{Grant, Limits, Origin};
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
@@ -50,12 +54,16 @@ use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 use crate::config::Config;
 use crate::peer;
 
-/// The memory of one instance of the adapter (10.9).
+/// The linear memory of one instance of the adapter, all of its memories
+/// together (10.9): a component growing past it is refused the growth,
+/// whatever memory it asks it of.
 pub const MEMORY: usize = 64 << 20;
 
 /// The linear memories of one instance: the adapter's own and the few the
-/// component model builds beside it, no more. Each is held to [`MEMORY`]
-/// and the unit's `MemoryMax` is the hard ceiling over all eight live
+/// component model builds beside it, no more. The count is a bound of its
+/// own; the bytes of all the memories together are held to [`MEMORY`] by
+/// the store's limiter, so several memories cannot reach past it between
+/// them. The unit's `MemoryMax` is the hard ceiling over all eight live
 /// instances; a wider count would only let a component make memories to
 /// reach that ceiling through several small ones. (Measured on the host's
 /// own fixture component; raise it only with the count of memories a real
@@ -129,53 +137,117 @@ pub struct Data {
     gate: Gate<NoWire, NoKeys>,
     files: Files,
     limits: StoreLimits,
+    /// The bytes the instance's linear memories have grown by, all of
+    /// them together: what the store's limiter holds to [`MEMORY`]. The
+    /// pages a memory is made with are none the less counted in the
+    /// growth that asks for them; the count of memories and the unit's
+    /// `MemoryMax` hold those.
+    mem_bytes: usize,
+    /// The last growth the limiter let through, undoable once when the
+    /// growth then failed: wasmtime asks of the failure only right after
+    /// the growth it allowed, and asks it without one now and then.
+    grown: usize,
+    undoable: bool,
     logged: u64,
     instance: String,
     /// The time the call in flight must end by, set as the shim enters
-    /// it: the earlier of the caller's deadline and the host's bound of
-    /// one call (10.9).
+    /// it: the earlier of the caller's deadline, the view's, and the cap
+    /// of a served call (10.9).
     until: Option<At>,
+    /// Whether the gate has made a request that left the host in the
+    /// call in flight, read by the shim when it answers a late call
+    /// (10.10). Set as the call enters, and since then by its requests.
+    asked: bool,
+    /// The hosts a remote may name: the site's own hosts, and the hosts
+    /// of the grant's origins (10.7).
+    hosts: Vec<String>,
 }
 
 impl Data {
-    fn new(plugin: &str, instance: &str) -> Result<Data, String> {
+    /// The data of a pass of `plugin` in the instance `instance`, with
+    /// `site_hosts` as the hosts its site serves: a remote crosses only
+    /// a URL whose host is one of them, or of a granted origin.
+    fn new(plugin: &str, instance: &str, site_hosts: &[String]) -> Result<Data, String> {
+        // The grant carries no origin yet: the selector brings the
+        // adapter's upstream with each call (#3338), and its hosts join
+        // here as its origins come.
+        let origins: Vec<Origin> = Vec::new();
+        let grant = Grant::new(origins.clone(), &[], &[])?;
+        let mut hosts: Vec<String> = site_hosts.to_vec();
+        hosts.extend(
+            origins
+                .iter()
+                .filter_map(|o| o.url().host_str().map(str::to_string)),
+        );
         Ok(Data {
-            gate: Gate::new(
-                plugin,
-                instance,
-                Grant::new(Vec::new(), &[], &[])?,
-                limits(),
-                NoWire,
-                NoKeys,
-            ),
+            gate: Gate::new(plugin, instance, grant, limits(), NoWire, NoKeys),
             files: Files::default(),
             limits: StoreLimitsBuilder::new()
-                .memory_size(MEMORY)
                 .memories(MEMORIES)
                 .tables(TABLES)
                 .table_elements(TABLE_ELEMENTS)
                 .instances(INSTANCES)
                 .build(),
+            mem_bytes: 0,
+            grown: 0,
+            undoable: false,
             logged: 0,
             instance: instance.to_string(),
             until: None,
+            asked: false,
+            hosts,
         })
     }
 }
 
+/// The margin the host keeps between the end of a request and the time
+/// the call that made it must end by (10.9): a request that would end at
+/// the very end of its call is answered as a past-deadline one is, unsent
+/// and unanswered, so the call keeps its bound and the request that is
+/// made has time to end inside it.
+const REQUEST_MARGIN: i64 = 1;
+
+/// Whether this decision of the gate is a request that left the host: an
+/// answer came, or the bytes were out before the refusal or the failure
+/// (10.10). A request the gate refused, held or cut asked nothing of the
+/// wire, and keeps a late call's answer at `sent no`.
+fn left_host(decision: &Decision) -> bool {
+    matches!(
+        decision,
+        Decision::Answered
+            | Decision::RefusedAfterSend(_)
+            | Decision::Failed(
+                Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe) | Fault::TooLarge
+            )
+    )
+}
+
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
-        // A request of the call in flight asked past its time was not
-        // sent and never will be: the gate holds every request to the
-        // deadline the call began with, and past the call's own time the
-        // answer is the ports' timeout with nothing sent (10.9, the
-        // paging case of 10.3: a component that enters just before its
-        // deadline and then pages reads its first past-deadline request
-        // as unsent).
-        if self.until.is_some_and(|end| end.secs() <= now_secs()) {
+        // A request of the call in flight asked past its time, or so near
+        // its end that it could not finish inside it, was not sent and
+        // never will be: the gate holds every request to the deadline the
+        // call began with, and past it the answer is the ports' timeout
+        // with nothing sent (10.9, the paging case of 10.3: a component
+        // that enters just before its deadline and then pages reads its
+        // first past-deadline request as unsent).
+        if self
+            .until
+            .is_some_and(|end| end.secs() <= now_secs().saturating_add(REQUEST_MARGIN))
+        {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
-        wh::Host::request(&mut self.gate, req)
+        let before = self.gate.records().len();
+        let out = wh::Host::request(&mut self.gate, req);
+        // The call in flight has sent something when the gate let a
+        // request out: a late answer of the call says `sent maybe` then.
+        if self.gate.records()[before..]
+            .iter()
+            .any(|r| left_host(&r.decision))
+        {
+            self.asked = true;
+        }
+        out
     }
 }
 
@@ -201,6 +273,20 @@ impl Given for Data {
 
     fn bounded(&mut self, end: At) {
         self.until = Some(end);
+        // The call entering now has made no request yet.
+        self.asked = false;
+    }
+
+    fn made_request(&self) -> bool {
+        self.asked
+    }
+
+    fn ends_by(&self) -> Option<At> {
+        self.until
+    }
+
+    fn remote_hosts(&self) -> Vec<String> {
+        self.hosts.clone()
     }
 }
 
@@ -211,9 +297,75 @@ fn now_secs() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// The limits of one instance's run (10.9), what the store asks before it
+/// lets the component grow or make anything: the linear memories of the
+/// instance together hold to [`MEMORY`], a growth past it refused and the
+/// component trapped where it asked, and the counts of memories, tables,
+/// table elements and core instances are the [`StoreLimits`] this wraps,
+/// [`MEMORIES`], [`TABLES`] of [`TABLE_ELEMENTS`] and [`INSTANCES`].
+impl ResourceLimiter for Data {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        // A growth asked again of the same memory asks of a `current`
+        // that already tells in the growth before it: only the ask's own
+        // bytes join the count here.
+        self.undoable = false;
+        let grown = desired.saturating_sub(current);
+        if self.mem_bytes.saturating_add(grown) > MEMORY {
+            return Ok(false);
+        }
+        self.mem_bytes = self.mem_bytes.saturating_add(grown);
+        self.grown = grown;
+        self.undoable = true;
+        Ok(true)
+    }
+
+    fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        // The growth the last question allowed did not happen: its bytes
+        // go back once, and the next question starts from the truth. An
+        // ask with no growth of its own to take back leaves the count as
+        // it was.
+        if self.undoable {
+            self.mem_bytes = self.mem_bytes.saturating_sub(self.grown);
+            self.grown = 0;
+            self.undoable = false;
+        }
+        Ok(())
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.limits.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.limits.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.limits.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.limits.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.limits.memories()
+    }
+}
+
 impl AsMut<dyn ResourceLimiter> for Data {
     fn as_mut(&mut self) -> &mut (dyn ResourceLimiter + 'static) {
-        &mut self.limits
+        self
     }
 }
 
@@ -227,12 +379,22 @@ pub struct Runtime {
     why: Option<String>,
     plugin: String,
     instance: String,
+    /// The hosts the site serves, as far as the host knows them: a
+    /// remote crosses only a URL whose host is one of them, or of a
+    /// granted origin (10.7).
+    site_hosts: Vec<String>,
 }
 
 impl Runtime {
     /// The runtime of the component at `component`, named `plugin` of the
-    /// instance `instance` for the gate's records.
-    pub fn open(component: &Path, plugin: &str, instance: &str) -> Result<Runtime, String> {
+    /// instance `instance` for the gate's records, whose site serves the
+    /// hosts `site_hosts`.
+    pub fn open(
+        component: &Path,
+        plugin: &str,
+        instance: &str,
+        site_hosts: &[String],
+    ) -> Result<Runtime, String> {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
         // Nothing of a component's run is unbounded (10.9): the shim arms
@@ -262,6 +424,7 @@ impl Runtime {
             why,
             plugin: plugin.to_string(),
             instance: instance.to_string(),
+            site_hosts: site_hosts.to_vec(),
         })
     }
 
@@ -290,7 +453,10 @@ pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
         .ok_or_else(|| rt.held().unwrap_or("no component").to_string())?;
     let mut linker = Linker::new(&rt.engine);
     link(&mut linker).map_err(|why| why.to_string())?;
-    let store = Store::new(&rt.engine, Data::new(&rt.plugin, &rt.instance)?);
+    let store = Store::new(
+        &rt.engine,
+        Data::new(&rt.plugin, &rt.instance, &rt.site_hosts)?,
+    );
     Adapter::new(store, component, &linker, Arc::new(SameItem))
         .map_err(|why| format!("the adapter does not answer: {why}"))
 }
@@ -381,4 +547,60 @@ fn accept<F>(
         let site = make();
         serve::answer(stream, socket, site.as_ref());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outbound() -> wh::Outbound {
+        wh::Outbound {
+            origin: "up".to_string(),
+            method: "GET".to_string(),
+            path: "/items/{item}".to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    /// The margin law of 10.9, told without a clock race: a call with no
+    /// more time left than a request needs asks its request nowhere, and
+    /// one with time to spare puts it to the gate, which answers it on
+    /// its own rules.
+    #[test]
+    fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
+        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        d.bounded(At::new(now_secs() + REQUEST_MARGIN));
+        assert!(
+            matches!(
+                wh::Host::request(&mut d, outbound()),
+                Err(wh::Error::Timeout(w::Sent::No))
+            ),
+            "a request with no more time than its own margin does not leave"
+        );
+        d.bounded(At::new(now_secs() + 3));
+        assert!(
+            matches!(
+                wh::Host::request(&mut d, outbound()),
+                Err(wh::Error::Refused(_))
+            ),
+            "a request with time asks the gate, which refuses it off its routes"
+        );
+    }
+
+    /// The count the shim reads is the gate's own truth: a request the
+    /// gate refused asked nothing of the wire, and the count begins
+    /// clean as each call enters.
+    #[test]
+    fn the_count_of_requests_is_the_calls_own() {
+        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        d.bounded(At::new(now_secs() + 30));
+        assert!(wh::Host::request(&mut d, outbound()).is_err());
+        assert!(!d.made_request(), "the gate refused; the host sent nothing");
+        d.asked = true;
+        d.bounded(At::new(now_secs() + 30));
+        assert!(!d.made_request(), "the entry count begins clean");
+    }
 }
