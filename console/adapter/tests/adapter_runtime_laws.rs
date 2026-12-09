@@ -343,6 +343,33 @@ fn the_releasing_of_a_handle_tells_the_store_its_bound() {
 }
 
 #[test]
+fn a_cite_cut_at_its_deadline_is_no_fault_of_the_adapter() {
+    // A cite has no outcome to answer, but its fault is read as every
+    // other call's is: a call the epoch cut at its deadline is the
+    // ports' timeout, not a trap of the adapter's, so the handle's
+    // reports count no trap for it.
+    let (_engine, adapter) = shim(ShimData::new(), Kind::LoopIn("cite"));
+    let view = adapter.until(At::new(secs() + 2));
+    let mut h = view.tickets(&full(), C).expect("the handle opens");
+    let at = Instant::now();
+    let named = h.cite(&p::Cite::Account(p::Login::new("someone")));
+    let took = at.elapsed();
+    assert_eq!(named, "", "the cut cite names nothing");
+    assert!(
+        took >= Duration::from_secs(1),
+        "the cite ran to its deadline: {took:?}"
+    );
+    assert!(took < Duration::from_secs(10), "the loop ran on: {took:?}");
+    // The fixture's own take of reports traps, so any report here is
+    // the handle's own count of a fault.
+    let reports = h.take_reports();
+    assert!(
+        reports.is_empty(),
+        "a cite cut at its deadline is counted as a fault: {reports:?}"
+    );
+}
+
+#[test]
 fn a_far_deadline_is_cut_at_the_cap_of_a_served_call() {
     // The poll's bound is the cap of the call it caused (10.9): a view
     // made an hour hence still ends its call at the cap, some 29

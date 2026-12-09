@@ -160,7 +160,8 @@ pub enum Kind {
     /// growth, and the export traps where it asked.
     Grow,
     /// The named export loops: `open` the tickets maker, `mark-name` the
-    /// site's, `propose` the write's, `dtor` the tickets destructor.
+    /// site's, `propose` the write's, `dtor` the tickets destructor, `cite`
+    /// the tickets cite.
     LoopIn(&'static str),
     /// `[method]code-host.remote` answers this text.
     Remote(&'static str),
@@ -405,6 +406,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             Kind::LoopIn("mark-name") => f.name == "mark-name",
             Kind::LoopIn("propose") => f.name == "[method]code-host-writes.propose",
             Kind::LoopIn("board-open") => f.name == "[static]board.open",
+            Kind::LoopIn("cite") => f.name == "[method]tickets.cite",
             Kind::GrowBoard => f.name == "[static]board.open",
             Kind::Ask => f.name == "[method]tickets.what-is",
             Kind::Loop => f.name == "[method]tickets.list",
