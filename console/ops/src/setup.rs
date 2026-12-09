@@ -1513,7 +1513,15 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     } else {
         tell("bin/tehasbot is not installed, so the app's token was not checked");
     }
-    record_project_id(vars, Path::new(&home), &done.repo_id)?;
+    the_finish(vars, done, &home)
+}
+
+/// The end of the run: the record of the repository's id, then the words
+/// that send the person to the dashboard. Split from the steps so the law
+/// drives this same function the run ends with, and dropping the record
+/// from the run fails it (#3437).
+fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
+    record_project_id(vars, Path::new(home), &done.repo_id)?;
     let addr = vars.text("TEHAS_HOST_ADDR");
     let addr = if addr.is_empty() { "127.0.0.1" } else { &addr };
     tell(&format!("done. The dashboard is at http://{addr}:8080/"));
@@ -2152,6 +2160,33 @@ mod tests {
         assert_eq!(
             record_words("acme/widget", "123456", false),
             "the id of acme/widget on record is its id: 123456"
+        );
+    }
+
+    /// The whole of what a run does with the id at its end, driven through
+    /// the function the run ends with: the id GitHub answered for the
+    /// repository is the id the store shows afterwards (#3437). Dropping
+    /// the record from the finish, or recording another field than the
+    /// repository's id, fails this law.
+    #[test]
+    fn the_finish_of_a_run_leaves_the_answered_id_on_record() {
+        let home = store_home("pin-finish");
+        let mut vars = Vars::new([]);
+        vars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: ("acme-factory[bot]".into(), "42".into()),
+            repo_id: "123456".into(),
+        };
+        let home_path = home.path().to_str().unwrap().to_string();
+        assert!(
+            matches!(the_finish(&vars, &done, &home_path), Ok(())),
+            "the finish ends the run"
+        );
+        assert_eq!(
+            shown_id(&home).as_deref(),
+            Some("123456"),
+            "the answered id is the id on record"
         );
     }
 
