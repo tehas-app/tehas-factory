@@ -985,11 +985,13 @@ fn a_path_that_is_not_utf8_is_dropped_from_listings() {
 
 /// Law: `git.blob` reads a blob that only a merge commit shows, a
 /// conflict's resolution in the run's own tree, and refuses one that a
-/// merge shows only at a left-out path.
+/// merge shows only at a left-out path, whatever form of merge diff the
+/// clone's own settings ask for.
 #[test]
 fn a_blob_only_a_merge_shows_is_answered_and_left_out_by_its_path() {
     let c = clean_clone();
     let at = c.dir.path();
+    git(at, &["config", "log.diffMerges", "off"]);
     git(at, &["checkout", "-q", "-b", "side", &c.first]);
     write(at, "README", "side\n");
     git(at, &["commit", "-q", "-a", "-m", "The side"]);

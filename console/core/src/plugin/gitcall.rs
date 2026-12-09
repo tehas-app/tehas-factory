@@ -392,16 +392,20 @@ fn tree(clone: &Path, run: &str, rules: &Rules, rev: &str, path: &str) -> Result
 /// at a path of some commit and at no left-out one: a secret committed
 /// and then removed is left out by its hash as well, and an object no
 /// commit shows is not the product's. A merge shows what it changed
-/// against each of its parents, so a conflict's resolution is found.
+/// against each of its parents, so a conflict's resolution is found:
+/// `-m` asks for that on every git, and the setting keeps a clone's own
+/// `log.diffMerges` from turning it into another form.
 fn blob(clone: &Path, rules: &Rules, sha: &str) -> Result<Answer, Reply> {
     let find = format!("--find-object={sha}");
     let out = ask(
         clone,
         &[
+            "-c",
+            "log.diffMerges=separate",
             "log",
             "--all",
             "--raw",
-            "--diff-merges=separate",
+            "-m",
             "--no-renames",
             "--no-abbrev",
             "--format=",
