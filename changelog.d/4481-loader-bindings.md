@@ -15,13 +15,15 @@
   checked as a plain identifier or a plain string and written escaped,
   never from a textual rewrite of the source, and binds the exports
   itself. Both refuse a module the loader's reading of it as a function
-  body could read otherwise: an HTML comment outside a string, template
-  or comment, an import or export name that is not plain, or a text
-  whose tokens, comments or syntax differ between the two readings; the
-  parse answers the `unnamed-import` error at the place. A module that
-  is not its imports, then its code, then at most one export list does
-  not load. The loader reads the module's body strictly, as a module is
-  read.
+  body could read otherwise: an HTML comment between tokens, `<!--`
+  anywhere or `-->` with no token before it on its line, an import or
+  export name that is not plain, or a text whose tokens, comments or
+  syntax differ between the two readings; the parse answers the
+  `unnamed-import` error at the place. `<!--` or `-->` inside a string,
+  a template, a regular expression literal or a comment is text, and
+  `b-->0` is `b-- > 0`: these are read. A module that is not its
+  imports, then its code, then at most one export list does not load.
+  The loader reads the module's body strictly, as a module is read.
 - The loader loads one module per instance: a second call of `load`,
   even after an `unload`, is refused before anything runs, so a script
   that replaced the builtins the loader writes a body with can never
@@ -32,10 +34,31 @@
   `unnamed-import` error. Both faces refuse a regular expression literal
   that names a group twice, names one with anything but a plain
   identifier, or holds more than 64 named groups, before the parser
-  checks its pattern, in the same way. JavaScript lets two alternatives
-  of one expression name the same group; the engine refuses that
-  too, so such a plugin is refused, never read. The comparison of the two
-  readings and the search for HTML comments now take one pass each.
+  checks its pattern, in the same way; every `(?<` that no `=` or `!`
+  follows counts as a named group, inside a class or after an escape
+  too. JavaScript lets two alternatives of one expression name the same
+  group; the engine refuses that too, so such a plugin is refused, never
+  read. The comparison of the two readings and the search for HTML
+  comments now take one pass each.
+- A plugin file is refused, in the same way, when it holds:
+  - a regular expression literal with both the flags `i` and `v` (`i`
+    with `u` is read);
+  - more than 131072 UTF-16 code units of regular expression literal
+    text in all, each literal counted whole with its slashes and flags,
+    every literal, the same one as often as it stands;
+  - more than 64 property escapes, `\p{...}` or `\P{...}`, in the
+    regular expression literals with the flag `u` or `v`;
+  - statements nested more than 64 deep, nested blocks and labels among
+    them, or classes nested more than 32 deep, through computed keys too;
+  - a number literal of more than 1024 UTF-16 code units, in any base, a
+    BigInt or not.
+  The largest regular expression text measured in real plugin and
+  library code is about 84000 code units in one file. A source nested
+  past the engine's stack is the `unnamed-import` error, never an error
+  of the engine's own. The loader also refuses a body longer than 32
+  times the module, which no source within these caps reaches. A `let`
+  of many names no longer takes the parser a time that grows with the
+  square of the names.
 - The loader writes each distinct specifier of a module once, as an
   entry of `$namespaces`, and each imported name as a reference to that
   entry, no longer as the whole specifier again for each name.
@@ -55,7 +78,14 @@
   is refused with nothing reached. Both faces answer within a fixed
   bound a module of about a MiB with twenty thousand import
   declarations, a regular expression of 130001 alternatives that each
-  name one group, refused, one of 64 named groups and a hundred thousand
-  alternatives, read, and a module that imports two thousand names from
-  one specifier of 900000 characters. A failed law no longer leaves its
-  temporary copy of the engine behind (#4481).
+  name one group, refused, one of 64 named groups and fifty thousand
+  alternatives, read, the same with a hundred thousand, past the cap of
+  regular expression text, refused, and a module that imports two
+  thousand names from one specifier of 900000 characters. Each cap
+  above is timed at the full size it admits and one past it, and so is
+  one module that holds both the regular expression text at its cap and
+  a `let` of names in the rest; in StarlingMonkey each of those leaves
+  the engine's memory under the 128 MiB the operator gives a run. In
+  StarlingMonkey the loader refuses every property escape today, where
+  the parse reads them. A failed law no longer leaves its temporary copy
+  of the engine behind (#4481).
