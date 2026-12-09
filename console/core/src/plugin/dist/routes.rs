@@ -296,7 +296,7 @@ fn unheld(r: &Route) -> Option<&'static str> {
     if r.kind == RouteKind::Graphql {
         return (!r.keys.is_empty()).then_some("a route of kind GraphQL takes no query key");
     }
-    if segments.last().is_some_and(|s| names(s, "GraphQL")) {
+    if segments.last().is_some_and(|s| names(s, "graphql")) {
         return Some(
             "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint",
         );
