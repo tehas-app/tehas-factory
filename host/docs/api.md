@@ -2256,7 +2256,7 @@ lists the feature `settings-rules`.
 | `roles` | The roles that take a model of their own: the suffixes of `PI_ENSEMBLE_MODEL_<ROLE>` and `PI_ENSEMBLE_PROVIDER_<ROLE>`, each a `one-word` value |
 | `settings` | One object per setting, in the order a load checks them, which picks the setting an operator is told about first |
 | `settings.name` | The setting |
-| `settings.rule` | The shape of its value, a kebab-case name such as `repo`, `count` or `one-of`. Rows with the same rule take the same values, except `one-of`, whose words are the row's own, and the two timeouts below whose ceiling only the load checks |
+| `settings.rule` | The shape of its value, a kebab-case name such as `repo`, `count` or `one-of`. Rows with the same rule take the same values, except `one-of`, whose words are the row's own, and the two timeouts below whose ceiling only the load checks. `selector` takes unset or empty alone in this release, for the default the release names: values are only added within 2.x, and a value once taken never changes its meaning |
 | `settings.when` | When a load checks it: `always` (it has a default, so it always holds something), `given` (when the instance gives it a value), `named` (when the instance names it, even with an empty value), `required` (when a command requires it) |
 | `settings.default` | What the load uses when the instance leaves it out or empty, or `null`: it stays unset, or the load works it out |
 | `settings.words` | Only for a `one-of` row: the values it takes |
