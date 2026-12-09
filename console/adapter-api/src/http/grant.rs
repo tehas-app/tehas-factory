@@ -305,7 +305,7 @@ fn defines(text: &str) -> Result<(Kind, String), &'static str> {
             }
             '[' if open.is_empty() => return Err("a list outside a definition"),
             '{' | '(' | '[' => {
-                if open.is_empty() {
+                if open.is_empty() && c == '{' {
                     heads.push(String::new());
                     closed = false;
                 }
