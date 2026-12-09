@@ -1020,7 +1020,8 @@ fn read_at(
         }
         if numbers(release, 2).is_none() {
             out.say(format!(
-                "read under {annex} at \"{release}\": not a release version, <major>.<minor>, {}",
+                "read under {annex} at {}: not a release version, <major>.<minor>, {}",
+                Value::from(release.chars().take(64).collect::<String>()),
                 numbers_rule()
             ));
         }
@@ -4503,15 +4504,22 @@ mod tests {
         // The schema's one line rule for `repo_id`, under the regex the
         // reader's laws use: the fixture's id fits, a control and a line
         // separator do not.
-        let line = regex::Regex::new(s["properties"]["repo_id"]["pattern"].as_str().unwrap())
-            .expect("the repo_id pattern compiles");
+        // The rule is a search for one forbidden character, so no anchor
+        // means one thing in one engine and another in the next.
+        let bad = regex::Regex::new(
+            s["properties"]["repo_id"]["not"]["pattern"]
+                .as_str()
+                .unwrap(),
+        )
+        .expect("the repo_id pattern compiles");
         assert!(
-            line.is_match(v["repo_id"].as_str().unwrap()),
+            !bad.is_match(v["repo_id"].as_str().unwrap()),
             "valid.json repo_id"
         );
-        assert!(!line.is_match("R_kg\u{7}DOH3xk7c"), "a control character");
-        assert!(!line.is_match("R_kg\u{2028}DOH3xk7c"), "a line separator");
-        assert!(!line.is_match("R_kg\u{85}DOH3xk7c"), "a C1 control");
+        assert!(bad.is_match("R_kg\u{7}DOH3xk7c"), "a control character");
+        assert!(bad.is_match("R_kg\u{2028}DOH3xk7c"), "a line separator");
+        assert!(bad.is_match("R_kg\u{85}DOH3xk7c"), "a C1 control");
+        assert!(bad.is_match("R_kgDOH3xk7c\n"), "a line feed at the end");
         // The counter-fixture: the same manifest with the claim left out.
         let bytes = std::fs::read(format!("{dir}/no-claim.json")).expect("no-claim.json");
         let errs = read_embedded(&bytes, "obeyapanel", "obeya", "1.1").expect_err("no-claim.json");
