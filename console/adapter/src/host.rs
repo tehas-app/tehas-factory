@@ -154,11 +154,14 @@ pub struct Data {
     /// growth that asks for them; the count of memories and the unit's
     /// `MemoryMax` hold those.
     mem_bytes: usize,
-    /// The last growth the limiter let through, undoable once when the
-    /// growth then failed: wasmtime asks of the failure only right after
-    /// the growth it allowed, and asks it without one now and then.
-    grown: usize,
-    undoable: bool,
+    /// The bytes of the growth the limiter let through last, while its
+    /// outcome is open: taken back once if wasmtime then says the growth
+    /// failed, and let go at the next question and at every entry, after
+    /// which that growth is known to have happened. wasmtime says a growth
+    /// failed with no question before it only for a memory of custom page
+    /// sizes, which the engine keeps off (`Runtime::open`), so a failure
+    /// always pairs with the question just answered.
+    pending: Option<usize>,
     logged: u64,
     instance: String,
     /// The time the call in flight must end by, set as the shim enters
@@ -211,8 +214,7 @@ impl Data {
                 .instances(INSTANCES)
                 .build(),
             mem_bytes: 0,
-            grown: 0,
-            undoable: false,
+            pending: None,
             logged: 0,
             instance: instance.to_string(),
             until: None,
@@ -297,6 +299,8 @@ impl Given for Data {
         self.until = Some(end);
         // The call entering now has made no request yet.
         self.asked = false;
+        // A growth of an earlier call has happened by now.
+        self.pending = None;
     }
 
     fn made_request(&self) -> bool {
@@ -335,26 +339,23 @@ impl ResourceLimiter for Data {
         // A growth asked again of the same memory asks of a `current`
         // that already tells in the growth before it: only the ask's own
         // bytes join the count here.
-        self.undoable = false;
+        self.pending = None;
         let grown = desired.saturating_sub(current);
         if self.mem_bytes.saturating_add(grown) > MEMORY {
             return Ok(false);
         }
         self.mem_bytes = self.mem_bytes.saturating_add(grown);
-        self.grown = grown;
-        self.undoable = true;
+        self.pending = Some(grown);
         Ok(true)
     }
 
     fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
         // The growth the last question allowed did not happen: its bytes
-        // go back once, and the next question starts from the truth. An
-        // ask with no growth of its own to take back leaves the count as
-        // it was.
-        if self.undoable {
-            self.mem_bytes = self.mem_bytes.saturating_sub(self.grown);
-            self.grown = 0;
-            self.undoable = false;
+        // go back once, and the next question starts from the truth. A
+        // failure with no open growth of its own leaves the count as it
+        // was.
+        if let Some(grown) = self.pending.take() {
+            self.mem_bytes = self.mem_bytes.saturating_sub(grown);
         }
         Ok(())
     }
@@ -425,6 +426,10 @@ impl Runtime {
         // deadline. One thread for the engine's life, one stride each;
         // the process ends with the host's.
         config.epoch_interruption(true);
+        // A memory of custom page sizes is the one wasmtime tells a failed
+        // growth of without asking the limiter first, which the summed
+        // count of [`MEMORY`] does not read: such memories stay off.
+        config.wasm_custom_page_sizes(false);
         let engine = Engine::new(&config).map_err(|why| format!("no engine: {why}"))?;
         let tick = engine.clone();
         std::thread::spawn(move || loop {
@@ -616,6 +621,33 @@ mod tests {
                 Err(wh::Error::Refused(_))
             ),
             "a request with time asks the gate, which refuses it off its routes"
+        );
+    }
+
+    /// The summed count takes a failed growth back once, only the growth
+    /// the question just before it let through, and never one an earlier
+    /// call made.
+    #[test]
+    fn a_failed_growth_takes_back_its_own_bytes_alone() {
+        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let page = 64 << 10;
+        assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
+        assert_eq!(d.mem_bytes, 10 * page);
+        assert!(d.memory_growing(10 * page, 12 * page, None).expect("asked"));
+        d.memory_grow_failed(wasmtime::Error::msg("no room"))
+            .expect("told");
+        assert_eq!(d.mem_bytes, 10 * page, "the failed growth went back");
+        d.memory_grow_failed(wasmtime::Error::msg("no room"))
+            .expect("told");
+        assert_eq!(d.mem_bytes, 10 * page, "and only once");
+        assert!(d.memory_growing(10 * page, 11 * page, None).expect("asked"));
+        d.bounded(At::new(now_secs() + 30));
+        d.memory_grow_failed(wasmtime::Error::msg("no room"))
+            .expect("told");
+        assert_eq!(
+            d.mem_bytes,
+            11 * page,
+            "a growth of an earlier call stays counted"
         );
     }
 
