@@ -546,6 +546,9 @@ mod tests {
         }
     }
 
+    /// The variables of a case, the home, and whether the adapter is taken.
+    type Case<'a> = (&'a [(&'a str, &'a str)], Option<&'a Path>, bool);
+
     #[test]
     fn the_adapter_is_taken_only_where_its_host_is_installed() {
         // The truth table in this (test) build. The adapter is taken only
@@ -557,7 +560,7 @@ mod tests {
         let named = tehas_core::features::TEST_VAR;
         let (home, bare) = (installed(), temp("bare"));
         let (home, bare) = (Some(home.as_path()), Some(bare.as_path()));
-        let cases: &[(&[(&str, &str)], Option<&Path>, bool)] = &[
+        let cases: &[Case] = &[
             // Still building and not named: not installed.
             (&[], home, false),
             (&[("TEHAS_ADAPTER", "")], home, false),
