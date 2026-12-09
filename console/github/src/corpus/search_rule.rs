@@ -137,7 +137,8 @@ fn searched(text: &str) -> Option<Vec<String>> {
 /// Whether path segment `s`, decoded, is `word` in any case, or starts so
 /// before a character no name holds: `search;x` is a search's segment.
 fn names(s: &str, word: &str) -> bool {
-    s.get(..word.len()).is_some_and(|h| h.eq_ignore_ascii_case(word))
+    s.get(..word.len())
+        .is_some_and(|h| h.eq_ignore_ascii_case(word))
         && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
 }
 
