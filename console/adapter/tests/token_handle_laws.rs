@@ -12,6 +12,8 @@
 
 pub mod common;
 
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
@@ -19,6 +21,7 @@ use std::time::{Duration, Instant};
 use tehas_adapter::host;
 use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbound};
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
+use tehas_adapter_api::frame::{self, Body as Payload, Frame, Item, Kind};
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
 use tehas_adapter_api::http::wire::{Fault, Incoming, Keys, Outgoing, Wire};
 use tehas_adapter_api::http::Gate;
@@ -72,6 +75,19 @@ struct Probe {
     foreign: Option<Desk>,
     /// Where the probe waits mid-call, twice, while the law looks on.
     hold: Option<Arc<Barrier>>,
+    /// What the desk gave when the probe went, after its connection
+    /// ended, on the thread that served it.
+    gone: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let left = self
+            .desk
+            .factory("tickets.open")
+            .map(|t| t.secret.expose().to_string());
+        self.gone.lock().expect("one lock").push(left);
+    }
 }
 
 fn route() -> Route {
@@ -235,6 +251,7 @@ struct Rig {
     sock: common::Temp,
     log: Arc<Mutex<Vec<Saw>>>,
     desks: Arc<Mutex<Vec<Desk>>>,
+    gone: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 impl Rig {
@@ -244,8 +261,9 @@ impl Rig {
         let fake = Arc::new(FakeSite::new(&World::same_item()));
         let log = Arc::new(Mutex::new(Vec::new()));
         let desks: Arc<Mutex<Vec<Desk>>> = Arc::new(Mutex::new(Vec::new()));
+        let gone = Arc::new(Mutex::new(Vec::new()));
         let make = {
-            let (log, desks) = (log.clone(), desks.clone());
+            let (log, desks, gone) = (log.clone(), desks.clone(), gone.clone());
             move |desk: &Desk| {
                 let mut known = desks.lock().expect("one lock");
                 let first = known.is_empty();
@@ -255,13 +273,19 @@ impl Rig {
                     log: log.clone(),
                     foreign: known.first().cloned(),
                     hold: hold.clone().filter(|_| first),
+                    gone: gone.clone(),
                 };
                 known.push(desk.clone());
                 Arc::new(probe) as Arc<dyn Site>
             }
         };
         let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
-        Rig { sock, log, desks }
+        Rig {
+            sock,
+            log,
+            desks,
+            gone,
+        }
     }
 
     fn caller(&self, socket: Socket, keys: &Arc<Lends>) -> AdapterSite {
@@ -349,6 +373,16 @@ fn renewal_outside_a_live_call_is_refused_and_asks_the_caller_nothing() {
     // The connection is in step: its next call lends and is seen.
     opens(&caller);
     assert_eq!(rig.saw()[1].token, Some(("tok-3".to_string(), now + 3600)));
+    // After the connection ends, on the very thread that served it, the
+    // desk has nothing to give either.
+    let asked = keys.asked();
+    drop(caller);
+    let at = Instant::now();
+    while rig.gone.lock().expect("one lock").is_empty() && at.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*rig.gone.lock().expect("one lock"), [None]);
+    assert_eq!(keys.asked(), asked, "and asked the caller nothing");
 }
 
 #[test]
@@ -393,4 +427,107 @@ fn the_handle_is_gone_when_its_call_ends_and_a_later_use_sends_nothing() {
     assert_eq!(saw[1].token, None);
     assert_eq!(saw[1].sent, Some(Err(Error::Unavailable(WSent::No))));
     assert!(saw[1].wire.is_empty(), "nothing was sent");
+}
+
+/// A caller written by hand, frame by frame: what a caller that breaks
+/// the profile sends.
+struct Raw {
+    stream: UnixStream,
+    seq: u64,
+}
+
+impl Raw {
+    fn connect(rig: &Rig) -> Raw {
+        let stream = UnixStream::connect(rig.sock.join(Socket::Dispatch.name()))
+            .expect("the socket answers");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a clock on the read");
+        Raw { stream, seq: 0 }
+    }
+
+    fn send(&mut self, kind: Kind, call: u64, body: Payload) {
+        let frame = Frame {
+            v: frame::PROTOCOL_V,
+            seq: self.seq,
+            call,
+            kind,
+            body,
+        };
+        self.seq += 1;
+        self.stream
+            .write_all(&frame::encode(&frame))
+            .expect("the frame goes");
+    }
+
+    /// The next frame, or None where the host closed the connection.
+    fn recv(&mut self) -> Option<Frame> {
+        let mut head = [0u8; 4];
+        self.stream.read_exact(&mut head).ok()?;
+        let len = u32::from_be_bytes(head) as usize;
+        let mut buffer = vec![0u8; 4 + len];
+        buffer[..4].copy_from_slice(&head);
+        self.stream.read_exact(&mut buffer[4..]).ok()?;
+        frame::decode(&buffer).ok()
+    }
+
+    /// An `open` of the tickets port lending `token`.
+    fn open(&mut self, token: Item) {
+        let by = tehas_adapter_api::typed::encode(&full()).expect("the actor encodes");
+        self.send(
+            Kind::Call,
+            0,
+            Payload::map(vec![
+                ("port".to_string(), Item::Text("tickets".to_string())),
+                ("method".to_string(), Item::Text("open".to_string())),
+                ("by".to_string(), by),
+                ("caller".to_string(), Item::Text(C.as_str().to_string())),
+                ("token".to_string(), token),
+            ]),
+        );
+    }
+}
+
+fn handle(id: i64, secret: &str, until: i64) -> Item {
+    Item::Map(vec![
+        ("id".to_string(), Item::Int(id)),
+        ("secret".to_string(), Item::Text(secret.to_string())),
+        ("until".to_string(), Item::Int(until)),
+    ])
+}
+
+#[test]
+fn a_token_that_does_not_read_refuses_its_call_before_anything_runs() {
+    let rig = Rig::start(None);
+    let mut raw = Raw::connect(&rig);
+    raw.open(Item::Map(vec![(
+        "id".to_string(),
+        Item::Text("one".to_string()),
+    )]));
+    let end = raw.recv().expect("the call is answered");
+    assert_eq!(end.kind, Kind::End);
+    assert_eq!(end.body.text("outcome"), Some("refused"));
+    assert_eq!(end.body.text("why"), Some("invalid"));
+    assert!(rig.saw().is_empty(), "the site was never asked");
+}
+
+#[test]
+fn a_renewal_answered_out_of_step_closes_the_connection_and_sends_nothing() {
+    let rig = Rig::start(None);
+    let mut raw = Raw::connect(&rig);
+    raw.open(handle(0, "short", secs() + 120));
+    let ask = raw.recv().expect("the host asks for a renewal");
+    assert_eq!(ask.kind, Kind::Callback);
+    assert_eq!(ask.body.text("why"), Some("token"));
+    assert_eq!(ask.body.int("id"), Some(0));
+    // An ack where the renewal's answer belongs.
+    raw.send(Kind::Ack, 0, Payload::empty());
+    assert!(
+        raw.recv().is_none(),
+        "the host closed, and answered nothing"
+    );
+    let saw = rig.saw();
+    assert_eq!(saw[0].token, None);
+    assert_eq!(saw[0].sent, Some(Err(Error::Unavailable(WSent::No))));
+    assert!(saw[0].wire.is_empty(), "nothing went with the short token");
 }

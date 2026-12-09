@@ -15,6 +15,7 @@
 use std::io::Read as _;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -24,6 +25,7 @@ use tehas_ports as p;
 
 use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
+use crate::lend::handle_item;
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -37,6 +39,18 @@ struct Inner {
     sock_dir: PathBuf,
     link: Mutex<Link>,
     realms: Vec<p::Realm>,
+    /// Where the tokens this caller lends come from; None lends none.
+    keys: Option<Arc<dyn Keyring>>,
+    /// The id of the next handle lent.
+    lent: AtomicU64,
+}
+
+impl Inner {
+    /// A fresh handle of a token from the keyring, or None.
+    fn lend(&self) -> Option<(u64, p::Token)> {
+        let token = self.keys.as_ref()?.lend()?;
+        Some((self.lent.fetch_add(1, Ordering::Relaxed), token))
+    }
 }
 
 /// The connection the calls ride, and which one it is. A call that leaves
@@ -67,10 +81,7 @@ struct SiteView {
 
 impl SiteView {
     /// One `call` frame out and its `end` back, with the bytes of any
-    /// stream that came before the end. The caller mints no tokens while
-    /// the keyring stays core's (10.4): the host's renewal question is
-    /// answered refused, and the call ends `SignedOut` (10.2), never with
-    /// a request sent again behind a stale handle.
+    /// stream that came before the end.
     fn exchange(
         &self,
         port: Port,
@@ -109,13 +120,30 @@ impl SiteView {
                 sent: p::Sent::No,
             });
         };
-        let mut refused = |_id: u64| None;
+        // A port call lends a token handle with it (10.4), and the host's
+        // renewal is answered for that handle alone, while the call is in
+        // flight; any other handle is refused. The site's own questions
+        // reach no port and lend nothing.
+        let mut args = args;
+        let lent = (port != Port::Site).then(|| self.inner.lend()).flatten();
+        let mut current = lent.as_ref().map(|(id, _)| *id);
+        if let Some((id, token)) = &lent {
+            args.push(("token".to_string(), handle_item(*id, token)));
+        }
+        let mut renew = |asked: u64| {
+            if current != Some(asked) {
+                return None;
+            }
+            let (id, token) = self.inner.lend()?;
+            current = Some(id);
+            Some(handle_item(id, &token))
+        };
         let got = conn.stream(
             port,
             method,
             args,
             (self.until, self.until),
-            &mut refused,
+            &mut renew,
             max_bytes,
         );
         // Stamped when the answer ends, not before the call: a long call
@@ -326,8 +354,7 @@ impl AdapterSite {
         socket: Socket,
         keys: Arc<dyn Keyring>,
     ) -> Result<AdapterSite, Down> {
-        let _ = keys;
-        AdapterSite::connect(sock_dir, socket)
+        AdapterSite::connect_with(sock_dir, socket, Some(keys))
     }
 
     /// Connect to `socket` in `sock_dir` and ask the site its realms
@@ -336,6 +363,14 @@ impl AdapterSite {
     /// rule 2). The realm question is the only call before the command's
     /// own work begins.
     pub fn connect(sock_dir: &Path, socket: Socket) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_with(sock_dir, socket, None)
+    }
+
+    fn connect_with(
+        sock_dir: &Path,
+        socket: Socket,
+        keys: Option<Arc<dyn Keyring>>,
+    ) -> Result<AdapterSite, Down> {
         // The realm question is the preflight, asked on the bare
         // connection before any handle opens and before the command
         // writes: a host that is down, silent or unreadable stops the
@@ -388,6 +423,8 @@ impl AdapterSite {
                         last: Instant::now(),
                     }),
                     realms,
+                    keys,
+                    lent: AtomicU64::new(0),
                 }),
                 until: None,
             }),

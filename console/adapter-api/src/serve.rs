@@ -9,9 +9,12 @@
 //! socket does not serve is `Forbidden` before any handle opens (10.5). A
 //! handle answers only on its own port. Arguments that do not read are
 //! `Refused(Invalid)`; a method no port has is `Refused(Unsupported)`.
+//! The token handle a call lends is live on the connection's desk while
+//! the call runs and dropped when it ends (10.4, `lend`); one that does
+//! not read refuses the call.
 
 use std::collections::HashMap;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -22,10 +25,10 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
-use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use crate::caller::{end_of, CALL_WAIT};
+use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
-use crate::lend::Desk;
+use crate::lend::{handle_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -693,12 +696,10 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
     }
 }
 
-/// One connection's state: the frames each way, the handles it opened.
+/// One connection's state: its desk, which holds the frames each way and
+/// the token of the call in flight, and the handles it opened.
 struct Peer<'a> {
-    stream: UnixStream,
-    out: Direction,
-    in_bound: Direction,
-    calls: Calls,
+    desk: &'a Desk,
     socket: Socket,
     site: &'a dyn p::Site,
     open: HashMap<u64, Open>,
@@ -710,55 +711,29 @@ impl Peer<'_> {
     /// caller that goes silent, at its first frame or mid-exchange, is
     /// closed rather than held (10.5).
     fn recv(&mut self, wait: Duration) -> Option<Frame> {
-        self.stream.set_read_timeout(Some(wait)).ok()?;
-        let mut head = [0u8; 4];
-        self.stream.read_exact(&mut head).ok()?;
-        let len = u32::from_be_bytes(head) as usize;
-        if len > frame::MAX_FRAME {
-            return None;
-        }
-        let mut buffer = vec![0u8; 4 + len];
-        buffer[..4].copy_from_slice(&head);
-        self.stream.read_exact(&mut buffer[4..]).ok()?;
-        let frame = frame::decode(&buffer).ok()?;
-        self.in_bound.take(&frame, &mut self.calls).ok()?;
-        Some(frame)
+        self.desk.line(|line| line.recv(wait))
     }
 
     fn send(&mut self, kind: Kind, call: u64, body: Body) -> Option<()> {
-        let frame = Frame {
-            v: frame::PROTOCOL_V,
-            seq: self.out.next_seq(),
-            call,
-            kind,
-            body,
-        };
-        self.out.take(&frame, &mut self.calls).ok()?;
-        self.stream.write_all(&frame::encode(&frame)).ok()
+        self.desk.line(|line| line.send(kind, call, body))
     }
 
-    /// The bytes of a stream as `chunk` frames, each within the profile's
-    /// bound, waiting for the caller's `ack` when the credit is spent.
     fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
-        for chunk in bytes.chunks(frame::MAX_CHUNK) {
-            while self.out.send_chunk(chunk.len()).is_err() {
-                let ack = self.recv(ANSWER_WAIT)?;
-                if ack.kind != Kind::Ack || ack.call != call {
-                    return None;
-                }
-                self.out.ack();
-            }
-            self.send(Kind::Chunk, call, Body::bytes(chunk.to_vec()))?;
-        }
-        // The last credit is owed before the end: every chunk is acked.
-        while self.out.unacked() > 0 {
-            let ack = self.recv(ANSWER_WAIT)?;
-            if ack.kind != Kind::Ack || ack.call != call {
-                return None;
-            }
-            self.out.ack();
-        }
-        Some(())
+        self.desk.line(|line| line.stream(call, bytes))
+    }
+
+    /// One call with the token it lent, if any, live on the desk while it
+    /// runs and dropped when it ends. A token entry that does not read
+    /// refuses the call before anything runs.
+    fn lent(&mut self, call: u64, body: &Body) -> Answer {
+        let lent = match body.get("token") {
+            None => None,
+            Some(item) => Some(handle_of(&item).ok_or(p::Outcome::Refused(p::Refusal::Invalid))?),
+        };
+        self.desk.open(call, lent);
+        let answer = self.answer(body);
+        self.desk.close();
+        answer
     }
 
     /// One call: its answer, from the site or the handle it names.
@@ -893,31 +868,46 @@ impl Peer<'_> {
 /// Answer one caller's connection on `socket` from `site` until the caller
 /// closes it or breaks the profile, which closes it from this end.
 pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site, desk: &Desk) {
-    let _ = desk;
+    desk.attach(stream);
     let mut peer = Peer {
-        stream,
-        out: Direction::new(),
-        in_bound: Direction::new(),
-        calls: Calls::new(),
+        desk,
         socket,
         site,
         open: HashMap::new(),
         next: 0,
     };
-    while let Some(frame) = peer.recv(CALL_WAIT) {
-        if frame.kind != Kind::Call {
-            // Nothing but a call opens an exchange from the caller's end.
-            return;
-        }
-        let call = frame.call;
-        let sent = match peer.answer(&frame.body) {
-            Ok((item, bytes)) => peer.stream(call, &bytes).and_then(|()| {
-                peer.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
-            }),
-            Err(outcome) => peer.send(Kind::End, call, end_of(&outcome, None)),
-        };
-        if sent.is_none() {
-            return;
+    peer.serve();
+    // The handles go first, then the connection, whoever else holds the
+    // desk.
+    drop(peer);
+    desk.detach();
+}
+
+impl Peer<'_> {
+    /// The calls of the connection, one after another, until the caller
+    /// closes it or breaks the profile.
+    fn serve(&mut self) {
+        while let Some(frame) = self.recv(CALL_WAIT) {
+            if frame.kind != Kind::Call {
+                // Nothing but a call opens an exchange from the caller's end.
+                return;
+            }
+            let call = frame.call;
+            let answer = self.lent(call, &frame.body);
+            if self.desk.broken() {
+                // A renewal left the connection out of step: closed,
+                // unanswered.
+                return;
+            }
+            let sent = match answer {
+                Ok((item, bytes)) => self.stream(call, &bytes).and_then(|()| {
+                    self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
+                }),
+                Err(outcome) => self.send(Kind::End, call, end_of(&outcome, None)),
+            };
+            if sent.is_none() {
+                return;
+            }
         }
     }
 }
