@@ -43,6 +43,7 @@ use tehas_core::settings::{
     load::{self, Vars},
     INSTANCE_SETTINGS,
 };
+use tehas_core::verb::Verb;
 use tehas_core::{call, exit};
 
 const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--no-build] [--force]";
@@ -362,10 +363,12 @@ impl Conflicts {
     }
 }
 
-/// What the files leave for the steps: the app's login and its user's ID.
+/// What the files leave for the steps: the app's login and its user's ID,
+/// and the repository's own id as GitHub gave it (#3437).
 struct Written {
     build: bool,
     bot: (String, String),
+    repo_id: String,
 }
 
 /// The words of a refused way to give the factory an account, as the
@@ -629,14 +632,15 @@ const OTHER_REPOS: [&str; 1] = ["TEHAS_RELEASE_REPO"];
 /// The app is installed on the repository and may write what the factory
 /// writes; the other repositories the instance names are reached or named.
 /// Lookups are kept in `scratch`, not in the factory's state. The bot's login,
-/// its user's ID and a token of the installation, which is kept in no file.
+/// its user's ID and a token of the installation, which is kept in no file,
+/// and the repository's own id as GitHub gives it of its own (#3437).
 fn check_app(
     app: &github::App,
     repo: &str,
     inst: &Path,
     scratch: &Path,
     after: &str,
-) -> Result<(String, String, String), Fail> {
+) -> Result<(String, String, String, String), Fail> {
     let installation = app
         .installation(repo, scratch)
         .ok_or_else(|| Die(format!("the app cannot act on {repo}; {after}")))?;
@@ -680,7 +684,18 @@ fn check_app(
     let id = gh(&token, &["api", &format!("users/{login}"), "--jq", ".id"])
         .filter(|id| is_number(id))
         .ok_or_else(|| Die(format!("GitHub did not give the ID of {login}; {after}")))?;
-    Ok((login, id, token))
+    let repo_id = github::repository_id(&token, repo)
+        .map_err(|why| {
+            Die(format!(
+                "GitHub could not answer the id of {repo} ({why}); {after}"
+            ))
+        })?
+        .ok_or_else(|| {
+            Die(format!(
+                "GitHub's list of the app's repositories does not name {repo}; {after}"
+            ))
+        })?;
+    Ok((login, id, token, repo_id))
 }
 
 fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
@@ -1025,7 +1040,7 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             "the app's ID and key are written; fix that and run tehas setup again".to_string(),
         ),
     };
-    let (login, bot_id, _) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
+    let (login, bot_id, _, repo_id) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
     drop(scratch);
 
     // The files.
@@ -1152,6 +1167,7 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     Ok(Written {
         build: g.build,
         bot: (login, bot_id),
+        repo_id,
     })
 }
 
@@ -1497,6 +1513,15 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     } else {
         tell("bin/tehasbot is not installed, so the app's token was not checked");
     }
+    the_finish(vars, done, &home)
+}
+
+/// The end of the run: the record of the repository's id, then the words
+/// that send the person to the dashboard. Split from the steps so the law
+/// drives this same function the run ends with, and dropping the record
+/// from the run fails it (#3437).
+fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
+    record_project_id(vars, Path::new(home), &done.repo_id)?;
     let addr = vars.text("TEHAS_HOST_ADDR");
     let addr = if addr.is_empty() { "127.0.0.1" } else { &addr };
     tell(&format!("done. The dashboard is at http://{addr}:8080/"));
@@ -1531,6 +1556,69 @@ fn poll_interval(vars: &Vars) -> Result<poll_timer::Change, Fail> {
         poll_timer::Change::Same => {}
     }
     Ok(change)
+}
+
+/// Record the repository's own id in the store, the id every write is
+/// pinned to (#3437): the id is the one GitHub gave when setup checked the
+/// app, and the store keeps the first id it is given. The same id again
+/// stands, so a setup that runs again changes nothing. An id that differs
+/// from the one on record stops the run: what GitHub answers for the name
+/// is not the repository setup recorded, and a write to it must not go.
+/// None on record pins nothing, so an instance set up before the pin keeps
+/// working until a setup run records the id.
+fn record_project_id(vars: &Vars, home: &Path, id: &str) -> Result<(), Fail> {
+    let repo = vars.text("TEHAS_REPO");
+    let changed = record_id(home, &repo, id)?;
+    tell(&record_words(&repo, id, changed));
+    Ok(())
+}
+
+/// The line the run tells of the record: said when the call put the id on
+/// record, and again when the same id stood unchanged (#3437).
+fn record_words(repo: &str, id: &str, changed: bool) -> String {
+    if changed {
+        format!("the id of {repo} is on record: {id}")
+    } else {
+        format!("the id of {repo} on record is its id: {id}")
+    }
+}
+
+/// The store half of `record_project_id`: true when the call put the id
+/// on record, false when the same id stood. The store's own refusal says
+/// both ids, so the person can see which is which; any other refusal
+/// stops the run as it came.
+fn record_id(home: &Path, repo: &str, id: &str) -> Result<bool, Fail> {
+    match crate::store::try_call(home, 3, &Verb::ProjectPin { id: id.to_string() }) {
+        Ok(answer) => Ok(answer["changed"].as_bool().unwrap_or(false)),
+        Err(no) if no.rc == 1 && no.word == VERB_PROJECT_PIN => {
+            // Both ids in the words when the record reads; where the show
+            // read fails the words name no id at all, rather than frame a
+            // blank where the recorded id should stand.
+            let on = match id_on_record(home) {
+                Some(on) => format!("not the id on record {on}"),
+                None => "not the id on record, which this run could not read".to_string(),
+            };
+            Err(Die(format!(
+                "GitHub answers {repo} with id {id}, {on} \
+                 (the project was made again under its name, or the name moved)"
+            )))
+        }
+        Err(no) => {
+            say(&no.line);
+            Err(Stop(no.rc))
+        }
+    }
+}
+
+/// The verb of `store project-pin`, whose word marks its refusal.
+const VERB_PROJECT_PIN: &str = "project-pin";
+
+/// The id on record, for the words that stop the run: None where none
+/// reads, which the words then leave unnamed.
+fn id_on_record(home: &Path) -> Option<String> {
+    crate::store::call(home, &Verb::ProjectPinShow)
+        .ok()
+        .and_then(|v| v["id"].as_str().map(str::to_string))
 }
 
 fn line(k: &str, v: &str, quoted: bool) -> String {
@@ -2011,6 +2099,155 @@ mod tests {
         vars.set("PI_ENSEMBLE_SUBAGENT_MODEL", "m");
         vars.set("PI_ENSEMBLE_SUBAGENT_PROVIDER", "p");
         assert_eq!(missing_setting(&vars), None);
+    }
+
+    /// A home with the store where install.sh puts it and a database of
+    /// its own, as `store init` lays it: the half `record_id` reads. The
+    /// store runs in this process, as it does for every unit.
+    fn store_home(name: &str) -> tehas_core::testdir::TestDir {
+        let home = scratch(name);
+        fs::create_dir_all(home.join("libexec")).unwrap();
+        tehas_core::testing::write_exe(crate::store::program(&home), "#!/bin/sh\nexit 1\n")
+            .unwrap();
+        let made = ::store::call(
+            &home,
+            &[
+                "init",
+                "--version",
+                "v0.0.0",
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--instance",
+                "instance",
+                "--repo",
+                "acme/widget",
+            ],
+            &mut std::io::empty(),
+        );
+        assert!(made.is_ok(), "{made:?}");
+        home
+    }
+
+    /// The id on record, read through the store's own verb.
+    fn shown_id(home: &Path) -> Option<String> {
+        ::store::call(home, &["project-pin", "--show"], &mut std::io::empty())
+            .ok()
+            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+            .and_then(|v| v["id"].as_str().map(str::to_string))
+    }
+
+    /// The record half of a setup run, the whole of what `tehas setup`
+    /// does with the id GitHub answered: the first run records it, a run
+    /// again keeps an id that stands, and the two sentences the run tells
+    /// name which of the two happened (#3437).
+    #[test]
+    fn a_first_run_records_the_id_and_a_run_again_keeps_it() {
+        let home = store_home("pin-again");
+        assert!(
+            matches!(record_id(&home, "acme/widget", "123456"), Ok(true)),
+            "the first run records"
+        );
+        assert_eq!(shown_id(&home).as_deref(), Some("123456"));
+        assert_eq!(
+            record_words("acme/widget", "123456", true),
+            "the id of acme/widget is on record: 123456"
+        );
+        assert!(
+            matches!(record_id(&home, "acme/widget", "123456"), Ok(false)),
+            "a setup that runs again changes nothing"
+        );
+        assert_eq!(shown_id(&home).as_deref(), Some("123456"));
+        assert_eq!(
+            record_words("acme/widget", "123456", false),
+            "the id of acme/widget on record is its id: 123456"
+        );
+    }
+
+    /// The whole of what a run does with the id at its end, driven through
+    /// the function the run ends with: the id GitHub answered for the
+    /// repository is the id the store shows afterwards (#3437). Dropping
+    /// the record from the finish, or recording another field than the
+    /// repository's id, fails this law.
+    #[test]
+    fn the_finish_of_a_run_leaves_the_answered_id_on_record() {
+        let home = store_home("pin-finish");
+        let mut vars = Vars::new([]);
+        vars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: ("acme-factory[bot]".into(), "42".into()),
+            repo_id: "123456".into(),
+        };
+        let home_path = home.path().to_str().unwrap().to_string();
+        assert!(
+            matches!(the_finish(&vars, &done, &home_path), Ok(())),
+            "the finish ends the run"
+        );
+        assert_eq!(
+            shown_id(&home).as_deref(),
+            Some("123456"),
+            "the answered id is the id on record"
+        );
+    }
+
+    #[test]
+    fn a_different_id_stops_the_run_naming_both_ids_and_the_record_stands() {
+        let home = store_home("pin-differs");
+        assert!(matches!(
+            record_id(&home, "acme/widget", "123456"),
+            Ok(true)
+        ));
+        let words = match record_id(&home, "acme/widget", "999") {
+            Err(Die(words)) => words,
+            _ => panic!("another id must stop the run, not stand"),
+        };
+        assert!(
+            words.contains("999") && words.contains("123456"),
+            "both ids in the words: {words}"
+        );
+        assert!(!words.contains("ghs_"), "no token in the words: {words}");
+        assert_eq!(
+            shown_id(&home).as_deref(),
+            Some("123456"),
+            "the record stands"
+        );
+    }
+
+    #[test]
+    fn the_refusal_leaves_the_recorded_id_unnamed_when_its_read_fails() {
+        let home = store_home("pin-unreadable");
+        assert!(matches!(
+            record_id(&home, "acme/widget", "123456"),
+            Ok(true)
+        ));
+        // The record refuses the answered id and its own show read
+        // answers nothing: the words leave the recorded id unnamed, so
+        // no frame stands around a blank id.
+        let file = home.join("answers");
+        fs::write(
+            &file,
+            "project-pin 999|1|store: project-pin: the project reached is not the one setup recorded\n\
+             project-pin --show|1|store: timeout: the store did not answer\n",
+        )
+        .unwrap();
+        crate::store::testing::plant(&home, &file);
+        let words = match record_id(&home, "acme/widget", "999") {
+            Err(Die(words)) => words,
+            _ => panic!("another id must stop the run, not stand"),
+        };
+        assert!(
+            words.contains("999"),
+            "the answered id in the words: {words}"
+        );
+        assert!(
+            !words.contains("123456"),
+            "the unread id stays unnamed: {words}"
+        );
+        assert!(
+            words.contains("could not read"),
+            "the words tell the read failed: {words}"
+        );
+        assert!(!words.contains("  "), "no frame around a blank id: {words}");
     }
 
     #[test]
