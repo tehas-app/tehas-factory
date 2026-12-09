@@ -7,3 +7,10 @@
 - The fixed fuzz corpora of the plugin path parsers now run as ordinary
   tests of the gate, so a parser that starts accepting what the spec
   refuses fails the gate without a campaign.
+
+### Adopter action
+
+A plugin's `/state` now holds at most 256 MiB in all: the write that
+would take it past that total answers `too-large` and writes nothing,
+so a plugin that keeps more than that between runs must keep the rest
+of its files elsewhere.
