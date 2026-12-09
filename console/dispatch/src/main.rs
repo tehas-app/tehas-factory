@@ -13,8 +13,9 @@
 //! docker and $TEHAS_HOME/libexec/store from the PATH and the home.
 //!
 //! The poll's ports come from the operator's adapter only when the adapter
-//! host is installed: the adapter is on, and $TEHAS_HOME/libexec/tehas-adapter
-//! is there, where install.sh puts it. Then they come over the dispatcher's
+//! host is installed: the adapter is on, and $TEHAS_HOME's libexec
+//! directory holds `tehas-adapter`, where install.sh puts it. Then they
+//! come over the dispatcher's
 //! own caller socket (console/adapter-api, 10.5): the realm question is
 //! asked on the bare connection before the poll runs, and a host that is
 //! down, silent or unreadable stops the command there. Otherwise, and in a

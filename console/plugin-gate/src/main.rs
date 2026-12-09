@@ -20,8 +20,8 @@
 //! handle of the factory's own account at read scope, which trades the
 //! code, names the person and runs no gh. The gate keeps no token.
 //!
-//! Where the adapter host is installed (the adapter is on, and
-//! $TEHAS_HOME/libexec/tehas-adapter is there, where install.sh puts it),
+//! Where the adapter host is installed (the adapter is on, and the home's
+//! libexec directory holds `tehas-adapter`, where install.sh puts it),
 //! the questions go to the operator's adapter over the gate's own socket
 //! (console/adapter-api, 10.6): its realm preflight is asked before the
 //! gate listens, and a host that is down, silent or unreadable stops the

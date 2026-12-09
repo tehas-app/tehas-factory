@@ -22,8 +22,8 @@
 //! names the key by fingerprint and the key's scope.
 //!
 //! The links of a repository come from the operator's adapter only when the
-//! adapter host is installed: the adapter is on, and
-//! $TEHAS_HOME/libexec/tehas-adapter is there, where install.sh puts it.
+//! adapter host is installed: the adapter is on, and the home's libexec
+//! directory holds `tehas-adapter`, where install.sh puts it.
 //! Then they come over the server's own caller socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection before the server listens, and a host that is down, silent or

@@ -222,8 +222,9 @@
 //!
 //! The work, cycle, report and finish verbs take their ports from the
 //! operator's adapter only when the adapter host is installed: the adapter
-//! is on, and libexec/tehas-adapter is in the verb's home, where install.sh
-//! puts it. Then they come over the cycle caller's own socket
+//! is on, and the verb's home holds `tehas-adapter` in its libexec
+//! directory, where install.sh puts it. Then they come over the cycle
+//! caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
 //! unreadable stops the command there, with no request of its own sent and
