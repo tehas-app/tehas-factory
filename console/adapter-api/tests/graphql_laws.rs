@@ -1369,6 +1369,24 @@ fn a_search_route_with_a_key_the_rule_cannot_hold_never_begins() {
         .is_ok());
 }
 
+/// Only a persisted operation's variable is the port call's argument: a
+/// route of no operation whose path variable is one, or a list of them,
+/// never begins.
+#[test]
+fn a_rest_route_whose_variable_is_the_port_calls_argument_never_begins() {
+    for v in [
+        Var::Argument(Type::Label, Some(s("widgets"))),
+        Var::Argument(Type::Label, None),
+        Var::Arguments(Type::Label, vec![s("widgets")]),
+    ] {
+        let mut r = ours();
+        r.vars[1].1 = v.clone();
+        let begun = gate().begin(call(vec![r], 0), soon(), None);
+        assert!(matches!(begun, Err(Begin::Invalid(_))), "{v:?}: {begun:?}");
+    }
+    gate().begin(call(vec![ours()], 0), soon(), None).unwrap();
+}
+
 /// A redirect onto a search path is held to the rule as a request is: one
 /// whose `q` asks another repository is not followed.
 #[test]

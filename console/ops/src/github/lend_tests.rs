@@ -99,6 +99,13 @@ fn no_lender_is_made_without_the_settings_to_mint() {
     assert!(super::lender_with(&|_| None, Caller::AdapterRead).is_none());
     let partial = |name: &str| (name == "TEHAS_REPO").then(|| "acme/widget".to_string());
     assert!(super::lender_with(&partial, Caller::AdapterRead).is_none());
+    let no_app = |name: &str| match name {
+        "TEHAS_REPO" => Some("acme/widget".to_string()),
+        "TEHAS_HOME" => Some("/srv/tehas".to_string()),
+        "TEHAS_GITHUB_APP_ID" => Some(String::new()),
+        _ => None,
+    };
+    assert!(super::lender_with(&no_app, Caller::AdapterRead).is_none());
     let bad = |name: &str| match name {
         "TEHAS_REPO" => Some("widget".to_string()),
         _ => Some("x".to_string()),
