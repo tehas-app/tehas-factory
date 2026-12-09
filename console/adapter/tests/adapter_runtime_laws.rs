@@ -25,7 +25,7 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use common::{
-    bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Kind,
+    bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Kind, Seen,
     ShimData, ASKED, C, TIMEOUT, TIMEOUT_MAYBE,
 };
 use tehas_adapter::host;
@@ -339,6 +339,45 @@ fn the_releasing_of_a_handle_tells_the_store_its_bound() {
         end.secs() <= secs() + 2,
         "the release told the store the handle's bound, not the late arm's: {} past now",
         end.secs() - secs()
+    );
+}
+
+#[test]
+fn a_sink_tells_the_store_its_handles_bound_before_it_sends() {
+    // A sink's request is the host's own, made after the adapter's call
+    // answered: the store is armed for it again, to the sink handle's
+    // bound, so its gate holds the request there and counts it from
+    // nothing. Before it, a call on a view arms a short end, and the
+    // adapter's fetch asks a request of its own; neither is the sink's.
+    let data = ShimData::new();
+    let seen = data.seen.clone();
+    let (_engine, adapter) = shim(data, Kind::Sink);
+    let view = adapter.until(At::new(secs() + 2));
+    let _name = view.mark_name(&p::Mark::Epic); // the short end
+    let mut h = adapter.blueprints(&full(), C).expect("the handle opens");
+    let from = seen.lock().expect("the record reads").len();
+    let mut into = Vec::new();
+    let sent = h.fetch(&p::AttachmentId::new("a1"), 16, &mut into);
+    assert!(sent.is_err(), "the fixture's gate lets no request out");
+    let seen = seen.lock().expect("the record reads")[from..].to_vec();
+    let Some([Seen::Armed(armed), Seen::Asked { end, made }]) =
+        seen.get(seen.len().saturating_sub(2)..)
+    else {
+        panic!("the sink was not armed between the adapter's request and its own: {seen:?}");
+    };
+    assert!(
+        matches!(seen.first(), Some(Seen::Armed(_))) && seen.len() == 4,
+        "the fetch armed the store, asked one request, and the sink armed it again: {seen:?}"
+    );
+    assert_eq!(*end, Some(*armed), "the sink's request is held to its arm");
+    assert!(
+        armed.secs() > secs() + 20,
+        "the sink was armed to its handle's cap, not the view's short end: {} past now",
+        armed.secs() - secs()
+    );
+    assert!(
+        !made,
+        "the sink's request is counted from nothing, not after the adapter's own"
     );
 }
 

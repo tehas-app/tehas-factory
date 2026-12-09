@@ -174,6 +174,10 @@ pub enum Kind {
     /// As [`Kind::Grow`], and `[static]board.open` loops too: one host
     /// for both.
     GrowBoard,
+    /// The sink kind: `[method]blueprints.fetch` asks the host's `http`
+    /// once, as [`Kind::Ask`] does, and answers the empty outbound for the
+    /// host to send.
+    Sink,
 }
 
 fn dir(path: &str) -> PathBuf {
@@ -321,7 +325,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
     let mut imports = String::new();
     let mut data = String::new();
     // The asking kind calls the host's `http` once before it runs on.
-    let http = matches!(kind, Kind::Ask)
+    let http = matches!(kind, Kind::Ask | Kind::Sink)
         .then(|| http_request(resolve, &sizes))
         .map(|(name, params, anssize)| {
             let flat = vec!["i32"; params].join(" ");
@@ -523,6 +527,31 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             .unwrap();
             continue;
         }
+        if f.name == "[method]blueprints.fetch" && matches!(kind, Kind::Sink) {
+            // The sink's request: it asks the host's `http` one request of
+            // its own, then answers the ok tag and an outbound of empty
+            // strings and lists and no body, zeroed memory.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the sink kind asks")
+            };
+            let size = sizes
+                .size(f.result.as_ref().expect("an answer"))
+                .size_wasm32();
+            let args = asked_args(*http_params);
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
+                 \x20 (local $a i32) (local $r i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (call $http {args})\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
         if !makes_a_handle && !is_method {
             // The site's own answers: zeroed memory, which reads as the
             // empty list or string of nothing.
@@ -628,8 +657,19 @@ pub fn component(kind: Kind) -> Vec<u8> {
 // host's epoch ticker. The wire is not their subject, and the caller's
 // quiet limit (five seconds, `caller::QUIET`) is not the bound they test.
 
+/// What a direct pass's data was told, in order: each arm of the call
+/// now entering, and each request it was asked, with the end and the
+/// count of requests made since the arm as the request found them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Armed(At),
+    Asked { end: Option<At>, made: bool },
+}
+
 /// The store's data of a direct pass: the files of a given call, the
-/// store's limits, and a gate that asks nothing and lets no request out.
+/// store's limits, and a gate that lets no request out. It counts each
+/// request it is asked as made, from the last arm on, as the host's gate
+/// counts one that left.
 pub struct ShimData {
     pub files: Files,
     pub limits: StoreLimits,
@@ -638,6 +678,10 @@ pub struct ShimData {
     /// The same end, shared, so a law reads it while the pass holds the
     /// store.
     pub armed: Arc<Mutex<Option<At>>>,
+    /// Whether a request was asked since the last arm.
+    pub made: bool,
+    /// Every arm and request, shared as `armed` is.
+    pub seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl ShimData {
@@ -647,6 +691,8 @@ impl ShimData {
             limits: StoreLimitsBuilder::new().build(),
             end: None,
             armed: Arc::new(Mutex::new(None)),
+            made: false,
+            seen: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -658,9 +704,17 @@ impl Default for ShimData {
 }
 
 impl wh::Host for ShimData {
-    /// These laws make no request: a component that asked one is answered
+    /// These laws send no request: one asked is recorded and answered
     /// unreachable, unsent.
     fn request(&mut self, _req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        self.seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Seen::Asked {
+                end: self.end,
+                made: self.made,
+            });
+        self.made = true;
         Err(wh::Error::Unavailable(w::Sent::No))
     }
 }
@@ -682,7 +736,16 @@ impl Given for ShimData {
 
     fn bounded(&mut self, end: At) {
         self.end = Some(end);
+        self.made = false;
         *self.armed.lock().unwrap_or_else(|p| p.into_inner()) = Some(end);
+        self.seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Seen::Armed(end));
+    }
+
+    fn made_request(&self) -> bool {
+        self.made
     }
 
     fn ends_by(&self) -> Option<At> {
