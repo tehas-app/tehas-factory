@@ -146,11 +146,12 @@ fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Resul
     Ok(Answer::Text(kept))
 }
 
-/// The sections of a diff that the left-out rules leave standing.
+/// The sections of a diff that the left-out rules leave standing, each
+/// line as git wrote it, its line end too.
 fn kept_sections(text: &str, rules: &Rules) -> String {
     let mut kept = String::new();
     let mut section: Vec<&str> = Vec::new();
-    for line in text.lines() {
+    for line in text.split_inclusive('\n') {
         if line.starts_with("diff --git ") && !section.is_empty() {
             keep(&mut kept, &section, rules);
             section.clear();
@@ -162,44 +163,53 @@ fn kept_sections(text: &str, rules: &Rules) -> String {
 }
 
 fn keep(kept: &mut String, section: &[&str], rules: &Rules) {
-    if !section.is_empty() && !left_out_section(section, rules) {
-        for line in section {
-            kept.push_str(line);
-            kept.push('\n');
-        }
+    if !left_out_section(section, rules) {
+        section.iter().for_each(|line| kept.push_str(line));
     }
 }
 
-/// Whether a diff section names a left-out path, names a path the rules
-/// cannot read, or names none at all.
+/// Whether a diff section names a left-out path, or a path that cannot
+/// be read from its header for sure. Only the header is read, the lines
+/// before the first `@@`: a hunk line such as `--- x` is the file's own.
+/// With no renames, `diff --git a/P b/P` names one path twice, so it is
+/// split where its halves are equal and never at the first ` b/`; the
+/// `---` and `+++` lines must name that path or `/dev/null`.
 fn left_out_section(section: &[&str], rules: &Rules) -> bool {
-    let mut names_paths = false;
-    for line in section {
-        let named: Option<Vec<&str>> = if let Some(rest) = line.strip_prefix("diff --git ") {
-            rest.split_once(" b/")
-                .and_then(|(a, b)| Some(vec![a.strip_prefix("a/")?, b]))
-        } else if let Some(rest) = line
+    let Some((first, rest)) = section.split_first() else {
+        return true;
+    };
+    let Some(path) = first
+        .strip_prefix("diff --git ")
+        .and_then(|names| one_path(names.strip_suffix('\n').unwrap_or(names)))
+    else {
+        return true;
+    };
+    if rules.left_out(path) {
+        return true;
+    }
+    for line in rest.iter().take_while(|line| !line.starts_with("@@")) {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let Some(side) = line
             .strip_prefix("--- ")
             .or_else(|| line.strip_prefix("+++ "))
-        {
-            if rest == "/dev/null" {
-                continue;
-            }
-            rest.strip_prefix("a/")
-                .or_else(|| rest.strip_prefix("b/"))
-                .map(|side| vec![side])
-        } else {
+        else {
             continue;
         };
-        let Some(named) = named else {
-            return true;
-        };
-        names_paths = true;
-        if named.iter().any(|path| rules.left_out(path)) {
+        let side = side.strip_suffix('\t').unwrap_or(side);
+        let named = side.strip_prefix("a/").or_else(|| side.strip_prefix("b/"));
+        if side != "/dev/null" && named != Some(path) {
             return true;
         }
     }
-    !names_paths
+    false
+}
+
+/// The one path of `a/P b/P`, the two halves equal.
+fn one_path(names: &str) -> Option<&str> {
+    let half = names.len().checked_sub(5).filter(|n| n % 2 == 0)? / 2;
+    let a = names.strip_prefix("a/")?.get(..half)?;
+    let b = names.get(2 + half..)?.strip_prefix(" b/")?;
+    (a == b).then_some(a)
 }
 
 /// `git.show`: one file at one commit.

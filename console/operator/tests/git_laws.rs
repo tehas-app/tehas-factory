@@ -801,6 +801,45 @@ fn the_left_out_files_are_absent_from_every_answer_at_every_commit() {
     });
 }
 
+/// The clone with its work tree as its second commit holds it.
+fn clean_clone() -> Clone {
+    let c = clone();
+    git(c.dir.path(), &["checkout", "-q", "--", "."]);
+    c
+}
+
+/// Law: `git.diff` keeps whole the section of a file no rule leaves out,
+/// though a line of its hunks reads like a header: a removed line
+/// `-- create users` that git prints `--- create users`, and an added
+/// line `++ x` that git prints `+++ x`. Lines that end in a carriage
+/// return keep it, byte for byte.
+#[test]
+fn git_diff_keeps_a_section_whose_hunk_lines_read_like_headers() {
+    let c = clean_clone();
+    let at = c.dir.path();
+    write(at, "m.sql", "-- create users\nselect 1;\n");
+    write(at, "crlf.txt", "one\r\ntwo\r\n");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The sql"]);
+    let before = git(at, &["rev-parse", "HEAD"]);
+    write(at, "m.sql", "select 1;\n++ x\n");
+    write(at, "crlf.txt", "one\r\nthree\r\n");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The sql changed"]);
+    let after = git(at, &["rev-parse", "HEAD"]);
+    law(core_at(&c, &after), |e| {
+        let changed = diff(e, &before, &after).expect("a diff");
+        assert!(
+            changed.contains("diff --git a/m.sql b/m.sql\n"),
+            "{changed}"
+        );
+        assert!(changed.contains("\n--- create users\n"), "{changed}");
+        assert!(changed.contains("\n+++ x\n"), "{changed}");
+        assert!(changed.contains("\n-two\r\n+three\r\n"), "{changed:?}");
+        Ok(())
+    });
+}
+
 /// Law: a `git.*` call the grants do not cover answers `not-granted`, and
 /// nothing is written to the channel.
 #[test]
