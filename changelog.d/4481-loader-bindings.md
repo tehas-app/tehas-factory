@@ -32,7 +32,9 @@
   `unnamed-import` error. Both faces refuse a regular expression literal
   that names a group twice, names one with anything but a plain
   identifier, or holds more than 64 named groups, before the parser
-  checks its pattern, in the same way. The comparison of the two
+  checks its pattern, in the same way. JavaScript lets two alternatives
+  of one expression name the same group; the engine refuses that
+  too, so such a plugin is refused, never read. The comparison of the two
   readings and the search for HTML comments now take one pass each.
 - The loader writes each distinct specifier of a module once, as an
   entry of `$namespaces`, and each imported name as a reference to that
