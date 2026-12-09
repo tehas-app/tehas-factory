@@ -1139,6 +1139,9 @@ pub fn main(given: &[String]) -> u8 {
 }
 
 #[cfg(test)]
+mod lend_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2298,6 +2301,7 @@ mod tests {
             Caller::Cycle,
             Caller::Access,
             Caller::Release,
+            Caller::AdapterRead,
         ] {
             for read_only in [false, true] {
                 let n = Narrowing::of("acme/widget", caller, read_only).unwrap();
@@ -2369,6 +2373,28 @@ mod tests {
             ["--release", "--release"],
         ] {
             assert_eq!(words_of(&two), Err(64), "{two:?}");
+        }
+    }
+
+    /// The adapter's reads, for the plugin gate's and the MCP socket's
+    /// lenders (10.4): contents, issues and pull requests read, nothing
+    /// written, whatever the instance's read-only setting.
+    #[test]
+    fn the_adapter_read_caller_reads_contents_issues_and_pull_requests_alone() {
+        for read_only in [false, true] {
+            assert_eq!(
+                Caller::AdapterRead.permissions(read_only),
+                [
+                    ("contents", "read"),
+                    ("issues", "read"),
+                    ("pull_requests", "read")
+                ]
+            );
+            let n = Narrowing::of("acme/widget", Caller::AdapterRead, read_only).unwrap();
+            assert_eq!(
+                n.body(),
+                r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#
+            );
         }
     }
 

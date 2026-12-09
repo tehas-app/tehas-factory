@@ -1073,6 +1073,59 @@ impl Lender for Lends {
     }
 }
 
+/// The operator's site lends from the lender a program gives it, and
+/// lends nothing where it gives none: a port call carries the lender's
+/// handle, or no token at all.
+#[test]
+fn the_operators_site_lends_from_the_lender_it_is_given_and_none_without() {
+    for lends in [true, false] {
+        let (dir, listener) = listening("operator-lend", Socket::Dispatch);
+        let keys = Arc::new(Lends {
+            tokens: Mutex::new(vec![("tok-op", 2_000_000_000)]),
+            asked: AtomicU32::new(0),
+        });
+        let given = lends.then(|| keys.clone() as Arc<dyn Lender>);
+        let site_dir = dir.clone();
+        let site = std::thread::spawn(move || {
+            let lookup = move |name: &str| {
+                (name == tehas_adapter_api::operator::SOCK_DIR)
+                    .then(|| site_dir.display().to_string())
+            };
+            let site = tehas_adapter_api::operator::connect_with(
+                &lookup,
+                Socket::Dispatch,
+                Ok(None),
+                given,
+            )
+            .expect("the site connects");
+            site.tickets(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test.operator"),
+            )
+            .map(|_| ())
+        });
+        let mut host = Host::accept(&listener);
+        let realms = host.recv();
+        host.end_ok(
+            realms.call,
+            Item::List(vec![Item::Text("issues".to_string())]),
+        );
+        let open = host.recv();
+        assert_eq!(open.body.text("method"), Some("open"));
+        let secret = open
+            .body
+            .get("token")
+            .and_then(|t| t.get("secret"))
+            .and_then(Item::text)
+            .map(str::to_string);
+        assert_eq!(secret, lends.then(|| "tok-op".to_string()), "{lends}");
+        assert_eq!(keys.asked.load(Ordering::Relaxed), u32::from(lends));
+        drop(host);
+        let _ = site.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_caller_lends_a_handle_with_each_port_call_and_renews_only_that_one() {
     // 10.4: the token travels with the port call as a handle with its
