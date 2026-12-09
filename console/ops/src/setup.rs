@@ -1560,11 +1560,19 @@ fn poll_interval(vars: &Vars) -> Result<poll_timer::Change, Fail> {
 /// working until a setup run records the id.
 fn record_project_id(vars: &Vars, home: &Path, id: &str) -> Result<(), Fail> {
     let repo = vars.text("TEHAS_REPO");
-    match record_id(home, &repo, id)? {
-        true => tell(&format!("the id of {repo} is on record: {id}")),
-        false => tell(&format!("the id of {repo} on record is its id: {id}")),
-    }
+    let changed = record_id(home, &repo, id)?;
+    tell(&record_words(&repo, id, changed));
     Ok(())
+}
+
+/// The line the run tells of the record: said when the call put the id on
+/// record, and again when the same id stood unchanged (#3437).
+fn record_words(repo: &str, id: &str, changed: bool) -> String {
+    if changed {
+        format!("the id of {repo} is on record: {id}")
+    } else {
+        format!("the id of {repo} on record is its id: {id}")
+    }
 }
 
 /// The store half of `record_project_id`: true when the call put the id
@@ -2120,6 +2128,10 @@ mod tests {
             .and_then(|v| v["id"].as_str().map(str::to_string))
     }
 
+    /// The record half of a setup run, the whole of what `tehas setup`
+    /// does with the id GitHub answered: the first run records it, a run
+    /// again keeps an id that stands, and the two sentences the run tells
+    /// name which of the two happened (#3437).
     #[test]
     fn a_first_run_records_the_id_and_a_run_again_keeps_it() {
         let home = store_home("pin-again");
@@ -2128,11 +2140,19 @@ mod tests {
             "the first run records"
         );
         assert_eq!(shown_id(&home).as_deref(), Some("123456"));
+        assert_eq!(
+            record_words("acme/widget", "123456", true),
+            "the id of acme/widget is on record: 123456"
+        );
         assert!(
             matches!(record_id(&home, "acme/widget", "123456"), Ok(false)),
             "a setup that runs again changes nothing"
         );
         assert_eq!(shown_id(&home).as_deref(), Some("123456"));
+        assert_eq!(
+            record_words("acme/widget", "123456", false),
+            "the id of acme/widget on record is its id: 123456"
+        );
     }
 
     #[test]
