@@ -213,8 +213,8 @@ impl Verified {
 /// The verdict of the port: the list's bytes in, a typed answer out, with
 /// no sigstore type and no document across it (the dependency ask's seam).
 /// Only the verifier answers Accepted: the verdict rides in [`Verified`],
-/// the sealed token above, so no outside crate builds one itself. Neither
-/// of these compiles, written from another crate:
+/// the sealed token above, so no outside crate builds one itself. A
+/// struct literal does not compile, written from another crate:
 ///
 /// ```compile_fail
 /// use tehas_core::plugin::vetted::{parse, SigningIdentity, Verified, VerifyOutcome};
@@ -232,23 +232,31 @@ impl Verified {
 /// VerifyOutcome::Accepted(Verified { list, serial: 1, signer });
 /// ```
 ///
-/// ```compile_fail
-/// use tehas_core::plugin::vetted::{parse, SigningIdentity, Verified, VerifyOutcome};
-/// const LIST: &[u8] =
-///     br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
-/// let list = parse(LIST).expect("the fixture parses");
-/// let signer = SigningIdentity {
-///     issuer: "https://token.actions.githubusercontent.com".to_string(),
-///     repository: "tehas-app/tehas-plugins".to_string(),
-///     repository_id: None,
-///     workflow: "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main".to_string(),
-///     source_ref: None,
-///     trigger: None,
-/// };
-/// VerifyOutcome::Accepted(Verified::sealed(list, 1, signer));
-/// ```
+/// `Verified::sealed` exists only with the vetted-list feature, so its
+/// guard is written only in a build with the feature: there the call
+/// fails because the constructor is private, not because it is absent.
+/// Run the doctests with `--features vetted-list` to hold that law.
 ///
-/// The same setup, stopped short of the two forbidden lines, does compile:
+#[cfg_attr(
+    feature = "vetted-list",
+    doc = r##"```compile_fail
+use tehas_core::plugin::vetted::{parse, SigningIdentity, Verified, VerifyOutcome};
+const LIST: &[u8] =
+    br#"{"api":1,"about":null,"serial":1,"expires":"2030-01-01T00:00:00Z","plugins":[]}"#;
+let list = parse(LIST).expect("the fixture parses");
+let signer = SigningIdentity {
+    issuer: "https://token.actions.githubusercontent.com".to_string(),
+    repository: "tehas-app/tehas-plugins".to_string(),
+    repository_id: None,
+    workflow: "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main".to_string(),
+    source_ref: None,
+    trigger: None,
+};
+VerifyOutcome::Accepted(Verified::sealed(list, 1, signer));
+```"##
+)]
+///
+/// The same setup, stopped short of the forbidden lines, does compile:
 ///
 /// ```
 /// use tehas_core::plugin::vetted::{parse, SigningIdentity};
@@ -799,6 +807,27 @@ pub struct Active {
 /// use tehas_core::plugin::vetted::AcceptedRecord;
 /// let record = AcceptedRecord::initial();
 /// assert!(record.to_json().is_ok());
+/// ```
+///
+/// A stored record is read inside this module alone: neither the reader
+/// nor serde builds one from another crate.
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let text = AcceptedRecord::initial().to_json().expect("the record writes");
+/// let record = AcceptedRecord::from_json(&text);
+/// ```
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let text = AcceptedRecord::initial().to_json().expect("the record writes");
+/// let record = serde_json::from_str::<AcceptedRecord>(&text);
+/// ```
+///
+/// ```
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let text = AcceptedRecord::initial().to_json().expect("the record writes");
+/// assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
