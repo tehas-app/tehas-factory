@@ -505,6 +505,31 @@ fn a_head_with_unparsable_default_entries_is_not_tagged_even_dry() {
 }
 
 #[test]
+fn a_head_without_either_plugin_list_is_not_tagged_even_dry() {
+    for file in ["api/plugins-default", "api/plugins-blessed"] {
+        let r = Remote::new();
+        r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+        r.drop_file(file);
+        let (status, heard) = r.tag(&[]);
+        assert_eq!(status, 1, "{heard}");
+        says(
+            &heard,
+            &format!("the head has no {file}; nothing was tagged"),
+        );
+        assert_eq!(r.tags(), "v0.1.0");
+        // A dry run checks the lists the same way and would tag nothing.
+        let (status, heard) = r.tag(&["--dry-run"]);
+        assert_eq!(status, 1, "{heard}");
+        says(
+            &heard,
+            &format!("the head has no {file}; nothing was tagged"),
+        );
+        assert!(!heard.contains("would tag"), "{heard}");
+        assert_eq!(r.tags(), "v0.1.0");
+    }
+}
+
+#[test]
 fn a_prerelease_is_tagged_on_the_next_version_and_counted_on() {
     let r = Remote::new();
     r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
