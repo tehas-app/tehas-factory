@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::probe::{self, Lie};
 use sha2::{Digest, Sha256 as Sha};
-use tehas_ports::fake::{FakeSite, World, OPERATOR};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World, OPERATOR};
 use tehas_ports::laws::{
     self,
     code_host::{Left, Leftover},
@@ -1293,4 +1293,297 @@ fn each_merge_way_status_state_and_release_flag_is_written_as_asked() {
             assert_eq!(last(), Write::NewRelease(release));
         }
     }
+}
+
+/// The laws of the pin (#3437), run against a component: the adapter's
+/// `Adapter` holds the id setup recorded (`probe::pinned`) and refuses a
+/// write whose project has another id, as the pinned fake does
+/// (`FakeSite::pinned`). Each law is the one
+/// `console/ports/tests/laws.rs` runs on the fake, unchanged, with its
+/// fixtures. The id of the project behind the name is asked, one read,
+/// before the handle's first write; nothing is sent to a project whose id
+/// differs, and the words that refuse name both ids' projects.
+/// A world with an open ticket, an open blueprint and an open change, the
+/// writes the pin's laws aim at, and the mark they put.
+fn pin_world(w: World) -> (World, TicketKey, BlueprintNo, ChangeNo) {
+    let b = first_blueprint(&w) + 1;
+    let n = first_change(&w);
+    let key = w.key(1);
+    let w = w
+        .ticket(1, |t| t.title("open"))
+        .blueprint(b, |p| p.title("open"))
+        .change(n, "work", |c| c.title("open"));
+    (w, key, BlueprintNo::new(b).unwrap(), cn(n))
+}
+
+fn first_blueprint(w: &World) -> u64 {
+    match w.key(1) {
+        TicketKey::Number(_) => 1,
+        TicketKey::Key(_) => 101,
+    }
+}
+
+fn aimed<'a>(
+    ticket: &'a TicketKey,
+    mark: &'a Mark,
+    blueprint: BlueprintNo,
+    change: ChangeNo,
+) -> laws::pin::Aimed<'a> {
+    laws::pin::Aimed {
+        ticket,
+        mark,
+        blueprint,
+        change,
+    }
+}
+
+/// The calls the fake counted for the code host in one pool: the pin's
+/// question is a read of it, and no write goes to a project whose id
+/// differs.
+fn code_host_calls(adapter: &Adapter, pool: Pool) -> u32 {
+    adapter
+        .meter()
+        .iter()
+        .filter(|r| r.port == PortName::CodeHost && r.pool == pool)
+        .map(|r| r.calls)
+        .sum()
+}
+
+#[test]
+fn pin_its_own_project_is_written() {
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let adapter = probe::pinned(FakeSite::new(&w), Lie::None, w.project_id());
+        let mark = Mark::Act(Act::Pause);
+        ok(laws::pin::its_own_project_is_written(
+            &adapter,
+            C,
+            &aimed(&ticket, &mark, blueprint, change),
+        ));
+    }
+}
+
+#[test]
+fn pin_another_projects_id_writes_nothing() {
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let recorded = ProjectId::new("recorded");
+        let adapter = probe::pinned(FakeSite::new(&w), Lie::None, recorded.clone());
+        let mark = Mark::Act(Act::Pause);
+        ok(laws::pin::another_projects_id_writes_nothing(
+            &adapter,
+            C,
+            &aimed(&ticket, &mark, blueprint, change),
+        ));
+        // And the words of the refusal name both ids' projects: the one
+        // the name reaches now, and the one setup recorded. No secret is
+        // among them.
+        let mut h = adapter.ticket_writes(&full(), C).unwrap();
+        assert_eq!(
+            h.mark(&ticket, &mark),
+            Err(Outcome::Unread(Unread::Inconsistent)),
+            "the site reaches {} with id {}, not the recorded project with id {}",
+            w.project().as_str(),
+            w.project_id().as_str(),
+            recorded.as_str(),
+        );
+    }
+}
+
+#[test]
+fn pin_another_projects_id_gives_no_push_remote() {
+    for w in both() {
+        let adapter = probe::pinned(FakeSite::new(&w), Lie::None, ProjectId::new("recorded"));
+        ok(laws::pin::another_projects_id_gives_no_push_remote(
+            &adapter, C,
+        ));
+        assert!(w.wrote().is_empty(), "a write crossed past the pin");
+    }
+}
+
+#[test]
+fn pin_a_project_made_again_under_its_name_writes_nothing() {
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let recorded = w.project_id();
+        let name = w.project();
+        w.made_again();
+        assert_eq!(w.project(), name, "the name stays");
+        let adapter = probe::pinned(FakeSite::new(&w), Lie::None, recorded);
+        let mark = Mark::Act(Act::Pause);
+        ok(laws::pin::another_projects_id_writes_nothing(
+            &adapter,
+            C,
+            &aimed(&ticket, &mark, blueprint, change),
+        ));
+    }
+}
+
+#[test]
+fn pin_a_pinned_handle_asks_the_id_once_and_a_refused_one_asks_again() {
+    let (w, key, _, _) = pin_world(World::same_item());
+    let adapter = probe::pinned(FakeSite::new(&w), Lie::None, w.project_id());
+    let mut h = adapter.ticket_writes(&full(), C).unwrap();
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), Ok(()));
+    assert_eq!(h.unmark(&key, &Mark::Act(Act::Pause)), Ok(()));
+    assert_eq!(code_host_calls(&adapter, Pool::Calls), 1, "one question");
+
+    let other = probe::pinned(FakeSite::new(&w), Lie::None, ProjectId::new("another"));
+    let mut h = other.ticket_writes(&full(), C).unwrap();
+    let refused = Err(Outcome::Unread(Unread::Inconsistent));
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), refused);
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), refused);
+    assert_eq!(code_host_calls(&other, Pool::Calls), 2, "asked each time");
+    assert_eq!(code_host_calls(&other, Pool::Writes), 0, "nothing sent");
+    let reports = h.take_reports();
+    assert!(
+        reports
+            .iter()
+            .any(|r| r.outcome == Outcome::Unread(Unread::Inconsistent) && r.calls == 2),
+        "{reports:?}"
+    );
+}
+
+#[test]
+fn pin_an_unpinned_adapter_asks_no_id_before_a_write() {
+    let (w, key, _, _) = pin_world(World::same_item());
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::None);
+    let mut h = adapter.ticket_writes(&full(), C).unwrap();
+    assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), Ok(()));
+    assert_eq!(
+        code_host_calls(&adapter, Pool::Calls),
+        0,
+        "no question asked"
+    );
+}
+
+/// The law of the pin whose read of the project's id fails: the write
+/// is refused with nothing sent. The pin fails closed: a handle whose
+/// facts read answers nothing never writes, whatever the id on record.
+#[test]
+fn pin_a_failing_id_read_refuses_the_write_and_sends_nothing() {
+    for w in both() {
+        let (w, ticket, _, _) = pin_world(w);
+        let site =
+            Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Facts), Fault::Timeout);
+        let adapter = probe::pinned(site, Lie::None, w.project_id());
+        let mut h = adapter.ticket_writes(&full(), C).unwrap();
+        let marked = h.mark(&ticket, &Mark::Act(Act::Pause));
+        assert!(
+            matches!(marked, Err(Outcome::Unavailable { .. })),
+            "a failed read of the id must refuse the mark: {marked:?}"
+        );
+        assert!(w.wrote().is_empty(), "a write crossed past the pin");
+        assert_eq!(code_host_calls(&adapter, Pool::Writes), 0, "nothing sent");
+    }
+}
+
+/// A step of the one mark the pin's laws put, and the mark itself.
+fn pinned_mark() -> (Mark, Step) {
+    let mark = Mark::Act(Act::Pause);
+    (
+        mark.clone(),
+        Step {
+            mark: vec![mark],
+            ..Step::default()
+        },
+    )
+}
+
+/// The four paths that ask the pin themselves, `apply`, `prepare`,
+/// `propose` and `upload`, on a pinned handle whose project has another
+/// id: each answers the refusal, none reaches the world, and none reads
+/// its file either.
+#[test]
+fn pin_refuses_the_direct_write_paths_and_sends_nothing() {
+    let (w, ticket, _, _) = pin_world(World::split());
+    let w = with_release(w);
+    let adapter = probe::pinned(FakeSite::new(&w), Lie::None, ProjectId::new("another"));
+    let refused = Outcome::Unread(Unread::Inconsistent);
+
+    let (mark, step) = pinned_mark();
+    let mut t = adapter.ticket_writes(&full(), C).unwrap();
+    let (applied, posted) = t.apply(&ticket, &step);
+    assert_eq!(
+        applied.stopped,
+        Some((StepPart::Mark(mark), refused.clone())),
+        "the step stops at its first part, refused by the pin"
+    );
+    assert!(posted.is_none());
+    let prepared = t.prepare();
+    assert!(
+        matches!(&prepared, Err(u) if u.mark.is_none() && u.why == refused),
+        "prepare refuses before the site is asked for any mark: {prepared:?}"
+    );
+
+    let (blobs, files) = version_file();
+    let p = proposal(&w, "pinned", &files);
+    let mut h = adapter.code_host_writes(&full(), C).unwrap();
+    let answer = h.propose(&p, &blobs);
+    assert!(
+        matches!(
+            &answer,
+            Err(Applied {
+                stopped: Some((ProposalPart::Branch, o)),
+                done,
+                ..
+            }) if o == &refused && done.is_empty()
+        ),
+        "the proposal stops at its branch, refused by the pin: {answer:?}"
+    );
+    let release = FakeSite::new(&w)
+        .code_host(&full(), C)
+        .unwrap()
+        .release(&tag("v2.0.0"))
+        .unwrap();
+    let bytes = b"a pinned file".to_vec();
+    let sum = sum_of(&bytes);
+    assert_eq!(
+        h.upload(
+            &release.id,
+            &file_name("pinned.txt"),
+            &sum,
+            &Files(vec![(sum.clone(), bytes)])
+        ),
+        Err(refused),
+        "the upload refuses with its file unread"
+    );
+    assert!(w.wrote().is_empty(), "a write crossed past the pin");
+}
+
+/// The same four paths of a handle pinned to its own project's id: the
+/// pin asks once, each path writes as asked, and the world took all of
+/// them.
+#[test]
+fn pin_writes_the_direct_write_paths_of_its_own_project() {
+    let (w, ticket, _, _) = pin_world(World::split());
+    let w = with_release(w);
+    let adapter = probe::pinned(FakeSite::new(&w), Lie::None, w.project_id());
+    let (_mark, step) = pinned_mark();
+    let mut t = adapter.ticket_writes(&full(), C).unwrap();
+    let (applied, _posted) = t.apply(&ticket, &step);
+    assert_eq!(applied.stopped, None, "the step is applied: {applied:?}");
+    assert_eq!(t.prepare(), Ok(()));
+    let (blobs, files) = version_file();
+    let p = proposal(&w, "own", &files);
+    let mut h = adapter.code_host_writes(&full(), C).unwrap();
+    assert!(h.propose(&p, &blobs).is_ok(), "the proposal went");
+    let release = FakeSite::new(&w)
+        .code_host(&full(), C)
+        .unwrap()
+        .release(&tag("v2.0.0"))
+        .unwrap();
+    let bytes = b"a pinned file".to_vec();
+    let sum = sum_of(&bytes);
+    assert_eq!(
+        h.upload(
+            &release.id,
+            &file_name("pinned.txt"),
+            &sum,
+            &Files(vec![(sum.clone(), bytes)])
+        ),
+        Ok(()),
+        "the upload went"
+    );
+    assert!(!w.wrote().is_empty(), "the world took no write");
 }
