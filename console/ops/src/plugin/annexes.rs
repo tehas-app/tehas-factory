@@ -3,14 +3,14 @@
 //! `vouched.json`, holding the annex release's `key.pub` and each embedded
 //! plugin root `plugin/<name>/` as the signed package holds it. Industry
 //! pushes them with the push it writes the instance's other files with,
-//! as the factory's account, folders mode 700 and files mode 600.
+//! as the factory's user and group, folders mode 700 and files mode 600.
 //!
 //! The tree is read as untrusted input and fails closed. No link is ever
 //! followed: every entry is opened relative to its folder's open handle,
 //! never by a path looked up again, and with no link followed, so what is
-//! judged is what is read. Owner, mode, type and link count are judged on
-//! that handle: an entry another account owns or that group or others can
-//! write, a link, a hard linked file, and anything that is no regular file
+//! judged is what is read. Owner, group, mode, type and link count are
+//! judged on that handle: an entry another account or another group owns
+//! or that group or others can write, a link, a hard linked file, and anything that is no regular file
 //! or folder (a device, fifo or socket, never opened for reading) refuse
 //! the annex. So do a missing key, an entry the layout does not name, a
 //! plugin root the vouched entry has no record of, and over 1024 files or
@@ -254,8 +254,9 @@ fn judge(dir: &OwnedFd, name: &str, shown: &str, who: Account) -> Result<(Kind, 
 }
 
 /// The rules of the instance files on one handle's stat: a link, anything
-/// but a regular file or a folder, another owner, a mode group or others
-/// can write, and a file with more than one link are refused.
+/// but a regular file or a folder, another owner, another group, a mode
+/// group or others can write, and a file with more than one link are
+/// refused.
 fn held(st: &Stat, shown: &str, who: Account) -> Result<Kind, String> {
     let kind = match FileType::from_raw_mode(st.st_mode) {
         FileType::Symlink => {
@@ -273,6 +274,9 @@ fn held(st: &Stat, shown: &str, who: Account) -> Result<Kind, String> {
     };
     if who.uid != Some(st.st_uid) {
         return Err(format!("{shown} is not owned by this account"));
+    }
+    if who.gid != Some(st.st_gid) {
+        return Err(format!("{shown} is not of this account's group"));
     }
     if st.st_mode & 0o022 != 0 {
         return Err(format!("{shown} is writable by group or others"));

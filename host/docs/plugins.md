@@ -422,11 +422,11 @@ Industry pushes each annex it delivers beside `vouched.json`, as
 `annexes/<annex>/` in the instance folder: the release's `key.pub` and
 each plugin root under `plugin/<name>/`, holding only
 `tehas-plugin.json`, `tehas-package.sha256`, `dist/` and `skills/`, all
-as the factory's account, folders mode 700 and files mode 600. To turn
+as the factory's user and group, folders mode 700 and files mode 600. To turn
 an annex off, industry removes its folder, pushes the set without it and
 runs `tehas update`. The update reads only the folders the set names and
 never follows a link. It refuses an annex whose folders or files are
-another account's or writable by group or others, that holds a link, a
+another account's, of another group or writable by group or others, that holds a link, a
 hard linked file, a device, fifo or socket, anything the layout does not
 name or a root the set has no record of, that lacks `key.pub`, or that
 holds over 1024 files or 64 MiB under `plugin/`; an index that differs

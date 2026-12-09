@@ -625,11 +625,12 @@ mod tests {
     #[test]
     fn a_delivered_plugin_is_listed_with_its_annex_and_standing() {
         let instance = annexes::tests::world("plugin-list-annexes");
-        let uid = Some(std::fs::metadata(&instance).unwrap().uid());
+        let meta = std::fs::metadata(&instance).unwrap();
+        let (uid, gid) = (Some(meta.uid()), Some(meta.gid()));
         let listed = |rows: &[Row]| -> serde_json::Value {
             serde_json::from_str(&json(rows).dump()).unwrap()
         };
-        let rows = delivered(&instance, uid, None);
+        let rows = delivered(&instance, uid, gid);
         let all = listed(&rows);
         let plugins = all["plugins"].as_array().unwrap();
         let names: Vec<(&str, &str)> = plugins
@@ -658,7 +659,7 @@ mod tests {
         // The annex refused: each of its plugins none, with the reason.
         let key = instance.join("annexes/obeya/key.pub");
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o666)).unwrap();
-        let rows = delivered(&instance, uid, None);
+        let rows = delivered(&instance, uid, gid);
         let all = listed(&rows);
         let why = "annexes/obeya/key.pub is writable by group or others";
         for p in &all["plugins"].as_array().unwrap()[1..] {
@@ -675,7 +676,7 @@ mod tests {
         );
         // Not vouched for at all: nothing listed.
         std::fs::remove_file(instance.join("vouched.json")).unwrap();
-        assert!(delivered(&instance, uid, None).is_empty());
+        assert!(delivered(&instance, uid, gid).is_empty());
     }
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
