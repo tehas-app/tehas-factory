@@ -22,8 +22,8 @@
 //! every commit: a left-out path is refused when it is asked for, and
 //! never listed, diffed or shown when it is not, and a blob that shows at
 //! a left-out path of any commit is refused by its hash too. A path the
-//! channel cannot carry (a control character, a pathspec magic) is not
-//! listed either. git's own output is read up to `READ_MAX` bytes and no
+//! channel cannot carry (a control character, a pathspec magic, bytes
+//! that are not UTF-8) is not listed either. git's own output is read up to `READ_MAX` bytes and no
 //! further.
 
 use std::io::Read;
@@ -284,11 +284,14 @@ fn tree(clone: &Path, run: &str, rules: &Rules, rev: &str, path: &str) -> Result
         .ok_or_else(|| unavailable("git.tree: git listed no tree"))?;
     let mut entries = Vec::new();
     for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let record = std::str::from_utf8(record)
-            .map_err(|_| unavailable("git.tree: git listed a name that is not text"))?;
-        let (head, name) = record
-            .split_once('\t')
+        let tab = record
+            .iter()
+            .position(|b| *b == b'\t')
             .ok_or_else(|| unavailable("git.tree: git listed no name"))?;
+        let head = String::from_utf8_lossy(&record[..tab]);
+        let Some(name) = text(&record[tab + 1..]) else {
+            continue;
+        };
         let words: Vec<&str> = head.split(' ').collect();
         let kind = match words.get(1) {
             Some(&"blob") => Kind::Blob,
@@ -429,23 +432,22 @@ fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
     }
     let mut changes = Vec::new();
     for pair in fields.chunks(2) {
-        let (code, path) = (
-            String::from_utf8_lossy(pair[0]),
-            String::from_utf8_lossy(pair[1]),
-        );
-        let Some(mark) = code.chars().next().filter(|_| !path.is_empty()) else {
+        let Some(&mark) = pair[0].first().filter(|_| !pair[1].is_empty()) else {
             return Err(unavailable("git.status: git wrote no status"));
         };
+        let Some(path) = text(pair[1]) else {
+            continue;
+        };
         let kind = match mark {
-            'A' => ChangeKind::Added,
-            'M' | 'T' => ChangeKind::Modified,
-            'D' => ChangeKind::Deleted,
-            'R' => ChangeKind::Renamed,
+            b'A' => ChangeKind::Added,
+            b'M' | b'T' => ChangeKind::Modified,
+            b'D' => ChangeKind::Deleted,
+            b'R' => ChangeKind::Renamed,
             _ => ChangeKind::Other,
         };
-        if shown(rules, &path) {
+        if shown(rules, path) {
             changes.push(Change {
-                path: path.into_owned(),
+                path: path.to_string(),
                 kind,
             });
         }
@@ -496,12 +498,11 @@ fn log(
     for field in out.split(|b| *b == 0) {
         if after_meta {
             after_meta = false;
-            let path = String::from_utf8_lossy(field).into_owned();
             let commit = commits
                 .last_mut()
                 .ok_or_else(|| unavailable("git.log: a path before any commit"))?;
-            if shown(rules, &path) {
-                commit.paths.push(path);
+            if let Some(path) = text(field).filter(|path| shown(rules, path)) {
+                commit.paths.push(path.to_string());
             }
             continue;
         }
@@ -552,8 +553,9 @@ fn files(clone: &Path, run: &str, rules: &Rules, rev: &str) -> Result<Answer, Re
     let paths = out
         .split(|b| *b == 0)
         .filter(|r| !r.is_empty())
-        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .filter_map(text)
         .filter(|path| shown(rules, path))
+        .map(str::to_string)
         .collect();
     Ok(Answer::Paths(paths))
 }
@@ -580,6 +582,12 @@ fn raw_records(out: &[u8]) -> Result<Vec<(String, String)>, Reply> {
         ));
     }
     Ok(records)
+}
+
+/// A name git listed, when its bytes are text: one that is not is no
+/// path the channel can carry, and is never listed.
+fn text(name: &[u8]) -> Option<&str> {
+    std::str::from_utf8(name).ok()
 }
 
 /// Whether a listing names `path`: not left out, and a path the channel

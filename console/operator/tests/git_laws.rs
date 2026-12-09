@@ -898,6 +898,43 @@ fn a_revision_naming_another_head_is_refused() {
     });
 }
 
+/// Law: a path whose bytes are not UTF-8 is dropped from every listing,
+/// `git.tree`, `git.files`, `git.log`'s paths and `git.status`, and the
+/// paths beside it are still listed.
+#[test]
+fn a_path_that_is_not_utf8_is_dropped_from_listings() {
+    use std::os::unix::ffi::OsStrExt;
+    let c = clean_clone();
+    let at = c.dir.path();
+    let bad = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
+    std::fs::write(at.join(bad), "bad\n").expect("a file");
+    write(at, "plain.txt", "plain\n");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The third"]);
+    let third = git(at, &["rev-parse", "HEAD"]);
+    std::fs::write(at.join(bad), "bad, changed\n").expect("a file");
+    write(at, "plain.txt", "plain, changed\n");
+    let odd = |path: &str| path.starts_with("bad");
+    law(core_at(&c, &third), |e| {
+        let root: Vec<String> = tree(e, &third, "")
+            .expect("a tree")
+            .into_iter()
+            .map(|t| t.path)
+            .collect();
+        assert!(root.iter().all(|p| !odd(p)), "{root:?}");
+        assert!(root.iter().any(|p| p == "plain.txt"), "{root:?}");
+        let listed = files(e, &third).expect("the files");
+        assert!(listed.iter().all(|p| !odd(p)), "{listed:?}");
+        assert!(listed.iter().any(|p| p == "plain.txt"), "{listed:?}");
+        let commits = log(e, &third, None, 1).expect("a log");
+        assert_eq!(commits[0].paths, ["plain.txt"]);
+        let changes = status(e).expect("the changes");
+        assert!(changes.iter().all(|c| !odd(&c.path)), "{changes:?}");
+        assert!(changes.iter().any(|c| c.path == "plain.txt"), "{changes:?}");
+        Ok(())
+    });
+}
+
 /// Law: a `git.*` call the grants do not cover answers `not-granted`, and
 /// nothing is written to the channel.
 #[test]
