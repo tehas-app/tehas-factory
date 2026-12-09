@@ -572,7 +572,11 @@ mod tests {
     #[test]
     fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
         let mut d = Data::new("p", "i", &[]).expect("the data starts");
-        d.bounded(At::new(now_secs() + REQUEST_MARGIN));
+        // One second to its end: the margin each hop keeps, so a call
+        // this short of its deadline sends nothing. The count is written
+        // here, not from the constant, so the law moves when the margin
+        // does.
+        d.bounded(At::new(now_secs() + 1));
         assert!(
             matches!(
                 wh::Host::request(&mut d, outbound()),

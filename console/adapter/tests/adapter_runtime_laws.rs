@@ -546,15 +546,47 @@ fn a_late_call_reports_whether_the_gate_sent() {
         "the cut call that sent answers maybe"
     );
     assert!(took < Duration::from_secs(8), "the loop ran on: {took:?}");
-    // The next call makes no request: past its deadline it is the call
-    // that sent nothing, and the caller may retry it.
+    // The next call makes no request and enters past its deadline: the
+    // entry itself answers it as the call that sent nothing, and the
+    // caller may retry it.
     let at = Instant::now();
     let got = h.what_is(NonZeroU64::new(1).expect("one"));
     let took = at.elapsed();
     assert_eq!(
         got.err(),
         Some(TIMEOUT),
-        "the cut call that sent nothing answers no"
+        "the call past its deadline at the entry answers no"
+    );
+    assert!(took < Duration::from_secs(8), "the loop ran on: {took:?}");
+    // The same answer from a call cut while it ran: it enters in time,
+    // its guest loops past the deadline, and the fault reads the store's
+    // own count, cleared as the call entered. A pass of its own: the
+    // calls cut above leave their instance trapped, and a view of the
+    // fresh pass finds its deadline ahead.
+    let (_engine2, adapter2) = shim(
+        AskData {
+            files: Files::default(),
+            limits: StoreLimitsBuilder::new().build(),
+            asked: false,
+            end: None,
+        },
+        Kind::Ask,
+    );
+    let view = adapter2.until(At::new(secs() + 3));
+    let mut h = view
+        .tickets(&full(), C)
+        .expect("the handle of the second pass opens");
+    let at = Instant::now();
+    let got = h.what_is(NonZeroU64::new(1).expect("one"));
+    let took = at.elapsed();
+    assert_eq!(
+        got.err(),
+        Some(TIMEOUT),
+        "the call cut inside the component that sent nothing answers no"
+    );
+    assert!(
+        took >= Duration::from_secs(1),
+        "the call should have run to its deadline, not answered at the entry: {took:?}"
     );
     assert!(took < Duration::from_secs(8), "the loop ran on: {took:?}");
 }
