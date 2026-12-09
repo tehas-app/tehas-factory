@@ -34,6 +34,10 @@ use tehas_ports::{self as p, At, Secret, Site, Token};
 
 use common::{full, secs, temp, test_config, C};
 
+/// A gate's answer to one request, and the credentials its wire saw
+/// for it.
+type Asked = (Result<(), Error>, Vec<Option<String>>);
+
 /// What the probe saw in one `open`, the port call it ran in.
 #[derive(Clone, Debug, Default)]
 struct Saw {
@@ -49,7 +53,7 @@ struct Saw {
     took: Option<Duration>,
     /// The answer of the last call's gate, still begun, asked once more
     /// from inside this call, and the credentials its wire saw for it.
-    stale: Option<(Result<(), Error>, Vec<Option<String>>)>,
+    stale: Option<Asked>,
 }
 
 /// A wire that answers every request with `body`, and keeps the
