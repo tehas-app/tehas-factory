@@ -408,7 +408,9 @@ pub fn auth(key: &str) -> String {
     auth_from(key, |name| std::env::var(name).unwrap_or_default())
 }
 
-fn auth_from(key: &str, value: impl Fn(&str) -> String) -> String {
+/// [`auth`] with the variable's value from `get`: for a caller that holds
+/// the environment itself, as [`used_from`] holds the variables.
+pub(crate) fn auth_from(key: &str, value: impl Fn(&str) -> String) -> String {
     let name = key.strip_prefix('$').unwrap_or(key);
     let name = name.strip_prefix('{').unwrap_or(name);
     let name = name.strip_suffix('}').unwrap_or(name);

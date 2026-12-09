@@ -25,10 +25,10 @@
 //! frame reader) stays private to it.
 //!
 //! The layout is written here once: the operator's port and core's
-//! responder (`crate::plugin::gitcall`) both speak it through these
-//! types. The socket is the run's own, from the run's wiring, which is
-//! its whole authentication: a frame carries no credential, no endpoint,
-//! no model name and no path of the host.
+//! responders (`crate::plugin::gitcall`, `crate::plugin::modelcall`)
+//! both speak it through these types. The socket is the run's own, from
+//! the run's wiring, which is its whole authentication: a frame carries
+//! no credential, no endpoint, no model name and no path of the host.
 
 use std::io::{self, Read, Write};
 
@@ -288,6 +288,17 @@ pub enum Role {
     System,
     User,
     Assistant,
+}
+
+impl Role {
+    /// The role's name, as the world names it.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Role::System => "system",
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        }
+    }
 }
 
 /// One message of a `model.chat` request.
