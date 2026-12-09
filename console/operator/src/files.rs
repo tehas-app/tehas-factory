@@ -13,8 +13,9 @@
 //!
 //! The port answers as the fakes of `tehas_plugin_api::fake` do, from
 //! bytes on disk instead of a map: `missing` for no file, `refused` for a
-//! directory asked as a file (a root among them), `too-large` for a write
-//! over its cap, and `budget` for a read past the run's read pool. The
+//! directory asked as a file (the `/state` root among them), `too-large`
+//! for a write over its cap, and `budget` for a read past the run's read
+//! pool. The
 //! fakes hold no `/state` bounds; here a write past a `/state` bound of
 //! bytes, entries or depth answers `too-large`, and one the operator
 //! cannot count `/state` for answers `unavailable`.
@@ -468,15 +469,21 @@ impl Fs for Files {
             .ok_or_else(|| missing(format!("no root for {path}")))?;
         // A write that fails after making directories takes them away
         // again, deepest first and each only while empty, so a failed
-        // write leaves nothing behind. A write of another run into a
-        // directory taken here may answer `unavailable`.
-        let made = not_made(disk.parent());
+        // write leaves nothing behind. A part the disk refused was never
+        // made, nor anything below it, so those are passed over. The
+        // walk stops at `/state`, as the prune does. A write of another
+        // run into a directory taken here may answer `unavailable`.
+        let floor = match path.root() {
+            Root::State(_) => self.roots.state.as_deref(),
+            _ => None,
+        };
+        let made = not_made(disk.parent(), floor);
         let wrote = disk
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
             .and_then(|()| fs::write(&disk, data));
         if let Err(e) = wrote {
-            for dir in &made {
+            for dir in made.iter().filter(|d| fs::symlink_metadata(d).is_ok()) {
                 if fs::remove_dir(dir).is_err() {
                     break;
                 }
@@ -540,11 +547,13 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
 }
 
 /// The directories from `dir` up that are not on the disk yet, deepest
-/// first: the ones a write would make.
-fn not_made(dir: Option<&Path>) -> Vec<PathBuf> {
+/// first: the ones a write would make. With a `floor`, none above it.
+fn not_made(dir: Option<&Path>, floor: Option<&Path>) -> Vec<PathBuf> {
     let mut made = Vec::new();
     let mut here = dir;
-    while let Some(dir) = here.filter(|d| fs::symlink_metadata(d).is_err()) {
+    while let Some(dir) =
+        here.filter(|d| floor.is_none_or(|f| d.starts_with(f)) && fs::symlink_metadata(d).is_err())
+    {
         made.push(dir.to_path_buf());
         here = dir.parent();
     }
@@ -1566,5 +1575,109 @@ mod tests {
         files
             .write(&path("/state/a/b/c"), b"1".to_vec())
             .expect("the entries the failed writes did not keep are free");
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("the directory")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_failed_write_with_a_long_middle_part_leaves_no_directory() {
+        // The disk refuses the long part after the directories above it
+        // are made, and the directories below it are never made.
+        let (keep, top, state) = plugin_state();
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let long = format!("/state/d/{}/f", "x".repeat(300));
+        assert!(
+            matches!(
+                files.write(&path(&long), b"1".to_vec()),
+                Err(Error::Unavailable(_))
+            ),
+            "a name too long for the disk was written"
+        );
+        assert!(
+            names(&state).is_empty(),
+            "the failed write left {:?}",
+            names(&state)
+        );
+        assert_eq!(names(&top), ["keepme", "plugins"]);
+    }
+
+    #[test]
+    fn a_failed_write_with_a_long_middle_part_leaves_no_state_and_nothing_above() {
+        let (keep, top, state) = plugin_state();
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let long = format!("/state/a/{}/f", "x".repeat(300));
+        assert!(files.write(&path(&long), b"1".to_vec()).is_err());
+        assert!(!state.exists(), "the failed write left /state made");
+        assert_eq!(names(&top), ["keepme", "plugins"]);
+        assert_eq!(names(&top.join("plugins")), ["p1"]);
+        assert!(names(&top.join("plugins/p1")).is_empty());
+    }
+
+    #[test]
+    fn failed_writes_with_a_long_middle_part_do_not_wedge_state() {
+        // Each failed write once left a directory the plugin cannot
+        // remove; enough of them filled the entry bound for good.
+        let (keep, _top, state) = plugin_state();
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8).with_state_entries(4);
+        for n in 0..12 {
+            let long = format!("/state/d{n}/{}/f", "x".repeat(300));
+            assert!(files.write(&path(&long), b"1".to_vec()).is_err());
+        }
+        assert!(
+            matches!(dir_bytes(&state, 4), Ok((0, 0))),
+            "failed writes raised the entry count: {:?}",
+            names(&state)
+        );
+        files
+            .write(&path("/state/a/b/c"), b"1".to_vec())
+            .expect("/state was wedged");
+    }
+
+    #[test]
+    fn a_failed_write_never_takes_a_directory_above_state() {
+        // The per plugin directory is not made yet: the cleanup stops
+        // at /state, as the prune does.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let top = keep.path().join("b");
+        fs::create_dir_all(top.join("plugins")).expect("the plugins directory");
+        let state = top.join("plugins/p2/state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let long = format!("/state/q/{}", "x".repeat(300));
+        assert!(files.write(&path(&long), b"1".to_vec()).is_err());
+        assert!(!state.exists(), "the failed write left /state made");
+        assert!(
+            top.join("plugins/p2").is_dir(),
+            "the cleanup went above /state"
+        );
     }
 }
