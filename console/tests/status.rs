@@ -1057,8 +1057,13 @@ fn summary_an_idle_factory_in_three_lines_exit_0() {
     let w = World::new("idle");
     let r = status_and_summary(&w);
     ok(&r);
-    assert_eq!(r.out.lines().count(), 4, "{}", r.out);
+    // The fifth is the adapter's: this home has no tehas-adapter.
+    assert_eq!(r.out.lines().count(), 5, "{}", r.out);
     has(&r.out, "factory   pass: Idle, taking work. (");
+    has(
+        &r.out,
+        &format!("adapter   {}", tehas_core::features::ADAPTER_LEFT_OUT),
+    );
     has(&r.out, "s ago)");
     has(
         &r.out,
