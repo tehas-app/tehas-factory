@@ -156,6 +156,25 @@ pub const FEATURES: &[Feature] = &[
 /// names, one space apart.
 pub const TEST_VAR: &str = "TEHAS_TEST_FEATURES";
 
+/// The internal variable that keeps a test's or a lab's callers on the gh on
+/// their PATH rather than the adapter host: any value but blank. Read only
+/// where [`TEST_VAR`] is, by [`gh_stub_in`]; a release never reads it, and
+/// the load refuses it in instance.env and in ~/.config/tehas/env. It goes
+/// with the suites that need it.
+pub const GH_STUB_VAR: &str = "TEHAS_TEST_GH_STUB";
+
+/// Whether [`GH_STUB_VAR`], as `get` gives it, keeps the callers on the gh on
+/// their PATH: set and not blank, in a build that reads [`TEST_VAR`]. False
+/// in every release, whatever the environment holds.
+pub fn gh_stub_in(get: &dyn Fn(&str) -> String) -> bool {
+    gh_stub_with(get, reads_test_var())
+}
+
+/// `tested` is whether this build reads [`TEST_VAR`].
+fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
+    tested && !get(GH_STUB_VAR).trim().is_empty()
+}
+
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
 /// every other run of it to `off`. Read when this crate is compiled, never
 /// while a program runs; rustc names it in the build's dependencies, so cargo
@@ -863,6 +882,28 @@ mod tests {
         );
         assert!(found_in_with(any, "f", &vars(&[(TEST_VAR, "adapter")])).is_empty());
         assert!(found_in_with(b"TEHAS_ADAPTER=\n", "f", &vars(&[])).is_empty());
+    }
+
+    #[test]
+    fn the_gh_stub_is_read_in_a_test_or_lab_build_and_never_in_a_release() {
+        let set = vars(&[(GH_STUB_VAR, "1")]);
+        assert!(gh_stub_with(&set, reads(true, None)));
+        assert!(gh_stub_with(&set, reads(false, Some("on"))));
+        assert!(!gh_stub_with(&set, reads(false, None)));
+        assert!(!gh_stub_with(&set, reads(false, Some("off"))));
+        for blank in ["", " ", "\t"] {
+            let get = vars(&[(GH_STUB_VAR, blank)]);
+            assert!(!gh_stub_with(&get, true), "{blank:?}");
+        }
+        assert!(!gh_stub_with(&vars(&[]), true));
+        // This build has debug assertions: it reads the variable.
+        assert!(gh_stub_in(&set));
+        // It names no feature and turns none on.
+        assert_eq!(GH_STUB_VAR, "TEHAS_TEST_GH_STUB");
+        assert!(FEATURES
+            .iter()
+            .all(|f| f.setting != GH_STUB_VAR && !f.settings.contains(&GH_STUB_VAR)));
+        assert_eq!(test_features_in(&set, true, false), None);
     }
 
     #[test]

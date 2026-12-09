@@ -100,6 +100,9 @@ pub(super) const KEPT: &[&str] = &[
     // The building features a test turns on (core/src/features.rs), from the
     // environment only: `test_only` refuses it in a file.
     "TEHAS_TEST_FEATURES",
+    // What keeps a test's callers on the gh on their PATH
+    // (core/src/features.rs), from the environment only, as above.
+    "TEHAS_TEST_GH_STUB",
 ];
 
 /// The names an earlier version read are refused, not ignored: a line that
@@ -440,17 +443,19 @@ fn scan(text: &[u8], file: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The test variable turns on a feature still being built. A test sets it in
-/// the environment it starts a program with; a factory's files may not.
+/// The test variables turn on a feature still being built, or keep the
+/// callers on the gh stub. A test sets them in the environment it starts a
+/// program with; a factory's files may not.
 fn test_only(vars: &Vars, host: &dyn Host, instance: &[u8], file: &str) -> Result<(), String> {
     let creds_file = credential_file(vars);
     let creds = host.read(&creds_file).unwrap_or_default();
     for (text, name) in [(instance, file), (&creds[..], creds_file.as_str())] {
-        if assigns(text, features::TEST_VAR) {
-            return Err(format!(
-                "{name} sets {}: it is for the tests only, take the line out",
-                features::TEST_VAR
-            ));
+        for var in [features::TEST_VAR, features::GH_STUB_VAR] {
+            if assigns(text, var) {
+                return Err(format!(
+                    "{name} sets {var}: it is for the tests only, take the line out"
+                ));
+            }
         }
     }
     Ok(())
@@ -1821,6 +1826,27 @@ mod tests {
             got,
             "/h/.config/tehas/env sets TEHAS_TEST_FEATURES: it is for the tests only, take the line out"
         );
+    }
+
+    #[test]
+    fn a_file_that_sets_the_gh_stub_stops_the_load_and_the_environment_keeps_it() {
+        let var = crate::features::GH_STUB_VAR;
+        let got = refused(&[&format!("{var}=1")]);
+        assert_eq!(
+            got,
+            format!("{FILE} sets {var}: it is for the tests only, take the line out")
+        );
+        let mut host = Fake::with(&[]).file("/h/.config/tehas/env", &format!("export {var}=1\n"));
+        let got = load(&mut start(&[]), &mut host, "1000").unwrap_err();
+        assert_eq!(
+            got,
+            format!("/h/.config/tehas/env sets {var}: it is for the tests only, take the line out")
+        );
+        // From the environment it survives the load, for the programs the
+        // command starts.
+        let mut vars = start(&[(var, "1")]);
+        assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1000"), Ok(()));
+        assert_eq!(vars.text(var), "1");
     }
 
     #[test]
