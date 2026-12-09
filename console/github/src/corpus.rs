@@ -255,12 +255,14 @@ fn known() -> &'static HashSet<String> {
     })
 }
 
-/// The gate check of a request gh is given, `args` the words after gh:
-/// None for one that is no GraphQL request, or for one of a document of
-/// the corpus and its variables alone. Otherwise the reason it is not
-/// sent: a document not in the corpus, none or two, a body given whole
-/// (a batch is one), or a word that is no field.
-pub(crate) fn refused(args: &[&str]) -> Option<&'static str> {
+/// The gate check of a request gh is given, `args` the words after gh,
+/// `repo` the handle's `owner/name`: None for one that is no GraphQL
+/// request, or for one of a document of the corpus and its variables
+/// alone. Otherwise the reason it is not sent: a document not in the
+/// corpus, none or two, a body given whole (a batch is one), a word that
+/// is no field, or a field that names another repository than `repo`.
+pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     if args.get(1) != Some(&"graphql") {
         return None;
     }
@@ -275,6 +277,11 @@ pub(crate) fn refused(args: &[&str]) -> Option<&'static str> {
         };
         match field.split_once('=') {
             Some(("query", text)) => documents.push(text),
+            Some(("owner", v)) if v == owner => {}
+            Some(("name", v)) if v == name => {}
+            Some((key, _)) if locator(key) => {
+                return Some("a GraphQL request of another repository")
+            }
             Some((key, _)) if !key.is_empty() => {}
             _ => return Some("a GraphQL request with a field that has no name"),
         }
@@ -284,6 +291,18 @@ pub(crate) fn refused(args: &[&str]) -> Option<&'static str> {
         [_] => Some("a GraphQL document outside the corpus"),
         _ => Some("a GraphQL request of no document or of two"),
     }
+}
+
+/// Whether a field is named like a repository's locator, case and `_`
+/// aside: the handle fills `owner` and `name` with its own, and no
+/// document takes another.
+fn locator(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
 }
 
 #[cfg(test)]
@@ -446,33 +465,39 @@ mod tests {
     fn a_request_of_a_corpus_document_and_its_fields_passes() {
         let query = format!("query={}", some_document());
         assert_eq!(
-            refused(&["api", "graphql", "-F", "owner=o", "-f", "x[]=y", "-f", &query]),
+            refused(
+                &["api", "graphql", "-F", "owner=o", "-f", "x[]=y", "-f", &query],
+                "o/r"
+            ),
             None
         );
-        assert_eq!(refused(&["api", "repos/o/r/issues/1"]), None);
-        assert_eq!(refused(&["api", "repos/o/r", "--paginate"]), None);
+        assert_eq!(refused(&["api", "repos/o/r/issues/1"], "o/r"), None);
+        assert_eq!(refused(&["api", "repos/o/r", "--paginate"], "o/r"), None);
     }
 
     #[test]
     fn an_unknown_document_is_refused() {
         assert_eq!(
-            refused(&["api", "graphql", "-f", "query=query X { viewer { login } }"]),
+            refused(
+                &["api", "graphql", "-f", "query=query X { viewer { login } }"],
+                "o/r"
+            ),
             Some("a GraphQL document outside the corpus")
         );
         let doc = some_document();
         let longer = format!("query={doc} ");
-        assert!(refused(&["api", "graphql", "-f", &longer]).is_some());
+        assert!(refused(&["api", "graphql", "-f", &longer], "o/r").is_some());
     }
 
     #[test]
     fn two_documents_or_none_are_refused() {
         let query = format!("query={}", some_document());
         assert_eq!(
-            refused(&["api", "graphql", "-f", &query, "-f", &query]),
+            refused(&["api", "graphql", "-f", &query, "-f", &query], "o/r"),
             Some("a GraphQL request of no document or of two")
         );
         assert_eq!(
-            refused(&["api", "graphql", "-F", "owner=o"]),
+            refused(&["api", "graphql", "-F", "owner=o"], "o/r"),
             Some("a GraphQL request of no document or of two")
         );
     }
@@ -528,21 +553,21 @@ mod tests {
         let query = format!("query={}", some_document());
         for extra in ["--input", "--input=batch.json", "-X", "--paginate", "-H"] {
             assert_eq!(
-                refused(&["api", "graphql", "-f", &query, extra, "x"]),
+                refused(&["api", "graphql", "-f", &query, extra, "x"], "o/r"),
                 Some("a GraphQL request with a word that is no field"),
                 "{extra}"
             );
         }
         assert_eq!(
-            refused(&["api", "graphql", "-f", &query, "-f"]),
+            refused(&["api", "graphql", "-f", &query, "-f"], "o/r"),
             Some("a GraphQL request with a field that has no value")
         );
         assert_eq!(
-            refused(&["api", "graphql", "-f", &query, "-f", "=x"]),
+            refused(&["api", "graphql", "-f", &query, "-f", "=x"], "o/r"),
             Some("a GraphQL request with a field that has no name")
         );
         assert_eq!(
-            refused(&["api", "graphql", "-f", &query, "-f", "x"]),
+            refused(&["api", "graphql", "-f", &query, "-f", "x"], "o/r"),
             Some("a GraphQL request with a field that has no name")
         );
     }
