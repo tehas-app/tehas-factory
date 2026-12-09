@@ -241,9 +241,14 @@ pub fn rows(
 }
 
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
-/// record keeps it. The words of the listing and of the update step.
+/// record keeps it. The words of the listing and of the update step. A
+/// record that still reads as enabled means the next `tehas update` has
+/// not rewritten it yet: the host still serves the plugin until it does.
 fn off_reason(kept: Option<Enablement>) -> String {
     match kept {
+        Some(e) if e.enabled => {
+            "named in TEHAS_PLUGINS_OFF, not applied until tehas update".to_string()
+        }
         Some(e) => e.why.unwrap_or_else(|| "no reason was kept".to_string()),
         None => "named in TEHAS_PLUGINS_OFF".to_string(),
     }
@@ -919,13 +924,39 @@ mod tests {
             "{:?}",
             lines(&bare)
         );
-        // A record of on keeps no reason either, and names nothing: the
-        // name on the setting is what reads as off.
+        // A record of on names the setting and says the update has not
+        // applied it yet: the host still serves the plugin until it does.
         let on = |_: &str| Some(Enablement::on());
         assert!(
-            lines(&on)[0].contains("\toff: no reason was kept\t"),
+            lines(&on)[0]
+                .contains("\toff: named in TEHAS_PLUGINS_OFF, not applied until tehas update\t"),
             "{:?}",
             lines(&on)
+        );
+    }
+
+    /// A plugin named on the setting whose record still reads as enabled
+    /// lists the setting's words with the pending note, in text and in the
+    /// json refusal.
+    #[test]
+    fn a_plugin_named_off_whose_record_reads_enabled_says_not_applied_yet() {
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let on = |_: &str| Some(Enablement::on());
+        let rows = rows(&get, &none, &never, &on);
+        assert!(
+            text(&rows)[0]
+                .contains("\toff: named in TEHAS_PLUGINS_OFF, not applied until tehas update\t"),
+            "{:?}",
+            text(&rows)
+        );
+        let row = json(&rows).get("plugins").items()[0].clone();
+        assert_eq!(row.get("state").as_str(), Some("off"));
+        assert_eq!(
+            row.get("refusal").as_str(),
+            Some("named in TEHAS_PLUGINS_OFF, not applied until tehas update")
         );
     }
 }
