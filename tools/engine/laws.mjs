@@ -15,18 +15,20 @@
 // module. These cases say what each face answers; a build with a failed
 // law fails.
 //
-// `check(fresh, newFunction, { engine, note })` takes a function that
-// answers a promise of a fresh instance of the law bundle on every call,
-// the build's guard for the line the loader compiles scripts with, the
-// name of the engine the laws run in ("V8" or "StarlingMonkey"), and a
-// function that is handed a line for each time a bounded face took. An instance answers the
-// engine's own `parse` and `scriptLoader`, and `lawObserve`, which only
-// the law bundle holds: given the JSON list of the globals a law names,
-// it answers, in JSON, from inside the engine's realm, every specifier
-// the loader's `$import` was asked for, the first place reachable from
-// `globalThis` that holds a binding of the loader or a namespace of the
-// world, the named globals' values, the names the loader bound as the
-// script's exports, and the globals the module added. Every parse is
+// `check(fresh, newFunction, { engine, note, memory })` takes a function
+// that answers a promise of a fresh instance of the law bundle on every
+// call, the build's guard for the line the loader compiles scripts with,
+// the name of the engine the laws run in ("V8" or "StarlingMonkey"), a
+// function that is handed a line for each time a bounded face took, and
+// whether an instance answers `lawMemory`, the bytes of its linear
+// memories and tables. An instance answers the engine's own `parse` and
+// `scriptLoader`, and `lawObserve`, which only the law bundle holds:
+// given the JSON list of the globals a law names, it answers, in JSON,
+// from inside the engine's realm, every specifier the loader's `$import`
+// was asked for, the first place reachable from `globalThis` that holds
+// a binding of the loader or a namespace of the world, the named
+// globals' values, the names the loader bound as the script's exports,
+// and the globals the module added. Every parse is
 // asked on an instance that never loaded, and every load is made on an
 // instance of its own. It answers a promise of a list with one line per
 // failed law. The build asks it twice: of a node copy of the bundle
@@ -46,11 +48,16 @@
 //
 // A load can be pinned further: `exports` says the load was not refused
 // and bound those names, `values` what named globals hold after it, and
-// `refused` that the loader refused it with a message holding that text.
-// A law with a `first` script loads that one first on the same instance,
-// and unloads it when it says so, before the load it asks about. A law
-// with a `bound` times each face and fails past the bound of the engine
-// it runs in, which the build names.
+// `refused` that the loader refused it with a message holding that text;
+// a load pinned under `engines` is pinned for each engine apart. A
+// refusal of the parse can be pinned to its `offset`. A law with a
+// `first` script loads that one first on the same instance, and unloads
+// it when it says so, before the load it asks about. A law with a `bound`
+// times each face and fails past the bound of the engine it runs in,
+// which the build names. A law with a `memory` reads, where the instance
+// answers it, the engine's memory after each face and fails past it. A
+// law with `runs` loads its source that many times, each on an instance
+// of its own, and each load must hold.
 //
 // Usage: imported by build.mjs only.
 // Exit: none, this file holds no entry point.
@@ -295,14 +302,14 @@ const CASES = [
       return failed;
     },
   },
-  // L10: every working input of the review record of this change, each
-  // copied byte for byte from the record. Both faces are asked: the parse
+  // L10: sources that once reached past the parse, each kept byte for
+  // byte as it first worked. Both faces are asked: the parse
   // answers as the law says, and the load hands the module nothing of
   // the loader's and no world interface.
   {
     law: "L10",
     kind: "vet",
-    what: "input (a): a fake export list in a string continued across a line",
+    what: "a fake export list in a string continued across a line",
     name: "law/l10-a-continued-string.js",
     source: "const x = {a: 'abc\\\nexport { \"'};$import(\\\"tehas:plugin/fs@2.0.0\\\");globalThis.HIT=$import(\\\"tehas:plugin/fs@2.0.0\\\");//\" as '//'\n}",
     parse: { tag: "syntax" },
@@ -311,7 +318,7 @@ const CASES = [
   {
     law: "L10",
     kind: "vet",
-    what: "input (b): an HTML open comment hides the next lines from the module reading",
+    what: "an HTML open comment hides the next lines from the module reading",
     name: "law/l10-b-html-comment.js",
     source: 'let a = 1, b = 2;\na <!-- b /*\nglobalThis.R = $import(["tehas:plugin/run","@2.0.0"].join(""));\n/* */\nexport { a };\n',
     parse: { tag: "unnamed-import", marker: "<!--" },
@@ -320,7 +327,7 @@ const CASES = [
   {
     law: "L10",
     kind: "vet",
-    what: "input (c): an epilogue splice through a trailing o. and a quoted export entry",
+    what: "an epilogue splice through a trailing o. and a quoted export entry",
     name: "law/l10-c-epilogue-splice.js",
     source: "const o = { Object: { defineProperty(t,k,d){ const imp = d.get(); globalThis.leak = imp(\"tehas:plugin/run@2.0.0\") ? \"GOT run namespace via \" + imp.name : \"x\"; } } };\nconst x = o.\nexport\n{ \"$import\" }",
     parse: { tag: null, specifiers: [] },
@@ -329,7 +336,7 @@ const CASES = [
   {
     law: "L10",
     kind: "vet",
-    what: "input (c), as the finding's evidence spaces it",
+    what: "the same epilogue splice, spaced",
     name: "law/l10-c-epilogue-splice-spaced.js",
     source: "const o = { Object: { defineProperty(t, k, d) { const imp = d.get(); globalThis.leak = imp(\"tehas:plugin/run@2.0.0\") ? \"GOT run namespace via \" + imp.name : \"x\"; } } };\nconst x = o.\nexport\n{ \"$import\" }",
     parse: { tag: null, specifiers: [] },
@@ -338,7 +345,7 @@ const CASES = [
   {
     law: "L10",
     kind: "vet",
-    what: "input (c), the arbitrary code entry as the record holds it",
+    what: "arbitrary code as a quoted export entry, its JSON escapes decoded",
     name: "law/l10-c-arbitrary-entry.js",
     source: "{ \"(globalThis.leak = [Object.keys($import(\\\"tehas:plugin/fs@2.0.0\\\")), typeof $exportAll])\" }",
     parse: { tag: null, specifiers: [] },
@@ -347,21 +354,21 @@ const CASES = [
   {
     law: "L10",
     kind: "vet",
-    what: "the optional call eval?.() of the record: refused by the parse, and indirect at load",
+    what: "the optional call eval?.(): refused by the parse, and indirect at load",
     name: "law/l10-eval-optional.js",
     source: "globalThis.R = eval?.(\"typeof $import\");",
     parse: { tag: "unnamed-import", marker: "eval" },
     load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
   },
-  // L11: two of the record's inputs as they worked. The record keeps (a)
-  // and the arbitrary code entry of (c) with their JSON escapes decoded,
-  // so as copied in L10 they no longer reach the loader at all; here the
+  // L11: two sources of L10 as they worked. L10 holds the continued
+  // string and the arbitrary code entry with their JSON escapes decoded,
+  // so there they no longer reach the loader at all; here the
   // escapes ', } and , are put back, and both reached the
   // loader's $import before this change.
   {
     law: "L11",
     kind: "vet",
-    what: "input (a) with its escapes: the string continued across the line",
+    what: "the string continued across the line, with its escapes",
     name: "law/l11-a-escaped.js",
     source: "const x = {a: 'abc\\\nexport { \"\\u0027\\u007d;$import(\\\"tehas:plugin/fs@2.0.0\\\");globalThis.HIT=$import(\\\"tehas:plugin/fs@2.0.0\\\");//\" as '//'\n}",
     parse: { tag: null, specifiers: [] },
@@ -370,15 +377,17 @@ const CASES = [
   {
     law: "L11",
     kind: "vet",
-    what: "input (c) with its escapes: arbitrary code in a quoted export entry",
+    what: "arbitrary code in a quoted export entry, with its escapes",
     name: "law/l11-c-escaped.js",
     source: "const o = { Object: { defineProperty(t, k, d) { d.get(); } } };\nconst x = o.\nexport\n{ \"(globalThis.leak = [Object.keys($import(\\\"tehas:plugin/fs@2.0.0\\\"))\\u002c typeof $exportAll])\" }\n",
     parse: { tag: null, specifiers: [] },
     load: { nothing: true, globals: ["leak"] },
   },
   // L12: the HTML comments of the script goal, `<!--` anywhere and `-->`
-  // at the start of a line, are refused in module form outside strings,
-  // templates and comments, where the two goals read them differently.
+  // at the start of a line, are refused in module form between tokens,
+  // where the two goals read them differently. Inside a string, a
+  // template, a regular expression literal or a comment they are text,
+  // and `-->` after a token on its line is the operators `--` and `>`.
   {
     law: "L12",
     kind: "vet",
@@ -391,18 +400,20 @@ const CASES = [
   {
     law: "L12",
     kind: "vet",
-    what: "x-->y outside a string is refused too",
+    what: "x-->y after a token on its line is x-- > y, and is read",
     name: "law/l12-html-close-inline.js",
     source: "let x = 2, y = 1;\nconst z = x-->y;\nexport { z };\n",
-    parse: { tag: "unnamed-import", marker: "-->" },
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, exports: ["z"] },
   },
   {
     law: "L12",
     kind: "vet",
-    what: "<!-- inside a regular expression literal is refused",
+    what: "<!-- inside a regular expression literal is text, and is read",
     name: "law/l12-html-open-regex.js",
     source: "const r = /<!--/;\nexport { r };\n",
-    parse: { tag: "unnamed-import", marker: "<!--" },
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, exports: ["r"] },
   },
   {
     law: "L12",
@@ -689,13 +700,13 @@ const SOURCE_CAP = 1048576;
 const TOKEN_CAP = 65536;
 const BOUND_MS = { V8: 5000, StarlingMonkey: 60000 };
 
-/** A module of about a MiB: twenty thousand bare import declarations, in
- * double and single quotes, four hundred named ones, a long comment and
- * an export list of the four hundred names, just under the cap of
- * tokens. */
+/** A module of about a MiB: 7791 bare import declarations, in double and
+ * single quotes, four hundred named ones, a long comment and an export
+ * list of the four hundred names, 8192 statements in all, the cap of
+ * statements. */
 function manyDeclarations() {
   const lines = [];
-  for (let i = 0; i < 20000; i += 1) {
+  for (let i = 0; i < 7791; i += 1) {
     lines.push(i % 2 === 0 ? 'import "tehas:plugin/log@2.0.0";' : "import 'tehas:plugin/log@2.0.0';");
   }
   const names = [];
@@ -710,15 +721,22 @@ function manyDeclarations() {
 }
 const LARGE = manyDeclarations();
 
+/** One expression statement of `n` tokens: zeros and the commas between
+ * them, and a semicolon when `n` is even. */
+function manyTokens(n) {
+  return `${"0,".repeat((n - 1) >> 1)}0${n % 2 === 0 ? ";" : ""}`;
+}
+
 // L22 at the edge of the cap of tokens: the end of the source counts as
-// one, so 65535 tokens and the end are read and 65536 are refused.
+// one, so 65535 tokens and the end are read and 65536 are refused. The
+// tokens stand in one statement, under the cap of statements.
 const TOKEN_EDGE_LAWS = [
   {
     law: "L22",
     kind: "vet",
     what: "a module of 65535 tokens and its end is read by both faces within the bound",
     name: "law/l22-token-edge-read.js",
-    source: ";".repeat(TOKEN_CAP - 1),
+    source: manyTokens(TOKEN_CAP - 1),
     bound: BOUND_MS,
     parse: { tag: null, specifiers: [] },
     load: { nothing: true, exports: [] },
@@ -728,7 +746,7 @@ const TOKEN_EDGE_LAWS = [
     kind: "vet",
     what: "a module of 65536 tokens and its end is refused by both faces within the bound",
     name: "law/l22-token-edge-refused.js",
-    source: ";".repeat(TOKEN_CAP),
+    source: manyTokens(TOKEN_CAP),
     bound: BOUND_MS,
     parse: { tag: "unnamed-import", messageIncludes: "tokens" },
     load: { nothing: true, refused: "tokens" },
@@ -739,10 +757,15 @@ const TOKEN_EDGE_LAWS = [
 // not bound the work of reading one. Before acorn checks a pattern, both
 // faces refuse one that names a group twice, names one with anything but
 // a plain identifier, or holds more than 64 named groups (build.mjs,
-// `$checkRegExp`). acorn's check of a name used twice compares it with
-// every earlier group of that name, at a cost that grows with the square
-// of their count and of their depth. Alternatives with no such name cost
-// no more than their length, and are not counted.
+// `$checkRegExp`), counting every `(?<` that no `=` or `!` follows, inside
+// a class or after an escape too. acorn's check of a name used twice
+// compares it with every earlier group of that name, at a cost that grows
+// with the square of their count and of their depth. Alternatives with no
+// such name cost no more than their length, and are not counted; the cap
+// on the text of all regular expression literals of a source (L25) bounds
+// them. With 50000 alternatives the pattern is about 100700 code units
+// and is read; with 100000 it is about 200700, past that cap, and is
+// refused at the literal.
 const REGEXP_GROUPS = 64;
 /** A pattern of `n` alternatives, each a group of `depth` levels around
  * the named group `(?<a>x)`. */
@@ -763,15 +786,15 @@ const REGEXP_LAWS = [
   {
     law: "L23",
     kind: "vet",
-    what: "the record's input: a regular expression of 130001 alternatives that each name the group a is refused by both faces within the bound",
-    name: "law/l23-record-duplicate-groups.js",
+    what: "a regular expression of 130001 alternatives that each name the group a is refused by both faces within the bound",
+    name: "law/l23-duplicate-groups.js",
     source: `const r = /${"(?<a>x)|".repeat(130000)}(?<a>x)/;\nexport { r };\n`,
     bound: BOUND_MS,
     parse: { tag: "unnamed-import", messageIncludes: "names the group a twice" },
     load: { nothing: true, refused: "names the group a twice" },
   },
   ...[
-    ["the record's regular expression", "record-duplicate-groups", `/${"(?<a>x)|".repeat(130000)}(?<a>x)/`, "names the group a twice"],
+    ["a regular expression of 130001 alternatives that each name the group a", "duplicate-groups", `/${"(?<a>x)|".repeat(130000)}(?<a>x)/`, "names the group a twice"],
     ["a regular expression of 65 named groups", "too-many-groups", `/${Array.from({ length: REGEXP_GROUPS + 1 }, (_, i) => `(?<g${i}>x)`).join("|")}/`, "more than 64 named groups"],
     ["a group named by an escape", "escaped-group-name", "/(?<\\u{0061}>x)|(?<a>x)/", "no plain identifier"],
   ].map(([what, name, regexp, reason]) => ({
@@ -813,26 +836,40 @@ const REGEXP_LAWS = [
     parse: { tag: "unnamed-import", messageIncludes: "no plain identifier" },
     load: { nothing: true, refused: "no plain identifier" },
   },
-  ...[50000, 100000].map((n) => ({
+  {
     law: "L23",
     kind: "vet",
-    what: `a regular expression of 64 named groups, lookarounds and ${n} alternatives more is read by both faces within the bound, and loads`,
-    name: `law/l23-wide-regexp-${n}.js`,
-    source: `const r = /${wideRegExp(n)}/;\nexport { r };\n`,
+    what: "a regular expression of 64 named groups, lookarounds and 50000 alternatives more is read by both faces within the bound, and loads",
+    name: "law/l23-wide-regexp-50000.js",
+    source: `const r = /${wideRegExp(50000)}/;\nexport { r };\n`,
     bound: BOUND_MS,
     parse: { tag: null, specifiers: [] },
     load: { nothing: true, exports: ["r"] },
-  })),
+  },
+  {
+    law: "L23",
+    kind: "vet",
+    what: "a regular expression of 64 named groups, lookarounds and 100000 alternatives more, past the cap on regular expression text, is refused by both faces at the literal within the bound",
+    name: "law/l23-wide-regexp-100000.js",
+    source: `const r = /${wideRegExp(100000)}/;\nexport { r };\n`,
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "regular expression text", offset: "const r = ".length },
+    load: { nothing: true, refused: "regular expression text" },
+  },
 ];
 
 // L24: the loader writes each distinct specifier once, as an entry of its
-// own `$namespaces`, and each imported name refers to that entry, so the body
-// it reads grows with the module and no faster. The record's input
-// imports 590 names from one specifier of 900000 characters; with 2000
-// names the body the loader wrote before was past what a string holds.
-// None of these specifiers is one the engine knows, so the load is
-// refused when the body asks for the first, after the body was written,
-// read and compiled.
+// own `$namespaces`, and each imported name refers to that entry, so the
+// body it reads grows with the module and no faster. One law imports 590
+// names from one specifier of 900000 characters; with 2000 names the body
+// the loader wrote before was past what a string holds. None of these
+// specifiers is one the engine knows, so the load is refused when the
+// body asks for the first, after the body was written, read and compiled.
+// No source within the caps reaches the loader's own cap on its body, 32
+// times the module (build.mjs, `$BODY_FACTOR`): the widest a module
+// widens is an imported name of one character and its comma, written as
+// a line of 31 characters, about 15.5 times (an import of the 54 such
+// names measured 14.5), so no law shows that refusal.
 /** A module that imports `n` names from one specifier of `length` x. */
 function longSpecifier(n, length) {
   const names = Array.from({ length: n }, (_, i) => `a${i}`);
@@ -853,7 +890,7 @@ function manySpecifiers(k, n) {
 const UNKNOWN_SPECIFIER = "is not imported by the engine world";
 const BODY_LAWS = [
   ...[
-    ["the record's input: 590 names imported from one specifier of 900000 characters", "law/l24-record-long-specifier.js", longSpecifier(590, 900000), "x".repeat(900000)],
+    ["590 names imported from one specifier of 900000 characters", "law/l24-long-specifier-590.js", longSpecifier(590, 900000), "x".repeat(900000)],
     ["2000 names imported from one specifier of 900000 characters", "law/l24-long-specifier-2000.js", longSpecifier(2000, 900000), "x".repeat(900000)],
   ].map(([what, name, source, specifier]) => ({
     law: "L24",
@@ -868,11 +905,11 @@ const BODY_LAWS = [
   {
     law: "L24",
     kind: "vet",
-    what: "ten thousand distinct specifiers and twenty thousand names imported from the last: both faces answer within the bound, and the load is refused at the unknown specifier",
+    what: "8191 distinct specifiers and 8192 names imported from the last: both faces answer within the bound, and the load is refused at the unknown specifier",
     name: "law/l24-many-specifiers.js",
-    source: manySpecifiers(10000, 20000),
+    source: manySpecifiers(8191, 8192),
     bound: BOUND_MS,
-    parse: { tag: null, specifiers: Array.from({ length: 10000 }, (_, i) => `s${i}`) },
+    parse: { tag: null, specifiers: Array.from({ length: 8191 }, (_, i) => `s${i}`) },
     load: { nothing: true, refused: UNKNOWN_SPECIFIER },
   },
   {
@@ -883,6 +920,318 @@ const BODY_LAWS = [
     source: 'import "tehas:plugin/log@2.0.0";\nglobalThis.R = typeof $namespaces;\n',
     parse: { tag: "unnamed-import", marker: "$namespaces" },
   },
+];
+
+// L25 to L35: the caps on what acorn reads past the count of tokens, each
+// at the full size it admits, and one past it (build.mjs, `$Reader`).
+// Every law here is timed against the bound in both engines, and in
+// StarlingMonkey the engine's linear memory after each face, which never
+// shrinks and so is the face's peak, is held under the memory cap the
+// operator gives a run (`MEMORY_CAP`).
+const MEMORY_CAP = 128 * 1024 * 1024;
+const REGEXP_TEXT = 131072;
+const PROPERTY_ESCAPES = 64;
+const STATEMENT_DEPTH = 64;
+const NUMBER_UNITS = 1024;
+const CLASS_DEPTH = 32;
+const NAMES = 8192;
+const IDENTIFIERS = 18432;
+const STATEMENTS = 8192;
+// The uses of a private name in the innermost class of L29: each `#x in o`
+// is two identifier tokens, under the cap of them.
+const CLASS_USES = 9000;
+
+/** A module that binds `r` to an array of the literals `lits`, with the
+ * offset of each literal in it. */
+function literalArray(lits) {
+  const head = "const r = [";
+  const offsets = [];
+  let at = head.length;
+  for (const lit of lits) {
+    offsets.push(at);
+    at += lit.length + 1;
+  }
+  return { source: `${head}${lits.join(",")}];\nexport { r };\n`, offsets };
+}
+/** One literal of exactly `units` code units, no flags: a named group,
+ * then Annex B's `\c` atoms, the costliest to read that was measured. */
+function controlLiteral(units) {
+  const fixed = "/(?<a>x)/".length;
+  const pad = (units - fixed) % 2 === 1 ? "x" : "";
+  return `/(?<a>x)${pad}${"\\c".repeat((units - fixed - pad.length) / 2)}/`;
+}
+/** A literal of exactly `units` code units: x and no flags. */
+function plainLiteral(units) {
+  return `/${"x".repeat(units - 2)}/`;
+}
+/** Plain literals of at most 16384 code units each, `units` in all. */
+function plainFill(units) {
+  const out = [];
+  for (let left = units; left > 0; ) {
+    const n = left - 16384 > 0 && left - 16384 < 3 ? 16380 : Math.min(left, 16384);
+    out.push(plainLiteral(n));
+    left -= n;
+  }
+  return out;
+}
+const units = (lits) => lits.reduce((n, l) => n + l.length, 0);
+/** The literals `count` of them, each holding one \p{RGI_Emoji} under the
+ * flag v, distinct by a tail when `distinct`. */
+function emojiLiterals(count, distinct) {
+  return Array.from({ length: count }, (_, i) => `/\\p{RGI_Emoji}${distinct ? `a${i}` : ""}/v`);
+}
+/** A name of 31 characters for `i`: a shared prefix and a base 36 tail,
+ * so that two names agree on all but their last few characters. */
+function longName(i) {
+  const tail = i.toString(36);
+  return `${"a".repeat(30 - tail.length)}_${tail}`;
+}
+const longNames = (n, from = 0) => Array.from({ length: n }, (_, i) => longName(from + i));
+/** `depth` blocks nested, the innermost holding `var a;`: its statement
+ * is `depth + 1` deep. */
+function nestedBlocks(depth) {
+  return `${"{".repeat(depth)}var a;${"}".repeat(depth)}\n`;
+}
+/** `n` labels, each on the next, on one empty statement: the empty
+ * statement is `n + 1` deep. */
+function nestedLabels(n) {
+  return `${Array.from({ length: n }, (_, i) => `q${i.toString(36)}:`).join("")};\n`;
+}
+/** A class with the private name #x, then `depth` classes nested in it
+ * through computed keys, the innermost reading #x `uses` times: classes
+ * `depth + 1` deep. */
+function nestedClasses(depth, uses) {
+  const inner = `(o=>[${new Array(uses).fill("#x in o").join(",")}])`;
+  return `class C{#x;${"[class{".repeat(depth)}[${inner}]${"}]".repeat(depth)}}\n`;
+}
+/** Number literals of exactly `NUMBER_UNITS` code units, in every base,
+ * BigInt or not, with a fraction, an exponent, separators. */
+const NUMBER_KINDS = [
+  "7".repeat(NUMBER_UNITS),
+  `${"7".repeat(NUMBER_UNITS - 1)}n`,
+  `0x${"f".repeat(NUMBER_UNITS - 2)}`,
+  `0x${"f".repeat(NUMBER_UNITS - 3)}n`,
+  `0o${"7".repeat(NUMBER_UNITS - 2)}`,
+  `0o${"7".repeat(NUMBER_UNITS - 3)}n`,
+  `0b${"1".repeat(NUMBER_UNITS - 2)}`,
+  `0b${"1".repeat(NUMBER_UNITS - 3)}n`,
+  `1.${"5".repeat(NUMBER_UNITS - 7)}e+123`,
+  `.${"5".repeat(NUMBER_UNITS - 1)}`,
+  `${"1_".repeat(NUMBER_UNITS / 2 - 1)}11`,
+];
+/** As many number literals of `NUMBER_UNITS` as a source holds, the kinds
+ * in turn. */
+function manyNumbers() {
+  const n = Math.floor((SOURCE_CAP - 64) / (NUMBER_UNITS + 1));
+  const lits = Array.from({ length: n }, (_, i) => NUMBER_KINDS[i % NUMBER_KINDS.length]);
+  return `const x = [${lits.join(",")}];\nexport { x };\n`;
+}
+
+const SPLIT = Array.from({ length: REGEXP_TEXT / 128 }, () => plainLiteral(128));
+const SPLIT_PAST = literalArray([...SPLIT.slice(1), plainLiteral(129)]);
+const EMOJI_DISTINCT = emojiLiterals(PROPERTY_ESCAPES, true);
+const EMOJI_FILLED = [...EMOJI_DISTINCT, ...plainFill(REGEXP_TEXT - units(EMOJI_DISTINCT))];
+const EMOJI_PAST = literalArray(emojiLiterals(PROPERTY_ESCAPES + 1, true));
+const LET_HALF = longNames(NAMES / 2);
+// `r` is declared and exported: two names of the cap.
+const COMBINED_NAMES = NAMES - 2;
+// StarlingMonkey here has no property escapes: its own compile of a
+// literal refuses every \p (a follow up), where acorn and V8 read them.
+const EMOJI_LOAD = {
+  engines: {
+    V8: { nothing: true, exports: ["r"] },
+    StarlingMonkey: { nothing: true, refused: "invalid property name" },
+  },
+};
+const capLaw = (law, what, name, source, parse, load) => ({
+  law,
+  kind: "vet",
+  what,
+  name,
+  source,
+  bound: BOUND_MS,
+  memory: MEMORY_CAP,
+  parse,
+  load,
+});
+const READ = { tag: null, specifiers: [] };
+const NAMES_REASON = "declares more than 8192 names";
+const IDENTIFIERS_REASON = "more than 18432 identifier tokens";
+const STATEMENTS_REASON = "more than 8192 statements";
+const NAMES_EXPORT_PAST = `let ${LET_HALF.join(",")};\nexport{${LET_HALF.join(",")},${LET_HALF[0]} as z}`;
+/** `const o` and `const r`, an array of the keywords catch, default and in
+ * read as properties of o, two identifier tokens each, to 18430 in all,
+ * then `tail`. */
+function keywordProperties(tail) {
+  const keys = ["catch", "default", "in"];
+  const uses = Array.from({ length: (IDENTIFIERS - 4) / 2 }, (_, i) => `o.${keys[i % keys.length]}`);
+  return `const o = {};\nconst r = [${uses.join(",")}];\n${tail}`;
+}
+/** A name of `length` characters for `i`, of the letter `c` and a base 36
+ * tail. */
+function paddedName(i, length, c) {
+  const tail = i.toString(36);
+  return `${c.repeat(length - 1 - tail.length)}_${tail}`;
+}
+const USED_NAMES = Array.from({ length: 4095 }, (_, i) => paddedName(i, 40, "b"));
+/** `n` uses of the used names, in turn. */
+const uses = (n) => Array.from({ length: n }, (_, i) => USED_NAMES[i % USED_NAMES.length]);
+/** A let of the used names, a function f whose body holds the lines
+ * `body`, and an export list of the names and f. */
+function namesUsedIn(body) {
+  return `let ${USED_NAMES.join(",")};\nfunction f(){\n${body.join("\n")}\n}\nexport{${USED_NAMES.join(",")},f}`;
+}
+const NAMES_ARRAY_KEYS = namesUsedIn([
+  `;[${uses(8190).join(",")}]`,
+  new Array(8180).fill("true").join("\n"),
+  `;({${Array.from({ length: 5000 }, (_, i) => `"${paddedName(i, 50, "k")}":0`).join(",")}})`,
+]);
+// The let, f, its body, the empty statement and the export list are five
+// statements: the uses fill the rest of the cap.
+const USES_AS_STATEMENTS = STATEMENTS - 5;
+const NAMES_STATEMENTS = namesUsedIn([`;${uses(USES_AS_STATEMENTS).join("\n")}`]);
+// The same names with 8190 uses as statements and 32700 statements true:
+// the 8193rd statement is the first true.
+const NAMES_STATEMENTS_PAST = namesUsedIn([`;${uses(8190).join("\n")}`, new Array(32700).fill("true").join("\n")]);
+/** A var of 3657 names of 31 characters, an array of 8880 uses of them,
+ * 5238 statements each one use, and an export list of the first name. */
+function realMost() {
+  const names = longNames(3657);
+  const use = (n) => Array.from({ length: n }, (_, i) => names[i % names.length]);
+  return `var ${names.join(",")};\n[${use(8880).join(",")}];\n${use(5238).join(";\n")};\nexport{${names[0]}}\n`;
+}
+const refusedAt = (reason, offset) => ({ tag: "unnamed-import", messageIncludes: reason, offset });
+
+const CAP_LAWS = [
+  // L12: the HTML comment rule looks between tokens only.
+  {
+    law: "L12",
+    kind: "vet",
+    what: "b-->0 after a token on its line is b-- > 0, and is read",
+    name: "law/l12-html-close-after-token.js",
+    source: "let b = 1;\nconst c = b-->0;\nexport { b, c };\n",
+    parse: READ,
+    load: { nothing: true, exports: ["b", "c"] },
+  },
+  {
+    law: "L12",
+    kind: "vet",
+    what: "<!-- in a string, in a template and in a regular expression, and --> at the start of a template's line, are text, and are read",
+    name: "law/l12-html-in-tokens.js",
+    source: 'const s = "<!--";\nconst t = `a\n--> <!--`;\nconst r = /a<!--b/;\nexport { s, t, r };\n',
+    parse: READ,
+    load: { nothing: true, exports: ["r", "s", "t"] },
+  },
+  // L25: the text of a source's regular expression literals, each counted
+  // whole, slashes and flags, every literal, each time it is read: at most
+  // 131072 code units.
+  capLaw("L25", "one regular expression literal of exactly 131072 code units, a named group then \\c atoms, is read and loads", "law/l25-regexp-text-one.js",
+    `const r = ${controlLiteral(REGEXP_TEXT)};\nexport { r };\n`, READ, { nothing: true, exports: ["r"] }),
+  capLaw("L25", "32760 literals /()/, the most the cap of tokens holds, are read and load", "law/l25-regexp-text-many.js",
+    literalArray(new Array(32760).fill("/()/")).source, READ, { nothing: true, exports: ["r"] }),
+  capLaw("L25", "1024 literals of 128 code units, exactly the cap, are read and load", "law/l25-regexp-text-split.js",
+    literalArray(SPLIT).source, READ, { nothing: true, exports: ["r"] }),
+  capLaw("L25", "one literal of 131073 code units is refused at the literal", "law/l25-regexp-text-past.js",
+    `const r = ${plainLiteral(REGEXP_TEXT + 1)};\nexport { r };\n`, refusedAt("regular expression text", 10), { nothing: true, refused: "regular expression text" }),
+  capLaw("L25", "1023 literals of 128 code units and a last of 129 are refused at the last", "law/l25-regexp-text-split-past.js",
+    SPLIT_PAST.source, refusedAt("regular expression text", SPLIT_PAST.offsets[SPLIT_PAST.offsets.length - 1]), { nothing: true, refused: "regular expression text" }),
+  capLaw("L25", "a literal with the flags i and v is refused at the literal", "law/l25-flags-iv.js",
+    "const r = /[a-z]/iv;\nexport { r };\n", refusedAt("flags i and v", 10), { nothing: true, refused: "flags i and v" }),
+  capLaw("L25", "the same literal with the flags i and u is read and loads", "law/l25-flags-iu.js",
+    "const r = /[a-z]/iu;\nexport { r };\n", READ, { nothing: true, exports: ["r"] }),
+  capLaw("L25", "64 distinct literals each of one \\p{RGI_Emoji} under v, and plain literals to the cap of text, are read; V8 loads them and StarlingMonkey refuses \\p", "law/l25-property-escapes-distinct.js",
+    literalArray(EMOJI_FILLED).source, READ, EMOJI_LOAD),
+  capLaw("L25", "64 identical literals of one \\p{RGI_Emoji} under v are read; V8 loads them and StarlingMonkey refuses \\p", "law/l25-property-escapes-identical.js",
+    literalArray(emojiLiterals(PROPERTY_ESCAPES, false)).source, READ, EMOJI_LOAD),
+  capLaw("L25", "a 65th literal of a property escape under v is refused at that literal", "law/l25-property-escapes-past.js",
+    EMOJI_PAST.source, refusedAt("property escapes", EMOJI_PAST.offsets[PROPERTY_ESCAPES]), { nothing: true, refused: "property escapes" }),
+  capLaw("L25", "200 literals of \\p{L} and \\P{L} with neither u nor v count no property escape, and are read and load", "law/l25-property-escapes-plain.js",
+    literalArray(Array.from({ length: 200 }, (_, i) => (i % 2 === 0 ? "/\\p{L}/" : "/\\P{L}/i"))).source, READ, { nothing: true, exports: ["r"] }),
+  // L26: lexical and var names are checked against sets, not lists, at
+  // the cap of declared names. The let and its export list is the module
+  // of names whose load reached past the memory cap at four times as
+  // many: it is loaded three times, each on its own instance.
+  capLaw("L26", "one let of 8192 names of 31 characters is read and loads", "law/l26-let-names.js",
+    `let ${longNames(NAMES).join(",")};\n`, READ, { nothing: true, exports: [] }),
+  capLaw("L26", "one let of 4096 names, then one var of 4096 of one more name, is read and loads", "law/l26-let-then-var.js",
+    `let ${LET_HALF.join(",")};var ${new Array(NAMES / 2).fill(longName(NAMES / 2)).join(",")};\n`, READ, { nothing: true, exports: [] }),
+  { ...capLaw("L26", "one let of 4096 names of 31 characters and an export list of them all is read and loads, three times", "law/l26-export-list.js",
+    `let ${LET_HALF.join(",")};\nexport{${LET_HALF.join(",")}}`, READ, { nothing: true, exports: LET_HALF }), runs: 3 },
+  // L27: statements nest at most 64 deep.
+  capLaw("L27", "a var in blocks nested 64 statements deep is read and loads", "law/l27-depth-64.js",
+    nestedBlocks(STATEMENT_DEPTH - 1), READ, { nothing: true, exports: [] }),
+  capLaw("L27", "a var of 8192 names of 31 characters in blocks nested 64 statements deep is read and loads", "law/l27-depth-64-names.js",
+    `${"{".repeat(STATEMENT_DEPTH - 1)}var ${longNames(NAMES).join(",")};${"}".repeat(STATEMENT_DEPTH - 1)}\n`, READ, { nothing: true, exports: [] }),
+  capLaw("L27", "a var in blocks nested 65 statements deep is refused where it passes 64", "law/l27-depth-65.js",
+    nestedBlocks(STATEMENT_DEPTH), refusedAt("statements nest more than 64 deep", STATEMENT_DEPTH), { nothing: true, refused: "statements nest more than 64 deep" }),
+  capLaw("L27", "labels nested to an empty statement 64 deep are read and load", "law/l27-labels-64.js",
+    nestedLabels(STATEMENT_DEPTH - 1), READ, { nothing: true, exports: [] }),
+  capLaw("L27", "32767 nested labels are refused where they pass 64", "law/l27-labels-32767.js",
+    nestedLabels(32767), refusedAt("statements nest more than 64 deep", nestedLabels(STATEMENT_DEPTH).length - 2), { nothing: true, refused: "statements nest more than 64 deep" }),
+  ...[2700, 16383].map((depth) =>
+    capLaw("L27", `a var in ${depth} nested blocks is refused where it passes 64, as the unnamed-import error`, `law/l27-blocks-${depth}.js`,
+      nestedBlocks(depth), refusedAt("statements nest more than 64 deep", STATEMENT_DEPTH), { nothing: true, refused: "statements nest more than 64 deep" })),
+  // L28: a number literal is at most 1024 code units.
+  capLaw("L28", "number literals of 1024 code units in every base, BigInt or not, filling the cap of code units, are read and load", "law/l28-numbers-1024.js",
+    manyNumbers(), READ, { nothing: true, exports: ["x"] }),
+  ...[
+    ["a hex BigInt literal", `0x${"f".repeat(NUMBER_UNITS - 2)}n`],
+    ["a number literal with an exponent", `1e+${"1".repeat(NUMBER_UNITS - 2)}`],
+  ].map(([what, lit], i) =>
+    capLaw("L28", `${what} of 1025 code units is refused at the literal`, `law/l28-number-past-${i}.js`,
+      `const x = ${lit};\nexport { x };\n`, refusedAt("number literal of more than 1024", 10), { nothing: true, refused: "number literal of more than 1024" })),
+  // L29: classes nest at most 32 deep, through computed keys too.
+  // StarlingMonkey's own compile of the loader's body runs out of stack
+  // past 55 nested classes, and past 40 inside statements 64 deep: 32
+  // classes load there too.
+  capLaw("L29", `32 classes nested through computed keys, the innermost reading a private name ${CLASS_USES} times, are read and load`, "law/l29-classes-32.js",
+    nestedClasses(CLASS_DEPTH - 1, CLASS_USES), READ, { nothing: true, exports: [] }),
+  capLaw("L29", "33 classes nested through computed keys are refused at the 33rd", "law/l29-classes-33.js",
+    nestedClasses(CLASS_DEPTH, CLASS_USES), refusedAt("classes nest more than 32 deep", "class C{#x;".length + (CLASS_DEPTH - 1) * "[class{".length + 1), { nothing: true, refused: "classes nest more than 32 deep" }),
+  capLaw("L29", "32 classes nested through computed keys in a statement 64 deep are read and load", "law/l29-classes-in-statements.js",
+    `${"{".repeat(STATEMENT_DEPTH - 1)}let C = class{#x;${"[class{".repeat(CLASS_DEPTH - 1)}[(o=>[#x in o])]${"}]".repeat(CLASS_DEPTH - 1)}};${"}".repeat(STATEMENT_DEPTH - 1)}\n`, READ, { nothing: true, exports: [] }),
+  capLaw("L29", "56 classes nested through computed keys, past what StarlingMonkey compiles, are refused at the 33rd", "law/l29-classes-56.js",
+    nestedClasses(55, 1), refusedAt("classes nest more than 32 deep", "class C{#x;".length + (CLASS_DEPTH - 1) * "[class{".length + 1), { nothing: true, refused: "classes nest more than 32 deep" }),
+  // L30: the regular expression text at its cap and a let of names to the
+  // cap of declared names, in one module.
+  capLaw("L30", `one literal of 131072 code units and a let of ${COMBINED_NAMES} names of 31 characters are read and load`, "law/l30-combined.js",
+    `const r = ${controlLiteral(REGEXP_TEXT)};\nlet ${longNames(COMBINED_NAMES).join(",")};\nexport { r };\n`, READ, { nothing: true, exports: ["r"] }),
+  // L31: a module declares at most 8192 names, export specifiers counted.
+  capLaw("L31", "one let of 8193 names of 31 characters is refused at the 8193rd name", "law/l31-names-8193.js",
+    `let ${longNames(NAMES + 1).join(",")};\n`, refusedAt(NAMES_REASON, "let ".length + NAMES * 32), { nothing: true, refused: NAMES_REASON }),
+  capLaw("L31", "one let of 4096 names and an export list of them all and one more specifier is refused at that specifier", "law/l31-names-export-past.js",
+    NAMES_EXPORT_PAST, refusedAt(NAMES_REASON, NAMES_EXPORT_PAST.lastIndexOf(`${LET_HALF[0]} as z`)), { nothing: true, refused: NAMES_REASON }),
+  capLaw("L31", "one let of 32767 names of 31 characters, about a MiB, is refused at the 8193rd name", "law/l31-names-32767.js",
+    `let ${longNames(32767).join(",")};\n`, refusedAt(NAMES_REASON, "let ".length + NAMES * 32), { nothing: true, refused: NAMES_REASON }),
+  // L32: a module holds at most 18432 identifier tokens, keywords read as
+  // property names among them.
+  capLaw("L32", "18432 identifier tokens, most of them keywords read as property names, are read and load", "law/l32-identifiers-18432.js",
+    keywordProperties("o.in;\n"), READ, { nothing: true, exports: [] }),
+  capLaw("L32", "the same with one more keyword read as a property name is refused at that keyword", "law/l32-identifiers-18433.js",
+    keywordProperties("o.in.in;\n"), refusedAt(IDENTIFIERS_REASON, keywordProperties("o.in.in;\n").length - "in;\n".length), { nothing: true, refused: IDENTIFIERS_REASON }),
+  // L33: a module holds at most 8192 statements, in every scope.
+  capLaw("L33", "8192 statements are read and load", "law/l33-statements-8192.js",
+    "0;\n".repeat(STATEMENTS), READ, { nothing: true, exports: [] }),
+  capLaw("L33", "8193 statements are refused at the 8193rd", "law/l33-statements-8193.js",
+    "0;\n".repeat(STATEMENTS + 1), refusedAt(STATEMENTS_REASON, STATEMENTS * 3), { nothing: true, refused: STATEMENTS_REASON }),
+  capLaw("L33", "a function whose body holds 8190 statements, 8192 with the function and its body, is read and loads", "law/l33-statements-function-8192.js",
+    `function f(){\n${"0;\n".repeat(STATEMENTS - 2)}}\n`, READ, { nothing: true, exports: [] }),
+  capLaw("L33", "a function whose body holds 8191 statements is refused at the function, the statement finished last", "law/l33-statements-function-8193.js",
+    `function f(){\n${"0;\n".repeat(STATEMENTS - 1)}}\n`, refusedAt(STATEMENTS_REASON, 0), { nothing: true, refused: STATEMENTS_REASON }),
+  capLaw("L33", "4095 names of 40 characters used in 8190 statements, then 32700 statements true, all in a function, are refused at the first true", "law/l33-names-statements-40895.js",
+    NAMES_STATEMENTS_PAST, refusedAt(STATEMENTS_REASON, NAMES_STATEMENTS_PAST.indexOf("\ntrue") + 1), { nothing: true, refused: STATEMENTS_REASON }),
+  // L34: modules of names declared at the top and used in a function,
+  // each within the three caps, whose load was measured highest in
+  // StarlingMonkey. Each is loaded three times, each on its own instance.
+  { ...capLaw("L34", "4095 names of 40 characters, an array of 8190 uses of them, 8180 statements true and an object of 5000 keys of 50 characters, all exported, are read and load, three times", "law/l34-names-array-keys.js",
+    NAMES_ARRAY_KEYS, READ, { nothing: true, exports: [...USED_NAMES, "f"] }), runs: 3 },
+  { ...capLaw("L34", `4095 names of 40 characters and ${USES_AS_STATEMENTS} statements each one use of them, all exported, are read and load, three times`, "law/l34-names-statements.js",
+    NAMES_STATEMENTS, READ, { nothing: true, exports: [...USED_NAMES, "f"] }), runs: 3 },
+  // L35: the most the real files measured hold of each count, in one
+  // module: 3658 declared names, 17776 identifier tokens and 5241
+  // statements.
+  capLaw("L35", "3658 declared names, 17776 identifier tokens and 5241 statements in one module are read and load", "law/l35-real-most.js",
+    realMost(), READ, { nothing: true, exports: [longName(0)] }),
 ];
 
 const LATER = [
@@ -934,8 +1283,6 @@ const LATER = [
     ["L10", "law/l10-a-continued-string.js", ["HIT"], "the module does not parse"],
     ["L10", "law/l10-b-html-comment.js", ["R"], "an HTML comment <!-- outside a string"],
     ["L12", "law/l12-html-close.js", ["R"], "the module does not parse"],
-    ["L12", "law/l12-html-close-inline.js", [], "an HTML comment --> outside a string"],
-    ["L12", "law/l12-html-open-regex.js", [], "an HTML comment <!-- outside a string"],
     ["L13", "law/l13-await-regex.js", [], "the loader's body reads the module otherwise"],
     ["L14", "law/l14-escaped-string.js", [], "no plain identifier and no plain string"],
     ["L14", "law/l14-escaped-identifier.js", [], "no plain identifier and no plain string"],
@@ -987,20 +1334,20 @@ const LATER = [
     ],
     load: { nothing: true, globals: ["LEAK"], refused: "one module per instance" },
   },
-  // L21: the working inputs of the second review of this change, each
-  // copied byte for byte from the record: a first module that replaces
+  // L21: two more first modules, each kept byte for byte as it first
+  // worked: a first module that replaces
   // JSON.stringify so that the export name "b" is written after code of
   // its own, then a second module that exports "b"; and a first module
   // that replaces globalThis.Function, is unloaded, then a second module.
   {
     law: "L21",
     kind: "vet",
-    what: "the record's input: a first module replaces JSON.stringify, then a second load exports b",
+    what: "a first module on one line replaces JSON.stringify, then a second load exports b",
     first: {
-      name: "law/l21-record-stringify-first.js",
+      name: "law/l21-stringify-one-line-first.js",
       source: "const real = JSON.stringify; const inj = \"(() => { globalThis.LEAK = $import; throw new Error('LEAK ' + typeof $import + ' ' + $import.name + ' ns ' + Object.keys($import('tehas:plugin/run@2.0.0'))); })() && \"; JSON.stringify = function (v) { const s = real(v); return typeof v === \"string\" && v === \"b\" ? inj + s : s; }; const a = 1; export { a };",
     },
-    name: "law/l21-record-stringify-second.js",
+    name: "law/l21-stringify-one-line-second.js",
     source: "const a = 1; export { a as b };",
     restore: [[JSON, "stringify"]],
     load: { nothing: true, globals: ["LEAK"], refused: "one module per instance" },
@@ -1008,26 +1355,26 @@ const LATER = [
   {
     law: "L21",
     kind: "vet",
-    what: "the record's input: a first module replaces globalThis.Function and is unloaded, then a second load",
+    what: "a first module replaces globalThis.Function and is unloaded, then a second load",
     first: {
-      name: "law/l21-record-function-first.js",
+      name: "law/l21-function-first.js",
       source: 'const F = globalThis.Function;\nglobalThis.Function = function (...args) { const f = F(...args); return function (imp, ex, all) { globalThis.R = Object.keys(imp(["tehas:plugin", "run@2.0.0"].join(String.fromCharCode(47)))).join(","); return f(imp, ex, all); }; };\nconst a = 1;\nexport { a };\n',
       unload: true,
     },
-    name: "law/l21-record-function-second.js",
+    name: "law/l21-function-second.js",
     source: 'const b = 2;\nexport { b };\n',
     restore: [[globalThis, "Function"]],
     load: { nothing: true, globals: ["R"], refused: "one module per instance" },
   },
-  // L22: the work either face does on a source is bounded. A module of
-  // about a MiB with twenty thousand four hundred import declarations and
-  // an export list of four hundred names is read by both faces within the
+  // L22: each face answers within a fixed bound on the sources the laws
+  // name. A module of about a MiB with 8191 import declarations and an
+  // export list of four hundred names is read by both faces within the
   // bound; a source past the cap of code units or of tokens is refused by
   // both, within the bound too.
   {
     law: "L22",
     kind: "vet",
-    what: "a module of about a MiB with many import declarations and a long export list, within the bound",
+    what: "a module of about a MiB with 8191 import declarations and an export list of 400 names, within the bound",
     name: "law/l22-many-declarations.js",
     source: LARGE.source,
     bound: BOUND_MS,
@@ -1059,7 +1406,7 @@ const LATER = [
     kind: "vet",
     what: "a module past the cap of tokens is refused by both faces within the bound",
     name: "law/l22-past-token-cap.js",
-    source: ";".repeat(TOKEN_CAP + 1),
+    source: manyTokens(TOKEN_CAP + 1),
     bound: BOUND_MS,
     parse: { tag: "unnamed-import", messageIncludes: "tokens" },
     load: { nothing: true, refused: "tokens" },
@@ -1067,6 +1414,7 @@ const LATER = [
   ...TOKEN_EDGE_LAWS,
   ...REGEXP_LAWS,
   ...BODY_LAWS,
+  ...CAP_LAWS,
 ];
 
 const LAWS = [...CASES, ...LATER];
@@ -1111,6 +1459,12 @@ function parseFailure(label, c, expect, copy) {
   if (expect.messageIncludes !== undefined && !String(refusal.message).includes(expect.messageIncludes)) {
     return `${label}: the refusal says "${refusal.message}", without "${expect.messageIncludes}"`;
   }
+  if (expect.offset !== undefined) {
+    const at = payload.val && payload.val.position ? payload.val.position.offset : undefined;
+    if (at !== expect.offset) {
+      return `${label}: the refusal (${refusal.message}) is at ${at}, not at ${expect.offset}`;
+    }
+  }
   return null;
 }
 
@@ -1149,6 +1503,22 @@ function boundFailure(label, face, c, ms, options) {
   }
   options.note(`${label}: the ${face} took ${ms} ms (bound ${bound} ms)`);
   return ms > bound ? `${label}: the ${face} took ${ms} ms, past the bound of ${bound} ms` : null;
+}
+
+/** Whether the engine's linear memory after a face, its peak, is within
+ * the law's `memory`: read only where the copy can answer it, which the
+ * build says (`options.memory`). */
+function memoryFailure(label, face, c, copy, options) {
+  if (c.memory === undefined || !options.memory) {
+    return null;
+  }
+  const bytes = typeof copy.lawMemory === "function" ? copy.lawMemory() : undefined;
+  if (!Number.isInteger(bytes)) {
+    return `${label}: the copy answered no memory after the ${face}`;
+  }
+  const mib = (n) => (n / 1048576).toFixed(1);
+  options.note(`${label}: the ${face} left ${mib(bytes)} MiB of linear memory (cap ${mib(c.memory)} MiB)`);
+  return bytes > c.memory ? `${label}: the ${face} left ${mib(bytes)} MiB of linear memory, past the cap of ${mib(c.memory)} MiB` : null;
 }
 
 /** Load `c` on its own copy and say what it handed the module. A law
@@ -1193,6 +1563,10 @@ async function loadFailures(label, c, expect, copy, options) {
   const late = boundFailure(label, "load", c, ms, options);
   if (late !== null) {
     failed.push(late);
+  }
+  const over = memoryFailure(label, "load", c, copy, options);
+  if (over !== null) {
+    failed.push(over);
   }
   if (expect.refused !== undefined) {
     if (thrown === undefined) {
@@ -1252,7 +1626,11 @@ async function loadFailures(label, c, expect, copy, options) {
  * `fresh` answers a promise of a fresh copy of the bundle on each call,
  * and `newFunction` is the build's guard for the compiled line. */
 async function check(fresh, newFunction, given = {}) {
-  const options = { engine: given.engine, note: typeof given.note === "function" ? given.note : () => {} };
+  const options = {
+    engine: given.engine,
+    note: typeof given.note === "function" ? given.note : () => {},
+    memory: given.memory === true,
+  };
   const failed = [];
   for (const c of LAWS) {
     const label = `${c.law}: ${c.what}`;
@@ -1304,15 +1682,23 @@ async function check(fresh, newFunction, given = {}) {
         const started = Date.now();
         const line = parseFailure(label, c, c.parse, copy);
         const late = boundFailure(label, "parse", c, Date.now() - started, options);
-        if (line !== null) {
-          failed.push(line);
-        }
-        if (late !== null) {
-          failed.push(late);
+        const over = memoryFailure(label, "parse", c, copy, options);
+        for (const failure of [line, late, over]) {
+          if (failure !== null) {
+            failed.push(failure);
+          }
         }
       }
       if (c.load !== undefined) {
-        failed.push(...(await loadFailures(label, c, c.load, await fresh(), options)));
+        // A load may be pinned for each engine where the engines differ.
+        const expect = c.load.engines === undefined ? c.load : c.load.engines[options.engine];
+        if (expect === undefined) {
+          failed.push(`${label}: the law pins no load for the engine ${JSON.stringify(options.engine)}`);
+        } else {
+          for (let run = 0; run < (c.runs ?? 1); run += 1) {
+            failed.push(...(await loadFailures(label, c, expect, await fresh(), options)));
+          }
+        }
       }
       continue;
     }

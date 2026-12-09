@@ -47,18 +47,23 @@
 // written as a validated identifier or a JSON string, never pasted from
 // the source; the code between them is the source's own text. A module of
 // any other shape does not load. Both faces refuse a module where the two
-// goals could part: an HTML comment `<!--` or `-->` outside a string, a
-// template or a comment, an import or export name that is not plain, and
-// any module whose text acorn reads in the script goal, as the loader's
-// body, into other tokens, comments or syntax nodes than in the module
-// goal. What that proves rests on acorn reading the text as the engine
-// does; the laws below check it in StarlingMonkey itself. Both faces read
-// at most a MiB of a source and 65536 of its tokens and comments, the end
-// counted as one, refuse a regular expression that names a group twice or
-// more than 64 groups before acorn reads it, and write a loader body that
-// grows with the module and no faster. The laws time each face on the
-// sources they name, within a fixed bound; acorn's own reading is not
-// proven linear on every source.
+// goals could part: an HTML comment between its tokens, `<!--` anywhere
+// or `-->` with no token before it on its line, outside a string, a
+// template, a regular expression literal or a comment, an import or
+// export name that is not plain, and any module whose text acorn reads in
+// the script goal, as the loader's body, into other tokens, comments or
+// syntax nodes than in the module goal. What that proves rests on acorn
+// reading the text as the engine does; the laws below check it in
+// StarlingMonkey itself. Both faces read at most a MiB of a source and
+// 65536 of its tokens and comments, the end counted as one. Before acorn
+// reads a regular expression literal they refuse one that names a group
+// twice or more than 64 groups, or holds the flags i and v, and a source
+// past 131072 code units of regular expression text or 64 property
+// escapes under u or v. They refuse statements nested past 64, classes
+// past 32 and a number literal past 1024 code units, and write a loader
+// body that grows with the module and no faster. The laws time each face
+// on the sources they name, each cap at the full size it admits, within a
+// fixed bound; acorn's own reading is not proven linear on every source.
 //
 // .github/workflows/engine.yml runs it from this directory, after
 // `npm ci --ignore-scripts` of the tree beside it, and then removes standard
@@ -344,10 +349,11 @@ const $LINE_BREAK = /[\\n\\r\\u2028\\u2029]/;
 // UTF-16 code units than $MAX_SOURCE is refused before it is read, and
 // one of more tokens and comments than $MAX_TOKENS, the end of the source
 // counted as one, is refused as soon as the reading passes the count. A
-// regular expression literal is one token, so its pattern is checked
-// before acorn reads it ($checkRegExp). The comparison of the two
-// readings and the search for HTML comments take one pass each, with the
-// regions found by a binary search.
+// regular expression literal and a number literal are one token each, and
+// statements and classes nest within few tokens, so \`$Reader\` holds the
+// caps below on them as acorn reads. The comparison of the two readings
+// and the search for HTML comments take one pass each, with the regions
+// found by a binary search.
 const $MAX_SOURCE = 1048576;
 const $MAX_TOKENS = 65536;
 // The text the loader or the parse reads in the script goal holds the
@@ -362,13 +368,67 @@ const $MAX_TEXT_TOKENS = 8 * $MAX_TOKENS;
 // depth, so no name may be used twice; a name is a plain identifier, as
 // written, so that two spellings of one name cannot pass for two names.
 // 64 is a choice, well above the few groups a pattern for a date, a
-// version or a route names. Alternatives are not counted: with no name
-// used twice their cost grows with their count and no faster, and a
-// pattern of keywords holds hundreds of them.
+// version or a route names. Every \`(?<\` that no \`=\` or \`!\` follows
+// counts, inside a class or after an escape too. Alternatives are not
+// counted: with no name used twice their cost grows with their count and
+// no faster, and a pattern of keywords holds hundreds of them; the cap on
+// regular expression text bounds them.
 const $MAX_REGEXP_GROUPS = 64;
+// The most text of regular expression literals one reading of a source
+// holds, in UTF-16 code units: each literal whole, its slashes and flags
+// too, every literal, the same one as often as it stands. The token cap
+// counts a literal as one token, but reading and compiling it costs with
+// its length: in StarlingMonkey up to about a quarter of a millisecond a
+// code unit (a named group, then Annex B's \\c atoms), about 32 seconds
+// at this cap, which the laws time.
+const $MAX_REGEXP_TEXT = 131072;
+// The most property escapes, \\p{...} and \\P{...}, one reading holds in
+// literals whose flags hold u or v. In V8 one may cost a few
+// milliseconds. Every backslash before a p or a P is counted, so the
+// count is never short; in a literal with neither flag \\p is the letter
+// p and is not counted.
+const $MAX_PROPERTY_ESCAPES = 64;
+// How deep statements nest, and classes, in one source. acorn reads both
+// by recursion: past a few thousand statements V8's stack runs out, and
+// StarlingMonkey's reading of nested blocks or of private names through
+// classes nested in computed keys grows with the square of the depth.
+// Real code nests statements at most 28 deep; the laws time both caps.
+// StarlingMonkey's own compile of the loader's body runs out of stack
+// past 55 nested classes, and past 40 inside statements 64 deep, so
+// classes stop at 32, which it compiles at the full depth of statements.
+const $MAX_STATEMENT_DEPTH = 64;
+const $MAX_CLASS_DEPTH = 32;
+// The longest number literal, in UTF-16 code units, any base, BigInt or
+// not: StarlingMonkey makes a BigInt of the digits in time that grows
+// with the square of their count.
+const $MAX_NUMBER = 1024;
+// The most one source holds of what the load's memory grows with, each
+// counted as acorn reads the source, before the loader compiles it. In
+// StarlingMonkey a module of about a MiB of declared names, or of
+// references to them, or of short statements, left more than the 128 MiB
+// the operator gives a run after its load, within the caps above; at
+// these three caps the laws hold it under. Each sits over the most the
+// real files measured hold: 3658 names, 17776 identifier tokens and 5241
+// statements, the identifier tokens closest.
+// - Declared names: each name acorn declares in a scope (each name a
+//   var, let or const binds, a declared function or class, a parameter,
+//   a catch parameter, an import), each name of a function or class
+//   expression, and each specifier of an export list. A name declared
+//   twice counts twice.
+// - Identifier tokens: the tokens acorn's tokenizer gives the parse as a
+//   name or a private name, among them the keywords the parse reads as a
+//   property name, as in \`.catch\`, \`.default\` or \`.in\`.
+// - Statements: every node of acorn's tree that is a statement or a
+//   declaration, in every scope, function bodies and blocks among them.
+const $MAX_NAMES = 8192;
+const $MAX_IDENTIFIERS = 18432;
+const $MAX_STATEMENTS = 8192;
 // The longest body the loader writes for a module: this many times the
 // module's length, plus $BODY_SLACK. A body past it is refused before
-// acorn or the compiler reads it.
+// acorn or the compiler reads it. No source within the caps above reaches
+// it: the widest a module widens is an import of names of one character,
+// each written as a line of 31 characters for its 2 in the module, about
+// 15.5 times; an import of the 54 such names measured 14.5 times.
 const $BODY_FACTOR = 32;
 const $BODY_SLACK = 64;
 // What a reading past a cap throws: no error acorn makes holds it.
@@ -462,14 +522,248 @@ function $checkRegExp(pattern, start) {
   }
 }
 
-/** acorn's parser, with each regular expression literal's pattern checked
- * (\`$checkRegExp\`) before acorn validates it. Every reading of the parse
- * and the loader is one of this parser. */
+// acorn's scope flags, binding kinds and function flags that \`$Reader\`
+// reads.
+const $SCOPE_TOP = 1;
+const $SCOPE_SIMPLE_CATCH = 32;
+const $SCOPE_VAR = 259;
+const $BIND_LEXICAL = 2;
+const $BIND_FUNCTION = 3;
+const $BIND_SIMPLE_CATCH = 4;
+const $FUNC_HANGING_STATEMENT = 2;
+
+/** Whether the code unit \`c\` may stand in a number literal: a digit, a
+ * letter, \`_\` or \`.\`. */
+function $numberUnit(c) {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 46;
+}
+
+/** acorn's parser with the engine's caps on what one reading reads. Each
+ * regular expression literal is checked before acorn validates or
+ * compiles it: its groups (\`$checkRegExp\`), its flags, and the text and
+ * property escapes of the reading's literals so far. A number literal is
+ * measured before acorn reads it, and statements and classes are counted
+ * as they nest. The reading of a source as written (\`$readSource\`) also
+ * counts its declared names, identifier tokens and statements against
+ * \`$MAX_NAMES\`, \`$MAX_IDENTIFIERS\` and \`$MAX_STATEMENTS\`, each refused
+ * where the count passes its cap: at the name, the token or the start of
+ * the statement acorn finished last. The names a scope declares are kept
+ * in sets beside acorn's lists, so that a check of a name is not a search
+ * of every name declared before it: the answers are acorn's own. Every
+ * reading of the parse and the loader is one of this parser. */
 class $Reader extends $acorn.Parser {
+  constructor(options, input, startPos) {
+    super(options, input, startPos);
+    this.$regexpText = 0;
+    this.$propertyEscapes = 0;
+    this.$statementDepth = 0;
+    this.$classDepth = 0;
+    // The counts of a source's own reading (\`$readSource\`): null in the
+    // readings of a text the parse or the loader wrote.
+    this.$counts = null;
+  }
+
+  $countName(offset) {
+    this.$counts.names += 1;
+    if (this.$counts.names > $MAX_NAMES) {
+      throw $capped(offset, "a source that declares more than " + $MAX_NAMES + " names, export specifiers counted, past what the parse and the loader read");
+    }
+  }
+
+  next(ignoreEscapeSequenceInKeyword) {
+    if (this.$counts !== null && (this.type.label === "name" || this.type.label === "privateId")) {
+      this.$counts.identifiers += 1;
+      if (this.$counts.identifiers > $MAX_IDENTIFIERS) {
+        throw $capped(this.start, "a source of more than " + $MAX_IDENTIFIERS + " identifier tokens, past what the parse and the loader read");
+      }
+    }
+    return super.next(ignoreEscapeSequenceInKeyword);
+  }
+
+  finishNode(node, type) {
+    if (this.$counts !== null) {
+      if (type.endsWith("Statement") || type.endsWith("Declaration")) {
+        this.$counts.statements += 1;
+        if (this.$counts.statements > $MAX_STATEMENTS) {
+          throw $capped(node.start, "a source of more than " + $MAX_STATEMENTS + " statements, past what the parse and the loader read");
+        }
+      } else if (type === "ExportSpecifier") {
+        this.$countName(node.start);
+      } else if ((type === "FunctionExpression" || type === "ClassExpression") && node.id) {
+        this.$countName(node.id.start);
+      }
+    }
+    return super.finishNode(node, type);
+  }
+
+  // A function statement in sloppy code under \`if\` or a label, which
+  // acorn reads without declaring its name.
+  parseFunction(node, statement, allowExpressionBody, isAsync, forInit) {
+    const fn = super.parseFunction(node, statement, allowExpressionBody, isAsync, forInit);
+    if (this.$counts !== null && (statement & $FUNC_HANGING_STATEMENT) && fn.id) {
+      this.$countName(fn.id.start);
+    }
+    return fn;
+  }
+
   validateRegExpPattern(state) {
-    $checkRegExp(state.source, state.start);
+    const pattern = state.source;
+    const flags = state.flags;
+    // acorn's state begins after the literal's first slash.
+    const at = state.start - 1;
+    $checkRegExp(pattern, state.start);
+    if (flags.includes("i") && flags.includes("v")) {
+      throw $capped(at, "a regular expression with the flags i and v, which the parse does not read");
+    }
+    this.$regexpText += pattern.length + flags.length + 2;
+    if (this.$regexpText > $MAX_REGEXP_TEXT) {
+      throw $capped(at, "a source of more than " + $MAX_REGEXP_TEXT + " UTF-16 code units of regular expression text, past what the parse and the loader read");
+    }
+    if (flags.includes("u") || flags.includes("v")) {
+      for (let i = pattern.indexOf("\\\\"); i !== -1; i = pattern.indexOf("\\\\", i + 1)) {
+        const next = pattern.charCodeAt(i + 1);
+        if (next === 112 || next === 80) {
+          this.$propertyEscapes += 1;
+        }
+      }
+      if (this.$propertyEscapes > $MAX_PROPERTY_ESCAPES) {
+        throw $capped(at, "a source of more than " + $MAX_PROPERTY_ESCAPES + " property escapes in regular expressions with the flag u or v, which the parse does not read");
+      }
+    }
     super.validateRegExpPattern(state);
   }
+
+  parseStatement(context, topLevel, exports) {
+    if (this.$statementDepth >= $MAX_STATEMENT_DEPTH) {
+      throw $capped(this.start, "a source whose statements nest more than " + $MAX_STATEMENT_DEPTH + " deep, past what the parse and the loader read");
+    }
+    this.$statementDepth += 1;
+    try {
+      return super.parseStatement(context, topLevel, exports);
+    } finally {
+      this.$statementDepth -= 1;
+    }
+  }
+
+  parseClass(node, isStatement) {
+    if (this.$classDepth >= $MAX_CLASS_DEPTH) {
+      throw $capped(node.start, "a source whose classes nest more than " + $MAX_CLASS_DEPTH + " deep, past what the parse and the loader read");
+    }
+    this.$classDepth += 1;
+    try {
+      return super.parseClass(node, isStatement);
+    } finally {
+      this.$classDepth -= 1;
+    }
+  }
+
+  /** Refuse the number literal at the reading's place when it may be
+   * longer than \`$MAX_NUMBER\`: the run of units that may stand in one,
+   * a sign after an e or an E among them, is measured up to one past the
+   * cap, so it is never short. */
+  $checkNumber() {
+    const s = this.input;
+    const from = this.pos;
+    const end = Math.min(s.length, from + $MAX_NUMBER + 1);
+    let p = from;
+    while (p < end) {
+      const c = s.charCodeAt(p);
+      const sign = (c === 43 || c === 45) && p > from && (s.charCodeAt(p - 1) | 32) === 101;
+      if (!$numberUnit(c) && !sign) {
+        break;
+      }
+      p += 1;
+    }
+    if (p - from > $MAX_NUMBER) {
+      throw $capped(from, "a number literal of more than " + $MAX_NUMBER + " UTF-16 code units, past what the parse and the loader read");
+    }
+  }
+
+  readNumber(startsWithDot) {
+    this.$checkNumber();
+    return super.readNumber(startsWithDot);
+  }
+
+  readRadixNumber(radix) {
+    this.$checkNumber();
+    return super.readRadixNumber(radix);
+  }
+
+  enterScope(flags) {
+    super.enterScope(flags);
+    const scope = this.currentScope();
+    scope.$lexical = new Set();
+    scope.$var = new Set();
+    scope.$functions = new Set();
+  }
+
+  // acorn's declareName with each search of a list a lookup in a set. A
+  // var name that a scope already holds was carried out from it to its
+  // var scope when it was first declared, and any name declared since in
+  // those scopes was checked against it, so the walk stops there.
+  declareName(name, bindingType, pos) {
+    if (this.$counts !== null) {
+      this.$countName(pos);
+    }
+    let redeclared = false;
+    if (bindingType === $BIND_LEXICAL) {
+      const scope = this.currentScope();
+      redeclared = scope.$lexical.has(name) || scope.$functions.has(name) || scope.$var.has(name);
+      scope.lexical.push(name);
+      scope.$lexical.add(name);
+      if (this.inModule && (scope.flags & $SCOPE_TOP)) {
+        delete this.undefinedExports[name];
+      }
+    } else if (bindingType === $BIND_SIMPLE_CATCH) {
+      const scope = this.currentScope();
+      scope.lexical.push(name);
+      scope.$lexical.add(name);
+    } else if (bindingType === $BIND_FUNCTION) {
+      const scope = this.currentScope();
+      redeclared = this.treatFunctionsAsVar ? scope.$lexical.has(name) : scope.$lexical.has(name) || scope.$var.has(name);
+      scope.$functions.add(name);
+    } else {
+      for (let i = this.scopeStack.length - 1; i >= 0; i -= 1) {
+        const scope = this.scopeStack[i];
+        if (scope.$var.has(name)) {
+          break;
+        }
+        if (
+          (scope.$lexical.has(name) && !((scope.flags & $SCOPE_SIMPLE_CATCH) && scope.lexical[0] === name)) ||
+          (!this.treatFunctionsAsVarInScope(scope) && scope.$functions.has(name))
+        ) {
+          redeclared = true;
+          break;
+        }
+        scope.$var.add(name);
+        if (this.inModule && (scope.flags & $SCOPE_TOP)) {
+          delete this.undefinedExports[name];
+        }
+        if (scope.flags & $SCOPE_VAR) {
+          break;
+        }
+      }
+    }
+    if (redeclared) {
+      this.raiseRecoverable(pos, "Identifier '" + name + "' has already been declared");
+    }
+  }
+
+  checkLocalExport(id) {
+    const top = this.scopeStack[0];
+    if (!top.$lexical.has(id.name) && !top.$var.has(id.name)) {
+      this.undefinedExports[id.name] = id;
+    }
+  }
+}
+
+/** acorn's tree of \`source\` as written, read with \`options\` by a
+ * \`$Reader\` that counts the source's names, identifier tokens and
+ * statements. */
+function $readSource(source, options) {
+  const reader = new $Reader(options, source);
+  reader.$counts = { names: 0, identifiers: 0, statements: 0 };
+  return reader.parse();
 }
 
 /** The module goal's reading of \`source\`: its tree, tokens and comments.
@@ -480,7 +774,7 @@ function $moduleReading(source) {
   const tokens = [];
   const comments = [];
   const on = $counted($MAX_TOKENS, (t) => tokens.push(t), (c) => comments.push(c));
-  const ast = $Reader.parse(source, {
+  const ast = $readSource(source, {
     ecmaVersion: "latest",
     sourceType: "module",
     onToken: on.onToken,
@@ -505,12 +799,15 @@ function $lastHolding(n, holds) {
   return lo - 1;
 }
 
-/** Each \`<!--\` and \`-->\` of the source that no string, template text or
- * comment of the module reading holds whole: the script goal reads them
- * as comments, the module goal as operators. The quoted ranges are
+/** The HTML comments of the script goal the module reading holds between
+ * its tokens: each \`<!--\`, and each \`-->\` with no token before it on its
+ * line, that no string, template text, regular expression literal or
+ * comment of the module reading holds whole. The script goal reads them
+ * as comments, the module goal as operators; a \`-->\` after a token on
+ * its line is the operators \`--\` and \`>\` in both. The quoted ranges are
  * merged in order of place, and none overlaps another, so the one range
  * that can hold a text is the last that begins at or before it: one pass
- * over the texts, one over the ranges. */
+ * over the texts, one over the ranges, one over the tokens. */
 function $htmlComments(source, reading, out) {
   const quoted = [];
   const tokens = reading.tokens;
@@ -519,7 +816,7 @@ function $htmlComments(source, reading, out) {
   for (let t = 0; t < tokens.length; t += 1) {
     const token = tokens[t];
     const label = token.type && token.type.label;
-    if (label !== "string" && label !== "template" && label !== "invalidTemplate") {
+    if (label !== "string" && label !== "template" && label !== "invalidTemplate" && label !== "regexp") {
       continue;
     }
     while (c < comments.length && comments[c].start < token.start) {
@@ -533,14 +830,23 @@ function $htmlComments(source, reading, out) {
   }
   for (const text of ["<!--", "-->"]) {
     let q = 0;
+    // The last token that ends at or before the text, for a -->.
+    let k = -1;
     let at = source.indexOf(text);
     while (at !== -1) {
       const end = at + text.length;
       while (q + 1 < quoted.length && quoted[q + 1][0] <= at) {
         q += 1;
       }
-      if (!(q < quoted.length && quoted[q][0] <= at && end <= quoted[q][1])) {
-        out.push($refusal(source, at, "an HTML comment " + text + " outside a string, template or comment, which the loader's body would read as a comment"));
+      while (k + 1 < tokens.length && tokens[k + 1].end <= at) {
+        k += 1;
+      }
+      const inside = q < quoted.length && quoted[q][0] <= at && end <= quoted[q][1];
+      // Outside the quoted ranges only blanks, comments and part of one
+      // token lie between that token and the text, so no stretch of the
+      // source is sliced more than a few times.
+      if (!inside && (text === "<!--" || k < 0 || $LINE_BREAK.test(source.slice(tokens[k].end, at)))) {
+        out.push($refusal(source, at, "an HTML comment " + text + " outside a string, template, regular expression or comment, which the loader's body would read as a comment"));
         break;
       }
       at = source.indexOf(text, at + 1);
@@ -855,12 +1161,13 @@ function $sameReadingBlanked(source, module) {
  * bindings are written from that list: no name is written unless it is
  * plain, and every specifier and exported name is written as a JSON
  * string, each distinct specifier once. A module of any other shape, or
- * one the parse refuses for its length, its count of tokens, its regular
- * expressions, its HTML comments, its names or the two goals, is refused
- * here too, as is a body past \`$BODY_FACTOR\` times the module's length;
- * this throws an Error whose message says
- * why. It runs only in the first load of an instance, before any script
- * ran, so the builtins it calls are the realm's own. */
+ * one the parse refuses for its length, its count of tokens, names,
+ * identifier tokens or statements, its regular expressions, its nesting,
+ * its number literals, its HTML comments, its import and export names or
+ * the two goals, is refused here too, as is a body past
+ * \`$BODY_FACTOR\` times the module's length; this throws an Error whose
+ * message says why. It runs only in the first load of an instance, before
+ * any script ran, so the builtins it calls are the realm's own. */
 function $loaderBody(source) {
   let module;
   try {
@@ -977,12 +1284,13 @@ function $bindExports(exports, pairs) {
  * error, at the position of the reach, and its message names what was
  * found. The module form is refused with the same error, too, where the
  * loader's reading of the module could part from this one: an HTML
- * comment outside a string, template or comment, an import or export
+ * comment between its tokens (\`$htmlComments\`), an import or export
  * name that is not plain, or a text the script goal reads into other
  * tokens, comments or syntax nodes (\`$sameReadingBlanked\`). A source of
  * either form past the caps, of more than \`$MAX_SOURCE\` UTF-16 code units
- * or more than \`$MAX_TOKENS\` tokens and comments, is the same error at
- * the place of the cap: the parse read no more of it. A script is
+ * or more than \`$MAX_TOKENS\` tokens and comments, or past a cap of
+ * \`$Reader\`, is the same error at the place of the cap: the parse read
+ * no more of it. So is a tree the parse could not walk. A script is
  * read as a script: the reach is the loader's, not the file's. The
  * answer is \`loaded\` once any script was ever loaded on this instance:
  * the loaded script shares this realm and could change what the parser
@@ -1003,7 +1311,7 @@ function $parseFile(name, source, form) {
     if (form === "script") {
       $checkLength(source);
       const on = $counted($MAX_TOKENS, null, null);
-      ast = $Reader.parse(source, {
+      ast = $readSource(source, {
         ecmaVersion: "latest",
         sourceType: "script",
         onToken: on.onToken,
@@ -1043,24 +1351,31 @@ function $parseFile(name, source, form) {
   }
   const specifiers = [];
   const unnamed = [];
-  $specifiers(source, ast, specifiers, unnamed);
-  if (module !== null) {
-    // The module form is the one the loader serves, and the one whose
-    // bindings a source can name. It is refused too where the loader's
-    // reading of it could differ from this one: an HTML comment the
-    // script goal would read, a name that is not plain, or any other
-    // place the script goal reads otherwise.
-    $reaches(source, ast, false, unnamed);
-    const html = [];
-    $htmlComments(source, module, html);
-    $plainNames(source, ast, unnamed);
-    unnamed.push(...html);
-    if (html.length === 0) {
-      const differs = $sameReadingBlanked(source, module);
-      if (differs !== null) {
-        unnamed.push(differs);
+  try {
+    $specifiers(source, ast, specifiers, unnamed);
+    if (module !== null) {
+      // The module form is the one the loader serves, and the one whose
+      // bindings a source can name. It is refused too where the loader's
+      // reading of it could differ from this one: an HTML comment the
+      // script goal would read, a name that is not plain, or any other
+      // place the script goal reads otherwise.
+      $reaches(source, ast, false, unnamed);
+      const html = [];
+      $htmlComments(source, module, html);
+      $plainNames(source, ast, unnamed);
+      unnamed.push(...html);
+      if (html.length === 0) {
+        const differs = $sameReadingBlanked(source, module);
+        if (differs !== null) {
+          unnamed.push(differs);
+        }
       }
     }
+  } catch (error) {
+    // A tree deeper than the engine's stack walks, or any other failure
+    // of the walks: the parse cannot name the imports, and says so as
+    // the WIT's error, never as an error of its own.
+    unnamed.push({ message: "a source the parse could not walk: " + String((error && error.message) ?? error), offset: 0 });
   }
   if (unnamed.length > 0) {
     // The earliest call in the source is the error: any one of them
@@ -1177,10 +1492,12 @@ await writeFile(join(dir, "engine.js"), bundle);
 // for, and `$lawObserve`, which looks from inside the engine's realm for
 // a binding of the loader or a namespace of the world the module kept,
 // and which the law bundle's parse answers for the file name
-// "law:observe". A copy still holding an import at its top level is no
-// longer the shape this file stubs, which is as much a build failure as a
-// failed law. The temporary files are removed whether the laws held or
-// not.
+// "law:observe". The StarlingMonkey copy also answers `lawMemory`, the
+// bytes of the instance's linear memories and tables, which a law with a
+// memory cap reads after each face. A copy still holding an import at its
+// top level is no longer the shape this file stubs, which is as much a
+// build failure as a failed law. The temporary files are removed whether
+// the laws held or not.
 const IMPORT_FN = /^function \$import\(specifier\) \{$/gm;
 if ((bundle.match(IMPORT_FN) ?? []).length !== 1) {
   fail("the bundle does not define the loader's $import once, so the laws could not watch it");
@@ -1370,11 +1687,41 @@ try {
       map[name] = `./law-world/${name.replace(/[^A-Za-z0-9]/g, "-")}.js`;
     }
     const { files, imports } = await transpileBytes(lawBuilt.component, { name: "engine", map });
+    const jsText = Buffer.from(files["engine.js"]).toString("utf8");
+    // The laws' reading of the instance's memory: the bytes of every
+    // linear memory and table its core instances export, each once, a
+    // table element counted as a pointer of 8 bytes, as the operator's
+    // limiter counts a run's memory against its cap. A linear memory never
+    // shrinks, so after a face this is the face's peak.
+    const coreInstances = [...jsText.matchAll(/^let (exports\d+);$/gm)].map((m) => m[1]);
+    if (coreInstances.length === 0) {
+      fail("jco's transpiled law engine holds no core instance this file can read the memory of");
+    }
+    files["engine.js"] = `${jsText}
+export function lawMemory() {
+  const seen = new Set();
+  let bytes = 0;
+  for (const instance of [${coreInstances.join(", ")}]) {
+    for (const value of Object.values(instance ?? {})) {
+      if (seen.has(value)) {
+        continue;
+      }
+      if (value instanceof WebAssembly.Memory) {
+        seen.add(value);
+        bytes += value.buffer.byteLength;
+      } else if (value instanceof WebAssembly.Table) {
+        seen.add(value);
+        bytes += value.length * 8;
+      }
+    }
+  }
+  return bytes;
+}
+`;
     for (const [file, contents] of Object.entries(files)) {
       await mkdir(dirname(join(smDir, file)), { recursive: true });
       await writeFile(join(smDir, file), contents);
     }
-    const jsText = Buffer.from(files["engine.js"]).toString("utf8");
     for (const name of world) {
       const at = new RegExp(`^import \\{([^}]*)\\} from "${map[name].replace(/[.]/g, "\\.")}";$`, "m").exec(jsText);
       const names = at === null ? [] : at[1].split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter((n) => n.length > 0);
@@ -1427,6 +1774,7 @@ try {
           loaded: () => m.scriptLoader.loaded(),
           unload: () => m.scriptLoader.unload(),
         },
+        lawMemory: () => m.lawMemory(),
         lawObserve: (request) => {
           try {
             return m.parse.parseFile("law:observe", request, "module")[0];
@@ -1441,6 +1789,7 @@ try {
     lawFailures = (
       await check(smCopy, NEW_FUNCTION, {
         engine: "StarlingMonkey",
+        memory: true,
         note: (line) => console.log(`engine: StarlingMonkey: ${line}`),
       })
     ).map((line) => `StarlingMonkey: ${line}`);
