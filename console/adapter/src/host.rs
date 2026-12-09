@@ -230,7 +230,8 @@ impl Data {
                 .filter_map(|o| o.url().host_str().map(str::to_string)),
         );
         Ok(Data {
-            gate: Gate::new(plugin, instance, grant, limits(), Way(wire), desk),
+            // The instance's repository comes with the route table.
+            gate: Gate::new(plugin, instance, None, grant, limits(), Way(wire), desk),
             files: Files::default(),
             limits: StoreLimitsBuilder::new()
                 .memories(MEMORIES)

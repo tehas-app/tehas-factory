@@ -48,6 +48,9 @@ use wire::{Decision, Fault, Keys, Outgoing, Record, Wire};
 pub struct Gate<W, K> {
     plugin: String,
     instance: String,
+    /// The instance's repository, as `owner/name`, that every search is
+    /// held to; None holds no search, so a search route never begins.
+    repository: Option<String>,
     grant: Grant,
     limits: Limits,
     wire: W,
@@ -328,9 +331,12 @@ fn locator(key: &str) -> bool {
 }
 
 impl<W: Wire, K: Keys> Gate<W, K> {
+    /// The gate of `plugin`'s adapter in `instance`, whose repository,
+    /// `owner/name`, is `repository`.
     pub fn new(
         plugin: &str,
         instance: &str,
+        repository: Option<&str>,
         grant: Grant,
         limits: Limits,
         wire: W,
@@ -339,6 +345,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         Gate {
             plugin: plugin.to_string(),
             instance: instance.to_string(),
+            repository: repository.map(str::to_string),
             grant,
             left: limits.pass,
             limits,
@@ -953,7 +960,7 @@ mod tests {
             ..Limits::default()
         };
         let grant = Grant::new(vec![], &[], &[]).unwrap();
-        let mut g = Gate::new("p", "i", grant, limits, NoWire, NoKeys);
+        let mut g = Gate::new("p", "i", None, grant, limits, NoWire, NoKeys);
         g.call = Some(in_flight(1, 3));
         g.end();
         assert_eq!(g.left(), 5, "more writes made than reserved give back none");

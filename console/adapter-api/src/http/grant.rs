@@ -161,6 +161,8 @@ pub enum Type {
     /// At most this many bytes of UTF-8 with no control character. Never a
     /// path segment.
     Text(u32),
+    /// `true` or `false`. Never a path segment.
+    Bool,
 }
 
 /// Where a template variable's value comes from.
@@ -173,6 +175,13 @@ pub enum Var {
     Intent(String),
     /// The adapter, a value of this type.
     Adapter(Type),
+    /// The port call in flight: its argument of the variable's name, a
+    /// value of this type as the host read it from the call's typed
+    /// arguments, or None for a null. A persisted operation's variable
+    /// alone; the adapter never gives it.
+    Argument(Type, Option<String>),
+    /// As `Argument`, a list of values of this type.
+    Arguments(Type, Vec<String>),
 }
 
 /// A GraphQL operation's type. A subscription is none.
