@@ -36,7 +36,12 @@ fresh() {
       printf '\n## %s (2026-01-01)\n\n### Changes\n\n- first\n\n### Adopter action\n\nNone.\n' "$v"
     done
   } >"$T/up/CHANGELOG.md"
-  g -C "$T/up" add scripts/verify.sh CHANGELOG.md
+  # The head must carry both plugin lists: the tag step reads them there
+  # and refuses a head without them. As the Rust fixture's Remote::new has.
+  mkdir -p "$T/up/api"
+  printf '{"api":1,"entries":[]}\n' >"$T/up/api/plugins-default"
+  printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed"
+  g -C "$T/up" add scripts/verify.sh CHANGELOG.md api/plugins-default api/plugins-blessed
   commit first
   g -C "$T/up" tag v0.1.0
   g -C "$T/up" push --quiet origin v0.1.0
@@ -197,6 +202,20 @@ t_eq "$(tags)" "v0.1.0 v0.1.1 "
 t_case "an unknown argument is refused before git runs"
 t_run "$work/scripts/tag-release.sh --bogus"
 t_eq "$t_rc" 64
+
+t_case "a head without the plugin lists is refused, dry run too"
+fresh
+g -C "$T/up" rm --quiet api/plugins-default api/plugins-blessed
+commit "no plugin lists"
+t_run "$work/scripts/tag-release.sh --no-verify"
+t_eq "$t_rc" 1
+t_contains "$t_out" "the head has no api/plugins-default; nothing was tagged"
+t_eq "$(tags)" "v0.1.0 "
+t_run "$work/scripts/tag-release.sh --dry-run"
+t_eq "$t_rc" 1
+t_contains "$t_out" "the head has no api/plugins-default; nothing was tagged"
+t_lacks "$t_out" "would tag"
+t_eq "$(tags)" "v0.1.0 "
 
 # The tags of the clone that runs the script follow the remote: a tag the
 # remote moved is one the script has to see in its own clone, since it reads the
