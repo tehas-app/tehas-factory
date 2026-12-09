@@ -426,7 +426,10 @@ mod tests {
     /// A tree as a release unpacks it: the adapter's component in libexec/.
     fn release_tree(name: &str) -> super::super::testing::Dir {
         let d = dir(name);
-        d.file(Path::new("libexec").join(features::ADAPTER_COMPONENT), "wasm");
+        d.file(
+            Path::new("libexec").join(features::ADAPTER_COMPONENT),
+            "wasm",
+        );
         d
     }
 
@@ -457,10 +460,7 @@ mod tests {
         assert_eq!(
             featured(
                 root,
-                &get(&[
-                    ("TEHAS_PLUGIN", "on"),
-                    ("TEHAS_TEST_FEATURES", "plugins")
-                ])
+                &get(&[("TEHAS_PLUGIN", "on"), ("TEHAS_TEST_FEATURES", "plugins")])
             ),
             [
                 "program tehas-plugin-gate",
@@ -483,10 +483,7 @@ mod tests {
         assert_eq!(
             featured(
                 root,
-                &get(&[
-                    ("TEHAS_PLUGIN", "on"),
-                    ("TEHAS_TEST_FEATURES", "plugins")
-                ])
+                &get(&[("TEHAS_PLUGIN", "on"), ("TEHAS_TEST_FEATURES", "plugins")])
             ),
             [
                 "program tehas-plugin-gate".to_string(),
