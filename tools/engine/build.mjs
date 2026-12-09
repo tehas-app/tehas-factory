@@ -7,7 +7,7 @@
 // without running any of it (the vetting of part 3, "Parse"). It is what
 // `jco componentize --script-only --wit api/wit --world-name plugin
 // --disable stdio http fetch-event --enable random clocks` writes as its
-// engine, with four changes: the engine's bootstrap does not import the
+// engine, with five changes: the engine's bootstrap does not import the
 // `types` interface, which holds only types (componentize-js makes no
 // module for an interface with no functions, so jco's bootstrap, which
 // imports every interface of the world, stops at its first line; a script
@@ -17,14 +17,21 @@
 // parse refuses once any script has been loaded on the instance (a loaded
 // script shares the engine's realm and could change what the parser uses,
 // so the parse answers only where none was ever loaded, and the operator
-// instantiates one engine per vet); and the ECMAScript parser it parses
+// instantiates one engine per vet); the line `load` compiles a script with
+// is replaced so that the body is read strictly, the way a module is read,
+// which stops a script walking from a function it defines to the loader's
+// frame through its caller; and the ECMAScript parser it parses
 // with, the npm package acorn (MIT, its dist/acorn.mjs, the version
 // package-lock.json pins), is read from the tree beside this file and
 // bundled into the bootstrap. acorn builds a syntax tree from the source
 // and runs none of it; StarlingMonkey exposes no primitive that compiles a
 // module without evaluating one, so its own loader is no such answer. The
 // parse names every import it can and refuses with the unnamed-import
-// error the ones it cannot, so an answer is never silently short.
+// error the ones it cannot, so an answer is never silently short. In
+// module form it refuses too a source that can reach the loader's own
+// bindings, by name, by `arguments` outside a function, or by a direct
+// eval: such a source could call the host with the loader's import, and
+// no list of its imports is an answer.
 //
 // .github/workflows/engine.yml runs it from this directory, after
 // `npm ci --ignore-scripts` of the tree beside it, and then removes standard
@@ -38,13 +45,16 @@
 // and <out dir>/wit, the world's WIT with the plugin package it names
 // taken into it as a dependency.
 // Exit: 0 built; 1 the build failed, or jco's bootstrap or the bundled
-// parser was no longer the one this file changes; 64 usage.
+// parser was no longer the one this file changes, or a law of
+// tools/engine/laws.mjs failed; 64 usage.
 import { createWorld } from "@bytecodealliance/jco-transpile";
 import { componentize } from "@bytecodealliance/componentize-js";
 import { _addPreopen, preopens } from "@bytecodealliance/preview2-shim/filesystem";
-import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { check } from "./laws.mjs";
 
 const WORLD = "engine";
 const TYPES = /^import \* as (\$import\d+) from "tehas:plugin\/types@[^"]+";$/m;
@@ -76,6 +86,18 @@ const $scriptLoader = {
     $everLoaded = true;
     let evaluate;
 `;
+// The line `load` compiles a script with. The three names it hands over
+// are the loader's own bindings, so the body must be read strictly (the
+// law L6 of tools/engine/laws.mjs), and the line itself must be the one
+// jco writes: matched exactly, and found exactly once, as the load above
+// is.
+const NEW_FUNCTION =
+  /^ {6}evaluate = new Function\("\$import", "\$exports", "\$exportAll", \$rewrite\(source\)\);$/m;
+// The same call over a body that begins with the directive, so the script
+// is read the way a module is read: `g.caller` of a function the script
+// defines then throws instead of naming the loader's function, whose
+// first argument is `$import`.
+const NEW_FUNCTION_STRICT = `      evaluate = new Function("$import", "$exports", "$exportAll", '"use strict";\\n' + $rewrite(source));`;
 // The parse itself, bundled after the parser. What it reads of the source
 // is text: the parser builds a tree from it and runs none of it, which is
 // the whole reason the operator asks the engine and not a hand-written
@@ -175,12 +197,92 @@ function $specifiers(source, node, out, unnamed) {
   }
 }
 
+// The names the loader hands the source as the parameters of the function
+// it evaluates it in, and \`arguments\` of that function: a source that
+// can reach any of them can call the host with the loader's own import.
+const $LOADER_NAMES = new Set(["$import", "$exports", "$exportAll"]);
+
+/** Under \`node\`, into \`out\`, each place the module's source reaches
+ * past its own code: a name of the loader's own bindings, \`arguments\`
+ * outside a function, which is the loader function's own arguments whose
+ * first entry is the import, and a direct \`eval\`, which evaluates in
+ * the loader function's scope. An identifier that only names a property,
+ * the tail of a member expression or the key of a property, method or
+ * field when neither is computed, reads no binding and is not recorded,
+ * and the \`loc\` subtree is skipped. Methods, accessors and constructors
+ * are functions here: their \`arguments\` is their own. An arrow function
+ * binds no \`arguments\`, so it encloses none. */
+function $reaches(source, node, inFunction, out) {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      $reaches(source, child, inFunction, out);
+    }
+    return;
+  }
+  if (node === null || typeof node !== "object") {
+    return;
+  }
+  const type = node.type;
+  if (type === "Identifier") {
+    if ($LOADER_NAMES.has(node.name)) {
+      out.push({
+        message: "a reference to the loader's binding " + node.name,
+        position: $position(source, node),
+      });
+    } else if (node.name === "arguments" && !inFunction) {
+      out.push({
+        message: "the loader's arguments outside a function",
+        position: $position(source, node),
+      });
+    }
+    return;
+  }
+  if (
+    type === "CallExpression" &&
+    node.callee !== null &&
+    typeof node.callee === "object" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === "eval"
+  ) {
+    // The optional call counts too: with nothing shadowing the name, its
+    // callee is still the evaluator, and it sees the loader's parameters.
+    out.push({
+      message: "a direct eval, which sees the loader's bindings",
+      position: $position(source, node),
+    });
+  }
+  const nested =
+    inFunction ||
+    type === "FunctionDeclaration" ||
+    type === "FunctionExpression";
+  for (const key of Object.keys(node)) {
+    if (
+      key === "loc" ||
+      (key === "property" && type === "MemberExpression" && node.computed !== true) ||
+      (key === "key" &&
+        node.computed !== true &&
+        (type === "Property" ||
+          type === "MethodDefinition" ||
+          type === "PropertyDefinition"))
+    ) {
+      continue;
+    }
+    $reaches(source, node[key], nested, out);
+  }
+}
+
 /** tehas:engine/parse parse-file: the specifiers the source names, or a
  * thrown Error whose \`payload\` is the variant case the WIT's
  * \`parse-error\` holds. The parse never answers a list that silently
  * misses an import the runtime would follow: a dynamic \`import\` it
  * cannot name is the error with its position, in either form (a script
- * has no \`import\` declarations, and its \`import()\` calls run). The
+ * has no \`import\` declarations, and its \`import()\` calls run). In
+ * module form the loader's own bindings stand in the source's scope, so
+ * a source that can name one, use \`arguments\` outside a function, or
+ * call \`eval\` directly cannot have its imports named: it is the same
+ * error, at the position of the reach, and its message names what was
+ * found. A script is read as a script: the reach is the loader's, not
+ * the file's. The
  * answer is \`loaded\` once any script was ever loaded on this instance:
  * the loaded script shares this realm and could change what the parser
  * stands on, so the operator instantiates one engine per vet. None of
@@ -222,6 +324,11 @@ function $parseFile(name, source, form) {
   const specifiers = [];
   const unnamed = [];
   $specifiers(source, ast, specifiers, unnamed);
+  if (form !== "script") {
+    // The module form is the one the loader serves, and the one whose
+    // bindings a source can name.
+    $reaches(source, ast, false, unnamed);
+  }
   if (unnamed.length > 0) {
     // The earliest call in the source is the error: any one of them
     // refuses the file, and the first is the one its reader tripped on.
@@ -285,10 +392,15 @@ const loads = engine.bootstrap.match(LOAD) ?? [];
 if (loads.length !== 1) {
   fail(`jco's bootstrap holds ${loads.length} script loads, not one: this build no longer matches it`);
 }
+const compiled = engine.bootstrap.match(NEW_FUNCTION) ?? [];
+if (compiled.length !== 1) {
+  fail(`jco's bootstrap holds ${compiled.length} compiled script lines, not one: this build no longer matches it`);
+}
 const bootstrap = engine.bootstrap
   .replace(TYPES, "const $1 = Object.freeze({});")
   .replace(PARSE, () => PARSE_NATIVE)
-  .replace(LOAD, () => LOAD_GUARDED);
+  .replace(LOAD, () => LOAD_GUARDED)
+  .replace(NEW_FUNCTION, () => NEW_FUNCTION_STRICT);
 
 const acornText = await readFile(ACORN, "utf8");
 if ((acornText.match(/^export /gm) ?? []).length !== 1 || !/^export \{[^}]*\bparse\b[^}]*\};\s*$/m.test(acornText)) {
@@ -303,6 +415,33 @@ const witPath = join(dir, "engine.wit");
 await writeFile(witPath, engine.wit);
 const bundle = `${bootstrap}\n${acornText.replace(/^export \{[^}]*\};\s*$/m, "")}\nconst $acorn = { parse };\n${PARSE_IMPL}`;
 await writeFile(join(dir, "engine.js"), bundle);
+// The laws (tools/engine/laws.mjs): what the engine must never let a
+// source reach. The bundle is copied under the system's temporary
+// directory, never into the out dir, with the world's imports stubbed to
+// frozen empty objects, and read by node as the ES module it is; the
+// parse and the loader answer the laws from that copy. A copy still
+// holding an import at its top level is no longer the shape this file
+// stubs, which is as much a build failure as a failed law. The copy goes
+// before componentize: a failed law builds no wasm.
+const copyText = bundle.replace(
+  /^import \* as (\$import\d+) from "tehas:plugin\/[^"]+";$/gm,
+  "const $1 = Object.freeze({});",
+);
+if (/^import /m.test(copyText)) {
+  fail("the bundle holds an import this file does not stub, so the laws would not read the engine it builds");
+}
+const copyDir = await mkdtemp(join(tmpdir(), "tehas-engine-laws-"));
+try {
+  const copyPath = join(copyDir, "engine.js");
+  await writeFile(copyPath, copyText);
+  const copy = await import(pathToFileURL(copyPath).href);
+  const failed = check(copy.parse, copy.scriptLoader, NEW_FUNCTION);
+  if (failed.length > 0) {
+    fail(`the engine's laws failed:\n  ${failed.join("\n  ")}`);
+  }
+} finally {
+  await rm(copyDir, { recursive: true, force: true });
+}
 // componentize-js reads the WIT through the shim's filesystem, as jco grants it.
 if (preopens.getDirectories().length === 0) {
   _addPreopen("/", "/");

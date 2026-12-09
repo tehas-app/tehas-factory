@@ -18,7 +18,8 @@ interface parse {
     script,
   }
 
-  /// Where the parse stopped, or where an import it cannot name begins.
+  /// Where the parse stopped, or where an import it cannot name, or a
+  /// reach into the loader's bindings, begins.
   /// `column` and `offset` count UTF-16 code units from the start of the
   /// source, as the bundled parser (acorn) counts them: they are not
   /// UTF-8 byte offsets, so a caller holding bytes converts before use.
@@ -43,8 +44,18 @@ interface parse {
   /// a template with expressions, any other expression. The parse cannot
   /// name that import, so it names none of them in a list that would
   /// leave it out: it answers this error with the position of the call.
+  ///
+  /// In module form this error answers one more thing. The loader hands
+  /// the plugin's module three of its own bindings as parameters, and a
+  /// module that can name one can call the host with the loader's import:
+  /// a reference to `$import`, `$exports` or `$exportAll`, a use of
+  /// `arguments` outside a function, or a direct `eval`. Such a source
+  /// cannot have its imports named at all, so the parse answers this
+  /// error at the position of the reach instead of a list.
   record unnamed-import {
-    /// How the argument is written, as the parse read it.
+    /// What the parse found, as it read it: for a dynamic `import`, how
+    /// the argument is written; for a reach into the loader's bindings,
+    /// what was reached.
     message: string,
     position: position,
   }
@@ -54,7 +65,8 @@ interface parse {
   variant parse-error {
     /// The source does not parse as the given form.
     syntax(syntax-error),
-    /// The source holds a dynamic `import` the parse cannot name.
+    /// The source holds a dynamic `import` the parse cannot name, or, in
+    /// module form, a source that can reach the loader's own bindings.
     unnamed-import(unnamed-import),
     /// `jco:script-engine/script-loader`'s `load` has been called on this
     /// instance: see `parse-file`.
@@ -70,7 +82,15 @@ interface parse {
   /// `import` names a specifier when it is written as a string literal or
   /// as a template literal without expressions, whose text is recorded;
   /// any other argument is the `unnamed-import` error, so a list is never
-  /// silently short of an import the source makes. Specifiers are
+  /// silently short of an import the source makes. The module form is read
+  /// the way the loader reads it: the loader hands the plugin's module its
+  /// own bindings as parameters, so a module that references `$import`,
+  /// `$exports` or `$exportAll`, uses `arguments` outside a function, or
+  /// calls `eval` directly is the `unnamed-import` error too, at the
+  /// position of the reach: such a source could call the host past the
+  /// parse, and no list of its imports is an answer. The loader reads the
+  /// source strictly, as a module is read, so no function a script defines
+  /// can walk from its caller up to the loader's frame. Specifiers are
   /// recorded, never resolved. The answer is a `syntax` error when the
   /// source does not parse, with where the parser stopped. None of the
   /// source runs.
