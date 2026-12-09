@@ -28,6 +28,6 @@ nothing behind, so a plugin that keeps more than that between runs
 must keep the rest of its files elsewhere. The total and the 10,000
 entries are checked per write, not across writes that race: racing
 writers can take `/state` past its total by at most the 256 MiB cap of
-a write per racing writer, and past 10,000 entries by at most the 65
+a write per racing writer, and past 10,000 entries by at most the 64
 entries of a write per racing writer. Past a bound every new write answers `too-large`
 until the plugin removes files, which its `keep` grant lets it do.
