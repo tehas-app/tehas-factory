@@ -33,8 +33,7 @@ elf_aarch64='\177ELF\000\000\000\000\000\000\000\000\000\000\000\000\000\000\267
 # host does with the file. The three that are only installed carry their text,
 # which an assertion quotes back from the host's copy.
 for p in console analytics mcp attach; do
-  { printf '%b' "$elf_x86_64"; printf '%s of the release\n' "$p"; } >"$build/$p"
-  chmod 755 "$build/$p"
+  { printf '%b' "$elf_x86_64"; printf '%s of the release\n' "$p"; } >"$build/$p" && chmod 755 "$build/$p"
 done
 # The store is the program install.sh runs, so its file has to answer to two
 # readers at once: the pack, which asks the two bytes at offset 18 which machine
@@ -47,28 +46,14 @@ done
 # which records the call the case below reads back and answers as the store
 # does. pack_tree puts the script into the tree it unpacks, since the pack
 # copies into libexec/ whatever the pack was given.
-{
-  printf '%b' "$elf_x86_64"
-  printf 'the store of the release\n'
-} >"$build/store"
-chmod 755 "$build/store"
-t_stub store '
-case $1 in
-  init) echo "{\"api\":1,\"verb\":\"init\",\"ok\":true,\"schema\":1,\"created\":true}" ;;
-  migrate) echo "{\"api\":1,\"verb\":\"migrate\",\"ok\":true,\"from\":1,\"to\":1,\"backup\":\"$T/tehas-1-0.db\"}" ;;
-esac
-'
+{ printf '%b' "$elf_x86_64"; printf 'the store of the release\n'; } >"$build/store" && chmod 755 "$build/store"
+t_stub store 'case $1 in init) echo "{\"api\":1,\"verb\":\"init\",\"ok\":true,\"schema\":1,\"created\":true}" ;; migrate) echo "{\"api\":1,\"verb\":\"migrate\",\"ok\":true,\"from\":1,\"to\":1,\"backup\":\"$T/tehas-1-0.db\"}" ;; esac'
 # The script of PATH is the program the host runs. The one word the release's
 # own copy of the store carries is put at its head, after the shebang, so the
 # file the pack was handed and the file the host runs differ by the header alone
 # and an assertion can compare the two with cmp.
-{
-  head -n 1 "$T/bin/store"
-  printf '# store of the release\n'
-  tail -n +2 "$T/bin/store"
-} >"$T/bin/store.body"
-mv "$T/bin/store.body" "$T/bin/store"
-chmod 755 "$T/bin/store"
+{ head -n 1 "$T/bin/store"; printf '# store of the release\n'; tail -n +2 "$T/bin/store"; } >"$T/bin/store.body"
+mv "$T/bin/store.body" "$T/bin/store" && chmod 755 "$T/bin/store"
 pack_tree() { # [pack arguments]
   rm -rf "$T/dist" "$T/rel"
   # No --arch, so the pack wants x86_64 programs: the header above is what makes
@@ -108,8 +93,7 @@ t_case "a release whose program is built for the other machine is refused"
 # The pack, not install.sh, is what reads the header: a tarball named for one
 # architecture and filled with programs of the other is refused before it
 # exists, so there is nothing here to unpack, install or run.
-{ printf '%b' "$elf_aarch64"; printf 'console of the other machine\n'; } >"$build/wrong"
-chmod 755 "$build/wrong"
+{ printf '%b' "$elf_aarch64"; printf 'console of the other machine\n'; } >"$build/wrong" && chmod 755 "$build/wrong"
 rm -rf "$T/dist" "$T/rel"
 t_run "TEHAS_PACK_ROOT='$T_ROOT' '$T_ROOT/scripts/pack-release.sh' v9.9.9 '$T/dist' \
   --console '$build/wrong' --commit '$T_COMMIT'"
@@ -185,5 +169,20 @@ if [ "$(uname -m)" = x86_64 ]; then
 else
   t_skip "the pack here wants an x86_64 console"
 fi
+
+# The adapter's host and its component come only with the feature, and only a
+# release carries the component: a checkout builds none. The feature is still
+# building, so the test names it with TEHAS_TEST_FEATURES as steps_test.sh names
+# plugins, and the two files go into the packed tree beside the other programs.
+t_case "a release with the adapter on installs the adapter host and its component"
+pack_tree --store "$build/store"
+echo 'the adapter host of the release' >"$tree/libexec/tehas-adapter" && chmod 755 "$tree/libexec/tehas-adapter"
+mkdir -p "$tree/libexec/adapter" && echo 'the component of the release' >"$tree/libexec/adapter/adapter.wasm"
+fresh
+instance
+t_run "TEHAS_TEST_FEATURES=adapter '$tree/install.sh'"
+t_eq "$t_rc" 0
+t_eq "$(test -x "$th/libexec/tehas-adapter" && echo yes)" yes
+t_eq "$(cmp -s "$tree/libexec/adapter/adapter.wasm" "$th/libexec/adapter/adapter.wasm" && stat -c %a "$th/libexec/adapter/adapter.wasm")" 644
 
 t_done
