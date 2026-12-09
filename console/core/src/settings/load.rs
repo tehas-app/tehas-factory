@@ -26,7 +26,6 @@
 
 use super::renamed;
 use super::rules::{self, When, HOST, ROLES, SWITCH_WORDS, TABLE};
-use crate::driver::Driver;
 use crate::features;
 use crate::home::State;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1153,10 +1152,12 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     features::refuse_building(&|name| vars.text(name))
         .map_err(|why| format!("{why} (see {file})"))?;
     building.map_err(|why| format!("{why} (see {file})"))?;
-    if vars.text("TEHAS_DRIVER") == Driver::Lean.word() {
-        features::needs("lean", "TEHAS_DRIVER=lean", &|name| vars.text(name)).map_err(|why| {
-            format!("{why}; set TEHAS_DRIVER to classic or take the line out (see {file})")
-        })?;
+    // Lean is the only driver since 2.2: the switch has no off state, so a
+    // line that says off is a mistake the operator sees, like a retired name.
+    if rules::switch(&vars.text("TEHAS_LEAN")) == Some(false) {
+        return Err(format!(
+            "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on (see {file})"
+        ));
     }
     together(vars, &file)?;
     last(vars);
@@ -1468,28 +1469,24 @@ mod tests {
     }
 
     #[test]
-    fn the_lean_switch_set_on_stops_the_load_and_so_does_a_lean_default() {
-        let got = refused(&["TEHAS_LEAN=on"]);
-        assert_eq!(
-            got,
-            format!("TEHAS_LEAN is on and lean is still being built in this release: set it to off or take the line out (see {FILE})")
+    fn lean_is_on_when_unset_and_only_a_line_of_off_stops_the_load() {
+        // Lean ships in 2.2: unset is on, on loads, and only off is refused.
+        assert_eq!(loads(&[]).text("TEHAS_LEAN"), "1");
+        assert_eq!(loads(&["TEHAS_LEAN=on"]).text("TEHAS_LEAN"), "1");
+        assert_eq!(loads(&["TEHAS_LEAN=1"]).text("TEHAS_LEAN"), "1");
+        assert_eq!(loads(&["TEHAS_DRIVER=classic"]).text("TEHAS_LEAN"), "1");
+        assert_eq!(loads(&["TEHAS_DRIVER=lean"]).text("TEHAS_LEAN"), "1");
+        let off = format!("TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on (see {FILE})");
+        for line in ["TEHAS_LEAN=off", "TEHAS_LEAN=0"] {
+            assert_eq!(refused(&[line]), off, "{line}");
+        }
+        // A value outside the switch words is refused as a bad value, as any
+        // other switch's.
+        assert!(
+            refused(&["TEHAS_LEAN=yes"]).starts_with("TEHAS_LEAN is not valid: expected on or off")
         );
-        assert_eq!(
-            refused(&["TEHAS_DRIVER=lean"]),
-            format!("TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release; set TEHAS_DRIVER to classic or take the line out (see {FILE})")
-        );
-        let vars = loads(&["TEHAS_DRIVER=classic"]);
-        assert_eq!(vars.text("TEHAS_LEAN"), "0");
-        assert_eq!(vars.text("TEHAS_DRIVER"), "classic");
-        let lean = || start(&[(crate::features::TEST_VAR, "lean")]);
-        let mut host = Fake::with(&["TEHAS_DRIVER=lean"]);
-        assert_eq!(
-            load(&mut lean(), &mut host, "1000"),
-            Err(format!("TEHAS_DRIVER=lean needs the feature lean: set TEHAS_LEAN=on; set TEHAS_DRIVER to classic or take the line out (see {FILE})"))
-        );
-        let mut vars = lean();
-        let mut host = Fake::with(&["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
-        assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
+        // A lean default loads: the driver word and the switch stand together.
+        let vars = loads(&["TEHAS_DRIVER=lean"]);
         assert_eq!(vars.text("TEHAS_LEAN"), "1");
         assert_eq!(vars.text("TEHAS_DRIVER"), "lean");
     }

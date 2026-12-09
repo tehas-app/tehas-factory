@@ -24,9 +24,8 @@ fn question() -> &'static str {
     label_of("State::Question")
 }
 
-/// lean is still being built: a test build turns it on, after reset().
+/// lean on by its switch, as a release instance has it since 2.2.
 fn lean_on(w: &World) {
-    w.env("TEHAS_TEST_FEATURES", "lean");
     w.slots(1, &["TEHAS_LEAN=on"]);
 }
 
@@ -166,8 +165,9 @@ fn a_lean_start_whose_body_holds_the_block_is_started() {
 }
 
 #[test]
-fn with_lean_off_tehas_lean_starts_nothing_classic_included_and_says_why_once() {
+fn a_lean_start_of_a_world_that_leaves_the_switch_out_starts() {
     let w = World::new("lean");
+    w.slots(1, &[]);
     w.fx_json(
         "ready.json",
         &json!([{"number": 7, "labels": [{"name": READY}, {"name": lean()}]}]),
@@ -176,32 +176,38 @@ fn with_lean_off_tehas_lean_starts_nothing_classic_included_and_says_why_once() 
     w.fx("issue-7.json", BLOCK_BODY);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "");
-    has(
-        &r.out,
-        &format!(
-            "skip #7: {} asks for the lean driver, still being built in this release",
-            lean()
-        ),
-    );
-    let gh = w.gh();
-    assert!(w.off(7, Mark::Act(Act::Approve)), "{:?}", w.writes_of(7));
-    lacks(&gh, &format!("--remove-label {}", lean()));
-    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue and started nothing: `{}` asks for the lean driver, which is still being built in this release, and tehas does not run classic in its place.", lean())), "{:?}", w.said(7));
-    assert_eq!(w.notes(7), 1, "{gh}");
+    assert_eq!(w.started(), "7 ");
+    assert_eq!(w.approval(".driver", 7), "lean");
 }
 
 #[test]
-fn with_lean_off_a_lean_default_stops_the_poll_with_78_before_it_calls_github() {
+fn tehas_lean_off_stops_the_poll_with_78_before_it_calls_github() {
     let w = World::new("lean");
-    w.slots(1, &["TEHAS_DRIVER=lean"]);
+    w.slots(1, &["TEHAS_LEAN=off"]);
+    w.fx_json(
+        "ready.json",
+        &json!([{"number": 7, "labels": [{"name": READY}, {"name": lean()}]}]),
+    );
+    w.label_events(7, &[format!("{}=alice", lean()).as_str()]);
+    w.fx("issue-7.json", BLOCK_BODY);
     let r = w.poll();
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release",
+        "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on",
     );
     assert_eq!(w.gh(), "");
+    assert_eq!(w.started(), "");
+}
+
+#[test]
+fn a_lean_default_no_longer_stops_the_poll() {
+    let w = World::new("lean");
+    w.slots(1, &["TEHAS_DRIVER=lean"]);
+    w.fx("ready.json", "[]");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "TEHAS_DRIVER=lean needs the feature lean");
 }
 
 fn classic() -> &'static str {
@@ -257,7 +263,6 @@ fn a_fresh_ready_after_a_lean_cycle_starts_on_lean_again() {
 #[test]
 fn a_fresh_ready_after_a_classic_cycle_under_a_lean_default_starts_on_classic_again() {
     let w = World::new("lean");
-    w.env("TEHAS_TEST_FEATURES", "lean");
     w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
     started_once(&w, classic());
     let r = w.poll();

@@ -609,7 +609,6 @@ fn a_refresh_of_a_record_that_names_no_driver_under_a_lean_default_runs_lean() {
         "refresh-lean-default",
         &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"],
     );
-    w.env("TEHAS_TEST_FEATURES", "lean");
     let body = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```\n\nMake it fast.";
     let sum = format!("{:x}", Sha256::digest(body.as_bytes()));
     w.fx_json(

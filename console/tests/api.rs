@@ -198,8 +198,8 @@ fn json_the_version_the_release_the_repository_and_the_features() {
             format!("{gone} null")
         );
     }
-    assert_eq!(raw(".features | last", o), "config-set");
-    assert_eq!(raw(".features | length", o), "34");
+    assert_eq!(raw(".features | last", o), "lean");
+    assert_eq!(raw(".features | length", o), "35");
     assert_eq!(raw(r#".features | index("host-bridge-tokens")"#, o), "null");
     // Every word of features is in the manual's example and has its own
     // entry, with what it is, in the manual's row of features.
@@ -339,16 +339,18 @@ fn json_every_word_and_field_of_0_30_is_still_there_or_a_row_of_the_renames_file
 }
 
 #[test]
-fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_features() {
+fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off() {
     let w = host("flags");
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
+    // Lean ships in 2.2 and its switch is on with the line left out, so the
+    // host of the minimal instance reports it on, and its word is in features.
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":false,"plugins":false,"adapter":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":true,"plugins":false,"adapter":false,"work-orders":false,"remote-runner":false}"#
     );
-    assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
+    assert_eq!(raw(r#".features | index("lean")"#, &r.out), "34");
     assert_eq!(
         raw(r#"keys_unsorted | join(" ")"#, &r.out),
         "api tehas commit repo features flags millwright poll store"
@@ -356,33 +358,46 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     let r = api(&w, &[]);
     has(
         &r.out,
-        "flags       lean=off plugins=off adapter=off work-orders=off remote-runner=off",
+        "flags       lean=on plugins=off adapter=off work-orders=off remote-runner=off",
     );
 }
 
 #[test]
 fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
-    let w = host("lean-test");
+    let w = host("plugins-test");
     installed(&w, "v0.8.0+cb6912a");
-    minimal_env(&w, &["TEHAS_LEAN=on"]);
-    w.set_env(&["TEHAS_TEST_FEATURES=lean"]);
+    minimal_env(&w, &["TEHAS_PLUGIN=on"]);
+    w.set_env(&["TEHAS_TEST_FEATURES=plugins"]);
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":true,"plugins":false,"adapter":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":true,"plugins":true,"adapter":false,"work-orders":false,"remote-runner":false}"#
     );
-    assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
+    assert_eq!(raw(r#".features | index("plugins")"#, &r.out), "null");
+}
+
+#[test]
+fn tehas_lean_off_is_refused_with_78_and_names_the_only_driver() {
+    let w = host("lean-off");
+    installed(&w, "v0.8.0+cb6912a");
+    minimal_env(&w, &["TEHAS_LEAN=off"]);
+    let r = api(&w, &["--json"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "TEHAS_LEAN is off and lean has been the only driver since 2.2",
+    );
 }
 
 #[test]
 fn a_building_feature_switched_on_is_refused_with_78_and_its_name() {
-    let w = host("lean-on");
+    let w = host("plugin-on");
     installed(&w, "v0.8.0+cb6912a");
-    minimal_env(&w, &["TEHAS_LEAN=on"]);
+    minimal_env(&w, &["TEHAS_PLUGIN=on"]);
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "lean is still being built");
+    has(&r.out, "plugins is still being built");
 }
 
 #[test]
@@ -651,7 +666,7 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
         )),
         [
             ".zz: not in the schema",
-            r#".features[34]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
+            r#".features[35]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
             ".flags.lean: string, not boolean",
         ]
         .join("\n")
@@ -672,7 +687,16 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
 #[test]
 fn schema_a_building_features_key_is_not_required_in_flags() {
     let sample = read(&api_file("api.sample.json"));
-    assert_eq!(fits(&jq("del(.flags.plugins, .flags.lean)", &sample)), "");
+    // A building feature's key may go; the shipped lean's may not: it is in
+    // `features` and the schema requires it.
+    assert_eq!(
+        fits(&jq("del(.flags.plugins, .flags.adapter)", &sample)),
+        ""
+    );
+    assert_eq!(
+        fits(&jq("del(.flags.lean)", &sample)),
+        ".flags: lean is missing"
+    );
 }
 
 #[test]
@@ -682,11 +706,13 @@ fn json_features_is_api_features_txt_word_for_word_and_in_its_order() {
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(jq(".features", &r.out), pinned_features());
-    // A building feature is a key of flags and never a word of the list.
+    // A key of flags is a word of the list exactly when its feature ships:
+    // a building one is a flag and never a word, a shipped one is both.
     let list = read(&api_file("features.txt"));
+    let shipped = tehas_core::features::shipped();
     for name in raw(".flags | keys[]", &r.out).lines() {
-        let n = list.lines().filter(|l| *l == name).count();
-        assert_eq!(format!("{name} {n}"), format!("{name} 0"));
+        let word = list.lines().any(|l| l == name);
+        assert_eq!(word, shipped.contains(&name), "{name}");
     }
 }
 

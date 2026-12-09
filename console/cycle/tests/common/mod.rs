@@ -295,7 +295,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("TEHAS_CYCLE_RETRY_WAIT", "0"),
     ("TEHAS_DRIVER", "classic"),
     ("TEHAS_GITHUB_APP_ID", "1"),
-    ("TEHAS_LEAN", "0"),
+    ("TEHAS_LEAN", "1"),
     ("TEHAS_MAX_CYCLES", "127"),
     ("TEHAS_MILLWRIGHT_LOGIN", "tehas-bot[bot]"),
     ("TEHAS_READ_ONLY", "0"),

@@ -62,8 +62,10 @@ pub struct Settings {
     /// TEHAS_DRIVER=lean: a start no driver label chose runs lean, and
     /// `tehas:classic` is the choice against it.
     pub driver_default: Driver,
-    /// The `lean` feature is on. Off, a start that would run lean starts
-    /// nothing and says why; classic never runs in its place.
+    /// The `lean` feature is on: since 2.2 it is, unless the settings say
+    /// `TEHAS_LEAN=off`, which [`Settings::refused`] stops before the poll
+    /// reads GitHub. A start that would run lean with it off starts nothing;
+    /// classic never runs in its place.
     pub lean: bool,
 }
 
@@ -131,7 +133,11 @@ impl Settings {
             libexec: s("libexec", "/home/tehas/tehas/libexec"),
             keep_days: n("TEHAS_WORKSPACE_KEEP_DAYS", 7).max(1) as u64,
             driver_default: Driver::default_of(&s("TEHAS_DRIVER", "classic")),
-            lean: tehas_core::features::on_in("lean", &|k| s(k, "")),
+            // Lean is the only driver since 2.2: unset is on, and the rules
+            // default exports `1`. `off` is refused before the poll reads this.
+            lean: tehas_core::features::on_in("lean", &|k| {
+                s(k, if k == "TEHAS_LEAN" { "on" } else { "" })
+            }),
         }
     }
 
@@ -149,11 +155,18 @@ impl Settings {
         if !driver.is_empty() && Driver::named(driver).is_none() {
             return Some("TEHAS_DRIVER is not valid: expected classic or lean".into());
         }
-        if driver == Driver::Lean.word() {
-            let get = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-            if let Err(why) = tehas_core::features::needs("lean", "TEHAS_DRIVER=lean", &get) {
-                return Some(why);
-            }
+        // Lean is the only driver since 2.2: the switch has no off state, and
+        // the load refuses a line of `off`; a run with no load before it must
+        // stop the same way, before GitHub.
+        let lean = v.get("TEHAS_LEAN").and_then(Value::as_str).unwrap_or("");
+        if !lean.is_empty() && tehas_core::settings::rules::switch(lean).is_none() {
+            return Some("TEHAS_LEAN is not valid: expected on or off".into());
+        }
+        if tehas_core::settings::rules::switch(lean) == Some(false) {
+            return Some(
+                "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on"
+                    .into(),
+            );
         }
         let comment = v
             .get("TEHAS_COMMENT_APPROVAL")
@@ -226,19 +239,30 @@ mod tests {
     }
 
     #[test]
-    fn lean_is_on_only_where_the_registry_lets_it_be_and_a_lean_default_needs_it() {
-        assert!(!Settings::parse(&json!({})).lean);
-        assert!(!Settings::parse(&json!({"TEHAS_LEAN": "1"})).lean);
-        let tested = json!({"TEHAS_LEAN": "1", "TEHAS_TEST_FEATURES": "lean"});
-        assert!(Settings::parse(&tested).lean);
+    fn lean_is_on_since_2_2_and_only_a_line_of_off_is_refused() {
+        assert!(Settings::parse(&json!({})).lean);
+        assert!(Settings::parse(&json!({"TEHAS_LEAN": "1"})).lean);
+        assert!(Settings::parse(&json!({"TEHAS_LEAN": "on"})).lean);
+        assert!(!Settings::parse(&json!({"TEHAS_LEAN": "off"})).lean);
+        assert_eq!(Settings::refused(&json!({})), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_LEAN": "on"})), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "lean"})), None);
+        let off = "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on";
         assert_eq!(
-            Settings::refused(&json!({"TEHAS_DRIVER": "lean", "TEHAS_LEAN": "1"})).as_deref(),
-            Some("TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release")
+            Settings::refused(&json!({"TEHAS_LEAN": "off"})).as_deref(),
+            Some(off)
         );
-        let off = json!({"TEHAS_DRIVER": "lean", "TEHAS_TEST_FEATURES": "lean"});
         assert_eq!(
-            Settings::refused(&off).as_deref(),
-            Some("TEHAS_DRIVER=lean needs the feature lean: set TEHAS_LEAN=on")
+            Settings::refused(&json!({"TEHAS_LEAN": "0"})).as_deref(),
+            Some(off)
+        );
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_DRIVER": "lean", "TEHAS_LEAN": "off"})).as_deref(),
+            Some(off)
+        );
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_LEAN": "yes"})).as_deref(),
+            Some("TEHAS_LEAN is not valid: expected on or off")
         );
     }
 
@@ -273,9 +297,7 @@ mod tests {
         assert_eq!(default(json!({})), Driver::Classic);
         assert_eq!(default(json!({"TEHAS_DRIVER": "classic"})), Driver::Classic);
         assert_eq!(default(json!({"TEHAS_DRIVER": "lean"})), Driver::Lean);
-        let lean =
-            json!({"TEHAS_DRIVER": "lean", "TEHAS_LEAN": "1", "TEHAS_TEST_FEATURES": "lean"});
-        assert_eq!(Settings::refused(&lean), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "lean"})), None);
         assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "classic"})), None);
         for bad in ["Lean", "work-lean", " lean"] {
             assert_eq!(

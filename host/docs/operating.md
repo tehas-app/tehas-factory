@@ -448,15 +448,14 @@ does. See [Commands](/tools).
 
 ### Choosing the driver
 
-The lean driver is a feature still being built (`lean` in
-[`tehas api --json`](/api#tehas-api) `flags`). A release runs every cycle on
-classic: `TEHAS_LEAN=on` and `TEHAS_DRIVER=lean` each stop every command with
-78 and name the feature, and `tehas work --driver lean` exits 78. `tehas:lean`
-starts nothing and does not fall back to classic: the poll takes `tehas:ready`
-off and says lean is still being built; an allowed account takes `tehas:lean`
-off to run the issue on classic. A retry, an outage retry or a refresh that
-follows a lean start is refused the same way. `tehas:classic` works as before.
-The rest of this section is how the driver is chosen once lean is on.
+The lean driver ships in 2.2 and is on (`lean` in
+[`tehas api --json`](/api#tehas-api) `flags`). It has been the only driver
+since 2.2, so the switch has no off state: a line of `TEHAS_LEAN=off` stops
+every command with 78 and says to take the line out or set it to on.
+`tehas:lean` starts an issue on lean, `TEHAS_DRIVER=lean` makes lean the
+default for starts with no driver label, and `tehas work --driver lean` runs
+lean. `tehas:classic` works as before. The rest of this section is how the
+driver is chosen.
 
 A cycle runs on the classic driver unless a person chooses lean for that issue
 with `tehas:lean`. The label starts nothing: `tehas:ready` still does that.
@@ -2479,10 +2478,9 @@ most stop every command with 78; the exceptions are noted:
 - `cross-project` is no longer used. It stays on GitHub until you delete it.
 - `tehas:improvement` stays, described as filed by the factory.
 - `tehas:classic` is new; `tehas labels` makes it.
-- `tehas:lean` starts nothing while the lean driver is still being built: the
-  poll takes off the label that asked for the start and says why once.
-  `tehas:lean` stays on until you take it off; take it off any issue that
-  should run on classic.
+- `tehas:lean` starts the issue on the lean driver, the only driver since
+  2.2. `tehas:classic` runs it on classic. An issue with both labels starts
+  nothing; take off the one you do not mean.
 
 **Command forms.** Change scripts and notes that call the old forms:
 

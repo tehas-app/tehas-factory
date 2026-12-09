@@ -3,8 +3,7 @@
  "later": [],
  "not_ported": [],
  "settings": {
-  "TEHAS_LEAN": "on",
-  "TEHAS_TEST_FEATURES": "lean"
+  "TEHAS_LEAN": "on"
  },
  "cases": [
   {
@@ -4671,7 +4670,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: tehas:lean asks for the lean driver, still being built in this release; nothing starts until it comes off"
+     "skip #7: tehas:lean asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"
     ],
     "actions": [
      {
@@ -4679,7 +4678,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` asks for the lean driver, which is still being built in this release, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -4697,7 +4696,7 @@
     "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "settings": {
-    "TEHAS_TEST_FEATURES": ""
+    "TEHAS_LEAN": "off"
    }
   },
   {
@@ -4714,7 +4713,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "would take tehas:ready off #7: tehas:lean asks for lean, still being built in this release"
+     "would take tehas:ready off #7: tehas:lean asks for lean, which TEHAS_LEAN is off for"
     ],
     "nothing": true
    },
@@ -4722,7 +4721,7 @@
     "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "settings": {
-    "TEHAS_TEST_FEATURES": ""
+    "TEHAS_LEAN": "off"
    },
    "dry": true
   },
@@ -4749,7 +4748,7 @@
     ]
    },
    "settings": {
-    "TEHAS_TEST_FEATURES": ""
+    "TEHAS_LEAN": "off"
    }
   },
   {
@@ -4782,7 +4781,7 @@
     ]
    },
    "settings": {
-    "TEHAS_TEST_FEATURES": ""
+    "TEHAS_LEAN": "off"
    }
   },
   {
@@ -4798,12 +4797,12 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: tehas:lean asks for the lean driver, still being built in this release; nothing starts until it comes off"
+     "skip #7: tehas:lean asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"
     ],
     "actions": [
      {
       "issue": 7,
-      "say": "Retry was asked for and nothing was started: `tehas:lean` asks for the lean driver, which is still being built in this release, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
+      "say": "Retry was asked for and nothing was started: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
      }
     ],
     "no_actions": [
@@ -4855,7 +4854,7 @@
     }
    },
    "settings": {
-    "TEHAS_TEST_FEATURES": ""
+    "TEHAS_LEAN": "off"
    }
   },
   {
@@ -4916,7 +4915,7 @@
      },
      {
       "issue": 7,
-      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` asks for the lean driver, which is still being built in this release, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
+      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -4965,14 +4964,14 @@
     }
    },
    "settings": {
-    "TEHAS_TEST_FEATURES": ""
+    "TEHAS_LEAN": "off"
    }
   },
   {
    "case": "lean off: a refresh that follows a lean start is dropped and says why",
    "settings": {
     "TEHAS_MAX_CYCLES": 2,
-    "TEHAS_TEST_FEATURES": ""
+    "TEHAS_LEAN": "off"
    },
    "snapshot": {
     "ready": [],

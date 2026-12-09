@@ -647,23 +647,19 @@ for pair in "|classic" "TEHAS_DRIVER=|classic" "TEHAS_DRIVER=classic|classic"; d
   t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER]\""
   t_eq "$t_out" "rc=0 [${pair#*|}]"
 done
-# lean is still being built: a test build turns it on.
-t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=lean TEHAS_LEAN=on
-saved_env=(${T_ENV[@]+"${T_ENV[@]}"})
-T_ENV=(${T_ENV[@]+"${T_ENV[@]}"} TEHAS_TEST_FEATURES=lean)
-t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER]\""
-t_eq "$t_out" "rc=0 [lean]"
-T_ENV=(${saved_env[@]+"${saved_env[@]}"})
+# lean ships in 2.2: a lean default loads with no switch line at all.
+t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=lean
+t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER] [\${TEHAS_LEAN:-unset}]\""
+t_eq "$t_out" "rc=0 [lean] [1]"
 t_instance "${T_MINIMAL[@]}"
 
-t_case "lean is still being built: its switch and a lean default stop every command"
+t_case "lean is on with the line left out, and only a line of off stops every command"
 t_instance "${T_MINIMAL[@]}" TEHAS_LEAN=on
+t_run "$load; echo rc=\$? \"[\$TEHAS_LEAN]\""
+t_eq "$t_out" "rc=0 [1]"
+t_instance "${T_MINIMAL[@]}" TEHAS_LEAN=off
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_LEAN is on and lean is still being built in this release: set it to off or take the line out"
-t_contains "$t_out" "rc=78"
-t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=lean
-t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release; set TEHAS_DRIVER to classic or take the line out"
+t_contains "$t_out" "tehas: TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 

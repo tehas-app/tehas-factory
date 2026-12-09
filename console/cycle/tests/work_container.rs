@@ -1442,11 +1442,17 @@ fn driver(name: &str) -> World {
     w
 }
 
-/// lean on, as a test build may turn it on.
+/// lean on by the switch, as a release instance has it since 2.2.
 fn lean_on(name: &str) -> World {
     let w = driver(name);
-    w.env("TEHAS_TEST_FEATURES", "lean");
     w.minimal(&[ALIAS, "TEHAS_LEAN=on"]);
+    w
+}
+
+/// the settings of a run that says `TEHAS_LEAN=off`, which the load refuses.
+fn lean_off(name: &str) -> World {
+    let w = driver(name);
+    w.minimal(&[ALIAS, "TEHAS_LEAN=off"]);
     w
 }
 
@@ -1454,31 +1460,53 @@ fn cidfile_calls(w: &World) -> usize {
     count_lines(&w.calls(DOCKER_BIN), |l| l.contains("--cidfile"))
 }
 
-// lean is still being built: off, a lean start of any kind is 78, starts
-// nothing and never runs classic in its place.
+// Lean ships in 2.2: the switch is on with the line left out, and a line
+// that says off stops the load with 78 before any start, classic included.
 #[test]
-fn with_lean_off_driver_lean_is_78_starts_no_container_and_names_the_feature() {
-    let w = driver("lean-off");
+fn with_the_setting_unset_driver_lean_runs_work_lean() {
+    let w = driver("lean-unset");
+    caps_lean(&w);
+    let r = w.work(&["7", "--driver", "lean"]);
+    ok2(&r);
+    assert_eq!(verb_line(&w), lean(&w));
+}
+
+#[test]
+fn with_the_setting_unset_a_record_that_says_driver_lean_runs_work_lean() {
+    let w = driver("lean-unset-record");
+    caps_lean(&w);
+    lean_record(&w);
+    let r = w.work7();
+    ok2(&r);
+    assert_eq!(verb_line(&w), lean(&w));
+}
+
+#[test]
+fn tehas_lean_off_is_78_starts_no_container_and_names_the_only_driver() {
+    let w = lean_off("lean-off");
     caps_lean(&w);
     let r = w.work(&["7", "--driver", "lean"]);
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "tehas work: --driver lean needs the feature lean, and lean is still being built in this release; not starting a cycle");
+    has(
+        &r.out,
+        "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on",
+    );
     assert!(w.cycle_args().is_empty());
     assert_eq!(cidfile_calls(&w), 0);
 }
 
 #[test]
-fn with_lean_off_a_record_that_says_driver_lean_is_78_and_does_not_run_classic() {
-    let w = driver("lean-off-record");
+fn tehas_lean_off_stops_a_classic_start_too_before_anything_runs() {
+    let w = lean_off("lean-off-classic");
     caps_lean(&w);
-    lean_record(&w);
-    let r = w.work7();
+    let r = w.work(&["7", "--driver", "classic"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "the approval of #7, which names driver lean, needs the feature lean",
+        "TEHAS_LEAN is off and lean has been the only driver since 2.2",
     );
     assert!(w.cycle_args().is_empty());
+    assert_eq!(cidfile_calls(&w), 0);
 }
 
 #[test]

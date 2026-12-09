@@ -290,9 +290,13 @@ fn baseline() -> Vec<String> {
 
 #[test]
 fn a_building_features_setting_the_baseline_never_had_stays_out() {
-    assert!(building_setting("TEHAS_LEAN"));
+    assert!(building_setting("TEHAS_PLUGIN"));
     assert!(!building_setting("TEHAS_REPO"));
-    assert!(!surface().contains("setting TEHAS_LEAN"));
+    assert!(!surface().contains("setting TEHAS_PLUGIN"));
+    // Lean shipped in 2.2: its setting is on the surface and in the baseline.
+    assert!(!building_setting("TEHAS_LEAN"));
+    assert!(surface().contains("setting TEHAS_LEAN"));
+    assert!(baseline().contains(&"setting TEHAS_LEAN".to_string()));
 }
 
 #[test]
@@ -595,7 +599,7 @@ fn the_reads_leave_out_what_is_not_public() {
     let mut out = BTreeSet::new();
     settings(
         r#"{"required": ["TEHAS_REPO"], "roles": ["OPS"],
-            "settings": [{"name": "TEHAS_PLUGINS"}, {"name": "TEHAS_LEAN"}],
+            "settings": [{"name": "TEHAS_PLUGINS"}, {"name": "TEHAS_PLUGIN"}],
             "host": [{"name": "TEHAS_HOME"}]}"#,
         &mut out,
     );

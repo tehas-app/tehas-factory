@@ -327,7 +327,8 @@ pub const TABLE: &[Setting] = &[
         Rule::OneOf(&["classic", "lean"], "expected classic or lean"),
         "classic",
     ),
-    always("TEHAS_LEAN", SWITCH, "0"),
+    // On since 2.2, the only driver: the load refuses a line of `off`.
+    always("TEHAS_LEAN", SWITCH, "1"),
     always("TEHAS_READ_ONLY", SWITCH, "0"),
     // Decided 33 and 132 of the ports spec.
     always("TEHAS_CODE_HOST", ADAPTER, "github"),

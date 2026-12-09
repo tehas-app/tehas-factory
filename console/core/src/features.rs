@@ -38,9 +38,11 @@ pub struct Feature {
 }
 
 pub const FEATURES: &[Feature] = &[
+    // Ships in 2.2, and on: the only driver since then. A line of
+    // `TEHAS_LEAN=off` is refused by the load, not by this registry.
     Feature {
         name: "lean",
-        stage: Stage::Building,
+        stage: Stage::Shipped,
         setting: "TEHAS_LEAN",
         settings: &[],
         since: "v1.0.0-alpha.3",
@@ -410,14 +412,15 @@ mod tests {
             test_features_in(&vars(&[(TEST_VAR, " ")]), true, false),
             None
         );
+        // lean ships in 2.2: naming it says nothing, as naming no feature does.
         assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "plugins nothing lean")]), true, false),
-            tested(true, false, true, &["lean", "plugins"])
+            tested(true, false, true, &["plugins"])
         );
         // A release does not read it, and says what it names all the same.
         assert_eq!(
-            test_features_in(&vars(&[(TEST_VAR, "lean")]), false, false),
-            tested(false, false, true, &["lean"])
+            test_features_in(&vars(&[(TEST_VAR, "plugins")]), false, false),
+            tested(false, false, true, &["plugins"])
         );
         assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "nothing")]), true, false),
@@ -504,26 +507,28 @@ mod tests {
 
     #[test]
     fn a_building_setting_is_a_building_features_switch_or_own_setting() {
-        for name in ["TEHAS_PLUGIN", "TEHAS_PLUGINS", "TEHAS_LEAN"] {
+        for name in ["TEHAS_PLUGIN", "TEHAS_PLUGINS"] {
             assert!(building_setting(name), "{name}");
         }
-        for name in ["TEHAS_REPO", "TEHAS_DRIVER", "TEHAS_NOPE"] {
+        for name in ["TEHAS_REPO", "TEHAS_DRIVER", "TEHAS_LEAN", "TEHAS_NOPE"] {
             assert!(!building_setting(name), "{name}");
         }
     }
 
     #[test]
-    fn lean_is_building_and_follows_its_switch_only_in_a_test() {
+    fn lean_ships_and_follows_its_switch_in_every_build() {
         let name = "lean";
-        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
-        assert!(!shipped().contains(&name));
-        assert!(!on_in(name, &vars(&[("TEHAS_LEAN", "on")])));
-        let tested = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, name)]);
-        assert!(on_in(name, &tested));
-        assert_eq!(
-            refuse_building(&vars(&[("TEHAS_LEAN", "on")])),
-            Err("TEHAS_LEAN is on and lean is still being built in this release: set it to off or take the line out".to_string())
-        );
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped));
+        assert!(shipped().contains(&name));
+        for value in ["on", "1"] {
+            assert!(on_in(name, &vars(&[("TEHAS_LEAN", value)])), "{value}");
+        }
+        for value in ["off", "0", ""] {
+            assert!(!on_in(name, &vars(&[("TEHAS_LEAN", value)])), "{value}");
+        }
+        // A shipped switch is no refusal, and the test variable names nothing.
+        assert_eq!(refuse_building(&vars(&[("TEHAS_LEAN", "on")])), Ok(()));
+        assert_eq!(refuse_building(&vars(&[])), Ok(()));
     }
 
     #[test]
@@ -717,16 +722,11 @@ mod tests {
     #[test]
     fn a_part_that_needs_a_feature_names_it_and_its_switch() {
         let what = "TEHAS_DRIVER=lean";
+        // Lean ships in 2.2: its switch says the word, test variable or not.
+        assert_eq!(needs("lean", what, &vars(&[("TEHAS_LEAN", "on")])), Ok(()));
+        assert_eq!(needs("lean", what, &vars(&[("TEHAS_LEAN", "1")])), Ok(()));
         assert_eq!(
-            needs("lean", what, &vars(&[("TEHAS_LEAN", "on")])),
-            Err("TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release".to_string())
-        );
-        assert_eq!(
-            needs(
-                "lean",
-                what,
-                &vars(&[("TEHAS_LEAN", "off"), (TEST_VAR, "lean")])
-            ),
+            needs("lean", what, &vars(&[("TEHAS_LEAN", "off")])),
             Err("TEHAS_DRIVER=lean needs the feature lean: set TEHAS_LEAN=on".to_string())
         );
         let tested = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "lean")]);

@@ -210,9 +210,11 @@ enum Planned {
 /// [`driver_labels`]), or with `off` took an allowed account's off. With
 /// `both`, the issue carries both driver labels and nobody's choice is read.
 /// `lean_default` is `TEHAS_DRIVER=lean`, which says what runs with no label.
-/// With `building`, the start would run lean and the lean feature is not on
-/// in this release: nobody's choice is wrong, but nothing starts and classic
-/// does not run in its place.
+/// With `building`, the start would run lean and the instance has taken
+/// `TEHAS_LEAN` off: nobody's choice is wrong, but nothing starts and classic
+/// does not run in its place. The poll refuses that setting before GitHub
+/// ([`crate::Settings::refused`]), so this choice is the guard of a run that
+/// reads the settings without the load before it.
 struct Stranger {
     who: String,
     off: bool,
@@ -261,7 +263,7 @@ impl Stranger {
     /// What a start refused over it says on the issue.
     fn said(&self) -> String {
         if self.building {
-            return format!("`{LEAN}` asks for the lean driver, which is still being built in this release, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `{LEAN}` off");
+            return format!("`{LEAN}` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `{LEAN}` off");
         }
         if self.both {
             return format!("it carries both `{LEAN}` and `{CLASSIC}`, and tehas does not guess which driver to run. An account named in `TEHAS_ALLOWED_LABELERS` takes one of them off");
@@ -278,7 +280,7 @@ impl Stranger {
     /// What a dry run logs in place of the refusal.
     fn dry_line(&self) -> String {
         if self.building {
-            format!("{LEAN} asks for lean, still being built in this release")
+            format!("{LEAN} asks for lean, which TEHAS_LEAN is off for")
         } else if self.both {
             format!("it carries both {LEAN} and {CLASSIC}")
         } else {
@@ -2054,7 +2056,7 @@ impl<'a> Poll<'a> {
     /// lean_deny: the log line of a choice of driver that does not count.
     fn lean_deny(&mut self, n: u64, s: &Stranger) {
         if s.building {
-            self.log(format!("skip #{n}: {LEAN} asks for the lean driver, still being built in this release; nothing starts until it comes off"));
+            self.log(format!("skip #{n}: {LEAN} asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"));
         } else if s.both {
             self.log(format!("skip #{n}: it carries both {LEAN} and {CLASSIC}; tehas does not guess the driver, so nothing starts until one comes off"));
         } else if s.off {
