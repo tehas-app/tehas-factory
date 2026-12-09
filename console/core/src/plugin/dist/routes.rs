@@ -859,6 +859,16 @@ mod tests {
         ] {
             assert_eq!(rest_at(&path, &[]).as_deref(), Some(CLIMB), "{path}");
         }
+        // Of every kind: a sink and a route of kind GraphQL too.
+        for n in [1, 2] {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][n]["path"] = json!(format!("/x/%2E%2E/..{}", endpoint()));
+            assert_eq!(
+                refused(t.to_string().as_bytes()).as_deref(),
+                Some(CLIMB),
+                "route {n}"
+            );
+        }
     }
 
     /// An escaped `/` that names no endpoint or search passes, and so does
