@@ -41,13 +41,16 @@ pub const WRITE_CAP: usize = 256 << 20;
 /// writes that race (see [`Fs::write`]).
 const STATE_TOTAL: usize = 256 << 20;
 
-/// The most nesting the walk of `/state` enters: a tree deeper than
-/// this makes the total unknown, and an unknown total refuses the write.
+/// The deepest a file or directory may sit below `/state`: 64 levels.
+/// The write of a deeper path answers `too-large` before it makes any
+/// directory, so no write can build a tree the walk of [`dir_bytes`]
+/// would later refuse; the walk keeps the bound as its backstop.
 const STATE_DEPTH_MAX: usize = 64;
 
-/// The most entries the walk of `/state` counts, files and directories
-/// together: past it the total is unknown, and an unknown total refuses
-/// the write.
+/// The most entries `/state` holds, files and directories together:
+/// 10,000. The write whose own directories and new file would pass it
+/// answers `too-large` before it makes anything; the walk keeps the
+/// bound as its backstop.
 const STATE_ENTRIES_MAX: usize = 10_000;
 
 /// Where the operator keeps one run's roots on its disk. A root with no
@@ -142,6 +145,9 @@ pub struct Files {
     read: Budget,
     /// What `/state` holds in all: [`STATE_TOTAL`], lowered for a law.
     state_total: usize,
+    /// The entries `/state` holds in all: [`STATE_ENTRIES_MAX`],
+    /// lowered for a law.
+    state_entries: usize,
 }
 
 impl Files {
@@ -157,6 +163,7 @@ impl Files {
             write_cap: WRITE_CAP,
             read,
             state_total: STATE_TOTAL,
+            state_entries: STATE_ENTRIES_MAX,
         }
     }
 
@@ -171,6 +178,13 @@ impl Files {
     #[cfg(test)]
     fn with_state_total(mut self, bytes: usize) -> Files {
         self.state_total = bytes;
+        self
+    }
+
+    /// The entries `/state` holds in all, lowered for a law.
+    #[cfg(test)]
+    fn with_state_entries(mut self, count: usize) -> Files {
+        self.state_entries = count;
         self
     }
 
@@ -360,24 +374,51 @@ impl Fs for Files {
         // regular file already there is taken off the used total. The
         // check and the write are not one locked step: writes that
         // share a state directory can pass against the same figure,
-        // and the overshoot of such a race is held by [`WRITE_CAP`]
-        // per write.
-        if matches!(path.root(), Root::State(_)) {
+        // and the overshoot past the total is bounded per racing
+        // writer, each of them by [`WRITE_CAP`].
+        //
+        // A write may not build a tree the walk of `/state` would
+        // later refuse: its own path holds to [`STATE_DEPTH_MAX`], and
+        // the entries it would add (the directories it must make, plus
+        // a file that is not there yet) hold `/state` to
+        // [`STATE_ENTRIES_MAX`]. Both answer before any directory is
+        // made, so a refused write leaves nothing behind.
+        if let Root::State(rel) = path.root() {
             if let Some(dir) = self.roots.state.as_deref() {
+                if rel.parts().len() > STATE_DEPTH_MAX {
+                    return Err(Error::TooLarge(format!(
+                        "{path}: the write is {} levels below /state, past the {} levels /state may hold",
+                        rel.parts().len(),
+                        STATE_DEPTH_MAX
+                    )));
+                }
                 let disk = self.disk(path).expect("a state path has its place");
                 let replaces = fs::symlink_metadata(&disk)
                     .ok()
                     .filter(|m| m.is_file())
                     .map_or(0, |m| m.len() as usize);
-                let used = dir_bytes(dir)
-                    .map_err(|why| {
-                        Error::TooLarge(format!("{path}: /state could not be counted: {why}"))
-                    })?
-                    .saturating_sub(replaces);
+                let mut adds = 0usize;
+                let mut part = dir.to_path_buf();
+                for name in rel.parts() {
+                    part.push(name);
+                    if fs::symlink_metadata(&part).is_err() {
+                        adds += 1;
+                    }
+                }
+                let (used, entries) = dir_bytes(dir, self.state_entries).map_err(|why| {
+                    Error::TooLarge(format!("{path}: /state could not be counted: {why}"))
+                })?;
+                let used = used.saturating_sub(replaces);
                 if used.saturating_add(data.len()) > self.state_total {
                     return Err(Error::TooLarge(format!(
                         "{path}: /state holds {used} bytes of its {} total",
                         self.state_total
+                    )));
+                }
+                if entries.saturating_add(adds) > self.state_entries {
+                    return Err(Error::TooLarge(format!(
+                        "{path}: /state holds {entries} entries of its {}",
+                        self.state_entries
                     )));
                 }
             }
@@ -436,15 +477,16 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
     }
 }
 
-/// The bytes a directory holds, all the way down. The walk is
-/// iterative: each directory is read whole before any of its children
-/// is entered, so it holds no descriptor while it descends. It fails
-/// closed: an entry it cannot read, a tree deeper than
-/// [`STATE_DEPTH_MAX`] or more than [`STATE_ENTRIES_MAX`] entries make
-/// the total unknown, and the answer then is the error of what could
-/// not be counted, never a smaller number. A state directory not made
-/// yet holds nothing, which is the one reading of nothing that is sure.
-fn dir_bytes(dir: &Path) -> Result<usize, String> {
+/// The bytes and the entries a directory holds, all the way down,
+/// files and directories counted together. The walk is iterative: each
+/// directory is read whole before any of its children is entered, so
+/// it holds no descriptor while it descends. It fails closed: an entry
+/// it cannot read, a tree deeper than [`STATE_DEPTH_MAX`] or more than
+/// `entries_max` entries make the total unknown, and the answer then
+/// is the error of what could not be counted, never a smaller number.
+/// A state directory not made yet holds nothing, which is the one
+/// reading of nothing that is sure.
+fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), String> {
     let mut total = 0usize;
     let mut entries = 0usize;
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
@@ -458,18 +500,14 @@ fn dir_bytes(dir: &Path) -> Result<usize, String> {
         }
         let read = match fs::read_dir(&here) {
             Ok(read) => read,
-            Err(e) if depth == 0 && e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if depth == 0 && e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
             Err(e) => return Err(format!("{}: {e}", here.display())),
         };
         for child in read {
             let child = child.map_err(|e| format!("{}: {e}", here.display()))?;
             entries += 1;
-            if entries > STATE_ENTRIES_MAX {
-                return Err(format!(
-                    "{} holds over {} entries",
-                    dir.display(),
-                    STATE_ENTRIES_MAX
-                ));
+            if entries > entries_max {
+                return Err(format!("the directory holds over {entries_max} entries"));
             }
             let kind = child
                 .file_type()
@@ -485,7 +523,7 @@ fn dir_bytes(dir: &Path) -> Result<usize, String> {
             }
         }
     }
-    Ok(total)
+    Ok((total, entries))
 }
 
 /// The stem of a `<stem>.json` name.
@@ -995,6 +1033,103 @@ mod tests {
             ),
             "a tree past the bound went uncounted"
         );
+    }
+
+    #[test]
+    fn the_state_bounds_are_the_ruling() {
+        assert_eq!(STATE_DEPTH_MAX, 64);
+        assert_eq!(STATE_ENTRIES_MAX, 10_000);
+    }
+
+    #[test]
+    fn a_state_write_far_past_the_depth_bound_is_refused_and_leaves_nothing() {
+        // The write that would build a tree past the bound is the one
+        // refused, before any directory is made: a tree that stands
+        // past the bound makes every later /state write answer
+        // too-large, and the plugin has no way to take it away again.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let deep = format!("/state/{}f", "a/".repeat(69));
+        assert!(
+            matches!(
+                files.write(&path(&deep), b"1".to_vec()),
+                Err(Error::TooLarge(why)) if why.contains("levels")
+            ),
+            "a write past the depth bound was accepted"
+        );
+        assert!(
+            !state.join("a").exists(),
+            "the refused write made a directory"
+        );
+        files
+            .write(&path("/state/s"), b"1".to_vec())
+            .expect("the refused write left /state writable");
+    }
+
+    #[test]
+    fn the_depth_bound_keeps_a_write_at_its_edge_and_refuses_one_past_it() {
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let edge = format!("/state/keep/{}f", "a/".repeat(62));
+        files
+            .write(&path(&edge), b"1".to_vec())
+            .expect("a write at the bound is kept");
+        let past = format!("/state/past/{}f", "a/".repeat(63));
+        assert!(
+            matches!(
+                files.write(&path(&past), b"1".to_vec()),
+                Err(Error::TooLarge(why)) if why.contains("levels")
+            ),
+            "a write one level past the bound was accepted"
+        );
+        assert!(
+            !state.join("past").exists(),
+            "the refused write made a directory"
+        );
+    }
+
+    #[test]
+    fn the_entry_bound_keeps_the_write_that_reaches_it_and_refuses_the_next() {
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8).with_state_entries(4);
+        files
+            .write(&path("/state/a/b"), b"1".to_vec())
+            .expect("two entries, under the bound");
+        files
+            .write(&path("/state/c/d"), b"1".to_vec())
+            .expect("the write that makes the fourth entry is kept");
+        assert!(
+            matches!(
+                files.write(&path("/state/e/f"), b"1".to_vec()),
+                Err(Error::TooLarge(why)) if why.contains("entries")
+            ),
+            "a write past the entry bound was accepted"
+        );
+        assert!(
+            !state.join("e").exists(),
+            "the refused write made a directory"
+        );
+        files
+            .write(&path("/state/a/b"), b"2".to_vec())
+            .expect("a rewrite at the bound adds no entry");
     }
 
     #[test]
