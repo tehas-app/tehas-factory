@@ -764,8 +764,8 @@ pub(super) mod tests {
             ),
             (
                 "plugin-skills-chat",
-                "---\ndescription: Grill\nchats: [slack]\n---\n### Grill\n",
-                "frontmatter.chats: \"slack\" is not a chat: one of obeya, wizard, assistant, plugin",
+                "---\ndescription: Grill\nchats: [Slack]\n---\n### Grill\n",
+                "frontmatter.chats: \"Slack\" is not a chat: one of wizard, assistant, plugin or an annex name",
             ),
         ] {
             let (home, mut x) = good(
