@@ -1659,30 +1659,59 @@ fn parse_defaults_refuses_a_default_entry_with_no_version() {
 use crate::plugin::schema::{api, closed, fits};
 use serde_json::{json, Value};
 
-/// Every object of `v` that the schema closes, by its JSON pointer: the
-/// places a key of no reader's may be added. A map's own keys are data, so
-/// the walk enters its values and never adds to the map itself.
-fn closed_objects(s: &Value, v: &Value, at: &str, out: &mut Vec<String>) {
-    match v {
-        Value::Object(m) => {
-            if let Some(map) = s.get("additionalProperties").filter(|a| a.is_object()) {
-                for (k, x) in m {
-                    closed_objects(map, x, &format!("{at}/{k}"), out);
+/// What a node of a document is to its schema.
+enum Shape {
+    /// An object the schema closes: a key of no reader's may be added.
+    Closed,
+    /// A map: its keys are data, so the walk enters its values only.
+    Map,
+    List,
+}
+
+/// Every object and list of `doc` with the place of `schema` that holds
+/// it, each by its JSON pointer: (shape, schema pointer, document
+/// pointer). The two come as text, so the walk holds its documents.
+fn shapes(schema: &str, doc: &str) -> Vec<(Shape, String, String)> {
+    let s: Value = serde_json::from_str(schema).expect("the schema reads");
+    let v: Value = serde_json::from_str(doc).expect("the document reads");
+    let mut out = Vec::new();
+    let mut todo = vec![(String::new(), String::new())];
+    while let Some((sp, at)) = todo.pop() {
+        let here = s.pointer(&sp).unwrap_or(&Value::Null);
+        match v.pointer(&at) {
+            Some(Value::Object(m)) => {
+                let map = here
+                    .get("additionalProperties")
+                    .is_some_and(Value::is_object);
+                for k in m.keys() {
+                    let under = if map {
+                        format!("{sp}/additionalProperties")
+                    } else {
+                        format!("{sp}/properties/{k}")
+                    };
+                    todo.push((under, format!("{at}/{k}")));
                 }
-                return;
+                out.push((if map { Shape::Map } else { Shape::Closed }, sp, at));
             }
-            out.push(at.to_string());
-            for (k, x) in m {
-                closed_objects(&s["properties"][k], x, &format!("{at}/{k}"), out);
+            Some(Value::Array(a)) => {
+                for i in 0..a.len() {
+                    todo.push((format!("{sp}/items"), format!("{at}/{i}")));
+                }
+                out.push((Shape::List, sp, at));
             }
+            _ => {}
         }
-        Value::Array(a) => {
-            for (i, x) in a.iter().enumerate() {
-                closed_objects(&s["items"], x, &format!("{at}/{i}"), out);
-            }
-        }
-        _ => {}
     }
+    out
+}
+
+/// Every object of `doc` that the schema closes, by its JSON pointer.
+fn closed_objects(schema: &str, doc: &str) -> Vec<String> {
+    shapes(schema, doc)
+        .into_iter()
+        .filter(|(shape, _, _)| matches!(shape, Shape::Closed))
+        .map(|(_, _, at)| at)
+        .collect()
 }
 
 /// The schema names the reader's fields at every level of `full`, a value
@@ -1690,63 +1719,59 @@ fn closed_objects(s: &Value, v: &Value, at: &str, out: &mut Vec<String>) {
 /// required set (a field is required when the reader's types refuse the
 /// value without it) and every object closed. `reads` is the reader's
 /// types alone, with no check of the values.
-fn agrees(s: &Value, full: &Value, reads: &dyn Fn(&Value) -> bool) {
+fn agrees(schema: &str, full: &str, reads: &dyn Fn(&str) -> bool) {
     assert!(reads(full), "the reader takes the full value");
-    assert!(fits(full, s), "the full value fits the schema");
-    walk_agrees(s, full, full, "", reads);
-}
-
-fn walk_agrees(s: &Value, v: &Value, full: &Value, at: &str, reads: &dyn Fn(&Value) -> bool) {
-    match v {
-        Value::Object(m) => {
-            if let Some(map) = s.get("additionalProperties").filter(|a| a.is_object()) {
-                assert!(s.get("properties").is_none(), "{at} is a map");
-                assert!(!m.is_empty(), "{at}: the full value fills the map");
-                for (k, x) in m {
-                    walk_agrees(map, x, full, &format!("{at}/{k}"), reads);
-                }
-                return;
+    let s: Value = serde_json::from_str(schema).expect("the schema reads");
+    let v: Value = serde_json::from_str(full).expect("the value reads");
+    assert!(fits(&v, &s), "the full value fits the schema");
+    for (shape, sp, at) in shapes(schema, full) {
+        let here = s.pointer(&sp).unwrap_or(&Value::Null);
+        let node = v.pointer(&at).expect("the node is there");
+        match shape {
+            Shape::List => assert!(
+                node.as_array().is_some_and(|a| !a.is_empty()),
+                "{at}: the full value fills the list"
+            ),
+            Shape::Map => {
+                assert!(here.get("properties").is_none(), "{at} is a map");
+                assert!(
+                    node.as_object().is_some_and(|m| !m.is_empty()),
+                    "{at}: the full value fills the map"
+                );
             }
-            assert_eq!(s["additionalProperties"], json!(false), "{at} is closed");
-            let mut names: Vec<&str> = s["properties"]
-                .as_object()
-                .unwrap_or_else(|| panic!("{at} names no properties"))
-                .keys()
-                .map(String::as_str)
-                .collect();
-            names.sort();
-            let mut keys: Vec<&str> = m.keys().map(String::as_str).collect();
-            keys.sort();
-            assert_eq!(names, keys, "the fields of {at}");
-            let mut required: Vec<&str> = s["required"]
-                .as_array()
-                .map(|r| r.iter().map(|k| k.as_str().unwrap()).collect())
-                .unwrap_or_default();
-            required.sort();
-            let needed: Vec<&str> = keys
-                .iter()
-                .copied()
-                .filter(|k| {
-                    let mut less = full.clone();
-                    less.pointer_mut(at)
-                        .and_then(Value::as_object_mut)
-                        .expect("the object is there")
-                        .remove(*k);
-                    !reads(&less)
-                })
-                .collect();
-            assert_eq!(required, needed, "the required fields of {at}");
-            for (k, x) in m {
-                walk_agrees(&s["properties"][k], x, full, &format!("{at}/{k}"), reads);
-            }
-        }
-        Value::Array(a) => {
-            assert!(!a.is_empty(), "{at}: the full value fills the list");
-            for (i, x) in a.iter().enumerate() {
-                walk_agrees(&s["items"], x, full, &format!("{at}/{i}"), reads);
+            Shape::Closed => {
+                assert_eq!(here["additionalProperties"], json!(false), "{at} is closed");
+                let mut names: Vec<&str> = here["properties"]
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{at} names no properties"))
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                names.sort();
+                let m = node.as_object().expect("an object");
+                let mut keys: Vec<&str> = m.keys().map(String::as_str).collect();
+                keys.sort();
+                assert_eq!(names, keys, "the fields of {at}");
+                let mut required: Vec<&str> = here["required"]
+                    .as_array()
+                    .map(|r| r.iter().map(|k| k.as_str().unwrap()).collect())
+                    .unwrap_or_default();
+                required.sort();
+                let needed: Vec<&str> = keys
+                    .iter()
+                    .copied()
+                    .filter(|k| {
+                        let mut less = v.clone();
+                        less.pointer_mut(&at)
+                            .and_then(Value::as_object_mut)
+                            .expect("the object is there")
+                            .remove(*k);
+                        !reads(&less.to_string())
+                    })
+                    .collect();
+                assert_eq!(required, needed, "the required fields of {at}");
             }
         }
-        _ => {}
     }
 }
 
@@ -1819,8 +1844,8 @@ fn the_list_schema_names_the_readers_fields() {
     );
     closed(&s);
     let full = serde_json::to_value(full_list()).expect("the list writes");
-    agrees(&s, &full, &|v| {
-        serde_json::from_value::<VettedList>(v.clone()).is_ok()
+    agrees(&s.to_string(), &full.to_string(), &|t| {
+        serde_json::from_str::<VettedList>(t).is_ok()
     });
     // The bounds the reader holds and the schema states.
     let entry = &s["properties"]["plugins"]["items"]["properties"]["vetted"];
@@ -1863,8 +1888,7 @@ fn every_list_sample_parses() {
         let list =
             parse(sample.to_string().as_bytes()).unwrap_or_else(|e| panic!("{name} parses: {e}"));
         assert!(!list.plugins.is_empty(), "{name}");
-        let mut at = Vec::new();
-        closed_objects(&s, &sample, "", &mut at);
+        let at = closed_objects(&s.to_string(), &sample.to_string());
         assert!(at.len() > 2, "{name}: {at:?}");
         for pointer in at {
             let mut more = sample.clone();
@@ -1899,21 +1923,23 @@ fn every_list_sample_parses() {
 
 const FIXTURE_ID: &str = "R_fixture_not_a_real_id";
 
-fn signers_json() -> Value {
-    json!({
-        "api": 1,
-        "signers": [{
-            "issuer": ISSUER,
-            "repository": {"name": PRODUCER, "id": FIXTURE_ID},
-            "workflow": WORKFLOW,
-            "source_ref": "refs/heads/main",
-            "triggers": ["push", "workflow_dispatch"],
-        }]
-    })
+macro_rules! signers_json {
+    () => {
+        json!({
+            "api": 1,
+            "signers": [{
+                "issuer": ISSUER,
+                "repository": {"name": PRODUCER, "id": FIXTURE_ID},
+                "workflow": WORKFLOW,
+                "source_ref": "refs/heads/main",
+                "triggers": ["push", "workflow_dispatch"],
+            }]
+        })
+    };
 }
 
-fn signers_of(v: &Value) -> Result<Vec<AllowedIdentity>, String> {
-    parse_signers(v.to_string().as_bytes())
+fn signers_of(doc: &impl std::fmt::Display) -> Result<Vec<AllowedIdentity>, String> {
+    parse_signers(doc.to_string().as_bytes())
 }
 
 #[test]
@@ -1925,8 +1951,8 @@ fn the_signers_schema_names_the_readers_fields() {
         "https://github.com/tehas-app/tehas-factory/api/plugins-signers.schema.json"
     );
     closed(&s);
-    agrees(&s, &signers_json(), &|v| {
-        serde_json::from_value::<SignersFile>(v.clone()).is_ok()
+    agrees(&s.to_string(), &signers_json!().to_string(), &|t| {
+        serde_json::from_str::<SignersFile>(t).is_ok()
     });
     let signer = &s["properties"]["signers"]["items"]["properties"];
     assert_eq!(signer["issuer"]["const"], json!(SIGNER_ISSUER));
@@ -1957,7 +1983,7 @@ fn the_signers_schema_names_the_readers_fields() {
 fn parse_signers_reads_the_sample() {
     let sample = api("plugins-signers.sample.json");
     assert!(fits(&sample, &api("plugins-signers.schema.json")));
-    assert_eq!(sample, signers_json(), "the sample is the fixture here");
+    assert_eq!(sample, signers_json!(), "the sample is the fixture here");
     assert_eq!(
         signers_of(&sample),
         Ok(vec![AllowedIdentity {
@@ -1974,13 +2000,13 @@ fn parse_signers_reads_the_sample() {
 #[test]
 fn parse_signers_refuses_what_names_no_signer() {
     let set = |pointer: &str, v: Value| {
-        let mut doc = signers_json();
+        let mut doc = signers_json!();
         *doc.pointer_mut(pointer).expect(pointer) = v;
         doc
     };
     // An unknown key at each level.
     for pointer in ["", "/signers/0", "/signers/0/repository"] {
-        let mut doc = signers_json();
+        let mut doc = signers_json!();
         doc.pointer_mut(pointer)
             .and_then(Value::as_object_mut)
             .expect("an object")
@@ -2026,7 +2052,7 @@ fn parse_signers_refuses_what_names_no_signer() {
     assert!(signers_of(&set("/api", json!(2))).is_err());
     // A byte order mark, named.
     let mut bytes = "\u{feff}".as_bytes().to_vec();
-    bytes.extend(signers_json().to_string().as_bytes());
+    bytes.extend(signers_json!().to_string().as_bytes());
     let err = parse_signers(&bytes).expect_err("a byte order mark");
     assert!(err.contains("byte order mark"), "{err}");
 }
