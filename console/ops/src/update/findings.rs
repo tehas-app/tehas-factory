@@ -468,7 +468,7 @@ mod tests {
         let file = format!("{}/instance.env", inst(&d));
         let line = format!("tehas: TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out (see {file})");
         let said = findings(vars, &me(), |_| Err(line.clone()));
-        assert_eq!(said, [line.clone()]);
+        assert_eq!(said, std::slice::from_ref(&line));
     }
 
     #[test]
