@@ -37,6 +37,8 @@ use wasmtime::component::Component;
 
 #[path = "git_laws/programs.rs"]
 mod programs;
+#[path = "git_laws/status.rs"]
+mod status_laws;
 
 /// The bytes of every left-out file of the clone: never in an answer.
 const SECRET: &str = "OUTSIDE-SECRET";

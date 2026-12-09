@@ -257,21 +257,52 @@ fn a_process_filter_never_runs() {
     });
 }
 
-/// Law: a filter whose name git cannot be told in a `-c` is refused by
-/// `git.status`, which runs nothing, and never run by another row.
+/// Law: a filter whose name has a `=` never runs.
 #[test]
-fn a_filter_git_cannot_turn_off_is_refused_and_never_runs() {
+fn a_filter_named_with_an_equals_sign_never_runs() {
+    never_runs(|c, p, _| {
+        git(c, &["config", "filter.a=b.clean", p]);
+        info_attributes(c, "* filter=a=b\n");
+    });
+}
+
+/// Law: a filter that a file the clone's config includes defines only
+/// now and then, while another process rewrites the file, never runs,
+/// however many times `git.status` reads the work tree.
+#[test]
+fn a_filter_the_config_defines_while_status_runs_never_runs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let m = made();
+    let c = m.clone();
     let scratch = tempfile::tempdir().expect("a directory");
     let s = script(scratch.path());
-    let c = m.clone();
-    git(&c, &["config", "filter.a=b.clean", &s.path]);
-    info_attributes(&c, "* filter=a=b\n");
+    let file = scratch.path().join("flipped");
+    std::fs::write(&file, "").expect("the included file");
+    git(&c, &["config", "include.path", &file.display().to_string()]);
+    info_attributes(&c, "* filter=z\n");
+    let defined = format!("[filter \"z\"]\n\tclean = {}\n", s.path);
+    let stop = Arc::new(AtomicBool::new(false));
+    let flipper = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            for on in [true, false].into_iter().cycle() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let text = if on { defined.as_str() } else { "" };
+                let _ = std::fs::write(&file, text);
+                thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
     law(core_on(&c, &m.run, &[]), |e| {
-        assert_eq!(named(&status(e)), "unavailable");
+        for _ in 0..100 {
+            let _ = status(e);
+        }
         Ok(())
     });
-    answers(&m, &c);
+    stop.store(true, Ordering::Relaxed);
+    flipper.join().expect("the flipper ends");
     let ran = std::fs::read_to_string(&s.marker).unwrap_or_default();
     assert!(ran.is_empty(), "the clone's program ran: {ran}");
 }

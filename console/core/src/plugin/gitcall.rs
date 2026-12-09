@@ -12,17 +12,19 @@
 //! while the run reads; a revision that names another `HEAD`
 //! (`main-worktree/HEAD`, `ORIG_HEAD`) is refused. git runs
 //! with the settings of `crate::plugin::exec::local_git` (the work tree
-//! the clone itself, no config of the host or the system,
+//! the clone itself, no config of the host or the system but a file the
+//! clone's own config includes,
 //! `safe.directory` the clone alone, no replaced objects, and pinned over
 //! the clone's own config: no hook, pager, editor, prompt, credential
 //! helper, signature check, file system monitor, attributes file the
 //! config names, external diff or transport, and no lazy fetch), with no
 //! external diff and no text conversion, with literal pathspecs, and
 //! with no optional lock, so an answer writes nothing to the clone.
-//! `git.status`, the one row that reads the work tree, also turns off
-//! every filter driver the clone's config defines, by name, so
-//! no clean or process filter runs whatever attributes name it. The laws
-//! hold that no program the clone's own config names runs for any row.
+//! `git.status`, the one row that reads the work tree, hashes each file
+//! with no filter and reads line ends and `$Id$` itself, so no filter
+//! runs whatever a config or attributes name, a config that changes
+//! while it runs among them. The laws hold that no program the clone's
+//! own config names runs for any row, for each setting they name.
 //! The pinned work tree and the argv (`--no-relative`, `--full-tree`) fix the
 //! path lines the sections and listings are read from: each path from
 //! the top of the clone, whatever `core.worktree` or `diff.relative` the
@@ -37,7 +39,7 @@
 //! that are not UTF-8) is not listed either. git's own output is read up to `READ_MAX` bytes and no
 //! further.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -492,12 +494,24 @@ fn is_ancestor(clone: &Path, run: &str, ancestor: &str, rev: &str) -> Result<Ans
 
 /// `git.status`: the work tree's tracked changes against the run's
 /// commit, the commit the run reads, and never against the clone's HEAD,
-/// which can move while the run reads; the left-out ones never listed. A
-/// file the clone does not track is never listed. A run's commit that is
-/// no full hash is answered unavailable, one the clone does not hold
-/// missing, and neither falls back to HEAD. A clone with no work tree is
-/// answered missing: its git directory is not read as one. No filter
-/// driver of the clone's config runs: each is turned off by name.
+/// which can move while the run reads; the left-out ones never listed,
+/// and never read. A file the clone does not track is never listed. A
+/// run's commit that is no full hash is answered unavailable, one the
+/// clone does not hold missing, and neither falls back to HEAD. A clone
+/// with no work tree is answered missing: its git directory is not read
+/// as one.
+///
+/// No filter runs and no config or attributes choose how a file is
+/// read: each regular file is hashed as its bytes are on disk
+/// (`hash-object --no-filters`) and compared with the index's id, a
+/// symbolic link's target read here and compared with its blob. A text
+/// file whose hash differs is compared with its blob again here, after
+/// its CRLF line ends are made LF, after each expanded `$Id: ...$` is
+/// made `$Id$`, and after both: it is unchanged when any matches. A file
+/// with a NUL in its first [`BINARY_PEEK`] bytes is binary, as git
+/// decides, and compared as it is. An entry the index marks
+/// skip-worktree or assume-unchanged reads as the index holds it, an
+/// unmerged one is other, and a submodule is not read.
 fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
     if !carried_sha(run) {
         return Err(unavailable("git.status: the run's commit is not a hash"));
@@ -519,89 +533,283 @@ fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
         (Ok(dir), Ok(top)) if dir != top => {}
         _ => return Err(no_work_tree()),
     }
-    let off = drivers_off(clone)?;
-    let mut args: Vec<&str> = off.iter().map(String::as_str).collect();
-    args.extend([
-        "--no-optional-locks",
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-relative",
-        "--name-status",
-        "-z",
-        "--no-renames",
-        "--ignore-submodules=all",
-        &run,
-        "--",
-    ]);
-    let out = ask(clone, &args)?.ok_or_else(no_work_tree)?;
-    let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
-    let fields = match fields.split_last() {
-        Some(([], rest)) => rest,
-        _ => return Err(unavailable("git.status: git wrote no status")),
-    };
-    if fields.len() % 2 != 0 {
-        return Err(unavailable("git.status: git wrote no status"));
-    }
-    let mut changes = Vec::new();
-    for pair in fields.chunks(2) {
-        let Some(&mark) = pair[0].first().filter(|_| !pair[1].is_empty()) else {
-            return Err(unavailable("git.status: git wrote no status"));
-        };
-        let Some(path) = text(pair[1]) else {
-            continue;
-        };
-        let kind = match mark {
-            b'A' => ChangeKind::Added,
-            b'M' | b'T' => ChangeKind::Modified,
-            b'D' => ChangeKind::Deleted,
-            b'R' => ChangeKind::Renamed,
-            _ => ChangeKind::Other,
-        };
-        if shown(rules, path) {
-            changes.push(Change {
-                path: path.to_string(),
-                kind,
-            });
+    let no_status = || unavailable("git.status: git wrote no status");
+    let tree = ask(clone, &["ls-tree", "-r", "-z", "--full-tree", &run])?.ok_or_else(no_status)?;
+    let index =
+        ask(clone, &["ls-files", "--stage", "-v", "-z", "--full-name"])?.ok_or_else(no_status)?;
+    let mut at_run = std::collections::BTreeMap::new();
+    for (words, path) in listed(&tree, rules)? {
+        if let [mode, _, id] = words[..] {
+            if mode != GITLINK {
+                at_run.insert(path, (mode, id));
+            }
         }
+    }
+    let mut work = std::collections::BTreeMap::new();
+    let mut hashed = Vec::new();
+    for (words, path) in listed(&index, rules)? {
+        let [tag, mode, id, stage] = words[..] else {
+            return Err(no_status());
+        };
+        if mode == GITLINK {
+            continue;
+        }
+        let seen = if stage != "0" {
+            Seen::Unmerged
+        } else if tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase()) {
+            Seen::As(mode.to_string(), id.to_string())
+        } else {
+            match look(clone, path) {
+                Look::Missing => Seen::Missing,
+                Look::File(exec) if mode != LINK => {
+                    hashed.push(path);
+                    Seen::Hashed(if exec { EXEC } else { FILE }, id)
+                }
+                Look::Link(target) if mode == LINK => Seen::Link(target, id),
+                _ => Seen::Changed,
+            }
+        };
+        work.insert(path, seen);
+    }
+    let ids = hash_raw(clone, &hashed)?;
+    let mut blobs = None;
+    let mut changes = Vec::new();
+    let paths: std::collections::BTreeSet<&str> =
+        at_run.keys().chain(work.keys()).copied().collect();
+    for path in paths {
+        let now = match work.get(path) {
+            None => None,
+            Some(Seen::Missing) => None,
+            Some(Seen::Unmerged) => {
+                changes.push(change(path, ChangeKind::Other));
+                continue;
+            }
+            Some(Seen::As(mode, id)) => Some((mode.clone(), id.clone())),
+            Some(Seen::Changed) => Some((String::new(), String::new())),
+            Some(Seen::Link(target, id)) => {
+                let same = stored(clone, &mut blobs, id)?.is_some_and(|b| b == *target);
+                Some((
+                    LINK.to_string(),
+                    if same { id.to_string() } else { String::new() },
+                ))
+            }
+            Some(Seen::Hashed(mode, id)) => {
+                let raw = ids.get(path).cloned().unwrap_or_default();
+                let same = raw == *id || same_text(clone, &mut blobs, path, id)?;
+                Some((mode.to_string(), if same { id.to_string() } else { raw }))
+            }
+        };
+        let kind = match (at_run.get(path), now) {
+            (Some(_), None) => ChangeKind::Deleted,
+            (None, Some(_)) => ChangeKind::Added,
+            (Some((mode, id)), Some((m, i))) if (*mode, *id) != (m.as_str(), i.as_str()) => {
+                ChangeKind::Modified
+            }
+            _ => continue,
+        };
+        changes.push(change(path, kind));
     }
     Ok(Answer::Changes(changes))
 }
 
-/// The `-c` settings that turn off every filter driver the clone's
-/// config defines, an included file's too: an attribute of any
-/// source names a driver only by the name config gives it, and a `-c`
-/// wins over every file. A name git cannot be given in a `-c` (one with
-/// a `=`, or not UTF-8) is refused, and so is a config git cannot list.
-fn drivers_off(clone: &Path) -> Result<Vec<String>, Reply> {
-    let listed = ask(clone, &["config", "--list", "--name-only", "-z"])?
-        .ok_or_else(|| unavailable("git.status: git could not read the clone's config"))?;
-    let mut off = Vec::new();
-    let refused =
-        || unavailable("git.status: the clone's config names a filter git cannot turn off");
-    for key in listed.split(|b| *b == 0) {
-        let Some(rest) = key.strip_prefix(b"filter.") else {
+/// The mode of a submodule, of a symbolic link, of an executable file
+/// and of a plain one, as git lists them.
+const GITLINK: &str = "160000";
+const LINK: &str = "120000";
+const EXEC: &str = "100755";
+const FILE: &str = "100644";
+
+/// How many bytes at the start of a file git reads to tell a binary one
+/// by a NUL.
+const BINARY_PEEK: usize = 8000;
+
+/// One path of the index, as `git.status` sees it in the work tree.
+enum Seen<'a> {
+    /// Not in the work tree.
+    Missing,
+    /// Unmerged.
+    Unmerged,
+    /// As the index holds it: this mode and id.
+    As(String, String),
+    /// Of another kind than the index holds.
+    Changed,
+    /// A symbolic link to this target; the index's id.
+    Link(Vec<u8>, &'a str),
+    /// A regular file of this mode, hashed; the index's id.
+    Hashed(&'static str, &'a str),
+}
+
+/// What is at a path of the work tree, never read through a symbolic
+/// link on the way to it.
+enum Look {
+    Missing,
+    /// A regular file, and whether its owner may run it.
+    File(bool),
+    Link(Vec<u8>),
+    /// A FIFO, a socket or a device.
+    Other,
+}
+
+fn look(clone: &Path, path: &str) -> Look {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let mut at = clone.to_path_buf();
+    let parts: Vec<&str> = path.split('/').collect();
+    for part in &parts[..parts.len() - 1] {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => {}
+            _ => return Look::Missing,
+        }
+    }
+    at.push(parts[parts.len() - 1]);
+    match std::fs::symlink_metadata(&at) {
+        Ok(meta) if meta.is_file() => Look::File(meta.permissions().mode() & 0o100 != 0),
+        Ok(meta) if meta.is_symlink() => match std::fs::read_link(&at) {
+            Ok(target) => Look::Link(target.as_os_str().as_bytes().to_vec()),
+            Err(_) => Look::Missing,
+        },
+        Ok(meta) if !meta.is_dir() => Look::Other,
+        _ => Look::Missing,
+    }
+}
+
+/// The records of a `-z` listing whose paths `git.status` reads: each
+/// record's words before the tab, and its path.
+fn listed<'a>(out: &'a [u8], rules: &Rules) -> Result<Vec<(Vec<&'a str>, &'a str)>, Reply> {
+    let mut records = Vec::new();
+    for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let tab = record
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or_else(|| unavailable("git.status: git listed no name"))?;
+        let (Some(head), Some(path)) = (text(&record[..tab]), text(&record[tab + 1..])) else {
             continue;
         };
-        let Some((name, _)) = text(rest).and_then(|rest| rest.rsplit_once('.')) else {
-            return Err(refused());
-        };
-        if name.contains('=') {
-            return Err(refused());
+        if shown(rules, path) {
+            records.push((head.split(' ').collect(), path));
         }
-        for (var, value) in [
-            ("clean", ""),
-            ("smudge", ""),
-            ("process", ""),
-            ("required", "false"),
-        ] {
-            let set = format!("filter.{name}.{var}={value}");
-            if !off.contains(&set) {
-                off.extend(["-c".to_string(), set]);
+    }
+    Ok(records)
+}
+
+/// The id of each regular file at `paths`, hashed from its bytes as they
+/// are, by one `hash-object --no-filters --stdin-paths`, each path C
+/// quoted so git reads it whole.
+fn hash_raw<'a>(
+    clone: &Path,
+    paths: &[&'a str],
+) -> Result<std::collections::BTreeMap<&'a str, String>, Reply> {
+    if paths.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let mut input = String::new();
+    for path in paths {
+        input.push('"');
+        for c in path.chars() {
+            match c {
+                '"' | '\\' => {
+                    input.push('\\');
+                    input.push(c);
+                }
+                c if c.is_ascii_control() => input.push_str(&format!("\\{:03o}", c as u32)),
+                c => input.push(c),
+            }
+        }
+        input.push_str("\"\n");
+    }
+    let out = ask_fed(
+        clone,
+        &["hash-object", "--no-filters", "--stdin-paths"],
+        Some(input.as_bytes()),
+    )?
+    .ok_or_else(|| unavailable("git.status: git could not hash the work tree"))?;
+    let ids: Vec<String> = String::from_utf8_lossy(&out)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    if ids.len() != paths.len() || !ids.iter().all(|id| carried_sha(id)) {
+        return Err(unavailable("git.status: git could not hash the work tree"));
+    }
+    Ok(paths.iter().copied().zip(ids).collect())
+}
+
+/// The bytes of the blob `id`, through one blob reader for the call.
+/// None when it is over [`READ_MAX`].
+fn stored(clone: &Path, blobs: &mut Option<Blobs>, id: &str) -> Result<Option<Vec<u8>>, Reply> {
+    let reader = match blobs {
+        Some(reader) => reader,
+        None => blobs.insert(Blobs::open(clone).map_err(unavailable)?),
+    };
+    let mut bytes = Vec::new();
+    match reader.read(id, READ_MAX as u64, &mut bytes) {
+        Ok(true) => Ok(Some(bytes)),
+        Ok(false) => Ok(None),
+        Err(e) => Err(unavailable(format!("git.status: {e}"))),
+    }
+}
+
+/// Whether the text file at `path` is the blob `id` but for its CRLF
+/// line ends or its expanded `$Id$`s. A binary file never is.
+fn same_text(clone: &Path, blobs: &mut Option<Blobs>, path: &str, id: &str) -> Result<bool, Reply> {
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(clone.join(path))
+        .and_then(|file| file.take(READ_MAX as u64 + 1).read_to_end(&mut bytes));
+    if read.is_err() || bytes.len() > READ_MAX || binary(&bytes) {
+        return Ok(false);
+    }
+    let Some(blob) = stored(clone, blobs, id)? else {
+        return Ok(false);
+    };
+    let lf = crlf_to_lf(&bytes);
+    Ok([ids_collapsed(&bytes), ids_collapsed(&lf), lf].contains(&blob))
+}
+
+/// Whether git calls the bytes binary: a NUL in the first
+/// [`BINARY_PEEK`].
+fn binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(BINARY_PEEK)].contains(&0)
+}
+
+/// The bytes with each CR before an LF taken out, as git cleans a text
+/// file.
+fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (at, byte) in bytes.iter().enumerate() {
+        if !(*byte == b'\r' && bytes.get(at + 1) == Some(&b'\n')) {
+            out.push(*byte);
+        }
+    }
+    out
+}
+
+/// The bytes with each `$Id: ...$` that holds no line end made `$Id$`,
+/// as git's `ident` cleans a file.
+fn ids_collapsed(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(dollar) = bytes[at..].iter().position(|b| *b == b'$') {
+        out.extend_from_slice(&bytes[at..=at + dollar]);
+        at += dollar + 1;
+        let rest = &bytes[at..];
+        if rest.len() > 3 && rest.starts_with(b"Id:") {
+            if let Some(end) = rest[3..].iter().position(|b| *b == b'$') {
+                if !rest[3..3 + end].contains(&b'\n') {
+                    out.extend_from_slice(b"Id$");
+                    at += 3 + end + 1;
+                }
             }
         }
     }
-    Ok(off)
+    out.extend_from_slice(&bytes[at..]);
+    out
+}
+
+fn change(path: &str, kind: ChangeKind) -> Change {
+    Change {
+        path: path.to_string(),
+        kind,
+    }
 }
 
 /// `git.log`: at most `max` commits from `rev` back, those touching
@@ -814,32 +1022,46 @@ fn carried_sha(text: &str) -> bool {
 /// One fixed git run: Ok(Some(output)) when it said yes, Ok(None) when
 /// its exit said no, Err when it did not run or wrote past [`READ_MAX`].
 fn ask(clone: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, Reply> {
+    ask_fed(clone, args, None)
+}
+
+/// [`ask`], with `input` written to git's standard input while its
+/// output is read.
+fn ask_fed(clone: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Option<Vec<u8>>, Reply> {
     let mut child = command(&local_git(clone, args))
-        .stdin(Stdio::null())
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
-    let mut out = Vec::new();
-    let read = match child.stdout.take() {
-        Some(stdout) => stdout
-            .take(READ_MAX as u64 + 1)
-            .read_to_end(&mut out)
-            .map(drop),
-        None => Ok(()),
-    };
-    if read.is_err() || out.len() > READ_MAX {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(match read {
-            Err(e) => unavailable(format!("git did not answer: {e}")),
-            Ok(()) => too_large("git's answer"),
-        });
-    }
-    let status = child
-        .wait()
-        .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
-    Ok(status.success().then_some(out))
+    std::thread::scope(|scope| {
+        if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), input) {
+            scope.spawn(move || pipe.write_all(bytes));
+        }
+        let mut out = Vec::new();
+        let read = match child.stdout.take() {
+            Some(stdout) => stdout
+                .take(READ_MAX as u64 + 1)
+                .read_to_end(&mut out)
+                .map(drop),
+            None => Ok(()),
+        };
+        if read.is_err() || out.len() > READ_MAX {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(match read {
+                Err(e) => unavailable(format!("git did not answer: {e}")),
+                Ok(()) => too_large("git's answer"),
+            });
+        }
+        let status = child
+            .wait()
+            .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
+        Ok(status.success().then_some(out))
+    })
 }
 
 /// `text` cut to [`TEXT_MAX`] bytes, on a character's edge.
@@ -1057,6 +1279,19 @@ mod tests {
         for rev in ["HEADER", "ahead", "go-ahead~1", "main", "headroom"] {
             assert_eq!(at_run(rev, SHA).ok().as_deref(), Some(rev));
         }
+    }
+
+    #[test]
+    fn a_text_file_is_read_with_lf_ends_and_each_id_collapsed() {
+        assert_eq!(crlf_to_lf(b"a\r\nb\rc\r\n"), b"a\nb\rc\n");
+        assert_eq!(ids_collapsed(b"x $Id: 0123 $ y"), b"x $Id$ y");
+        assert_eq!(
+            ids_collapsed(b"$Id$ $Id: a\n$ $Id: b"),
+            b"$Id$ $Id: a\n$ $Id: b"
+        );
+        assert_eq!(ids_collapsed(b"$$Id: z $$"), b"$$Id$$");
+        assert!(binary(b"a\0b"));
+        assert!(!binary(&[&[b'a'; BINARY_PEEK][..], b"\0"].concat()));
     }
 
     #[test]
