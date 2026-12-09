@@ -50,8 +50,8 @@ pub trait Site: Send + Sync {
     /// terminal, log and MCP text: no handle and no request, so a caller
     /// never writes the marker's syntax itself. Not quoted, unlike
     /// `Cite::Marker` in a body. A marker that is not `Marker::writable`
-    /// names as `""`. The default names every marker `""`: an implementer
-    /// that writes no marker leaves it.
+    /// names as `""`. A component that writes no marker answers an empty
+    /// text for each.
     fn marker_text(&self, marker: &Marker) -> String {
         let _ = marker;
         String::new()
@@ -112,7 +112,7 @@ impl<T: Site + ?Sized> Site for Arc<T> {
     }
 }
 
-/// One line of the meter. `Serialize` only: `Caller` is a `&'static str`.
+/// One line of the meter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub struct MeterRow {

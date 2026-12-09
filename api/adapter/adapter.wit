@@ -1365,7 +1365,7 @@ interface outcome {
     unknown,
   }
 
-  /// One line of the meter. `Serialize` only: `Caller` is a `&'static str`.
+  /// One line of the meter.
   record meter-row {
     /// Who made the calls.
     caller: caller,
@@ -2692,8 +2692,8 @@ interface site {
   /// terminal, log and MCP text: no handle and no request, so a caller
   /// never writes the marker's syntax itself. Not quoted, unlike
   /// `Cite::Marker` in a body. A marker that is not `Marker::writable`
-  /// names as `""`. The default names every marker `""`: an implementer
-  /// that writes no marker leaves it.
+  /// names as `""`. A component that writes no marker answers an empty
+  /// text for each.
   marker-text: func(marker: marker) -> string;
 
   /// Identity, for the realm of the site that made the handle.
