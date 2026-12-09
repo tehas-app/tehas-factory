@@ -285,6 +285,24 @@ impl Files {
             }
         }
     }
+
+    /// The directories a removed `/state` file left empty, taken with
+    /// it: each parent up to but not including `/state` itself goes
+    /// while it is empty. A parent that holds something, or that the
+    /// operator cannot take away, stops the walk with the file already
+    /// gone; `/state` itself is never removed.
+    fn prune_empty_parents(&self, disk: &Path) {
+        let Some(state) = self.roots.state.as_deref() else {
+            return;
+        };
+        let mut parent = disk.parent();
+        while let Some(dir) = parent {
+            if dir == state || fs::remove_dir(dir).is_err() {
+                break;
+            }
+            parent = dir.parent();
+        }
+    }
 }
 
 impl Fs for Files {
@@ -442,7 +460,16 @@ impl Fs for Files {
             Some(Kind::Dir) => Err(refused(format!("{path} is a directory"))),
             Some(_) => {
                 let disk = self.disk(path).expect("there is something to remove");
-                fs::remove_file(disk).map_err(unavailable(path))
+                fs::remove_file(&disk).map_err(unavailable(path))?;
+                // A file of `/state` goes with the directories it was
+                // the last to keep: the world has no rmdir, so the
+                // empty directories of its path would else stand and
+                // be counted against the entry bound for good. A
+                // remove of a directory by name stays refused.
+                if matches!(path.root(), Root::State(_)) {
+                    self.prune_empty_parents(&disk);
+                }
+                Ok(())
             }
         }
     }
@@ -1130,6 +1157,92 @@ mod tests {
         files
             .write(&path("/state/a/b"), b"2".to_vec())
             .expect("a rewrite at the bound adds no entry");
+    }
+
+    #[test]
+    fn the_remove_of_the_last_file_in_a_deep_path_takes_the_empty_directories() {
+        // The plugin has no rmdir, so a remove that left the empty
+        // directories of its path behind would leave them to be
+        // counted against the entry bound for good.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(64);
+        let deep = format!("/state/{}f", "d/".repeat(9));
+        files
+            .write(&path(&deep), b"12".to_vec())
+            .expect("a deep write");
+        files.remove(&path(&deep)).expect("the file goes");
+        let left: Vec<String> = fs::read_dir(&state)
+            .expect("the state")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert!(left.is_empty(), "the remove left {:?} behind", left);
+        files
+            .write(&path("/state/s"), b"1".to_vec())
+            .expect("a later write is unharmed");
+        files
+            .write(&path("/state/keep/f"), b"1".to_vec())
+            .expect("a kept file");
+        assert!(
+            matches!(
+                files.remove(&path("/state/keep")),
+                Err(Error::Refused(why)) if why.contains("directory")
+            ),
+            "a directory came away by name"
+        );
+        assert!(
+            state.join("keep").exists(),
+            "the refused remove took the directory"
+        );
+    }
+
+    #[test]
+    fn the_directory_pile_that_once_wedged_state_no_longer_wedges_it() {
+        // The probe that wedged /state for good wrote a directory with
+        // a file in it past the entry bound, removed the files, and
+        // left the empty directories to be counted forever after. The
+        // write past the bound now answers before the directory is
+        // made, and each remove takes its empty directories, so the
+        // state stays writable.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(64).with_state_entries(6);
+        let mut made = Vec::new();
+        for n in 0..8 {
+            let name = format!("/state/d{n}/x");
+            if files.write(&path(&name), b"1".to_vec()).is_ok() {
+                made.push(format!("d{n}/x"));
+            }
+        }
+        assert_eq!(made.len(), 3, "the bound let {made:?} directories in");
+        for rel in &made {
+            files
+                .remove(&path(&format!("/state/{rel}")))
+                .expect("the file goes");
+        }
+        assert_eq!(
+            fs::read_dir(&state).expect("the state").count(),
+            0,
+            "empty directories stayed to be counted"
+        );
+        files
+            .write(&path("/state/top"), b"1".to_vec())
+            .expect("/state was wedged");
     }
 
     #[test]
