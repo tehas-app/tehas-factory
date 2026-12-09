@@ -780,8 +780,9 @@ const MAX_PAGES: usize = 100;
 /// repository the token reaches as one it does not, and stop the pages.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    /// The page names the repository.
-    Found,
+    /// The page names the repository, with the id GitHub gives it of its
+    /// own: the one setup records (#3437).
+    Found(String),
     /// The page does not name it and no page follows.
     NotHere,
     /// The page is full and does not name it: the next page has to be read.
@@ -790,7 +791,10 @@ enum Answer {
     Unreadable,
 }
 
-/// What one page of the installation's repositories says about `repo`.
+/// What one page of the installation's repositories says about `repo`. A
+/// page that names it without the id it has of its own is unreadable too:
+/// the id is what the read is for, and an answer missing a field every
+/// repository has cannot be trusted in either direction.
 fn reaches(answer: &[u8], repo: &str) -> Answer {
     let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
         return Answer::Unreadable;
@@ -798,8 +802,11 @@ fn reaches(answer: &[u8], repo: &str) -> Answer {
     let Some(all) = answer["repositories"].as_array() else {
         return Answer::Unreadable;
     };
-    if all.iter().any(|r| r["full_name"] == repo) {
-        return Answer::Found;
+    if let Some(found) = all.iter().find(|r| r["full_name"] == repo) {
+        return match found["id"].as_u64() {
+            Some(id) => Answer::Found(id.to_string()),
+            None => Answer::Unreadable,
+        };
     }
     if all.len() < PER_PAGE {
         return Answer::NotHere;
@@ -808,14 +815,15 @@ fn reaches(answer: &[u8], repo: &str) -> Answer {
 }
 
 /// What the pages of one read answer together: the first page that speaks
-/// wins, `Some(true)` on Found and `Some(false)` on NotHere; None when a
-/// page is unreadable, when its call failed, or when no page answers and
-/// the limit passes. Pure: the pages come as already read.
-fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
+/// wins, `Some(Some(id))` on Found with the repository's own id,
+/// `Some(None)` on NotHere; None when a page is unreadable, when its call
+/// failed, or when no page answers and the limit passes. Pure: the pages
+/// come as already read.
+fn listed(pages: impl Iterator<Item = Option<Answer>>) -> Option<Option<String>> {
     for page in pages {
         match page? {
-            Answer::Found => return Some(true),
-            Answer::NotHere => return Some(false),
+            Answer::Found(id) => return Some(Some(id)),
+            Answer::NotHere => return Some(None),
             Answer::NextPage => {}
             Answer::Unreadable => return None,
         }
@@ -823,17 +831,38 @@ fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
     None
 }
 
-/// Whether the token's installation reaches `repo`, read page by page; None
-/// when a page cannot be read, its call fails, or the page limit is passed
-/// without an answer.
-fn reaches_any(token: &str, repo: &str) -> Option<bool> {
-    settles((1..=MAX_PAGES).map(|page| {
+/// Whether `repo` is among the pages: `settles` asks `listed` and keeps
+/// only the direction of the answer.
+fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
+    listed(pages).map(|found| found.is_some())
+}
+
+/// The pages of the installation's repositories, as far as the limit: each
+/// answered page says what it says about `repo`, a failed call nothing.
+fn pages<'a>(token: &'a str, repo: &'a str) -> impl Iterator<Item = Option<Answer>> + 'a {
+    (1..=MAX_PAGES).map(move |page| {
         let url = format!(
             "{}/installation/repositories?per_page={PER_PAGE}&page={page}",
             api()
         );
         curl(token, &[], &url).map(|body| reaches(&body, repo))
-    }))
+    })
+}
+
+/// Whether the token's installation reaches `repo`, read page by page; None
+/// when a page cannot be read, its call fails, or the page limit is passed
+/// without an answer.
+fn reaches_any(token: &str, repo: &str) -> Option<bool> {
+    settles(pages(token, repo))
+}
+
+/// The id GitHub gives `repo` of its own, from the token's installation's
+/// repository list, kept for the pin of every write (#3437, `store
+/// project-pin`): Some where a page lists the repository with its id, None
+/// where no page lists it, Err's line when no page answers.
+pub fn repository_id(token: &str, repo: &str) -> Result<Option<String>, String> {
+    listed(pages(token, repo))
+        .ok_or_else(|| "the token could not list its repositories".to_string())
 }
 
 fn check(app: &App, dir: &Path, lookup: &Path, token: &str, repo: &str) -> u8 {
@@ -1281,13 +1310,37 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_is_found_by_its_whole_name() {
-        let answer = br#"{"repositories":[{"full_name":"acme/widget"}]}"#;
-        assert_eq!(reaches(answer, "acme/widget"), Answer::Found);
+    fn the_repository_is_found_by_its_whole_name_and_gives_its_id() {
+        let answer = br#"{"repositories":[{"id":123456,"full_name":"acme/widget"}]}"#;
+        assert_eq!(
+            reaches(answer, "acme/widget"),
+            Answer::Found("123456".to_string())
+        );
         assert_eq!(reaches(answer, "acme/other"), Answer::NotHere);
         assert_eq!(
             reaches(br#"{"repositories":[]}"#, "acme/widget"),
             Answer::NotHere
+        );
+    }
+
+    /// A page that names the repository but holds no id of its own is
+    /// unreadable: the id is what the read is for, and it is not a
+    /// statement that the repository is not there.
+    #[test]
+    fn a_found_repository_without_its_id_says_nothing() {
+        assert_eq!(
+            reaches(
+                br#"{"repositories":[{"full_name":"acme/widget"}]}"#,
+                "acme/widget"
+            ),
+            Answer::Unreadable
+        );
+        assert_eq!(
+            reaches(
+                br#"{"repositories":[{"id":"123456","full_name":"acme/widget"}]}"#,
+                "acme/widget"
+            ),
+            Answer::Unreadable
         );
     }
 
@@ -1312,11 +1365,11 @@ mod tests {
     #[test]
     fn a_full_page_without_the_repository_asks_for_the_next() {
         let names: Vec<_> = (0..PER_PAGE)
-            .map(|i| serde_json::json!({ "full_name": format!("acme/r{i}") }))
+            .map(|i| serde_json::json!({ "full_name": format!("acme/r{i}"), "id": i }))
             .collect();
         let page = serde_json::to_vec(&serde_json::json!({ "repositories": names })).unwrap();
         assert_eq!(reaches(&page, "acme/widget"), Answer::NextPage);
-        assert_eq!(reaches(&page, "acme/r42"), Answer::Found);
+        assert_eq!(reaches(&page, "acme/r42"), Answer::Found("42".to_string()));
     }
 
     /// The pages of one read settle on their own, without a network: the
@@ -1330,7 +1383,7 @@ mod tests {
             None
         );
         assert_eq!(
-            settles(vec![Some(Answer::NextPage), Some(Answer::Found)].into_iter()),
+            settles(vec![Some(Answer::NextPage), Some(Answer::Found("7".to_string()))].into_iter()),
             Some(true)
         );
         assert_eq!(
@@ -1342,6 +1395,29 @@ mod tests {
             settles((0..MAX_PAGES).map(|_| Some(Answer::NextPage))),
             None
         );
+    }
+
+    /// The pages settle on their answer and keep the id of the one that is
+    /// there: the listing answers Some(Some(id)) on Found, Some(None) on
+    /// NotHere, and None where no page answers.
+    #[test]
+    fn the_pages_list_the_id_or_the_absence() {
+        assert_eq!(
+            listed(vec![Some(Answer::NextPage), Some(Answer::Found("7".to_string()))].into_iter()),
+            Some(Some("7".to_string()))
+        );
+        assert_eq!(listed(vec![Some(Answer::NotHere)].into_iter()), Some(None));
+        assert_eq!(
+            listed(
+                vec![
+                    Some(Answer::Unreadable),
+                    Some(Answer::Found("7".to_string()))
+                ]
+                .into_iter()
+            ),
+            None
+        );
+        assert_eq!(listed((0..MAX_PAGES).map(|_| Some(Answer::NextPage))), None);
     }
 
     #[test]

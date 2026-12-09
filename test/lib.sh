@@ -648,6 +648,7 @@ if [ "${STORE_RC:-0}" != 0 ]; then echo "store: corrupt the database: a stand-in
 case $1 in
   init) echo "store: made $TEHAS_HOME/state/tehas.db" ;;
   migrate) echo "store: $TEHAS_HOME/state/tehas.db at schema 1, backup $3/tehas-1-0.db" ;;
+  project-pin) echo '{"api":1,"verb":"project-pin","ok":true,"id":null,"changed":false}' ;;
 esac
 EOF
 }
@@ -1219,7 +1220,7 @@ t_run() {
   mkdir -p "$T/tmp"
   t_out=$(env -i "${jail[@]}" PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" TEHAS_HOME="$T/home/tehas" \
     T="$T" T_ROOT="$T_ROOT" CARGO_TARGET_DIR="$T/target" TEHAS_SETTINGS_CMD="$TEHAS_SETTINGS_CMD" \
-    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
+    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TEHAS_TEST_GH_STUB=1 TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
     bash -c "$1" 2>&1)
   t_rc=$?
 }

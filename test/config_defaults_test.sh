@@ -815,7 +815,7 @@ while IFS='|' read -r -u 5 -a lines; do
   # Bash 5.3 names the command it was parsing here, and 5.2 does not.
   t_out=$(sed -E "s/(unexpected end of file) from \`if' command on line [0-9]+/\1/" <<<"$t_out")
   # TMPDIR is left out only as t_run gave it, so a load that changed it shows.
-  grep -vE '^declare -x (PATH|PWD|OLDPWD|SHLVL|_|T|T_ROOT|TEHAS_SETTINGS_CMD|TEHAS_TEST_STORE_ANSWERS)(=|$)|^declare -x TMPDIR="@T/tmp"$' <<<"${t_out//uid$EUID/uid@}" >>"$T/loads"
+  grep -vE '^declare -x (PATH|PWD|OLDPWD|SHLVL|_|T|T_ROOT|TEHAS_SETTINGS_CMD|TEHAS_TEST_STORE_ANSWERS)(=|$)|^declare -x TMPDIR="@T/tmp"$|^declare -x TEHAS_TEST_GH_STUB="1"$' <<<"${t_out//uid$EUID/uid@}" >>"$T/loads"
 done 5<<'INSTANCES'
 
 TEHAS_SITE_INDEXING=1

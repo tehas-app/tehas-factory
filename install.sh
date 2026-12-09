@@ -720,7 +720,7 @@ for f in "$root"/lib/polyfill-*.sh; do
 done
 shopt -u nullglob
 # What a feature that is on installs besides the rest: the plugins' gate and its
-# unit (console/ops/src/update/host.rs). Off, none of it is installed or
+# unit, the adapter host and its component (console/ops/src/update/host.rs). Off, none of it is installed or
 # compared.
 featured=$(export "${!TEHAS_@}"; "$loaded_console" update featured) ||
   { echo "tehas: the console at $loaded_console could not name what the features that are on install; nothing was installed" >&2; exit 1; }
@@ -728,6 +728,8 @@ featured_programs=()
 while read -r kind name; do
   case $kind in
     program) featured_programs+=("$name") ;;
+    # A release carries the adapter's component; a checkout builds none.
+    file) [ ! -f "$root/$name" ] || files+=("$name|$TEHAS_HOME/$name|644") ;;
     unit) files+=("systemd/$name|$units/$name|644") ;;
   esac
 done <<<"$featured"

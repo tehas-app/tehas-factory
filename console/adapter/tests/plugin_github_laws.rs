@@ -416,7 +416,7 @@ impl Served {
                 made: false,
             };
             let store = Store::new(&engine, data);
-            match Adapter::new(store, &component, &linker, Arc::new(SameItem)) {
+            match Adapter::new(store, &component, &linker, Arc::new(SameItem), None) {
                 Ok(adapter) => Arc::new(adapter) as Arc<dyn Site>,
                 Err(why) => Arc::new(Unreached {
                     why: format!("the component does not answer: {why}"),
@@ -424,7 +424,7 @@ impl Served {
             }
         })
         .expect("the sockets bind");
-        let site = operator::site_at(&dir.0, Socket::Console);
+        let site = operator::site_at(&dir.0, Socket::Console, Ok(None));
         Some(Served {
             _dir: dir,
             site,
