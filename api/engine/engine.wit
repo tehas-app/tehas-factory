@@ -18,8 +18,9 @@ interface parse {
     script,
   }
 
-  /// Where the parse stopped, or where an import it cannot name, or a
-  /// reach into the loader's bindings, begins.
+  /// Where the parse stopped, or where an import it cannot name, a reach
+  /// into the loader's bindings, or a place where the loader's reading of
+  /// a module could part from the parse's, begins.
   /// `column` and `offset` count UTF-16 code units from the start of the
   /// source, as the bundled parser (acorn) counts them: they are not
   /// UTF-8 byte offsets, so a caller holding bytes converts before use.
@@ -52,10 +53,20 @@ interface parse {
   /// `arguments` outside a function, or a direct `eval`. Such a source
   /// cannot have its imports named at all, so the parse answers this
   /// error at the position of the reach instead of a list.
+  ///
+  /// It answers, in module form, a module the loader could read otherwise
+  /// than the parse, too, at the first place found: an HTML comment
+  /// `<!--` or `-->` outside a string, a template or a comment; an import
+  /// or export name that is neither a plain identifier (ASCII, written as
+  /// itself) nor a plain string (no escape, no line break); or a source
+  /// whose text the parser reads in the script goal, as the loader's
+  /// function body, into other tokens, comments or syntax nodes than in
+  /// the module goal.
   record unnamed-import {
     /// What the parse found, as it read it: for a dynamic `import`, how
     /// the argument is written; for a reach into the loader's bindings,
-    /// what was reached.
+    /// what was reached; for a place where the two readings could part,
+    /// what it is.
     message: string,
     position: position,
   }
@@ -66,7 +77,8 @@ interface parse {
     /// The source does not parse as the given form.
     syntax(syntax-error),
     /// The source holds a dynamic `import` the parse cannot name, or, in
-    /// module form, a source that can reach the loader's own bindings.
+    /// module form, a source that can reach the loader's own bindings or
+    /// that the loader could read otherwise than the parse.
     unnamed-import(unnamed-import),
     /// `jco:script-engine/script-loader`'s `load` has been called on this
     /// instance: see `parse-file`.
@@ -82,18 +94,54 @@ interface parse {
   /// `import` names a specifier when it is written as a string literal or
   /// as a template literal without expressions, whose text is recorded;
   /// any other argument is the `unnamed-import` error, so a list is never
-  /// silently short of an import the source makes. The module form is read
-  /// the way the loader reads it: the loader hands the plugin's module its
-  /// own bindings as parameters, so a module that references `$import`,
-  /// `$exports` or `$exportAll`, uses `arguments` outside a function, or
-  /// calls `eval` directly is the `unnamed-import` error too, at the
-  /// position of the reach: such a source could call the host past the
-  /// parse, and no list of its imports is an answer. The loader reads the
-  /// source strictly, as a module is read, so no function a script defines
-  /// can walk from its caller up to the loader's frame. Specifiers are
-  /// recorded, never resolved. The answer is a `syntax` error when the
-  /// source does not parse, with where the parser stopped. None of the
-  /// source runs.
+  /// silently short of an import the source makes. In module form the
+  /// loader hands the plugin's module its own bindings as parameters, so
+  /// a module that references `$import`, `$exports` or `$exportAll`, uses
+  /// `arguments` outside a function, or calls `eval` directly is the
+  /// `unnamed-import` error too, at the position of the reach: such a
+  /// source could call the host past the parse, and no list of its
+  /// imports is an answer. The optional call `eval?.()` is an indirect
+  /// eval, which sees no binding of the loader; it is refused all the
+  /// same, for caution.
+  ///
+  /// The parse and the loader read a module one way: acorn's tree of it,
+  /// in the module goal. The loader compiles the module as a function
+  /// body whose prelude and export bindings it writes from that tree, the
+  /// prelude from the leading `import` and `export * from` declarations
+  /// and the bindings from the one trailing export list, each name
+  /// checked as plain and written escaped, never pasted from the source;
+  /// the code between them is the source's own text, read strictly, as a
+  /// module is read. A module of any other shape does not load. Where the
+  /// loader's reading of that text could part from the parse's, the
+  /// module is the `unnamed-import` error (see `unnamed-import`), and the
+  /// loader refuses to load it too. This rests on acorn reading a text
+  /// as the engine itself does.
+  ///
+  /// What is proven, and how: the engine build answers the laws of
+  /// `tools/engine/laws.mjs`, in V8 on a copy of the engine's bootstrap
+  /// and in StarlingMonkey on the engine componentized with an observer
+  /// added, and builds no engine when one fails. For each of the sources
+  /// below, the parse answers as its law says, and after its load, on an
+  /// instance of its own, refused or not, nothing reachable from the
+  /// global object through own data properties, nor any global the
+  /// module added, holds the loader's `$import`, `$exports` or
+  /// `$exportAll`, the exports object the loader handed the module, or a
+  /// namespace of the world, and the loader's import was asked for no
+  /// interface the module does not import. These
+  /// sources are every working input of the review of this change, and
+  /// sources that walk to a caller through a sloppy `Function`,
+  /// `Function.prototype.constructor`, an arrow function's constructor, a
+  /// getter, or the caller getter of `Function.prototype`; that eval
+  /// indirectly, through `(0, eval)`, `globalThis.eval`, an alias, an
+  /// array, `new Function` or `Reflect`; that use `with`; that read a
+  /// binding's name as a computed member of the global object; and that
+  /// `import()` a data URL. In StarlingMonkey that `import()` traps the
+  /// instance during the load, which can then never run again. These are
+  /// the sources proven, not every source there is.
+  ///
+  /// Specifiers are recorded, never resolved. The answer is a `syntax`
+  /// error when the source does not parse, with where the parser stopped.
+  /// None of the source runs.
   ///
   /// The parse runs only on a fresh instance: once `load` of
   /// `jco:script-engine/script-loader` has been called on the instance,

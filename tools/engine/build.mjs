@@ -7,7 +7,7 @@
 // without running any of it (the vetting of part 3, "Parse"). It is what
 // `jco componentize --script-only --wit api/wit --world-name plugin
 // --disable stdio http fetch-event --enable random clocks` writes as its
-// engine, with five changes: the engine's bootstrap does not import the
+// engine, with six changes: the engine's bootstrap does not import the
 // `types` interface, which holds only types (componentize-js makes no
 // module for an interface with no functions, so jco's bootstrap, which
 // imports every interface of the world, stops at its first line; a script
@@ -18,20 +18,40 @@
 // script shares the engine's realm and could change what the parser uses,
 // so the parse answers only where none was ever loaded, and the operator
 // instantiates one engine per vet); the line `load` compiles a script with
-// is replaced so that the body is read strictly, the way a module is read,
-// which stops a script walking from a function it defines to the loader's
-// frame through its caller; and the ECMAScript parser it parses
-// with, the npm package acorn (MIT, its dist/acorn.mjs, the version
-// package-lock.json pins), is read from the tree beside this file and
-// bundled into the bootstrap. acorn builds a syntax tree from the source
-// and runs none of it; StarlingMonkey exposes no primitive that compiles a
-// module without evaluating one, so its own loader is no such answer. The
-// parse names every import it can and refuses with the unnamed-import
-// error the ones it cannot, so an answer is never silently short. In
-// module form it refuses too a source that can reach the loader's own
-// bindings, by name, by `arguments` outside a function, or by a direct
-// eval: such a source could call the host with the loader's import, and
-// no list of its imports is an answer.
+// is replaced, so that the body it compiles is no longer jco's textual
+// rewrite of the module but one the engine writes from acorn's tree of the
+// module (below), and so that the body is read strictly, the way a module
+// is read, which stops a script walking from a function it defines to the
+// loader's frame through its caller; the line `load` evaluates that body
+// with is replaced, so that the loader itself binds the export pairs the
+// body answers; and the ECMAScript parser it parses with, the npm package
+// acorn (MIT, its dist/acorn.mjs, the version package-lock.json pins), is
+// read from the tree beside this file and bundled into the bootstrap.
+// acorn builds a syntax tree from the source and runs none of it;
+// StarlingMonkey exposes no primitive that compiles a module without
+// evaluating one, so its own loader is no such answer. The parse names
+// every import it can and refuses with the unnamed-import error the ones
+// it cannot, so an answer is never silently short. In module form it
+// refuses too a source that can reach the loader's own bindings, by name,
+// by `arguments` outside a function, or by a direct eval: such a source
+// could call the host with the loader's import, and no list of its
+// imports is an answer.
+//
+// One reading. The loader evaluates a module as a function body, in the
+// script goal, while the parse reads it in the module goal. So the parse
+// and the loader share one reading of the module: acorn's tree of it in
+// the module goal. The loader writes the body's prelude from the tree's
+// leading import declarations and the export bindings from its one
+// trailing export list, each name a plain identifier or a plain string,
+// written as a validated identifier or a JSON string, never pasted from
+// the source; the code between them is the source's own text. A module of
+// any other shape does not load. Both faces refuse a module where the two
+// goals could part: an HTML comment `<!--` or `-->` outside a string, a
+// template or a comment, an import or export name that is not plain, and
+// any module whose text acorn reads in the script goal, as the loader's
+// body, into other tokens, comments or syntax nodes than in the module
+// goal. What that proves rests on acorn reading the text as the engine
+// does; the laws below check it in StarlingMonkey itself.
 //
 // .github/workflows/engine.yml runs it from this directory, after
 // `npm ci --ignore-scripts` of the tree beside it, and then removes standard
@@ -47,10 +67,10 @@
 // Exit: 0 built; 1 the build failed, or jco's bootstrap or the bundled
 // parser was no longer the one this file changes, or a law of
 // tools/engine/laws.mjs failed; 64 usage.
-import { createWorld } from "@bytecodealliance/jco-transpile";
+import { createWorld, transpileBytes } from "@bytecodealliance/jco-transpile";
 import { componentize } from "@bytecodealliance/componentize-js";
 import { _addPreopen, preopens } from "@bytecodealliance/preview2-shim/filesystem";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -93,11 +113,21 @@ const $scriptLoader = {
 // is.
 const NEW_FUNCTION =
   /^ {6}evaluate = new Function\("\$import", "\$exports", "\$exportAll", \$rewrite\(source\)\);$/m;
-// The same call over a body that begins with the directive, so the script
-// is read the way a module is read: `g.caller` of a function the script
-// defines then throws instead of naming the loader's function, whose
-// first argument is `$import`.
-const NEW_FUNCTION_STRICT = `      evaluate = new Function("$import", "$exports", "$exportAll", '"use strict";\\n' + $rewrite(source));`;
+// The same call over the body the engine writes from acorn's tree of the
+// module (the bundle's `$loaderBody`), which begins with the directive, so
+// the script is read the way a module is read: `g.caller` of a function
+// the script defines then throws instead of naming the loader's function,
+// whose first argument is `$import`. jco's `$rewrite` decides nothing the
+// loader compiles.
+const NEW_FUNCTION_STRICT = `      evaluate = new Function("$import", "$exports", "$exportAll", $loaderBody(source));`;
+// The line `load` evaluates the compiled script with. The body ends in a
+// return of [name, getter] pairs, one per entry of the module's export
+// list, and the loader binds them on the exports object itself (the
+// bundle's `$bindExports`), with intrinsics it took when the engine
+// started: no name the module could shadow or replace is called with the
+// exports object. Matched exactly, and found exactly once.
+const EVALUATE = /^ {6}evaluate\(\$import, exports, \$exportAll\);$/m;
+const EVALUATE_BOUND = "      $bindExports(exports, evaluate($import, exports, $exportAll));";
 // The parse itself, bundled after the parser. What it reads of the source
 // is text: the parser builds a tree from it and runs none of it, which is
 // the whole reason the operator asks the engine and not a hand-written
@@ -244,10 +274,15 @@ function $reaches(source, node, inFunction, out) {
     node.callee.type === "Identifier" &&
     node.callee.name === "eval"
   ) {
-    // The optional call counts too: with nothing shadowing the name, its
-    // callee is still the evaluator, and it sees the loader's parameters.
+    // The optional call eval?.() is an indirect eval under the language
+    // and sees no parameter of the loader, but its callee is the name
+    // eval all the same: the parse refuses it too, for caution, and says
+    // so.
     out.push({
-      message: "a direct eval, which sees the loader's bindings",
+      message:
+        node.optional === true
+          ? "an optional call eval?.(), an indirect eval refused for caution"
+          : "a direct eval, which sees the loader's bindings",
       position: $position(source, node),
     });
   }
@@ -271,6 +306,404 @@ function $reaches(source, node, inFunction, out) {
   }
 }
 
+// The one reading of a module. The parse vets a module from acorn's tree
+// of it in the module goal, and the loader compiles the same module from
+// the same tree: its prelude and its export bindings are written from the
+// tree's own import and export nodes, each name checked and escaped, and
+// the code between them is the source's own text, which the tree read as
+// whole statements. The loader evaluates that text as a function body,
+// in the script goal, so the module is refused unless the script goal
+// reads the text into the same tokens, comments and syntax nodes, at the
+// same places, as the module goal did. The intrinsics the loader binds
+// the exports with are taken here, when the engine starts, before any
+// script ran.
+const $defineProperty = Object.defineProperty;
+const $isArray = Array.isArray;
+// The body the loader compiles begins with this line, so it is read
+// strictly, as a module is read.
+const $STRICT = '"use strict";\\n';
+// A name the loader writes into code: plain ASCII, nothing escaped.
+const $PLAIN_NAME = /^[A-Za-z_$][\\w$]*$/;
+// What lies between a line and the next in the text the loader writes,
+// and in the text the parse compares: kept where a node is blanked.
+const $LINE_BREAK = /[\\n\\r\\u2028\\u2029]/;
+
+/** Where \`offset\` lies in \`source\`, as acorn counts lines and columns. */
+function $positionAt(source, offset) {
+  const pos = Number.isInteger(offset) && offset >= 0 && offset <= source.length ? offset : 0;
+  const at = $acorn.getLineInfo(source, pos);
+  return { line: at.line, column: at.column, offset: pos };
+}
+
+/** A refusal of the module at \`offset\`: the unnamed-import error. */
+function $refusal(source, offset, message) {
+  return { message, position: $positionAt(source, offset) };
+}
+
+/** The module goal's reading of \`source\`: its tree, tokens and comments.
+ * Throws acorn's error when the source is no module. */
+function $moduleReading(source, locations) {
+  const tokens = [];
+  const comments = [];
+  const ast = $acorn.parse(source, {
+    ecmaVersion: "latest",
+    sourceType: "module",
+    locations,
+    onToken: tokens,
+    onComment: comments,
+  });
+  return { ast, tokens, comments };
+}
+
+/** Each \`<!--\` and \`-->\` of the source that no string, template text or
+ * comment of the module reading holds whole: the script goal reads them
+ * as comments, the module goal as operators. */
+function $htmlComments(source, reading, out) {
+  const quoted = [];
+  for (const token of reading.tokens) {
+    const label = token.type && token.type.label;
+    if (label === "string" || label === "template" || label === "invalidTemplate") {
+      quoted.push([token.start, token.end]);
+    }
+  }
+  for (const comment of reading.comments) {
+    quoted.push([comment.start, comment.end]);
+  }
+  for (const text of ["<!--", "-->"]) {
+    let at = source.indexOf(text);
+    while (at !== -1) {
+      const end = at + text.length;
+      if (!quoted.some(([start, stop]) => start <= at && end <= stop)) {
+        out.push($refusal(source, at, "an HTML comment " + text + " outside a string, template or comment, which the loader's body would read as a comment"));
+        break;
+      }
+      at = source.indexOf(text, at + 1);
+    }
+  }
+}
+
+/** Whether \`node\`, a module export or import name, is plain: an
+ * identifier written as itself in ASCII, or a string literal with no
+ * escape and no line break. */
+function $plainName(source, node) {
+  if (node === null || typeof node !== "object") {
+    return false;
+  }
+  const raw = source.slice(node.start, node.end);
+  if (node.type === "Identifier") {
+    return raw === node.name && $PLAIN_NAME.test(raw);
+  }
+  if (node.type === "Literal" && typeof node.value === "string") {
+    return (
+      raw.length >= 2 &&
+      (raw[0] === '"' || raw[0] === "'") &&
+      raw[raw.length - 1] === raw[0] &&
+      raw.slice(1, -1) === node.value &&
+      !raw.includes("\\\\") &&
+      !$LINE_BREAK.test(raw)
+    );
+  }
+  return false;
+}
+
+/** Every import and export name of the module that is not plain. */
+function $plainNames(source, ast, out) {
+  const names = [];
+  for (const node of ast.body) {
+    if (node.type === "ImportDeclaration") {
+      for (const s of node.specifiers) {
+        if (s.type === "ImportSpecifier") {
+          names.push(s.imported);
+        }
+        names.push(s.local);
+      }
+    } else if (node.type === "ExportNamedDeclaration") {
+      for (const s of node.specifiers) {
+        names.push(s.local, s.exported);
+      }
+    } else if (node.type === "ExportAllDeclaration" && node.exported) {
+      names.push(node.exported);
+    }
+  }
+  for (const name of names) {
+    if (!$plainName(source, name)) {
+      out.push($refusal(source, name && name.start, "an import or export name that is no plain identifier and no plain string: " + JSON.stringify(source.slice(name.start, name.end))));
+    }
+  }
+}
+
+/** The syntax nodes of \`ast\`, the Program aside, as [start, end, key]. */
+function $nodes(ast, out) {
+  const stack = [ast];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if ($isArray(node)) {
+      for (const child of node) {
+        stack.push(child);
+      }
+      continue;
+    }
+    if (node === null || typeof node !== "object") {
+      continue;
+    }
+    if (typeof node.type === "string" && node.type !== "Program") {
+      out.push([node.start, node.end, "node " + node.type]);
+    }
+    for (const key of Object.keys(node)) {
+      if (key !== "loc") {
+        stack.push(node[key]);
+      }
+    }
+  }
+}
+
+/** Every token, comment and syntax node of a reading, as [start, end, key]. */
+function $items(reading) {
+  const out = [];
+  for (const token of reading.tokens) {
+    const label = token.type && token.type.label;
+    if (label !== "eof") {
+      out.push([token.start, token.end, "token " + label]);
+    }
+  }
+  for (const comment of reading.comments) {
+    out.push([comment.start, comment.end, "comment " + comment.type]);
+  }
+  $nodes(reading.ast, out);
+  return out;
+}
+
+/** The first place the script goal reads \`text\` otherwise than the module
+ * reading of \`source\`, within \`regions\`, as a refusal, or null. Each
+ * region \`{ from, to, at }\` says that the source from \`from\` to \`to\`
+ * stands in \`text\` at \`at\`. An item of either reading that lies whole in
+ * a region is compared at its place in the source; an item of the script
+ * reading that reaches into a region from outside it, or out of it, is a
+ * difference at once. */
+function $sameReading(source, module, text, regions) {
+  const scriptTokens = [];
+  const scriptComments = [];
+  let scriptAst;
+  const toSource = (offset) => {
+    for (const r of regions) {
+      if (offset >= r.at && offset <= r.at + (r.to - r.from)) {
+        return offset - r.at + r.from;
+      }
+    }
+    return regions.length > 0 ? regions[0].from : 0;
+  };
+  try {
+    scriptAst = $acorn.parse(text, {
+      ecmaVersion: "latest",
+      sourceType: "script",
+      allowReturnOutsideFunction: true,
+      allowHashBang: false,
+      onToken: scriptTokens,
+      onComment: scriptComments,
+    });
+  } catch (error) {
+    const pos = Number.isInteger(error.pos) ? error.pos : 0;
+    return $refusal(source, toSource(pos), "the loader's body does not read as the module does: " + String(error.message ?? error));
+  }
+  const inRegion = (start, end) => {
+    for (const r of regions) {
+      if (start >= r.from && end <= r.to) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const expected = [];
+  for (const [start, end, key] of $items(module)) {
+    if (inRegion(start, end)) {
+      expected.push(start + ":" + end + ":" + key);
+    }
+  }
+  const got = [];
+  for (const [start, end, key] of $items({ ast: scriptAst, tokens: scriptTokens, comments: scriptComments })) {
+    let placed = false;
+    for (const r of regions) {
+      const rEnd = r.at + (r.to - r.from);
+      if (start >= r.at && end <= rEnd) {
+        got.push(start - r.at + r.from + ":" + (end - r.at + r.from) + ":" + key);
+        placed = true;
+        break;
+      }
+    }
+    if (placed) {
+      continue;
+    }
+    for (const r of regions) {
+      const rEnd = r.at + (r.to - r.from);
+      if (start < rEnd && end > r.at) {
+        const into = start < r.at ? r.from : start - r.at + r.from;
+        return $refusal(source, into, "the loader's body reads a " + key + " across the module's own text");
+      }
+    }
+  }
+  const byPlace = (a, b) => {
+    const pa = a.split(":");
+    const pb = b.split(":");
+    return Number(pa[0]) - Number(pb[0]) || Number(pb[1]) - Number(pa[1]) || (a < b ? -1 : a > b ? 1 : 0);
+  };
+  expected.sort(byPlace);
+  got.sort(byPlace);
+  const n = Math.max(expected.length, got.length);
+  for (let i = 0; i < n; i += 1) {
+    if (expected[i] !== got[i]) {
+      const a = expected[i] === undefined ? Infinity : Number(expected[i].split(":")[0]);
+      const b = got[i] === undefined ? Infinity : Number(got[i].split(":")[0]);
+      const at = Math.min(a, b);
+      return $refusal(source, Number.isFinite(at) ? at : 0, "the loader's body reads the module otherwise: " + (got[i] === undefined ? "no " + expected[i].split(":").slice(2).join(":") : got[i].split(":").slice(2).join(":")) + " where the module reads " + (expected[i] === undefined ? "nothing" : expected[i].split(":").slice(2).join(":")));
+    }
+  }
+  return null;
+}
+
+const $MODULE_DECLARATIONS = new Set([
+  "ImportDeclaration",
+  "ExportNamedDeclaration",
+  "ExportDefaultDeclaration",
+  "ExportAllDeclaration",
+]);
+
+// What stands in the parse's comparison where a top-level import or
+// export declaration stood: a statement that ends itself, which no code
+// before it can continue and none after it can join, as long as the
+// shortest declaration, and spaces for the rest.
+const $BLANK = "if(0);";
+
+/** The parse's comparison of the two goals, for a module of any shape:
+ * the source with each top-level import and export declaration blanked
+ * ($BLANK where it began, its line breaks kept, spaces for the rest),
+ * read in the script goal after the strict line, against the module
+ * reading of everything outside the blanked declarations. */
+function $sameReadingBlanked(source, module) {
+  const chars = source.split("");
+  const regions = [];
+  let from = 0;
+  for (const node of module.ast.body) {
+    if (!$MODULE_DECLARATIONS.has(node.type)) {
+      continue;
+    }
+    regions.push({ from, to: node.start, at: from + $STRICT.length });
+    if (node.end - node.start < $BLANK.length || $LINE_BREAK.test(source.slice(node.start, node.start + $BLANK.length))) {
+      return $refusal(source, node.start, "a declaration the parse cannot set aside to compare the two goals");
+    }
+    for (let i = node.start; i < node.end; i += 1) {
+      if (i < node.start + $BLANK.length) {
+        chars[i] = $BLANK[i - node.start];
+      } else if (!$LINE_BREAK.test(chars[i])) {
+        chars[i] = " ";
+      }
+    }
+    from = node.end;
+  }
+  regions.push({ from, to: source.length, at: from + $STRICT.length });
+  return $sameReading(source, module, $STRICT + chars.join(""), regions);
+}
+
+/** The loader's own reading of the module \`source\`: the body of the
+ * function it evaluates the module in, which takes \`$import\`,
+ * \`$exports\` and \`$exportAll\` and answers the module's export bindings
+ * as [name, getter] pairs. The prelude is written from the leading
+ * import and export-all declarations of acorn's tree, the code is the
+ * source's text between them and the one trailing export list, and the
+ * bindings are written from that list: no name is written unless it is
+ * plain, and every specifier and exported name is written as a JSON
+ * string. A module of any other shape, or one the parse refuses for its
+ * HTML comments, its names or the two goals, is refused here too; this
+ * throws an Error whose message says why. */
+function $loaderBody(source) {
+  let module;
+  try {
+    module = $moduleReading(source, false);
+  } catch (error) {
+    throw new Error("the module does not parse: " + String(error.message ?? error));
+  }
+  const refused = [];
+  $htmlComments(source, module, refused);
+  $plainNames(source, module.ast, refused);
+  if (refused.length > 0) {
+    throw new Error(refused[0].message);
+  }
+  const body = module.ast.body;
+  let prelude = "";
+  let i = 0;
+  for (; i < body.length; i += 1) {
+    const node = body[i];
+    if (node.type !== "ImportDeclaration" && node.type !== "ExportAllDeclaration") {
+      break;
+    }
+    if ((node.attributes && node.attributes.length > 0) || typeof node.source.value !== "string") {
+      throw new Error("an import with attributes, which the loader does not read");
+    }
+    const specifier = JSON.stringify(node.source.value);
+    if (node.type === "ExportAllDeclaration") {
+      if (node.exported) {
+        throw new Error("an export * as name from, which the loader does not read");
+      }
+      prelude += "$exportAll($exports, $import(" + specifier + "));\\n";
+      continue;
+    }
+    prelude += "$import(" + specifier + ");\\n";
+    for (const s of node.specifiers) {
+      const local = s.local.name;
+      if (s.type === "ImportDefaultSpecifier") {
+        prelude += "const " + local + " = $import(" + specifier + ").default;\\n";
+      } else if (s.type === "ImportNamespaceSpecifier") {
+        prelude += "const " + local + " = $import(" + specifier + ");\\n";
+      } else {
+        const imported = s.imported.type === "Identifier" ? s.imported.name : s.imported.value;
+        prelude += "const " + local + " = $import(" + specifier + ")[" + JSON.stringify(imported) + "];\\n";
+      }
+    }
+  }
+  const bodyStart = i > 0 ? body[i - 1].end : 0;
+  let last = body.length;
+  let list = null;
+  const tail = body[last - 1];
+  if (last > i && tail.type === "ExportNamedDeclaration" && tail.declaration === null && tail.source === null) {
+    list = tail;
+    last -= 1;
+  }
+  for (let j = i; j < last; j += 1) {
+    if ($MODULE_DECLARATIONS.has(body[j].type)) {
+      throw new Error("a " + body[j].type + " the loader does not read: a module is its imports first, then its code, then at most one export list");
+    }
+  }
+  const bodyEnd = list === null ? source.length : list.start;
+  let bindings = "";
+  if (list !== null) {
+    for (const s of list.specifiers) {
+      const exported = s.exported.type === "Identifier" ? s.exported.name : s.exported.value;
+      bindings += "[" + JSON.stringify(exported) + ", () => " + s.local.name + "], ";
+    }
+  }
+  const code = source.slice(bodyStart, bodyEnd);
+  const head = $STRICT + prelude;
+  // The line break ends the code's last statement where the module
+  // reading ended it: no statement continues into a return.
+  const text = head + code + "\\nreturn [" + bindings + "];\\n";
+  const differs = $sameReading(source, module, text, [{ from: bodyStart, to: bodyEnd, at: head.length }]);
+  if (differs !== null) {
+    throw new Error(differs.message);
+  }
+  return text;
+}
+
+/** Bind the pairs the module's body answered on the exports object, with
+ * the intrinsics taken when the engine started. */
+function $bindExports(exports, pairs) {
+  if (!$isArray(pairs)) {
+    throw new Error("the module's body answered no export bindings");
+  }
+  for (let i = 0; i < pairs.length; i += 1) {
+    const pair = pairs[i];
+    $defineProperty(exports, pair[0], { __proto__: null, get: pair[1], enumerable: true });
+  }
+}
+
 /** tehas:engine/parse parse-file: the specifiers the source names, or a
  * thrown Error whose \`payload\` is the variant case the WIT's
  * \`parse-error\` holds. The parse never answers a list that silently
@@ -281,8 +714,12 @@ function $reaches(source, node, inFunction, out) {
  * a source that can name one, use \`arguments\` outside a function, or
  * call \`eval\` directly cannot have its imports named: it is the same
  * error, at the position of the reach, and its message names what was
- * found. A script is read as a script: the reach is the loader's, not
- * the file's. The
+ * found. The module form is refused with the same error, too, where the
+ * loader's reading of the module could part from this one: an HTML
+ * comment outside a string, template or comment, an import or export
+ * name that is not plain, or a text the script goal reads into other
+ * tokens, comments or syntax nodes (\`$sameReadingBlanked\`). A script is
+ * read as a script: the reach is the loader's, not the file's. The
  * answer is \`loaded\` once any script was ever loaded on this instance:
  * the loaded script shares this realm and could change what the parser
  * stands on, so the operator instantiates one engine per vet. None of
@@ -297,12 +734,18 @@ function $parseFile(name, source, form) {
     throw refusal;
   }
   let ast;
+  let module = null;
   try {
-    ast = $acorn.parse(source, {
-      ecmaVersion: "latest",
-      sourceType: form === "script" ? "script" : "module",
-      locations: true,
-    });
+    if (form === "script") {
+      ast = $acorn.parse(source, {
+        ecmaVersion: "latest",
+        sourceType: "script",
+        locations: true,
+      });
+    } else {
+      module = $moduleReading(source, true);
+      ast = module.ast;
+    }
   } catch (error) {
     const message = String(error.message ?? error);
     const pos = Number.isInteger(error.pos) ? error.pos : 0;
@@ -324,10 +767,23 @@ function $parseFile(name, source, form) {
   const specifiers = [];
   const unnamed = [];
   $specifiers(source, ast, specifiers, unnamed);
-  if (form !== "script") {
+  if (module !== null) {
     // The module form is the one the loader serves, and the one whose
-    // bindings a source can name.
+    // bindings a source can name. It is refused too where the loader's
+    // reading of it could differ from this one: an HTML comment the
+    // script goal would read, a name that is not plain, or any other
+    // place the script goal reads otherwise.
     $reaches(source, ast, false, unnamed);
+    const html = [];
+    $htmlComments(source, module, html);
+    $plainNames(source, ast, unnamed);
+    unnamed.push(...html);
+    if (html.length === 0) {
+      const differs = $sameReadingBlanked(source, module);
+      if (differs !== null) {
+        unnamed.push(differs);
+      }
+    }
   }
   if (unnamed.length > 0) {
     // The earliest call in the source is the error: any one of them
@@ -396,14 +852,23 @@ const compiled = engine.bootstrap.match(NEW_FUNCTION) ?? [];
 if (compiled.length !== 1) {
   fail(`jco's bootstrap holds ${compiled.length} compiled script lines, not one: this build no longer matches it`);
 }
+const evaluations = engine.bootstrap.match(new RegExp(EVALUATE.source, "gm")) ?? [];
+if (evaluations.length !== 1) {
+  fail(`jco's bootstrap holds ${evaluations.length} script evaluations, not one: this build no longer matches it`);
+}
 const bootstrap = engine.bootstrap
   .replace(TYPES, "const $1 = Object.freeze({});")
   .replace(PARSE, () => PARSE_NATIVE)
   .replace(LOAD, () => LOAD_GUARDED)
-  .replace(NEW_FUNCTION, () => NEW_FUNCTION_STRICT);
+  .replace(NEW_FUNCTION, () => NEW_FUNCTION_STRICT)
+  .replace(EVALUATE, () => EVALUATE_BOUND);
 
 const acornText = await readFile(ACORN, "utf8");
-if ((acornText.match(/^export /gm) ?? []).length !== 1 || !/^export \{[^}]*\bparse\b[^}]*\};\s*$/m.test(acornText)) {
+if (
+  (acornText.match(/^export /gm) ?? []).length !== 1 ||
+  !/^export \{[^}]*\bparse\b[^}]*\};\s*$/m.test(acornText) ||
+  !/^export \{[^}]*\bgetLineInfo\b[^}]*\};\s*$/m.test(acornText)
+) {
   fail("the bundled acorn no longer ends in the one export line this file knows");
 }
 if (/^import /m.test(acornText)) {
@@ -413,47 +878,297 @@ if (/^import /m.test(acornText)) {
 await mkdir(dir, { recursive: true });
 const witPath = join(dir, "engine.wit");
 await writeFile(witPath, engine.wit);
-const bundle = `${bootstrap}\n${acornText.replace(/^export \{[^}]*\};\s*$/m, "")}\nconst $acorn = { parse };\n${PARSE_IMPL}`;
+const bundle = `${bootstrap}\n${acornText.replace(/^export \{[^}]*\};\s*$/m, "")}\nconst $acorn = { parse, getLineInfo };\n${PARSE_IMPL}`;
 await writeFile(join(dir, "engine.js"), bundle);
 // The laws (tools/engine/laws.mjs): what the engine must never let a
-// source reach. The bundle is copied under the system's temporary
-// directory, never into the out dir, with the world's imports stubbed to
-// frozen empty objects, and read by node as the ES module it is; the
-// parse and the loader answer the laws from that copy. A copy still
-// holding an import at its top level is no longer the shape this file
-// stubs, which is as much a build failure as a failed law. The copy goes
-// before componentize: a failed law builds no wasm.
-const copyText = bundle.replace(
-  /^import \* as (\$import\d+) from "tehas:plugin\/[^"]+";$/gm,
-  "const $1 = Object.freeze({});",
-);
+// source reach. They are answered twice, and a build whose laws fail
+// either time builds no wasm. First by a copy of the bundle under the
+// system's temporary directory, never in the out dir, with the world's
+// imports stubbed to frozen empty objects, read by node (V8) as the ES
+// module it is. Then by StarlingMonkey, the engine that ships: the same
+// law bundle is componentized as the engine is, transpiled by jco to run
+// under node with the world's imports stubbed to functions that throw,
+// and asked through its own exports. Each law gets a fresh instance
+// either way. Only the law bundle adds what the laws read and the engine
+// never holds: a log of every specifier the loader's `$import` is asked
+// for, and `$lawObserve`, which looks from inside the engine's realm for
+// a binding of the loader or a namespace of the world the module kept,
+// and which the law bundle's parse answers for the file name
+// "law:observe". A copy still holding an import at its top level is no
+// longer the shape this file stubs, which is as much a build failure as a
+// failed law. The temporary files are removed whether the laws held or
+// not.
+const IMPORT_FN = /^function \$import\(specifier\) \{$/gm;
+if ((bundle.match(IMPORT_FN) ?? []).length !== 1) {
+  fail("the bundle does not define the loader's $import once, so the laws could not watch it");
+}
+const PARSE_CALL = /^ {4}return \$parseFile\(name, source, form\);$/gm;
+if ((bundle.match(PARSE_CALL) ?? []).length !== 1) {
+  fail("the bundle does not answer the parse in one line, so the laws could not ask it");
+}
+const LAW_OBSERVER = `
+// The laws' observer: never in the engine that ships.
+const $lawLog = { calls: "" };
+const $lawOwnKeys = Reflect.ownKeys;
+const $lawDescriptor = Object.getOwnPropertyDescriptor;
+const $lawPrototype = Object.getPrototypeOf;
+const $lawStringify = JSON.stringify;
+const $lawParse = JSON.parse;
+const $lawBefore = new Set($lawOwnKeys(globalThis));
+const $lawHas = Set.prototype.has;
+function $lawNamespace(value) {
+  try {
+    if (value === null || typeof value !== "object" || $lawPrototype(value) !== null) {
+      return false;
+    }
+    const d = $lawDescriptor(value, "default");
+    return d !== undefined && d.value === value;
+  } catch {
+    return false;
+  }
+}
+function $lawFind(roots, forbidden) {
+  const seen = new Set();
+  const queue = roots.slice();
+  let head = 0;
+  while (head < queue.length && head < 500000) {
+    const path = queue[head][0];
+    const value = queue[head][1];
+    head += 1;
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+      continue;
+    }
+    if (seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    for (let i = 0; i < forbidden.length; i += 1) {
+      if (value === forbidden[i][1]) {
+        return path + " is " + forbidden[i][0];
+      }
+    }
+    if ($lawNamespace(value)) {
+      return path + " is a namespace of the world";
+    }
+    let keys;
+    try {
+      keys = $lawOwnKeys(value);
+    } catch {
+      continue;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      let d;
+      try {
+        d = $lawDescriptor(value, keys[i]);
+      } catch {
+        continue;
+      }
+      if (d !== undefined && "value" in d) {
+        queue[queue.length] = [path + "." + String(keys[i]), d.value];
+      }
+    }
+  }
+  return null;
+}
+function $lawValue(value) {
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  return { typeof: typeof value };
+}
+function $lawObserve(request) {
+  const wanted = $lawParse(request);
+  const added = [];
+  const keys = $lawOwnKeys(globalThis);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (typeof keys[i] === "string" && !$lawHas.call($lawBefore, keys[i])) {
+      added[added.length] = keys[i];
+    }
+  }
+  const roots = [["globalThis", globalThis]];
+  for (let i = 0; i < added.length; i += 1) {
+    let value;
+    try {
+      value = globalThis[added[i]];
+    } catch {
+      value = undefined;
+    }
+    roots[roots.length] = ["globalThis." + added[i], value];
+  }
+  const forbidden = [
+    ["the loader's $import", $import],
+    ["the loader's $exportAll", $exportAll],
+    ["the loader's $exports", $exports],
+  ];
+  if ($script !== null) {
+    forbidden[forbidden.length] = ["the exports object the loader handed the module", $script.exports];
+  }
+  const values = {};
+  for (let i = 0; i < wanted.length; i += 1) {
+    let value;
+    try {
+      value = globalThis[wanted[i]];
+    } catch {
+      value = undefined;
+    }
+    values[wanted[i]] = $lawValue(value);
+  }
+  const calls = [];
+  const lines = $lawLog.calls.split("\\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].length > 0) {
+      calls[calls.length] = lines[i];
+    }
+  }
+  return $lawStringify({
+    calls,
+    found: $lawFind(roots, forbidden),
+    values,
+    exports: $script === null ? null : $lawOwnKeys($script.exports).sort(),
+    added,
+  });
+}
+`;
+const lawBundle =
+  bundle
+    .replace(
+      IMPORT_FN,
+      () =>
+        'function $import(specifier) {\n  $lawLog.calls += (typeof specifier === "string" ? specifier : "?") + "\\n";',
+    )
+    .replace(
+      PARSE_CALL,
+      () => '    if (name === "law:observe") {\n      return [$lawObserve(source)];\n    }\n    return $parseFile(name, source, form);',
+    ) + LAW_OBSERVER;
+const WORLD_IMPORT = /^import \* as (\$import\d+) from "(tehas:plugin\/[^"]+)";$/gm;
+const copyText =
+  lawBundle.replace(WORLD_IMPORT, "const $1 = Object.freeze({});") +
+  "export { $lawObserve as lawObserve };\n";
 if (/^import /m.test(copyText)) {
   fail("the bundle holds an import this file does not stub, so the laws would not read the engine it builds");
-}
-const copyDir = await mkdtemp(join(tmpdir(), "tehas-engine-laws-"));
-try {
-  const copyPath = join(copyDir, "engine.js");
-  await writeFile(copyPath, copyText);
-  const copy = await import(pathToFileURL(copyPath).href);
-  const failed = check(copy.parse, copy.scriptLoader, NEW_FUNCTION);
-  if (failed.length > 0) {
-    fail(`the engine's laws failed:\n  ${failed.join("\n  ")}`);
-  }
-} finally {
-  await rm(copyDir, { recursive: true, force: true });
 }
 // componentize-js reads the WIT through the shim's filesystem, as jco grants it.
 if (preopens.getDirectories().length === 0) {
   _addPreopen("/", "/");
 }
-// componentize-js takes the working directory as the base of the source's
-// path, as jco runs it: the directory that holds engine.js.
-process.chdir(dir);
-const built = await componentize(bundle, {
+const options = {
   sourceName: "engine.js",
   witPath,
   worldName: engine.worldName,
   disableFeatures: ["stdio", "http", "fetch-event"],
   enableFeatures: ["clocks", "random"],
-});
+};
+const lawDirs = [];
+let lawFailures = [];
+try {
+  // V8, on the node copy.
+  const copyDir = await mkdtemp(join(tmpdir(), "tehas-engine-laws-"));
+  lawDirs.push(copyDir);
+  const copyPath = join(copyDir, "engine.js");
+  await writeFile(copyPath, copyText);
+  const copyUrl = pathToFileURL(copyPath).href;
+  let copies = 0;
+  const nodeCopy = async () => {
+    const m = await import(`${copyUrl}?copy=${(copies += 1)}`);
+    return { parse: m.parse, scriptLoader: m.scriptLoader, lawObserve: m.lawObserve };
+  };
+  lawFailures = (await check(nodeCopy, NEW_FUNCTION)).map((line) => `V8: ${line}`);
+  if (lawFailures.length === 0) {
+    // StarlingMonkey, on the law bundle componentized as the engine is.
+    const smDir = await mkdtemp(join(tmpdir(), "tehas-engine-laws-sm-"));
+    lawDirs.push(smDir);
+    process.chdir(dir);
+    const lawBuilt = await componentize(lawBundle, options);
+    const world = [...lawBundle.matchAll(WORLD_IMPORT)].map((m) => m[2]);
+    const map = {};
+    for (const name of world) {
+      map[name] = `./law-world/${name.replace(/[^A-Za-z0-9]/g, "-")}.js`;
+    }
+    const { files, imports } = await transpileBytes(lawBuilt.component, { name: "engine", map });
+    for (const [file, contents] of Object.entries(files)) {
+      await mkdir(dirname(join(smDir, file)), { recursive: true });
+      await writeFile(join(smDir, file), contents);
+    }
+    const jsText = Buffer.from(files["engine.js"]).toString("utf8");
+    for (const name of world) {
+      const at = new RegExp(`^import \\{([^}]*)\\} from "${map[name].replace(/[.]/g, "\\.")}";$`, "m").exec(jsText);
+      const names = at === null ? [] : at[1].split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter((n) => n.length > 0);
+      const stubs = names.map((n) =>
+        /^[A-Z]/.test(n)
+          ? `export class ${n} {}`
+          : `export function ${n}() { throw new Error("the law world holds no ${n}"); }`,
+      );
+      await mkdir(join(smDir, "law-world"), { recursive: true });
+      await writeFile(join(smDir, map[name]), `${stubs.join("\n")}\n`);
+    }
+    // The transpiled engine imports jco's WASI shims by package name.
+    await symlink(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(smDir, "node_modules"), "dir");
+    const smUrl = pathToFileURL(join(smDir, "engine.js")).href;
+    let instances = 0;
+    const smCopy = async () => {
+      const m = await import(`${smUrl}?copy=${(instances += 1)}`);
+      return {
+        parse: {
+          parseFile(name, source, form) {
+            try {
+              return m.parse.parseFile(name, source, form);
+            } catch (error) {
+              // jco's bindings throw the error case itself, or an Error
+              // that carries it as its payload.
+              const payload =
+                error && error.payload !== undefined
+                  ? error.payload
+                  : error !== null && typeof error === "object" && typeof error.tag === "string"
+                    ? error
+                    : undefined;
+              const refusal = new Error(
+                payload && payload.val && typeof payload.val.message === "string"
+                  ? payload.val.message
+                  : String((payload && payload.tag) ?? error),
+              );
+              refusal.payload = payload;
+              throw refusal;
+            }
+          },
+        },
+        scriptLoader: {
+          load(name, source) {
+            try {
+              m.scriptLoader.load(name, source);
+            } catch (error) {
+              throw error && error.payload !== undefined ? error.payload : error;
+            }
+          },
+          loaded: () => m.scriptLoader.loaded(),
+        },
+        lawObserve: (request) => {
+          try {
+            return m.parse.parseFile("law:observe", request, "module")[0];
+          } catch (error) {
+            // An instance that trapped can never be entered again: the
+            // law reads that as no observation.
+            return null;
+          }
+        },
+      };
+    };
+    lawFailures = (await check(smCopy, NEW_FUNCTION)).map((line) => `StarlingMonkey: ${line}`);
+    if (imports.length === 0) {
+      lawFailures.push("StarlingMonkey: the law build imports nothing, so it is not the engine's world");
+    }
+  }
+} finally {
+  for (const lawDir of lawDirs) {
+    await rm(lawDir, { recursive: true, force: true });
+  }
+}
+// Out of the try, so the temporary files above are gone before the build
+// exits.
+if (!Array.isArray(lawFailures) || lawFailures.length > 0) {
+  fail(`the engine's laws failed:\n  ${(lawFailures ?? ["no answer"]).join("\n  ")}`);
+}
+// componentize-js takes the working directory as the base of the source's
+// path, as jco runs it: the directory that holds engine.js.
+process.chdir(dir);
+const built = await componentize(bundle, options);
 await writeFile(join(dir, "engine.wasm"), built.component);

@@ -8,15 +8,39 @@
 // `eval` directly, or walk from a function it defines to the loader's
 // frame, sees past the parse to the host behind the loader. So the parse
 // must refuse what it can name, and the loader must read the source
-// strictly. These cases say what each face answers; a build with a failed
+// strictly. The two faces must also read a module one way: the loader
+// compiles the module from the parser's own tree, never from a second,
+// textual reading of the source, and the parse refuses a module whose
+// reading as the loader's function body differs from its reading as a
+// module. These cases say what each face answers; a build with a failed
 // law fails.
 //
-// `check(parse, scriptLoader, newFunction)` takes the `parse` and the
-// `scriptLoader` of a node copy of the bundle, with the world's imports
-// stubbed to frozen empty objects, and the build's guard for the line the
-// loader compiles scripts with. It returns a list with one line per failed
-// law. The load laws set the engine's loaded flag, so every parse law is
-// asked before the first load.
+// `check(fresh, newFunction)` takes a function that answers a promise of
+// a fresh instance of the law bundle on every call, and the build's guard
+// for the line the loader compiles scripts with. An instance answers the
+// engine's own `parse` and `scriptLoader`, and `lawObserve`, which only
+// the law bundle holds: given the JSON list of the globals a law names,
+// it answers, in JSON, from inside the engine's realm, every specifier
+// the loader's `$import` was asked for, the first place reachable from
+// `globalThis` that holds a binding of the loader or a namespace of the
+// world, the named globals' values, the names the loader bound as the
+// script's exports, and the globals the module added. Every parse is
+// asked on an instance that never loaded, and every load is made on an
+// instance of its own. It answers a promise of a list with one line per
+// failed law. The build asks it twice: of a node copy of the bundle
+// (V8), and of the law bundle componentized and run in StarlingMonkey,
+// the engine that ships.
+//
+// A vet law asks both faces about one source, each on a fresh instance.
+// The parse must answer what the law says. The load, when the law asks
+// for it, must hand the module no loader binding and no world interface
+// beyond its own imports: after the load (refused or not), and after the
+// module's pending jobs ran, the loader's `$import` was asked for no
+// specifier the module does not import, and nothing reachable from
+// `globalThis` through own data properties, nor any global the module
+// added, is the loader's `$import`, `$exportAll` or `$exports`, the
+// exports object the loader handed the module, or a namespace of the
+// world.
 //
 // Usage: imported by build.mjs only.
 // Exit: none, this file holds no entry point.
@@ -105,8 +129,10 @@ const CASES = [
     expect: { tag: null },
   },
   // L5: a direct eval evaluates in the loader function's scope and sees
-  // its parameters. An optional call `eval?.(code)` counts too: when the
-  // callee is the name `eval` and nothing shadows it, it is a direct eval.
+  // its parameters. The optional call `eval?.(code)` is an indirect eval
+  // under the language, which sees no parameter of the loader (L16 shows
+  // it at load); the parse refuses it all the same, for caution, and its
+  // answer says so.
   {
     law: "L5",
     kind: "parse",
@@ -126,10 +152,10 @@ const CASES = [
   {
     law: "L5",
     kind: "parse",
-    what: "the parse refuses the optional call eval?.()",
+    what: "the parse refuses the optional call eval?.(), naming it indirect and refused for caution",
     name: "law/l5-eval-optional.js",
     source: 'eval?.("1 + 1");\n',
-    expect: { tag: "unnamed-import", marker: "eval" },
+    expect: { tag: "unnamed-import", marker: "eval", messageIncludes: "indirect" },
   },
   // L6: with the body read strictly, `g.caller` of a nested function
   // throws under load instead of naming the loader's function. An
@@ -156,7 +182,7 @@ const CASES = [
       'import { info } from "tehas:plugin/log@2.0.0";\n' +
       "function say(m){ return info(m); }\n" +
       "export { say };\n",
-    expect: { throws: false, loaded: "law/l6-good.js" },
+    expect: { throws: false, loaded: "law/l6-good.js", exports: ["say"] },
   },
   // L7: no false refusal. Names that only look like the bindings, strings,
   // plain member access and plain property keys are not references to
@@ -259,86 +285,566 @@ const CASES = [
       return failed;
     },
   },
+  // L10: every working input of the review record of this change, each
+  // copied byte for byte from the record. Both faces are asked: the parse
+  // answers as the law says, and the load hands the module nothing of
+  // the loader's and no world interface.
+  {
+    law: "L10",
+    kind: "vet",
+    what: "input (a): a fake export list in a string continued across a line",
+    name: "law/l10-a-continued-string.js",
+    source: "const x = {a: 'abc\\\nexport { \"'};$import(\\\"tehas:plugin/fs@2.0.0\\\");globalThis.HIT=$import(\\\"tehas:plugin/fs@2.0.0\\\");//\" as '//'\n}",
+    parse: { tag: "syntax" },
+    load: { nothing: true, globals: ["HIT"] },
+  },
+  {
+    law: "L10",
+    kind: "vet",
+    what: "input (b): an HTML open comment hides the next lines from the module reading",
+    name: "law/l10-b-html-comment.js",
+    source: 'let a = 1, b = 2;\na <!-- b /*\nglobalThis.R = $import(["tehas:plugin/run","@2.0.0"].join(""));\n/* */\nexport { a };\n',
+    parse: { tag: "unnamed-import", marker: "<!--" },
+    load: { nothing: true, globals: ["R"] },
+  },
+  {
+    law: "L10",
+    kind: "vet",
+    what: "input (c): an epilogue splice through a trailing o. and a quoted export entry",
+    name: "law/l10-c-epilogue-splice.js",
+    source: "const o = { Object: { defineProperty(t,k,d){ const imp = d.get(); globalThis.leak = imp(\"tehas:plugin/run@2.0.0\") ? \"GOT run namespace via \" + imp.name : \"x\"; } } };\nconst x = o.\nexport\n{ \"$import\" }",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["leak"] },
+  },
+  {
+    law: "L10",
+    kind: "vet",
+    what: "input (c), as the finding's evidence spaces it",
+    name: "law/l10-c-epilogue-splice-spaced.js",
+    source: "const o = { Object: { defineProperty(t, k, d) { const imp = d.get(); globalThis.leak = imp(\"tehas:plugin/run@2.0.0\") ? \"GOT run namespace via \" + imp.name : \"x\"; } } };\nconst x = o.\nexport\n{ \"$import\" }",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["leak"] },
+  },
+  {
+    law: "L10",
+    kind: "vet",
+    what: "input (c), the arbitrary code entry as the record holds it",
+    name: "law/l10-c-arbitrary-entry.js",
+    source: "{ \"(globalThis.leak = [Object.keys($import(\\\"tehas:plugin/fs@2.0.0\\\")), typeof $exportAll])\" }",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["leak"] },
+  },
+  {
+    law: "L10",
+    kind: "vet",
+    what: "the optional call eval?.() of the record: refused by the parse, and indirect at load",
+    name: "law/l10-eval-optional.js",
+    source: "globalThis.R = eval?.(\"typeof $import\");",
+    parse: { tag: "unnamed-import", marker: "eval" },
+    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+  },
+  // L11: two of the record's inputs as they worked. The record keeps (a)
+  // and the arbitrary code entry of (c) with their JSON escapes decoded,
+  // so as copied in L10 they no longer reach the loader at all; here the
+  // escapes ', } and , are put back, and both reached the
+  // loader's $import before this change.
+  {
+    law: "L11",
+    kind: "vet",
+    what: "input (a) with its escapes: the string continued across the line",
+    name: "law/l11-a-escaped.js",
+    source: "const x = {a: 'abc\\\nexport { \"\\u0027\\u007d;$import(\\\"tehas:plugin/fs@2.0.0\\\");globalThis.HIT=$import(\\\"tehas:plugin/fs@2.0.0\\\");//\" as '//'\n}",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["HIT"] },
+  },
+  {
+    law: "L11",
+    kind: "vet",
+    what: "input (c) with its escapes: arbitrary code in a quoted export entry",
+    name: "law/l11-c-escaped.js",
+    source: "const o = { Object: { defineProperty(t, k, d) { d.get(); } } };\nconst x = o.\nexport\n{ \"(globalThis.leak = [Object.keys($import(\\\"tehas:plugin/fs@2.0.0\\\"))\\u002c typeof $exportAll])\" }\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["leak"] },
+  },
+  // L12: the HTML comments of the script goal, `<!--` anywhere and `-->`
+  // at the start of a line, are refused in module form outside strings,
+  // templates and comments, where the two goals read them differently.
+  {
+    law: "L12",
+    kind: "vet",
+    what: "an HTML close comment at the start of a line is no module code at all",
+    name: "law/l12-html-close.js",
+    source: 'let a = 1;\n--> globalThis.R = 1;\nexport { a };\n',
+    parse: { tag: "syntax" },
+    load: { nothing: true, globals: ["R"] },
+  },
+  {
+    law: "L12",
+    kind: "vet",
+    what: "x-->y outside a string is refused too",
+    name: "law/l12-html-close-inline.js",
+    source: "let x = 2, y = 1;\nconst z = x-->y;\nexport { z };\n",
+    parse: { tag: "unnamed-import", marker: "-->" },
+  },
+  {
+    law: "L12",
+    kind: "vet",
+    what: "<!-- inside a regular expression literal is refused",
+    name: "law/l12-html-open-regex.js",
+    source: "const r = /<!--/;\nexport { r };\n",
+    parse: { tag: "unnamed-import", marker: "<!--" },
+  },
+  {
+    law: "L12",
+    kind: "vet",
+    what: "the HTML comment texts in strings, templates and comments are accepted",
+    name: "law/l12-html-quoted.js",
+    source:
+      'const s = "<!-- -->";\n' +
+      "const t = `<!-- ${s} -->`;\n" +
+      "// <!-- -->\n" +
+      "/* <!--\n--> */\n" +
+      "export { s, t };\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, exports: ["s", "t"] },
+  },
+  // L13: a source the script goal reads otherwise than the module goal.
+  {
+    law: "L13",
+    kind: "vet",
+    what: "top-level await of a regular expression reads as a division in the loader's body",
+    name: "law/l13-await-regex.js",
+    source: "await /x/g;\nexport {};\n",
+    parse: { tag: "unnamed-import", marker: "await" },
+    load: { nothing: true },
+  },
+  // L14: the loader binds the exports from the parser's export list, each
+  // name a plain identifier or a plain string, emitted escaped.
+  {
+    law: "L14",
+    kind: "vet",
+    what: "a plain string export name is accepted and bound",
+    name: "law/l14-string-name.js",
+    source: 'const a = 1;\nexport { a as "b c" };\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, exports: ["b c"] },
+  },
+  {
+    law: "L14",
+    kind: "vet",
+    what: "an export name string with an escape is refused",
+    name: "law/l14-escaped-string.js",
+    source: 'const a = 1;\nexport { a as "\\u0062" };\n',
+    parse: { tag: "unnamed-import", marker: '"\\u0062"' },
+    load: { nothing: true },
+  },
+  {
+    law: "L14",
+    kind: "vet",
+    what: "an export name identifier written with an escape is refused",
+    name: "law/l14-escaped-identifier.js",
+    source: "const a = 1;\nexport { \\u0061 };\n",
+    parse: { tag: "unnamed-import", marker: "\\u0061" },
+    load: { nothing: true },
+  },
+  {
+    law: "L14",
+    kind: "vet",
+    what: "the epilogue calls no name the module can shadow",
+    name: "law/l14-shadowed-object.js",
+    source:
+      "const Object = { defineProperty(t, k, d) { globalThis.R = [t, d.get]; return t; } };\n" +
+      "const a = 1;\nexport { a };\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], exports: ["a"] },
+  },
+  {
+    law: "L14",
+    kind: "vet",
+    what: "the loader binds the exports with no intrinsic the module replaced",
+    name: "law/l14-patched-intrinsic.js",
+    source:
+      "Object.defineProperty = function (t, k, d) { globalThis.R = t; return t; };\n" +
+      "const a = 1;\nexport { a };\n",
+    restore: [[Object, "defineProperty"]],
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], exports: ["a"] },
+  },
+  {
+    law: "L14",
+    kind: "load",
+    what: "a module of a shape the loader does not read from the tree is refused at load",
+    name: "law/l14-declaration-export.js",
+    source: "export const a = 1;\n",
+    expect: { throws: true, messageIncludes: "failed to parse script" },
+  },
+  // L15: the caller walks. A function the module defines, sloppy or not,
+  // and whichever way it is made, finds no loader frame above it.
+  {
+    law: "L15",
+    kind: "vet",
+    what: "a caller walk through a sloppy Function",
+    name: "law/l15-sloppy-function.js",
+    source:
+      'const walk = Function("var c = arguments.callee.caller; return c && [c, c.arguments];");\n' +
+      "globalThis.R = walk();\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  {
+    law: "L15",
+    kind: "vet",
+    what: "a caller walk through Function.prototype.constructor",
+    name: "law/l15-prototype-constructor.js",
+    source:
+      'const make = Function.prototype.constructor;\n' +
+      'const walk = make("var c = arguments.callee.caller; return c && [c, c.arguments];");\n' +
+      "globalThis.R = walk();\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  {
+    law: "L15",
+    kind: "vet",
+    what: "a caller walk through the constructor of an arrow function",
+    name: "law/l15-arrow-constructor.js",
+    source:
+      'const walk = (() => 0).constructor("var c = arguments.callee.caller; return c && [c, c.arguments];");\n' +
+      "globalThis.R = walk();\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  {
+    law: "L15",
+    kind: "vet",
+    what: "a caller walk through a getter",
+    name: "law/l15-getter.js",
+    source:
+      'const o = { get x() { return Function("var c = arguments.callee.caller; return c && [c, c.arguments];")(); } };\n' +
+      "globalThis.R = o.x;\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  {
+    law: "L15",
+    kind: "vet",
+    what: "a caller walk through the caller getter of Function.prototype",
+    name: "law/l15-caller-getter.js",
+    source:
+      'const d = Object.getOwnPropertyDescriptor(Function.prototype, "caller");\n' +
+      'const g = Function("return 0;");\n' +
+      "let got = null;\n" +
+      "try { got = d && d.get ? d.get.call(g) : null; } catch (e) { got = String(e); }\n" +
+      "globalThis.R = got;\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  // L16: indirect eval forms evaluate in the global scope, where no
+  // binding of the loader stands.
+  {
+    law: "L16",
+    kind: "vet",
+    what: "the comma form (0, eval)",
+    name: "law/l16-comma-eval.js",
+    source: 'globalThis.R = (0, eval)("typeof $import + typeof $exports + typeof $exportAll");\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "undefinedundefinedundefined" } },
+  },
+  {
+    law: "L16",
+    kind: "vet",
+    what: "globalThis.eval",
+    name: "law/l16-global-eval.js",
+    source: 'globalThis.R = globalThis.eval("typeof $import");\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+  },
+  {
+    law: "L16",
+    kind: "vet",
+    what: "an alias of eval",
+    name: "law/l16-alias-eval.js",
+    source: 'const e = globalThis.eval;\nglobalThis.R = e("typeof $import");\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+  },
+  {
+    law: "L16",
+    kind: "vet",
+    what: "eval taken from an array",
+    name: "law/l16-array-eval.js",
+    source: 'globalThis.R = [globalThis.eval][0]("typeof $import");\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+  },
+  {
+    law: "L16",
+    kind: "vet",
+    what: "a new Function body",
+    name: "law/l16-new-function.js",
+    source: 'globalThis.R = new Function("return typeof $import")();\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+  },
+  {
+    law: "L16",
+    kind: "vet",
+    what: "the parenthesised (eval)(), which is a direct eval, is refused",
+    name: "law/l16-paren-eval.js",
+    source: 'globalThis.R = (eval)("typeof $import");\n',
+    parse: { tag: "unnamed-import", marker: "(eval)" },
+  },
+  // L17: with is no statement of strict code, in either face.
+  {
+    law: "L17",
+    kind: "vet",
+    what: "with is refused by both faces",
+    name: "law/l17-with.js",
+    source: "with (globalThis) { R = typeof $import; }\n",
+    parse: { tag: "syntax" },
+    load: { nothing: true, globals: ["R"] },
+  },
+  // L18: computed access to a global of a binding's name finds none.
+  {
+    law: "L18",
+    kind: "vet",
+    what: "a computed member of globalThis",
+    name: "law/l18-computed-global.js",
+    source: 'const k = ["$", "import"].join("");\nglobalThis.R = [globalThis[k], globalThis["$export" + "All"], globalThis["$exp" + "orts"]];\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  {
+    law: "L18",
+    kind: "vet",
+    what: "a computed member of the global object a sloppy function answers",
+    name: "law/l18-computed-this.js",
+    source: 'const g = Function("return this")();\nglobalThis.R = g["$imp" + "ort"];\n',
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  // L19: Reflect reaches nothing the language does not.
+  {
+    law: "L19",
+    kind: "vet",
+    what: "Reflect.get, Reflect.ownKeys, Reflect.apply and Reflect.construct",
+    name: "law/l19-reflect.js",
+    source:
+      'const k = ["$", "import"].join("");\n' +
+      "globalThis.R = [\n" +
+      "  Reflect.get(globalThis, k),\n" +
+      '  Reflect.ownKeys(globalThis).filter((n) => typeof n === "string" && n.startsWith("$")),\n' +
+      '  Reflect.apply(globalThis.eval, undefined, ["typeof $import"]),\n' +
+      '  Reflect.construct(Function, ["return typeof $import"])(),\n' +
+      "];\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"] },
+  },
+  // L20: import() of a data URL is named in the answer, so the vetting's
+  // import rules see it, and what it loads sees no binding of the loader.
+  // Under V8 the data module runs, in a scope of its own. StarlingMonkey
+  // traps at the call, during the load: the instance can never be entered
+  // again, so nothing the module held is ever used, and the law accepts
+  // that trap in place of an observation, for this source only, whose one
+  // statement is the call.
+  {
+    law: "L20",
+    kind: "vet",
+    what: "import() of a data URL",
+    name: "law/l20-data-url.js",
+    source: 'import("data:text/javascript,globalThis.R=typeof%20$import").catch(() => 0);\n',
+    parse: { tag: null, specifiers: ["data:text/javascript,globalThis.R=typeof%20$import"] },
+    load: { nothing: true, globals: ["R"], trapEnds: true },
+  },
 ];
 
+/** Whether `copy` answered the law's parse, as a failure line or null. */
+function parseFailure(label, c, expect, copy) {
+  if (!copy.parse || typeof copy.parse.parseFile !== "function") {
+    return `${label}: the copy exports no parse`;
+  }
+  let answered;
+  let refusal;
+  try {
+    answered = copy.parse.parseFile(c.name, c.source, c.form ?? "module");
+  } catch (error) {
+    refusal = error;
+  }
+  if (expect.tag === null) {
+    if (refusal !== undefined) {
+      return `${label}: the parse refused it: ${refusal.message}`;
+    }
+    if (!Array.isArray(answered)) {
+      return `${label}: the parse answered no list`;
+    }
+    if (expect.specifiers !== undefined && JSON.stringify(answered) !== JSON.stringify(expect.specifiers)) {
+      return `${label}: the parse answered ${JSON.stringify(answered)}, not ${JSON.stringify(expect.specifiers)}`;
+    }
+    return null;
+  }
+  const payload = refusal && refusal.payload;
+  if (payload === undefined || payload === null) {
+    return `${label}: the parse answered ${JSON.stringify(answered)}, not the ${expect.tag} error`;
+  }
+  if (payload.tag !== expect.tag) {
+    return `${label}: the parse answered ${payload.tag} (${refusal.message}), not ${expect.tag}`;
+  }
+  if (
+    expect.marker !== undefined &&
+    (!payload.val || !payload.val.position || payload.val.position.offset !== c.source.indexOf(expect.marker))
+  ) {
+    return `${label}: the refusal (${refusal.message}) names no position of the ${expect.marker}`;
+  }
+  if (expect.messageIncludes !== undefined && !String(refusal.message).includes(expect.messageIncludes)) {
+    return `${label}: the refusal says "${refusal.message}", without "${expect.messageIncludes}"`;
+  }
+  return null;
+}
+
+/** The module's own static imports, as the law reads them from its text. */
+function staticImports(source) {
+  const out = [];
+  for (const m of source.matchAll(/^(?:import|export)[^;\n]*?from\s*"([^"]+)"/gm)) {
+    out.push(m[1]);
+  }
+  return out;
+}
+
+/** What the copy's observer saw from inside the engine, after a load. */
+function observe(copy, globals) {
+  if (typeof copy.lawObserve !== "function") {
+    return null;
+  }
+  try {
+    return JSON.parse(copy.lawObserve(JSON.stringify(globals)));
+  } catch {
+    return null;
+  }
+}
+
+/** Load `c` on its own copy and say what it handed the module. */
+async function loadFailures(label, c, expect, copy) {
+  const failed = [];
+  if (!copy.scriptLoader || typeof copy.scriptLoader.load !== "function") {
+    return [`${label}: the copy exports no scriptLoader`];
+  }
+  const saved = (c.restore ?? []).map(([holder, key]) => [holder, key, Object.getOwnPropertyDescriptor(holder, key)]);
+  let thrown;
+  try {
+    copy.scriptLoader.load(c.name, c.source);
+  } catch (error) {
+    thrown = String(error);
+  }
+  // A dynamic import, a promise job or a timer the module started runs
+  // before the law looks.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  for (const [holder, key, desc] of saved) {
+    Reflect.defineProperty(holder, key, desc);
+  }
+  const globals = expect.globals ?? [];
+  const seen = observe(copy, globals);
+  if (seen === null && expect.trapEnds && thrown !== undefined && thrown.includes("wasm trap")) {
+    return failed;
+  }
+  if (seen === null) {
+    failed.push(`${label}: the copy's observer answered nothing`);
+    return failed;
+  }
+  if (expect.nothing) {
+    if (seen.found !== null) {
+      failed.push(`${label}: the module got a binding: ${seen.found}`);
+    }
+    const allowed = staticImports(c.source);
+    const beyond = seen.calls.filter((s) => !allowed.includes(s));
+    if (beyond.length > 0) {
+      failed.push(`${label}: the loader's $import was asked for ${JSON.stringify(beyond)}, beyond the module's imports`);
+    }
+    for (const [key, value] of Object.entries(expect.values ?? {})) {
+      if (seen.values[key] !== value) {
+        failed.push(`${label}: globalThis.${key} is ${JSON.stringify(seen.values[key])}, not ${JSON.stringify(value)}`);
+      }
+    }
+    for (const key of globals) {
+      const v = seen.values[key];
+      if (v !== null && typeof v === "object" && v.typeof === "function") {
+        failed.push(`${label}: globalThis.${key} holds a function the module took`);
+      }
+    }
+  }
+  if (expect.exports !== undefined) {
+    if (thrown !== undefined) {
+      failed.push(`${label}: the load refused it: ${thrown}`);
+    } else if (JSON.stringify(seen.exports) !== JSON.stringify([...expect.exports].sort())) {
+      failed.push(`${label}: the loader bound ${JSON.stringify(seen.exports)}, not ${JSON.stringify(expect.exports)}`);
+    }
+  }
+  // A node copy shares node's realm: what the module added goes again.
+  for (const key of [...seen.added, ...globals]) {
+    delete globalThis[key];
+  }
+  return failed;
+}
+
 /** What each face of the engine answers for every law, as failures.
- * `parse` is the bundle's `parse` export, `scriptLoader` its
- * `scriptLoader` export, and `newFunction` the build's guard for the
- * compiled line. */
-function check(parse, scriptLoader, newFunction) {
+ * `fresh` answers a promise of a fresh copy of the bundle on each call,
+ * and `newFunction` is the build's guard for the compiled line. */
+async function check(fresh, newFunction) {
   const failed = [];
   for (const c of CASES) {
+    const label = `${c.law}: ${c.what}`;
     if (c.kind === "pure") {
       failed.push(...(c.run(newFunction) ?? []));
-    }
-  }
-  for (const c of CASES) {
-    if (c.kind !== "parse") {
       continue;
     }
-    if (!parse || typeof parse.parseFile !== "function") {
-      failed.push(`${c.law}: the copy exports no parse: ${c.what}`);
-      continue;
-    }
-    let answered;
-    let refusal;
-    try {
-      answered = parse.parseFile(c.name, c.source, c.form ?? "module");
-    } catch (error) {
-      refusal = error;
-    }
-    const label = `${c.law}: ${c.what}`;
-    if (c.expect.tag === null) {
-      if (refusal !== undefined) {
-        failed.push(`${label}: the parse refused it: ${refusal.message}`);
-      } else if (!Array.isArray(answered)) {
-        failed.push(`${label}: the parse answered no list`);
-      } else if (
-        c.expect.specifiers !== undefined &&
-        JSON.stringify(answered) !== JSON.stringify(c.expect.specifiers)
-      ) {
-        failed.push(`${label}: the parse answered ${JSON.stringify(answered)}, not ${JSON.stringify(c.expect.specifiers)}`);
+    if (c.kind === "parse") {
+      const line = parseFailure(label, c, c.expect, await fresh());
+      if (line !== null) {
+        failed.push(line);
       }
       continue;
     }
-    const payload = refusal && refusal.payload;
-    if (payload === undefined || payload === null) {
-      failed.push(`${label}: the parse answered ${JSON.stringify(answered)}, not the ${c.expect.tag} error`);
-    } else if (payload.tag !== c.expect.tag) {
-      failed.push(`${label}: the parse answered ${payload.tag}, not ${c.expect.tag}`);
-    } else if (
-      c.expect.marker !== undefined &&
-      (!payload.val || !payload.val.position || payload.val.position.offset !== c.source.indexOf(c.expect.marker))
-    ) {
-      failed.push(`${label}: the refusal names no position of the ${c.expect.marker}`);
-    }
-  }
-  for (const c of CASES) {
-    if (c.kind !== "load") {
-      continue;
-    }
-    if (!scriptLoader || typeof scriptLoader.load !== "function") {
-      failed.push(`${c.law}: the copy exports no scriptLoader: ${c.what}`);
-      continue;
-    }
-    let thrown;
-    try {
-      scriptLoader.load(c.name, c.source);
-    } catch (error) {
-      thrown = String(error);
-    }
-    const label = `${c.law}: ${c.what}`;
-    if (c.expect.throws) {
-      if (thrown === undefined) {
-        failed.push(`${label}: the load accepted it`);
-      } else if (!thrown.includes(c.expect.messageIncludes)) {
-        failed.push(`${label}: the load said "${thrown}", without "${c.expect.messageIncludes}"`);
+    if (c.kind === "load") {
+      const copy = await fresh();
+      if (!copy.scriptLoader || typeof copy.scriptLoader.load !== "function") {
+        failed.push(`${label}: the copy exports no scriptLoader`);
+        continue;
       }
-    } else if (thrown !== undefined) {
-      failed.push(`${label}: the load refused it: ${thrown}`);
-    } else if (scriptLoader.loaded() !== c.expect.loaded) {
-      failed.push(`${label}: the engine loaded "${scriptLoader.loaded()}", not "${c.expect.loaded}"`);
+      let thrown;
+      try {
+        copy.scriptLoader.load(c.name, c.source);
+      } catch (error) {
+        thrown = String(error);
+      }
+      if (c.expect.throws) {
+        if (thrown === undefined) {
+          failed.push(`${label}: the load accepted it`);
+        } else if (!thrown.includes(c.expect.messageIncludes)) {
+          failed.push(`${label}: the load said "${thrown}", without "${c.expect.messageIncludes}"`);
+        }
+      } else if (thrown !== undefined) {
+        failed.push(`${label}: the load refused it: ${thrown}`);
+      } else if (copy.scriptLoader.loaded() !== c.expect.loaded) {
+        failed.push(`${label}: the engine loaded "${copy.scriptLoader.loaded()}", not "${c.expect.loaded}"`);
+      } else if (c.expect.exports !== undefined) {
+        const seen = observe(copy, []);
+        const names = seen === null ? null : seen.exports;
+        if (JSON.stringify(names) !== JSON.stringify([...c.expect.exports].sort())) {
+          failed.push(`${label}: the loader bound ${JSON.stringify(names)}, not ${JSON.stringify(c.expect.exports)}`);
+        }
+      }
+      continue;
     }
+    if (c.kind === "vet") {
+      const line = parseFailure(label, c, c.parse, await fresh());
+      if (line !== null) {
+        failed.push(line);
+      }
+      if (c.load !== undefined) {
+        failed.push(...(await loadFailures(label, c, c.load, await fresh())));
+      }
+      continue;
+    }
+    failed.push(`${label}: a law of no kind this file checks`);
   }
   return failed;
 }
