@@ -806,24 +806,21 @@ fn is_node_id(id: &str) -> bool {
 }
 
 /// The search's question: this project's issues, each word quoted, and
-/// the state asked. A `"` is no part of a word GitHub can quote, so it
-/// splits one; a backslash would end the quote early, and a control
-/// character or one that is neither printable ASCII nor a letter or digit
-/// may be read apart, so none of them is sent. The hit is still held to
-/// the word whole. Words GitHub cannot search, longer than it takes or
-/// of those alone, are `Refused(Invalid)`, with no request: a question
-/// with no word would read every issue.
+/// the state asked. A `"` is no part of a word GitHub can quote, and a
+/// backslash would end the quote early; a control character, or one that
+/// is neither printable ASCII nor a letter or digit, may be read apart.
+/// None of them is sent: each splits its word, as a space would, so the
+/// pieces are words of the text, where the pieces joined are not. The
+/// hit is still held to the word whole. Words GitHub cannot search,
+/// longer than it takes or of those alone, are `Refused(Invalid)`, with
+/// no request: a question with no word would read every issue.
 fn query(repo: &str, words: &[String], within: Within, open: Option<bool>) -> Got<String> {
+    let sent = |c: char| {
+        !matches!(c, '"' | '\\') && (c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric()))
+    };
     let quoted: Vec<String> = words
         .iter()
-        .flat_map(|w| w.split('"'))
-        .map(|w| {
-            w.chars()
-                .filter(|&c| {
-                    c != '\\' && (c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric()))
-                })
-                .collect::<String>()
-        })
+        .flat_map(|w| w.split(|c| !sent(c)))
         .filter(|w| !w.is_empty())
         .map(|w| format!("\"{w}\""))
         .collect();
