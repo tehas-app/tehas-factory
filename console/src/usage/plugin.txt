@@ -24,6 +24,8 @@ its last run and the model tokens its runs used today:
   unbuilt   set, and not yet fetched at its pin
   ready     fetched and checked
   refused   it may not run, and the line says why
+  off       named on TEHAS_PLUGINS_OFF: once tehas update has applied the
+            setting the host serves nothing of it, and the line says why
 
   {"api":1,"plugins":[{"name":"floorplan","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","package_sha256":null,"vetted_serial":null,"last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0}]}
 
