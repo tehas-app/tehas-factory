@@ -810,6 +810,81 @@ fn is_repository_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// One owner, one slash and one name, as a code host names a repository:
+/// each part non empty, of ASCII letters, digits, `-`, `_` and `.` only,
+/// and neither part `.` nor `..`.
+fn is_owner_and_name(s: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    match s.split_once('/') {
+        Some((owner, name)) => part(owner) && part(name),
+        None => false,
+    }
+}
+
+/// The code host's answer for one repository: the repository asked for,
+/// owner and name as the caller asked it, and the immutable id the code
+/// host answered for it. The gate asks the code host itself for the
+/// repository the vetted entry names, and reads the id from that answer
+/// alone: never from the plugin, its manifest or the vetted list's text.
+/// This type is the only way an id reaches the seam,
+/// [`WhichCase::with_blessing`], and [`RepositoryAnswer::from_code_host`]
+/// is its only constructor, so no code can hand the seam an id by
+/// itself:
+///
+/// ```compile_fail,E0451
+/// use tehas_core::plugin::vetted::RepositoryAnswer;
+///
+/// let hand_built = RepositoryAnswer {
+///     asked: "tehas-app/tehas-plugin-review".to_string(),
+///     id: "R_kgDO9876".to_string(),
+/// };
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryAnswer {
+    asked: String,
+    id: String,
+}
+
+impl RepositoryAnswer {
+    /// Reads the code host's answer to its repository read, a JSON
+    /// object, for the repository `asked`, and takes its `node_id`, the
+    /// immutable id. `asked` must be one owner, one slash and one name;
+    /// the answer must be an object whose `node_id` is a repository id.
+    /// Anything else is refused, the reason naming the field, and a
+    /// host that holds no answer blesses nobody. No other field of the
+    /// answer and no other text gives the id.
+    pub fn from_code_host(asked: &str, answer: &str) -> Result<RepositoryAnswer, String> {
+        if !is_owner_and_name(asked) {
+            return Err(format!(
+                "the repository asked is not one owner and one name: {asked}"
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_str(answer)
+            .map_err(|e| format!("the code host's answer does not parse: {e}"))?;
+        let Some(object) = value.as_object() else {
+            return Err("the code host's answer is not an object".to_string());
+        };
+        let Some(node_id) = object.get("node_id") else {
+            return Err("the code host's answer has no node_id".to_string());
+        };
+        match node_id.as_str() {
+            Some(id) if is_repository_id(id) => Ok(RepositoryAnswer {
+                asked: asked.to_string(),
+                id: id.to_string(),
+            }),
+            _ => Err(format!(
+                "the code host's answer's node_id is no repository id: {node_id}"
+            )),
+        }
+    }
+}
+
 /// The one answer to "is this plugin's repository blessed" (part 4: the
 /// host takes a vetted entry's blessed mark only for a repository the
 /// release names in `api/plugins-blessed`, by its immutable id). The
@@ -817,7 +892,10 @@ fn is_repository_id(s: &str) -> bool {
 /// today, the reader of `api/plugins-blessed`. It is a set, so a second
 /// feeder can add ids to the same answer without changing what this
 /// answers. An absent file blesses nobody: `none` is what a host with
-/// no file holds, and no mark of the list is ever enough by itself.
+/// no file holds, and no mark of the list is ever enough by itself. The
+/// seam asks it only for the id of a [`RepositoryAnswer`], the code
+/// host's answer for the repository every entry of the plugin names, so
+/// a listed id of another repository blesses nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blessing {
     ids: BTreeSet<String>,
@@ -875,18 +953,43 @@ impl Blessing {
 /// release default that is not revoked and whose world the host supports;
 /// for others the newest vetted entry of the list that is not revoked,
 /// fits the grants the factory gave and whose world the host supports.
-/// `blessed` is what a [`Blessing`] answers for the plugin's repository,
-/// by its immutable id; [`WhichCase::with_blessing`] is the type's only
+/// `blessed` is what a [`Blessing`] answers for the id the code host
+/// gave for the repository every entry of the plugin names, as a
+/// [`RepositoryAnswer`]; [`WhichCase::with_blessing`] is the type's only
 /// constructor outside this module. `revoked` is the accepted record's
 /// revocation answer. A revoked adapter falls back to the newest
 /// non-revoked entry the host has, the release's default included, and
 /// holds only when there is none.
+///
+/// No code outside this module can write `blessed` by hand: a case built
+/// field by field does not compile, so the seam is the only way in.
+///
+/// ```compile_fail,E0451
+/// use std::collections::BTreeMap;
+/// use tehas_core::plugin::vetted::{Defaults, Pin, VettedList, WhichCase};
+///
+/// fn hand_built<'a>(
+///     list: &'a VettedList,
+///     defaults: &'a Defaults,
+///     pins: &'a BTreeMap<String, Option<Pin>>,
+///     grants_given: &'a [String],
+/// ) -> WhichCase<'a> {
+///     WhichCase {
+///         list,
+///         defaults,
+///         plugin: "review",
+///         blessed: true,
+///         pins,
+///         grants_given,
+///     }
+/// }
+/// ```
 pub struct WhichCase<'a> {
     pub list: &'a VettedList,
     pub defaults: &'a Defaults,
     pub plugin: &'a str,
-    /// What a [`Blessing`] answers for the plugin's repository, by its
-    /// immutable id. Private on purpose: [`WhichCase::with_blessing`]
+    /// What a [`Blessing`] answers for the id the code host gave for the
+    /// repository the plugin's entries name. Private on purpose: [`WhichCase::with_blessing`]
     /// is the only thing that sets it, so the gate path's blessed
     /// answer has one source.
     blessed: bool,
@@ -897,20 +1000,23 @@ pub struct WhichCase<'a> {
 
 impl<'a> WhichCase<'a> {
     /// The case the plugin gate path builds: the fields as given, and
-    /// `blessed` answered by the source instead of set by hand. The
-    /// mark is taken only for a repository the source names by its
-    /// immutable id: an entry marked blessed whose repository the file
-    /// does not name is not blessed, and with no repository id known
+    /// `blessed` answered by the source instead of set by hand.
+    /// `repository` is the code host's answer for the repository the
+    /// vetted entry names, asked by the gate itself. A plugin is
+    /// blessed only when the host holds at least one entry of it, every
+    /// entry it holds, its vetted entry of the list and its release
+    /// defaults alike, carries the mark, every entry names byte for
+    /// byte the repository the answer was asked for, and the source
+    /// names the id the code host answered. Entries that disagree on
+    /// the mark or on the repository bless nothing; an entry naming one
+    /// repository with the id of another is not blessed; with no answer
     /// the plugin is not blessed, so a host that cannot ask the code
-    /// host fails closed. A plugin is blessed only when every entry the
-    /// host holds of it, its vetted entry of the list and its release
-    /// defaults alike, carries the mark: entries that disagree on it
-    /// bless nothing.
+    /// host fails closed.
     pub fn with_blessing(
         list: &'a VettedList,
         defaults: &'a Defaults,
         plugin: &'a str,
-        repository_id: Option<&str>,
+        repository: Option<&RepositoryAnswer>,
         pins: &'a BTreeMap<String, Option<Pin>>,
         grants_given: &'a [String],
         blessing: &Blessing,
@@ -928,12 +1034,16 @@ impl<'a> WhichCase<'a> {
                     .map(|d| &d.entry),
             )
             .collect();
-        let marked = !entries.is_empty() && entries.iter().all(|e| e.blessed);
+        let blessed = repository.is_some_and(|answer| {
+            !entries.is_empty()
+                && entries.iter().all(|e| e.blessed && e.repo == answer.asked)
+                && blessing.names(&answer.id)
+        });
         WhichCase {
             list,
             defaults,
             plugin,
-            blessed: marked && repository_id.is_some_and(|id| blessing.names(id)),
+            blessed,
             pins,
             grants_given,
         }
