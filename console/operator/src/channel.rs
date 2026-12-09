@@ -1,8 +1,8 @@
 //! The operator's end of a run's channel to core (plugin spec 2.0.0, part
-//! 5: `git.*` is core's). The run's `git` port is one [`CoreChannel`] on
-//! the run's socket: each call is one request frame out and one answer
-//! frame back, in the frames of `tehas_core::plugin::channel`, the codec
-//! both ends speak.
+//! 5: `git.*` and `model.chat` are core's). The run's `git` and `model`
+//! ports are one [`CoreChannel`] on the run's socket: each call is one
+//! request frame out and one answer frame back, in the frames of
+//! `tehas_core::plugin::channel`, the codec both ends speak.
 //!
 //! The port holds the socket and nothing else: no path, no clone, no
 //! endpoint, no model name and no key. The socket is the run's own, from
@@ -26,9 +26,10 @@ use tehas_core::plugin::channel::{self, Answer, Broken, Call, ErrorName, Frame, 
 use tehas_plugin_api::bindings::tehas::plugin::git::{
     Change, ChangeKind, Commit, ObjectKind, TreeEntry,
 };
+use tehas_plugin_api::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest, Role};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::grant::{RepoPath, Rev, Sha};
-use tehas_plugin_api::port::Git;
+use tehas_plugin_api::port::{Git, Model};
 
 use crate::deadline::{GIT_CALL, MODEL_CALL};
 
@@ -38,8 +39,8 @@ use crate::deadline::{GIT_CALL, MODEL_CALL};
 /// before; this only lets the socket and the call's thread go.
 const STALL: Duration = MODEL_CALL.saturating_add(GIT_CALL);
 
-/// The run's `git` port: core's answers over the run's socket. Clones
-/// share the socket, the next id and the broken mark.
+/// The run's `git` and `model` ports: core's answers over the run's
+/// socket. Clones share the socket, the next id and the broken mark.
 ///
 /// The port is made from a socket only, never from a repository:
 ///
@@ -283,6 +284,36 @@ impl Git for CoreChannel {
         match self.ask(request)? {
             Answer::Paths(paths) => Ok(paths),
             _ => Err(unshaped(Call::Files)),
+        }
+    }
+}
+
+impl Model for CoreChannel {
+    /// One `model.chat` call: the run's messages and its token ask, and
+    /// nothing else, as the codec shapes them; the model's text and the
+    /// tokens it used back.
+    fn chat(&mut self, request: ChatRequest) -> Result<ChatAnswer, Error> {
+        let chat = channel::Chat {
+            messages: request
+                .messages
+                .into_iter()
+                .map(|message| channel::Message {
+                    role: match message.role {
+                        Role::System => channel::Role::System,
+                        Role::User => channel::Role::User,
+                        Role::Assistant => channel::Role::Assistant,
+                    },
+                    content: message.content,
+                })
+                .collect(),
+            max_tokens: request.max_tokens,
+        };
+        match self.ask(Request::Chat(chat))? {
+            Answer::Chat(answer) => Ok(ChatAnswer {
+                text: answer.text,
+                tokens: answer.tokens,
+            }),
+            _ => Err(unshaped(Call::Chat)),
         }
     }
 }

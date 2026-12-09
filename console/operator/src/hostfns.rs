@@ -1,24 +1,25 @@
-//! The `fs`, `log` and `git` host functions (spec part 1 and part 5),
-//! each linked through `Imports` under the deadline of its row of
-//! `HOST_CALLS` and none of its own choosing. Every rule of
-//! `tehas_plugin_api::grant` passes on the run's thread, in the prepare
-//! step, before the call is made: a call the grants do not cover, or a
-//! path that is not one, answers its named error and spends no call. The
-//! port work, which can block, runs inside the call, on a thread of its
-//! own and under the deadline: the checks that ask the port (no link on
-//! the way, the issue spent) share `tehas_plugin_api::host`, written
-//! once, and then the port answers. The `git` port of a real run is the
-//! run's channel to core (`crate::channel::CoreChannel`): what passes the
-//! rules is forwarded there inside the call, and what does not is never
+//! The `fs`, `log`, `git` and `model` host functions (spec part 1 and
+//! part 5), each linked through `Imports` under the deadline of its row of
+//! `HOST_CALLS` and none of its own choosing. Every rule of `tehas_plugin_api::grant`
+//! passes on the run's thread, in the prepare step, before the call is
+//! made: a call the grants do not cover, or a path that is not one,
+//! answers its named error and spends no call. The port work, which can
+//! block, runs inside the call, on a thread of its own and under the
+//! deadline: the checks that ask the port (no link on the way, the issue
+//! spent) share `tehas_plugin_api::host`, written once, and then the port
+//! answers. The `git` and `model` ports of a real run are the run's
+//! channel to core (`crate::channel::CoreChannel`): what passes the rules
+//! is forwarded there inside the call, and what does not is never
 //! written to it.
 
 use tehas_core::plugin::channel::LOG_MAX;
 use tehas_plugin_api::bindings::tehas::plugin::fs::Entry;
+use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Access, Grants, RepoPath, Rev, RunPath, Sha};
 use tehas_plugin_api::host::{granted_entries, open_path, Host};
-use tehas_plugin_api::port::{Fs, Git, Log};
+use tehas_plugin_api::port::{Fs, Git, Log, Model};
 
 use crate::imports::Imports;
 
@@ -186,6 +187,32 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
         Ok(move || git.files(&rev))
     })?;
     Ok(())
+}
+
+/// Links `model.chat`. Its rules run on the run's thread, all of
+/// `Host::chat_rules`: the grant of `model:<tokens>`, the prompt's size
+/// and the run's tokens, the token ask cut to what is left and reserved
+/// from the budget. A call they stop is never sent. The call itself asks
+/// the run's `model` port (a real run's is its channel to core) inside the
+/// row's deadline, and its end gives back what it reserved and did not
+/// use; a call abandoned at its deadline keeps its reservation spent.
+pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
+    imports: &mut Imports<Host<P>>,
+) -> wasmtime::Result<()> {
+    imports.func(
+        "model.chat",
+        |host: &mut Host<P>, (request,): (ChatRequest,)| {
+            let (asked, reserved) = host.chat_rules(&request)?;
+            let mut model = host.ports().clone();
+            let budget = host.budget();
+            Ok(move || {
+                let answer = model.chat(asked);
+                let used = answer.as_ref().map_or(0, |a| a.tokens);
+                budget.settle_tokens(reserved, used);
+                answer
+            })
+        },
+    )
 }
 
 /// Links `log.log`, which answers nothing: its line goes to the run's
