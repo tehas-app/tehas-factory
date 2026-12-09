@@ -344,15 +344,17 @@ fn the_releasing_of_a_handle_tells_the_store_its_bound() {
 fn a_sink_tells_the_store_its_handles_bound_before_it_sends() {
     // A sink's request is the host's own, made after the adapter's call
     // answered: the store is armed for it again, to the sink handle's
-    // bound, so its gate holds the request there and counts it from
-    // nothing. Before it, a call on a view arms a short end, and the
-    // adapter's fetch asks a request of its own; neither is the sink's.
+    // own bound, so its gate holds the request there and counts it from
+    // nothing. The handle's bound is short of the cap of a served call,
+    // so an arm to the cap alone is told apart from it.
     let data = ShimData::new();
     let seen = data.seen.clone();
     let (_engine, adapter) = shim(data, Kind::Sink);
-    let view = adapter.until(At::new(secs() + 2));
-    let _name = view.mark_name(&p::Mark::Epic); // the short end
-    let mut h = adapter.blueprints(&full(), C).expect("the handle opens");
+    let until = At::new(secs() + 12);
+    let mut h = adapter
+        .until(until)
+        .blueprints(&full(), C)
+        .expect("the handle opens");
     let from = seen.lock().expect("the record reads").len();
     let mut into = Vec::new();
     let sent = h.fetch(&p::AttachmentId::new("a1"), 16, &mut into);
@@ -367,12 +369,11 @@ fn a_sink_tells_the_store_its_handles_bound_before_it_sends() {
         matches!(seen.first(), Some(Seen::Armed(_))) && seen.len() == 4,
         "the fetch armed the store, asked one request, and the sink armed it again: {seen:?}"
     );
-    assert_eq!(*end, Some(*armed), "the sink's request is held to its arm");
-    assert!(
-        armed.secs() > secs() + 20,
-        "the sink was armed to its handle's cap, not the view's short end: {} past now",
-        armed.secs() - secs()
+    assert_eq!(
+        *armed, until,
+        "the sink was armed to its handle's own bound, not the cap of a served call"
     );
+    assert_eq!(*end, Some(*armed), "the sink's request is held to its arm");
     assert!(
         !made,
         "the sink's request is counted from nothing, not after the adapter's own"
