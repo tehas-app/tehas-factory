@@ -4,6 +4,8 @@
 //! sent, and nothing else went out.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
@@ -53,6 +55,9 @@ impl Wire for FakeWire {
     }
 }
 
+/// Keys that mint a token when asked and keep it while it has the
+/// renewal time left, so one mint serves many requests: `asked` counts
+/// the mints. They watch for every token they gave.
 struct FakeKeys {
     tokens: VecDeque<Token>,
     asked: u32,
@@ -61,14 +66,51 @@ struct FakeKeys {
     pause: Duration,
     /// When the gate said each token's request must leave by.
     by: Vec<Instant>,
+    /// The token last minted.
+    kept: Option<Token>,
+    /// A token with less than this left is minted again.
+    renew: Duration,
+    /// Set, the keys have no token to give, kept or new.
+    gone: Arc<AtomicBool>,
+}
+
+impl FakeKeys {
+    fn new(tokens: Vec<Token>, renew: Duration) -> FakeKeys {
+        FakeKeys {
+            tokens: tokens.into(),
+            asked: 0,
+            secrets: vec![b"the-app-key".to_vec()],
+            pause: Duration::ZERO,
+            by: Vec::new(),
+            kept: None,
+            renew,
+            gone: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl Keys for FakeKeys {
     fn factory(&mut self, _call: &str, by: Instant) -> Option<Token> {
+        if self.gone.load(Ordering::Relaxed) {
+            self.kept = None;
+            return None;
+        }
+        let renew = self.renew.as_secs() as i64;
+        if let Some(t) = self
+            .kept
+            .as_ref()
+            .filter(|t| t.until.secs() - now() >= renew)
+        {
+            return Some(t.clone());
+        }
         self.asked += 1;
         self.by.push(by);
         std::thread::sleep(self.pause);
-        self.tokens.pop_front()
+        self.kept = self.tokens.pop_front();
+        if let Some(t) = &self.kept {
+            self.secrets.push(t.secret.expose().as_bytes().to_vec());
+        }
+        self.kept.clone()
     }
     fn secret_in(&self, bytes: &[u8]) -> bool {
         self.secrets
@@ -219,13 +261,7 @@ fn gate_with(limits: Limits, tokens: Vec<Token>) -> Gate<FakeWire, FakeKeys> {
         grant(),
         limits,
         FakeWire::default(),
-        FakeKeys {
-            tokens: tokens.into(),
-            asked: 0,
-            secrets: vec![b"the-app-key".to_vec()],
-            pause: Duration::ZERO,
-            by: Vec::new(),
-        },
+        FakeKeys::new(tokens, limits.renew),
     )
 }
 
@@ -373,6 +409,20 @@ fn a_persons_token_is_good_only_in_the_call_it_came_with() {
     let seen = &g.wire().seen;
     assert_eq!(seen[0].credential.as_deref(), Some(PERSON));
     assert_eq!(seen[1].credential.as_deref(), Some(FACTORY));
+}
+
+#[test]
+fn the_gate_asks_the_keys_at_each_request_and_keeps_no_token() {
+    // Keys that stop giving a token: the next request of the same call
+    // has none, though the one before had a valid one.
+    let mut g = gate();
+    let gone = g.keys().gone.clone();
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("7")).unwrap();
+    gone.store(true, Ordering::Relaxed);
+    assert_eq!(g.request(item("8")), Err(Error::Unavailable(WSent::No)));
+    assert_eq!(g.wire().seen.len(), 1, "nothing went with the old token");
+    assert_eq!(g.wire().seen[0].credential.as_deref(), Some(FACTORY));
 }
 
 #[test]
@@ -1283,11 +1333,9 @@ fn a_token_that_comes_past_the_margin_sends_nothing_and_answers_the_timeout() {
         Limits::default(),
         FakeWire::default(),
         FakeKeys {
-            tokens: vec![token(FACTORY, 3600)].into(),
-            asked: 0,
             secrets: Vec::new(),
             pause: Duration::from_secs(2),
-            by: Vec::new(),
+            ..FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew)
         },
     );
     let deadline = Instant::now() + Duration::from_millis(2500);
