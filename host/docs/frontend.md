@@ -825,7 +825,9 @@ boundary.
     or an `answer` is at most 1 MiB: the page's output past it is refused,
     and an answer past it is `failed`.
   - The relay's limits: a `request` or a `subscribe` counts toward `RATE`
-    and `LOAD_MAX` as every message of the view does, and a whole one is at
+    as every message of the view does, but not toward `LOAD_MAX`, so a room
+    open all day is not cut off. A load holds at most 8 calls in flight and
+    4 open streams; one more is answered `busy`. A whole one is at
     most 16777216 bytes as JSON. A `response`, an `event` and an `end` are
     at most `HOST_MAX` bytes each. An id is 1 to 32 characters of letters,
     digits, underscore and dash, unique among the open calls and streams of
