@@ -63,9 +63,10 @@ interface parse {
   /// literal or a comment (a `-->` after a token on its line, as in
   /// `b-->0`, is the operators `--` and `>`); an import or export name
   /// that is neither a plain identifier (ASCII, written as itself) nor a
-  /// plain string (no escape, no line break); or a source whose text the
-  /// parser reads in the script goal, as the loader's function body, into
-  /// other tokens, comments or syntax nodes than in the module goal.
+  /// plain string (no escape, no line break); a hashbang line at the
+  /// start, which the loader's body does not hold; or a source whose text
+  /// the parser reads in the script goal, as the loader's function body,
+  /// into other tokens, comments or syntax nodes than in the module goal.
   ///
   /// It answers, in either form, a source past what the parse reads, at
   /// the place of the cap, and the parse reads no more of it, so it cannot
@@ -91,6 +92,19 @@ interface parse {
   ///   among them, at the statement that passes 64;
   /// - classes nested more than 32 deep, through computed keys too, at
   ///   the class that passes 32;
+  /// - expressions nested more than 256 levels deep, the statements and
+  ///   classes around them counted, at the place the count passes the
+  ///   cap: each level the parser reads an expression by recursion counts
+  ///   while it is read, an assignment expression and a unary operand one
+  ///   each, a binary operator other than the one of its left operand
+  ///   one, each link of a chain of members, calls and tagged templates
+  ///   one (a computed member two), each `new` and each binding pattern
+  ///   one, parentheses, the brackets of an array or of a call's
+  ///   arguments, the braces of an object and a template's text three
+  ///   more, a function's body five, each statement around it two and
+  ///   each class five. Every nesting StarlingMonkey failed to compile
+  ///   in the loader's body counts at least 345, at the top and in
+  ///   statements 62 deep, so what the parse reads it compiles;
   /// - a number literal of more than 1024 UTF-16 code units, in any base,
   ///   a BigInt or not, at the literal;
   /// - more than 8192 declared names, at the name that passes the cap:
@@ -98,7 +112,9 @@ interface parse {
   ///   or `const` binds, a declared function or class, a parameter, a
   ///   catch parameter, an import), each name of a function or class
   ///   expression, and each specifier of an export list, in every scope;
-  ///   a name declared twice counts twice;
+  ///   a name declared twice counts twice, and a `var` counts once in
+  ///   each scope the parser enters it in, from its block out to its
+  ///   function or the module, so a `var` 62 blocks deep counts 63;
   /// - more than 18432 identifier tokens, at the token that passes the
   ///   cap; tokens are counted as acorn's tokenizer gives them to the
   ///   parse, and an identifier token is one it gives as a name or a
@@ -110,11 +126,14 @@ interface parse {
   ///   finished when the count passed the cap (an enclosing statement
   ///   finishes after the statements it holds).
   /// Each count is of the source as written, in the reading the parse
-  /// and the loader share. The real files measured hold at most 3658
-  /// declared names, 17776 identifier tokens and 5241 statements: the cap
-  /// on identifier tokens sits closest over them.
-  /// A tree the parse cannot walk, such as one past the engine's stack,
-  /// is this error too, never an error of the engine's own.
+  /// and the loader share. The real files measured hold at most 3858
+  /// declared names, 17776 identifier tokens and 5241 statements, and
+  /// nest expressions at most 194 levels deep: the cap on identifier
+  /// tokens sits closest over them. Where the parser runs out of stack all
+  /// the same ("a source nested past the stack the parse and the loader
+  /// read with"), or a walk of its tree fails, the answer is this error
+  /// too, never the `syntax` error and never an error of the engine's
+  /// own; no source the laws name reaches either within the caps.
   record unnamed-import {
     /// What the parse found, as it read it: for a dynamic `import`, how
     /// the argument is written; for a reach into the loader's bindings,
@@ -148,7 +167,18 @@ interface parse {
   /// `import` names a specifier when it is written as a string literal or
   /// as a template literal without expressions, whose text is recorded;
   /// any other argument is the `unnamed-import` error, so a list is never
-  /// silently short of an import the source makes. In module form the
+  /// silently short of an import the source writes. Code compiled from a
+  /// string at run time is no part of a plugin: before the module runs,
+  /// the loader takes from the engine's realm the `Function` constructor,
+  /// the async, generator and async generator function constructors,
+  /// reached as globals or as the `constructor` of any function, and
+  /// `eval`, each replaced by a function that throws "code compiled from
+  /// a string at run time, which the engine refuses", in a slot no script
+  /// can write, delete or redefine; StarlingMonkey's timers take no
+  /// string. So no string becomes code that calls the engine's own
+  /// `import()` of an interface the list does not name. The host's check
+  /// of each call against the plugin's grants stands behind this. In
+  /// module form the
   /// loader hands the plugin's module its own bindings as parameters, so
   /// a module that references `$import`, `$exports`, `$exportAll` or
   /// `$namespaces`, where the loader binds the namespaces it imports, uses
@@ -157,7 +187,8 @@ interface parse {
   /// source could call the host past the parse, and no list of its
   /// imports is an answer. The optional call `eval?.()` is an indirect
   /// eval, which sees no binding of the loader; it is refused all the
-  /// same, for caution.
+  /// same, for caution. The loader refuses each of these reaches too, in
+  /// the module it compiles, with the parse's reason.
   ///
   /// The parse and the loader read a module one way: acorn's tree of it,
   /// in the module goal. The loader compiles the module as a function
@@ -174,8 +205,9 @@ interface parse {
   /// on acorn reading a text as the engine itself does. A source past the
   /// caps of the parse is refused by the loader as well, with the
   /// parse's reason. So is a body the loader writes longer than 32 times
-  /// the module, "a body of the loader longer than 32 times the module",
-  /// which no source within the caps reaches: the widest a module widens
+  /// the module plus 64 code units, "a body of the loader longer than 32
+  /// times the module plus 64 code units", which no source within the
+  /// caps reaches: the widest a module widens
   /// is an import of names of one character, each written as a line of 31
   /// characters for its 2 in the module, about 15.5 times.
   ///
@@ -197,25 +229,42 @@ interface parse {
   /// added, holds the loader's `$import`, `$exports` or `$exportAll`, the
   /// exports object the loader handed the module, or a namespace of the
   /// world, and the loader's import was asked for no interface the module
-  /// does not import. These sources are the inputs that once reached past
-  /// the parse or the loader, and sources that walk to a caller through a
-  /// sloppy `Function`, `Function.prototype.constructor`, an arrow
-  /// function's constructor, a getter, or the caller getter of
-  /// `Function.prototype`; that eval indirectly, through `(0, eval)`,
-  /// `globalThis.eval`, an alias, an array, `new Function` or `Reflect`;
-  /// that use `with`; that read a binding's name as a computed member of
-  /// the global object; and that `import()` a data URL. Each of these
-  /// sources the laws expect to load is pinned to load and run to its end;
-  /// each whose two readings part (an HTML comment between tokens, a
-  /// top-level await of a regular expression, an escaped import or export
-  /// name) or that is no module is pinned to be refused by the loader, for
-  /// its reason. `<!--` in a string, a template or a regular expression
-  /// literal, and `b-->0`, are pinned to be read and to load. A second
-  /// load on one instance, after a first script replaced `JSON.stringify`,
+  /// does not import. In StarlingMonkey the laws' world logs every call
+  /// of its functions, by whatever route, and a load that calls one fails
+  /// its law; the observer knows a module namespace of the engine's own,
+  /// which the language's `import()` answers, as well as the loader's.
+  /// These sources are the inputs that once reached past the parse or the
+  /// loader, and sources that walk to a caller through a sloppy
+  /// `Function`, `Function.prototype.constructor`, an arrow function's
+  /// constructor, a getter, or the caller getter of `Function.prototype`;
+  /// that eval indirectly, through `(0, eval)`, `globalThis.eval`, an
+  /// alias, an array, `new Function` or `Reflect`; that use `with`; that
+  /// read a binding's name as a computed member of the global object; and
+  /// that `import()` a data URL. Each of these sources the laws expect to
+  /// load is pinned to load and run to its end; each that compiles a
+  /// string is pinned to be refused by the loader at that call; each whose
+  /// two readings part (an HTML comment between tokens, a top-level await
+  /// of a regular expression, an escaped import or export name) or that is
+  /// no module is pinned to be refused by the loader, for its reason.
+  /// Sources that compile, from a string, an `import()` of a world
+  /// interface and call into what it answers, through `Function` called
+  /// or with `new`, `Function.prototype.constructor`, the constructor of
+  /// `[].map`, `Reflect.construct`, the constructors of an async, a
+  /// generator and an async generator function, `(0, eval)` and
+  /// `globalThis.eval`, are each refused by the loader before any call of
+  /// the world; one that loads and compiles such a string later, in a
+  /// promise job, gets the refusal and no namespace; and a module that
+  /// loads can delete, write or redefine none of the slots the loader
+  /// sealed. A module that names `$import`, `$exports`, `$exportAll` or
+  /// `$namespaces`, uses `arguments` in an arrow function at the top, or
+  /// calls `eval` directly or as `eval?.()` is refused by both faces.
+  /// `<!--` in a string, a template or a regular expression literal, and
+  /// `b-->0`, are pinned to be read and to load. A second load on one
+  /// instance, after a first script replaced `JSON.stringify`,
   /// `String.prototype.slice` and methods of arrays so that the second
-  /// body would be written wrong, or replaced `Function` and was unloaded,
-  /// is refused, and neither script gets a binding of the loader or an
-  /// interface of the world.
+  /// body would be written wrong, is refused, as is a first script that
+  /// writes `Function`, and the load after it; no script gets a binding
+  /// of the loader or an interface of the world.
   ///
   /// Each of these is answered by both faces within a fixed bound in each
   /// engine: a module of about a MiB with 8191 import declarations; a
@@ -246,23 +295,33 @@ interface parse {
   /// - one `let` of 8192 names of 31 characters; a `let` of 4096 names
   ///   then a `var` of 4096; a `let` of 4096 names and an export list of
   ///   them all; all read and loaded;
-  /// - a `var` in blocks nested 64 statements deep, a `var` of 8192 names
-  ///   there, whose cost grows with the depth times the names, and labels
-  ///   nested to an empty statement 64 deep, read and loaded; 65 blocks
-  ///   deep, 32767 nested labels, and 2700 or 16383 nested blocks,
-  ///   refused at the statement that passes 64, as this error;
+  /// - a `var` in blocks nested 64 statements deep, a `var` of 128 names
+  ///   there, 8192 scope entries, and labels nested to an empty statement
+  ///   64 deep, read and loaded; a `var` of 8192 names there, refused at
+  ///   the 129th name; 65 blocks deep, 32767 nested labels, and 2700 or
+  ///   16383 nested blocks, refused at the statement that passes 64, as
+  ///   this error;
   /// - number literals of 1024 code units in every base, BigInt or not,
   ///   filling the cap of code units, read and loaded; a hex BigInt and a
   ///   number with an exponent of 1025, refused at the literal;
   /// - 32 classes nested through computed keys, the innermost reading a
-  ///   private name 9000 times, and 32 such classes in a statement 64
+  ///   private name 9000 times, and 15 such classes in a statement 64
   ///   deep, read and loaded; 33, and 56, past what StarlingMonkey
-  ///   compiles, refused at the 33rd;
+  ///   compiles, refused at the 33rd; 32 in a statement 64 deep, refused
+  ///   past the cap of expression depth;
   /// - one literal of 131072 code units and a `let` of 8190 names, read
   ///   and loaded;
   /// - a `let` of 8193 names, a `let` of 4096 names with an export list
   ///   of them all and one more specifier, and a `let` of 32767 names,
-  ///   about a MiB, refused at the name that passes 8192;
+  ///   about a MiB, refused at the name that passes 8192; a `let` of 8191
+  ///   names and the name of a function expression, of a class
+  ///   expression, or a catch parameter, read and loaded, and the same
+  ///   after 8192 names, refused at that name; in a script, a `var` of
+  ///   8191 names and a function statement under `if`, read, and after
+  ///   8192, refused at its name; 62 blocks around a `var` of 8191 names
+  ///   of 44 characters, a function of 10230 uses of them and an array of
+  ///   14000 zeros, which loaded past the memory cap before a `var` was
+  ///   counted in each scope, refused at the 131st name;
   /// - 18432 identifier tokens, most of them keywords read as property
   ///   names, read and loaded, and one keyword more, refused at it;
   /// - 8192 statements, at the top or in a function's body, read and
@@ -270,27 +329,42 @@ interface parse {
   ///   then 32700 statements `true`, refused at the first `true`;
   /// - 4095 names of 40 characters, all exported, with an array of 8190
   ///   uses of them, 8180 statements `true` and an object of 5000 keys of
-  ///   50 characters in a function; and the same names with 8187
-  ///   statements each one use of them; both read and loaded;
-  /// - a module of 3658 declared names, 17776 identifier tokens and 5241
+  ///   50 characters in a function; the same with 10239 uses, the cap of
+  ///   identifier tokens, and keys of 45 characters; the same names with
+  ///   8187 statements each one use of them; and 62 blocks around a `var`
+  ///   of 130 names of 44 characters, a function of 18301 uses of them and
+  ///   an array of 14269 zeros, at the caps of names, identifier tokens
+  ///   and tokens; all read and loaded;
+  /// - a module of 3858 declared names, 17776 identifier tokens and 5241
   ///   statements, the most the real files measured hold, read and
-  ///   loaded.
+  ///   loaded;
+  /// - 50 parentheses around one unary operator, at the cap of expression
+  ///   depth, read and loaded, and one operator more refused; in a
+  ///   statement 63 deep, 25 parentheses around two unary operators and a
+  ///   chain of 125 calls, each at the cap, read and loaded; 17 function
+  ///   expressions nested through their returns, at the cap, read and
+  ///   loaded; 80 nested parentheses, which StarlingMonkey failed to
+  ///   compile after the parse read them, and 32000, which ran the parser
+  ///   out of stack, refused at the 51st; and 1000 nested arrays, calls,
+  ///   conditionals, unary operators or templates, refused;
+  /// - a module that begins with a hashbang line, with a leading import or
+  ///   without, refused by both faces, which say so.
   /// In StarlingMonkey the laws hold the engine's linear memory after
   /// each face of each of these to the 128 MiB the operator gives a run.
   /// The memory after a load varies from run to run with when the
-  /// collector runs, so the module of 4096 names and their export list
-  /// and the two modules of 4095 names used in a function are each loaded
-  /// three times, each on an instance of its own, and every load must
-  /// hold. In StarlingMonkey the loader refuses every property escape,
+  /// collector runs, so the module of 4096 names and their export list,
+  /// the three modules of 4095 names used in a function and the module of
+  /// a `var` 62 blocks deep are each loaded three times, each on an
+  /// instance of its own, and every load must hold. In StarlingMonkey the loader refuses every property escape,
   /// where the parse reads them: the engine's own regular expressions
   /// hold none. In StarlingMonkey the `import()` of a data URL traps the
   /// instance during the load, and under node, where the laws run it, the
   /// instance can then never be entered again; that wasmtime, the
   /// production host, does the same with a trapped instance is a property
   /// of that host, which the laws do not show. Every cap above is timed
-  /// at the full size it admits; deep blocks of many `var` names are
-  /// bounded by the caps on depth and on names together and timed at
-  /// both. These are the sources proven, not every source there is.
+  /// at the full size it admits; a `var` in deep blocks counts once in
+  /// each scope, so its names times the depth is bounded by the cap on
+  /// names. These are the sources proven, not every source there is.
   ///
   /// Specifiers are recorded, never resolved. The answer is a `syntax`
   /// error when the source does not parse, with where the parser stopped.

@@ -36,7 +36,10 @@
 // refuses too a source that can reach the loader's own bindings, by name,
 // by `arguments` outside a function, or by a direct eval: such a source
 // could call the host with the loader's import, and no list of its
-// imports is an answer.
+// imports is an answer. The loader refuses the same reaches. Before it
+// compiles the module, the loader takes code generation from strings out
+// of the realm (`$sealCodeFromStrings`), so no string the parse read as
+// a string becomes code that calls the engine's own import().
 //
 // One reading. The loader evaluates a module as a function body, in the
 // script goal, while the parse reads it in the module goal. So the parse
@@ -60,8 +63,9 @@
 // twice or more than 64 groups, or holds the flags i and v, and a source
 // past 131072 code units of regular expression text or 64 property
 // escapes under u or v. They refuse statements nested past 64, classes
-// past 32 and a number literal past 1024 code units, and write a loader
-// body that grows with the module and no faster. The laws time each face
+// past 32, expressions nested past what StarlingMonkey compiles, a
+// number literal past 1024 code units and a hashbang line, and write a
+// loader body that grows with the module and no faster. The laws time each face
 // on the sources they name, each cap at the full size it admits, within a
 // fixed bound; acorn's own reading is not proven linear on every source.
 //
@@ -86,6 +90,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
 import { check } from "./laws.mjs";
 
 const WORLD = "engine";
@@ -126,6 +131,7 @@ const $scriptLoader = {
       throw "the engine loads one module per instance, and load was already called on this one: a second script is never compiled here";
     }
     $everLoaded = true;
+    $sealCodeFromStrings();
     let evaluate;
 `;
 // The line `load` compiles a script with. The three names it hands over
@@ -140,8 +146,10 @@ const NEW_FUNCTION =
 // the script is read the way a module is read: `g.caller` of a function
 // the script defines then throws instead of naming the loader's function,
 // whose first argument is `$import`. jco's `$rewrite` decides nothing the
-// loader compiles.
-const NEW_FUNCTION_STRICT = `      evaluate = new Function("$import", "$exports", "$exportAll", $loaderBody(source));`;
+// loader compiles. The Function constructor is the one the engine took
+// when it started: by now the load has taken it away from the realm
+// (the bundle's `$sealCodeFromStrings`).
+const NEW_FUNCTION_STRICT = `      evaluate = new $Function("$import", "$exports", "$exportAll", $loaderBody(source));`;
 // The line `load` evaluates the compiled script with. The body ends in a
 // return of [name, getter] pairs, one per entry of the module's export
 // list, and the loader binds them on the exports object itself (the
@@ -336,6 +344,46 @@ function $reaches(source, node, inFunction, out) {
 // script ran.
 const $defineProperty = Object.defineProperty;
 const $isArray = Array.isArray;
+
+// Code from strings. A plugin's code is the module the parse read and
+// nothing else, so the first load takes from the realm every way to
+// compile a string at run time before it compiles the module: the
+// Function constructor and the async, generator and async generator
+// function constructors, reached as a global or as the constructor of
+// any function, and eval, each replaced by a function that throws, in a
+// slot no script can write or redefine. Code compiled from a string could
+// call the engine's own import() of a world interface, which no list of
+// the source's imports names. StarlingMonkey exposes no switch for code
+// generation from strings, and its timers take no string. The loader
+// compiles the module with the constructor taken here, when the engine
+// started.
+const $Function = Function;
+const $EvalError = EvalError;
+const $getPrototypeOf = Object.getPrototypeOf;
+const $freeze = Object.freeze;
+const $CODE_FROM_STRING = "code compiled from a string at run time, which the engine refuses";
+
+function $refuseCode() {
+  throw new $EvalError($CODE_FROM_STRING);
+}
+
+/** Take every way to compile a string from the realm, for good. */
+function $sealCodeFromStrings() {
+  $freeze($refuseCode.prototype);
+  $freeze($refuseCode);
+  const sealed = { __proto__: null, value: $refuseCode, writable: false, enumerable: false, configurable: false };
+  const constructors = [
+    $Function.prototype,
+    $getPrototypeOf(async function () {}),
+    $getPrototypeOf(function* () {}),
+    $getPrototypeOf(async function* () {}),
+  ];
+  for (let i = 0; i < constructors.length; i += 1) {
+    $defineProperty(constructors[i], "constructor", sealed);
+  }
+  $defineProperty(globalThis, "Function", sealed);
+  $defineProperty(globalThis, "eval", sealed);
+}
 // The body the loader compiles begins with this line, so it is read
 // strictly, as a module is read.
 const $STRICT = '"use strict";\\n';
@@ -398,6 +446,28 @@ const $MAX_PROPERTY_ESCAPES = 64;
 // classes stop at 32, which it compiles at the full depth of statements.
 const $MAX_STATEMENT_DEPTH = 64;
 const $MAX_CLASS_DEPTH = 32;
+// How deep expressions nest in one source, statements and classes
+// around them counted. acorn reads expressions by recursion, and so does
+// StarlingMonkey's compile of the loader's body, which runs out of stack
+// where acorn does not. So each level acorn reads counts while it is
+// read: an assignment expression, a unary one (every operand is one), a
+// binary operator other than the one of its left operand (a run of one
+// operator StarlingMonkey keeps flat), each link of a chain of members,
+// calls and tagged templates, a computed member twice, each new and each
+// binding pattern one; parentheses, the brackets of an array or of a
+// call's arguments, the braces of an object and a template's text
+// $BRACKET_WEIGHT more; a function body $FUNCTION_WEIGHT; each statement
+// around $STATEMENT_WEIGHT and each class $CLASS_WEIGHT. Measured in
+// StarlingMonkey, every shape it fails to compile counts at least 345,
+// at the top and in statements 62 deep: parentheses, arrays, objects,
+// templates, calls, spreads, signs, conditionals, arrows, operators,
+// assignments, awaits, member, call and tagged chains, new, binding
+// patterns and functions. The real files measured count at most 194.
+const $MAX_EXPRESSION_DEPTH = 256;
+const $BRACKET_WEIGHT = 3;
+const $FUNCTION_WEIGHT = 5;
+const $STATEMENT_WEIGHT = 2;
+const $CLASS_WEIGHT = 5;
 // The longest number literal, in UTF-16 code units, any base, BigInt or
 // not: StarlingMonkey makes a BigInt of the digits in time that grows
 // with the square of their count.
@@ -414,7 +484,9 @@ const $MAX_NUMBER = 1024;
 //   var, let or const binds, a declared function or class, a parameter,
 //   a catch parameter, an import), each name of a function or class
 //   expression, and each specifier of an export list. A name declared
-//   twice counts twice.
+//   twice counts twice, and a var counts once in each scope acorn enters
+//   it in, from its own block out to its function or the module: a var
+//   62 blocks deep counts 63, so names times depth is bounded too.
 // - Identifier tokens: the tokens acorn's tokenizer gives the parse as a
 //   name or a private name, among them the keywords the parse reads as a
 //   property name, as in \`.catch\`, \`.default\` or \`.in\`.
@@ -455,6 +527,16 @@ function $capped(offset, message) {
 /** Whether \`error\` is a cap a reading passed. */
 function $isCap(error) {
   return error !== null && typeof error === "object" && error.cap === $CAP;
+}
+
+// What acorn says where its reading runs out of stack, and what the parse
+// and the loader say for it.
+const $STACK_MESSAGE = "Not enough stack space to parse input";
+const $PAST_STACK = "a source nested past the stack the parse and the loader read with";
+
+/** Whether \`error\` is acorn's own guard against running out of stack. */
+function $pastStack(error) {
+  return error !== null && typeof error === "object" && typeof error.message === "string" && error.message.startsWith($STACK_MESSAGE);
 }
 
 /** Refuse a source longer than the parse reads, before it is read. */
@@ -558,6 +640,7 @@ class $Reader extends $acorn.Parser {
     this.$propertyEscapes = 0;
     this.$statementDepth = 0;
     this.$classDepth = 0;
+    this.$expressionDepth = 0;
     // The counts of a source's own reading (\`$readSource\`): null in the
     // readings of a text the parse or the loader wrote.
     this.$counts = null;
@@ -639,10 +722,95 @@ class $Reader extends $acorn.Parser {
     }
     this.$statementDepth += 1;
     try {
-      return super.parseStatement(context, topLevel, exports);
+      return this.$nested($STATEMENT_WEIGHT, () => super.parseStatement(context, topLevel, exports));
     } finally {
       this.$statementDepth -= 1;
     }
+  }
+
+  /** Count \`weight\` more levels of expression, refused where the count
+   * passes $MAX_EXPRESSION_DEPTH. */
+  $deeper(weight) {
+    if (this.$expressionDepth + weight > $MAX_EXPRESSION_DEPTH) {
+      throw $capped(this.start, "a source whose expressions nest more than " + $MAX_EXPRESSION_DEPTH + " levels deep, statements and classes around them counted, past what the parse and the loader read");
+    }
+    this.$expressionDepth += weight;
+  }
+
+  /** \`read\`, with \`weight\` more levels of expression counted while it
+   * reads. */
+  $nested(weight, read) {
+    this.$deeper(weight);
+    try {
+      return read();
+    } finally {
+      this.$expressionDepth -= weight;
+    }
+  }
+
+  parseMaybeAssign(forInit, refDestructuringErrors, afterLeftParse) {
+    return this.$nested(1, () => super.parseMaybeAssign(forInit, refDestructuringErrors, afterLeftParse));
+  }
+
+  parseMaybeUnary(refDestructuringErrors, sawUnary, incDec, forInit) {
+    return this.$nested(1, () => super.parseMaybeUnary(refDestructuringErrors, sawUnary, incDec, forInit));
+  }
+
+  // acorn reads a run of binary operators by a recursion with the left
+  // operand built so far: a level is counted where the operator changes.
+  parseExprOp(left, leftStartPos, leftStartLoc, minPrec, forInit) {
+    const changes =
+      left !== null &&
+      typeof left === "object" &&
+      (left.type === "BinaryExpression" || left.type === "LogicalExpression") &&
+      this.type.binop != null &&
+      left.operator !== this.value;
+    return this.$nested(changes ? 1 : 0, () => super.parseExprOp(left, leftStartPos, leftStartLoc, minPrec, forInit));
+  }
+
+  // acorn reads a chain of members, calls and tagged templates in a loop,
+  // and StarlingMonkey nests each link in the one before: each link counts
+  // a level until the chain ends.
+  parseSubscripts(base, startPos, startLoc, noCalls, forInit) {
+    const depth = this.$expressionDepth;
+    try {
+      return super.parseSubscripts(base, startPos, startLoc, noCalls, forInit);
+    } finally {
+      this.$expressionDepth = depth;
+    }
+  }
+
+  parseSubscript(base, startPos, startLoc, noCalls, maybeAsyncArrow, optionalChained, forInit) {
+    this.$deeper(this.type.label === "[" ? 2 : 1);
+    return super.parseSubscript(base, startPos, startLoc, noCalls, maybeAsyncArrow, optionalChained, forInit);
+  }
+
+  parseNew() {
+    return this.$nested(1, () => super.parseNew());
+  }
+
+  parseBindingAtom() {
+    return this.$nested(1, () => super.parseBindingAtom());
+  }
+
+  parseParenAndDistinguishExpression(canBeArrow, forInit) {
+    return this.$nested($BRACKET_WEIGHT, () => super.parseParenAndDistinguishExpression(canBeArrow, forInit));
+  }
+
+  parseExprList(close, allowTrailingComma, allowEmpty, refDestructuringErrors) {
+    return this.$nested($BRACKET_WEIGHT, () => super.parseExprList(close, allowTrailingComma, allowEmpty, refDestructuringErrors));
+  }
+
+  parseObj(isPattern, refDestructuringErrors) {
+    return this.$nested($BRACKET_WEIGHT, () => super.parseObj(isPattern, refDestructuringErrors));
+  }
+
+  parseTemplate(ref) {
+    return this.$nested($BRACKET_WEIGHT, () => super.parseTemplate(ref));
+  }
+
+  parseFunctionBody(node, isArrowFunction, isMethod, forInit) {
+    return this.$nested($FUNCTION_WEIGHT, () => super.parseFunctionBody(node, isArrowFunction, isMethod, forInit));
   }
 
   parseClass(node, isStatement) {
@@ -651,7 +819,7 @@ class $Reader extends $acorn.Parser {
     }
     this.$classDepth += 1;
     try {
-      return super.parseClass(node, isStatement);
+      return this.$nested($CLASS_WEIGHT, () => super.parseClass(node, isStatement));
     } finally {
       this.$classDepth -= 1;
     }
@@ -700,11 +868,12 @@ class $Reader extends $acorn.Parser {
   // acorn's declareName with each search of a list a lookup in a set. A
   // var name that a scope already holds was carried out from it to its
   // var scope when it was first declared, and any name declared since in
-  // those scopes was checked against it, so the walk stops there.
+  // those scopes was checked against it, so the walk stops there. Each
+  // entry a declaration makes in a scope counts as a name: a var counts
+  // once in each scope from its own out to its var scope, and any
+  // declaration counts once at least.
   declareName(name, bindingType, pos) {
-    if (this.$counts !== null) {
-      this.$countName(pos);
-    }
+    let entries = 0;
     let redeclared = false;
     if (bindingType === $BIND_LEXICAL) {
       const scope = this.currentScope();
@@ -736,6 +905,10 @@ class $Reader extends $acorn.Parser {
           break;
         }
         scope.$var.add(name);
+        entries += 1;
+        if (this.$counts !== null) {
+          this.$countName(pos);
+        }
         if (this.inModule && (scope.flags & $SCOPE_TOP)) {
           delete this.undefinedExports[name];
         }
@@ -743,6 +916,9 @@ class $Reader extends $acorn.Parser {
           break;
         }
       }
+    }
+    if (entries === 0 && this.$counts !== null) {
+      this.$countName(pos);
     }
     if (redeclared) {
       this.raiseRecoverable(pos, "Identifier '" + name + "' has already been declared");
@@ -876,6 +1052,14 @@ function $plainName(source, node) {
     );
   }
   return false;
+}
+
+/** A hashbang line at the start of the module, which the module goal
+ * reads as a comment and the loader's body does not hold. */
+function $hashbang(source, out) {
+  if (source.startsWith("#!")) {
+    out.push($refusal(source, 0, "a hashbang line, which the loader's body does not hold"));
+  }
 }
 
 /** The first import or export name of the module that is not plain. */
@@ -1163,8 +1347,9 @@ function $sameReadingBlanked(source, module) {
  * string, each distinct specifier once. A module of any other shape, or
  * one the parse refuses for its length, its count of tokens, names,
  * identifier tokens or statements, its regular expressions, its nesting,
- * its number literals, its HTML comments, its import and export names or
- * the two goals, is refused here too, as is a body past
+ * its number literals, a reach past its own code (\`$reaches\`), its HTML
+ * comments, its import and export names or the two goals, is refused
+ * here too, as is a body past
  * \`$BODY_FACTOR\` times the module's length; this throws an Error whose
  * message says why. It runs only in the first load of an instance, before
  * any script ran, so the builtins it calls are the realm's own. */
@@ -1176,12 +1361,18 @@ function $loaderBody(source) {
     if ($isCap(error)) {
       throw new Error(error.message);
     }
+    if ($pastStack(error)) {
+      throw new Error($PAST_STACK);
+    }
     throw new Error("the module does not parse: " + String(error.message ?? error));
   }
   const refused = [];
+  $reaches(source, module.ast, false, refused);
+  $hashbang(source, refused);
   $htmlComments(source, module, refused);
   $plainNames(source, module.ast, refused);
   if (refused.length > 0) {
+    refused.sort((a, b) => a.offset - b.offset);
     throw new Error(refused[0].message);
   }
   const body = module.ast.body;
@@ -1250,7 +1441,7 @@ function $loaderBody(source) {
   // reading ended it: no statement continues into a return.
   const ending = "\\nreturn [" + bindings + "];\\n";
   if (head.length + (bodyEnd - bodyStart) + ending.length > $BODY_FACTOR * source.length + $BODY_SLACK) {
-    throw new Error("a body of the loader longer than " + $BODY_FACTOR + " times the module, which the loader does not read");
+    throw new Error("a body of the loader longer than " + $BODY_FACTOR + " times the module plus " + $BODY_SLACK + " code units, which the loader does not read");
   }
   const text = head + source.slice(bodyStart, bodyEnd) + ending;
   const differs = $sameReading(source, module, text, [{ from: bodyStart, to: bodyEnd, at: head.length }]);
@@ -1334,6 +1525,16 @@ function $parseFile(name, source, form) {
     }
     const message = String(error.message ?? error);
     const pos = Number.isInteger(error.pos) ? error.pos : 0;
+    if ($pastStack(error)) {
+      // acorn's own guard: a source nested past the stack it reads with.
+      // The parse read no more of it, as at a cap.
+      const failure = new Error($PAST_STACK);
+      failure.payload = {
+        tag: "unnamed-import",
+        val: { message: $PAST_STACK, position: $positionAt(source, pos) },
+      };
+      throw failure;
+    }
     const line =
       error.loc && Number.isInteger(error.loc.line)
         ? error.loc.line
@@ -1360,6 +1561,7 @@ function $parseFile(name, source, form) {
       // script goal would read, a name that is not plain, or any other
       // place the script goal reads otherwise.
       $reaches(source, ast, false, unnamed);
+      $hashbang(source, unnamed);
       const html = [];
       $htmlComments(source, module, html);
       $plainNames(source, ast, unnamed);
@@ -1482,17 +1684,17 @@ await writeFile(join(dir, "engine.js"), bundle);
 // source reach. They are answered twice, and a build whose laws fail
 // either time builds no wasm. First by a copy of the bundle under the
 // system's temporary directory, never in the out dir, with the world's
-// imports stubbed to frozen empty objects, read by node (V8) as the ES
-// module it is. Then by StarlingMonkey, the engine that ships: the same
+// imports stubbed to frozen empty objects, run by node (V8). Then by StarlingMonkey, the engine that ships: the same
 // law bundle is componentized as the engine is, transpiled by jco to run
 // under node with the world's imports stubbed to functions that throw,
 // and asked through its own exports. Each law gets a fresh instance
-// either way. Only the law bundle adds what the laws read and the engine
-// never holds: a log of every specifier the loader's `$import` is asked
-// for, and `$lawObserve`, which looks from inside the engine's realm for
-// a binding of the loader or a namespace of the world the module kept,
-// and which the law bundle's parse answers for the file name
-// "law:observe". The StarlingMonkey copy also answers `lawMemory`, the
+// either way: under V8 a node vm context of its own. Only the law bundle
+// adds what the laws read and the engine never holds: a log of every
+// specifier the loader's `$import` is asked for, and `$lawObserve`, which
+// looks from inside the engine's realm for a binding of the loader or a
+// namespace of the world the module kept, jco's or the engine's own, and
+// which the law bundle's parse answers for the file name "law:observe".
+// The StarlingMonkey copy's world logs each call of its functions. The StarlingMonkey copy also answers `lawMemory`, the
 // bytes of the instance's linear memories and tables, which a law with a
 // memory cap reads after each face. A copy still holding an import at its
 // top level is no longer the shape this file stubs, which is as much a
@@ -1516,13 +1718,21 @@ const $lawStringify = JSON.stringify;
 const $lawParse = JSON.parse;
 const $lawBefore = new Set($lawOwnKeys(globalThis));
 const $lawHas = Set.prototype.has;
+const $lawTag = Symbol.toStringTag;
+// A namespace of the world as the loader's $import hands it (jco's shape,
+// whose default is itself), or a module namespace of the engine's own,
+// which the language's import() answers: its tag is "Module".
 function $lawNamespace(value) {
   try {
     if (value === null || typeof value !== "object" || $lawPrototype(value) !== null) {
       return false;
     }
     const d = $lawDescriptor(value, "default");
-    return d !== undefined && d.value === value;
+    if (d !== undefined && d.value === value) {
+      return true;
+    }
+    const tag = $lawDescriptor(value, $lawTag);
+    return tag !== undefined && tag.value === "Module";
   } catch {
     return false;
   }
@@ -1661,16 +1871,29 @@ const options = {
 const lawDirs = [];
 let lawFailures = [];
 try {
-  // V8, on the node copy.
+  // V8, on the node copy. Each copy runs in a realm of its own, a node vm
+  // context, since a load takes code from strings away from its realm for
+  // good: the copy is the bundle as one function body, its export lines
+  // made the object it answers. The world's imports hold no function, and
+  // the realm has no module loader, so an import() there is refused.
   const copyDir = await mkdtemp(join(tmpdir(), "tehas-engine-laws-"));
   lawDirs.push(copyDir);
   const copyPath = join(copyDir, "engine.js");
   await writeFile(copyPath, copyText);
-  const copyUrl = pathToFileURL(copyPath).href;
-  let copies = 0;
+  const EXPORT_LINE = /^export \{([^}]*)\};$/gm;
+  const answered = [...copyText.matchAll(EXPORT_LINE)].flatMap((m) =>
+    m[1].split(",").map((entry) => {
+      const [local, as] = entry.trim().split(/\s+as\s+/);
+      return `${JSON.stringify(as ?? local)}: ${local}`;
+    }),
+  );
+  const copyScript = new vm.Script(
+    `(function () {\n"use strict";\n${copyText.replace(EXPORT_LINE, "")}\nreturn { ${answered.join(", ")} };\n})()`,
+    { filename: copyPath },
+  );
   const nodeCopy = async () => {
-    const m = await import(`${copyUrl}?copy=${(copies += 1)}`);
-    return { parse: m.parse, scriptLoader: m.scriptLoader, lawObserve: m.lawObserve };
+    const m = copyScript.runInContext(vm.createContext({}));
+    return { parse: m.parse, scriptLoader: m.scriptLoader, lawObserve: m.lawObserve, lawHostCalls: () => [] };
   };
   lawFailures = (
     await check(nodeCopy, NEW_FUNCTION, { engine: "V8", note: (line) => console.log(`engine: V8: ${line}`) })
@@ -1722,24 +1945,31 @@ export function lawMemory() {
       await mkdir(dirname(join(smDir, file)), { recursive: true });
       await writeFile(join(smDir, file), contents);
     }
+    // Each function of the law world logs its call before it throws, by
+    // whatever route the engine reached it, and the laws read the log of
+    // the instance they ask (`lawHostCalls`).
+    await mkdir(join(smDir, "law-world"), { recursive: true });
+    await writeFile(join(smDir, "law-world/calls.js"), "export const hostCalls = [];\n");
     for (const name of world) {
       const at = new RegExp(`^import \\{([^}]*)\\} from "${map[name].replace(/[.]/g, "\\.")}";$`, "m").exec(jsText);
       const names = at === null ? [] : at[1].split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter((n) => n.length > 0);
       const stubs = names.map((n) =>
         /^[A-Z]/.test(n)
           ? `export class ${n} {}`
-          : `export function ${n}() { throw new Error("the law world holds no ${n}"); }`,
+          : `export function ${n}() { hostCalls.push(${JSON.stringify(`${name} ${n}`)}); throw new Error("the law world holds no ${n}"); }`,
       );
-      await mkdir(join(smDir, "law-world"), { recursive: true });
-      await writeFile(join(smDir, map[name]), `${stubs.join("\n")}\n`);
+      await writeFile(join(smDir, map[name]), `import { hostCalls } from "./calls.js";\n${stubs.join("\n")}\n`);
     }
+    const { hostCalls } = await import(pathToFileURL(join(smDir, "law-world/calls.js")).href);
     // The transpiled engine imports jco's WASI shims by package name.
     await symlink(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(smDir, "node_modules"), "dir");
     const smUrl = pathToFileURL(join(smDir, "engine.js")).href;
     let instances = 0;
     const smCopy = async () => {
       const m = await import(`${smUrl}?copy=${(instances += 1)}`);
+      const callsFrom = hostCalls.length;
       return {
+        lawHostCalls: () => hostCalls.slice(callsFrom),
         parse: {
           parseFile(name, source, form) {
             try {

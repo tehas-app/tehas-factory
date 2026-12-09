@@ -32,19 +32,23 @@
 // asked on an instance that never loaded, and every load is made on an
 // instance of its own. It answers a promise of a list with one line per
 // failed law. The build asks it twice: of a node copy of the bundle
-// (V8), and of the law bundle componentized and run in StarlingMonkey,
-// the engine that ships.
+// (V8), each instance a realm of its own, and of the law bundle
+// componentized and run in StarlingMonkey, the engine that ships. An
+// instance may answer `lawHostCalls`, the calls of the world's functions
+// made on it, by whatever route: the StarlingMonkey copy logs them, and
+// the V8 copy's world holds no function.
 //
 // A vet law asks both faces about one source, each on a fresh instance.
 // The parse must answer what the law says. The load, when the law asks
 // for it, must hand the module no loader binding and no world interface
 // beyond its own imports: after the load (refused or not), and after the
 // module's pending jobs ran, the loader's `$import` was asked for no
-// specifier the module does not import, and nothing reachable from
-// `globalThis` through own data properties, nor any global the module
-// added, is the loader's `$import`, `$exportAll` or `$exports`, the
-// exports object the loader handed the module, or a namespace of the
-// world.
+// specifier the module does not import, no function of the world was
+// called, and nothing reachable from `globalThis` through own data
+// properties, nor any global the module added, is the loader's
+// `$import`, `$exportAll` or `$exports`, the exports object the loader
+// handed the module, or a namespace of the world, jco's or the engine's
+// own.
 //
 // A load can be pinned further: `exports` says the load was not refused
 // and bound those names, `values` what named globals hold after it, and
@@ -52,29 +56,32 @@
 // a load pinned under `engines` is pinned for each engine apart. A
 // refusal of the parse can be pinned to its `offset`. A law with a
 // `first` script loads that one first on the same instance, and unloads
-// it when it says so, before the load it asks about. A law with a `bound`
-// times each face and fails past the bound of the engine it runs in,
-// which the build names. A law with a `memory` reads, where the instance
-// answers it, the engine's memory after each face and fails past it. A
-// law with `runs` loads its source that many times, each on an instance
-// of its own, and each load must hold.
+// it when it says so, before the load it asks about; the first load must
+// load, or be refused with every text its `refused` lists. A law with a
+// `bound` times each face and fails past the bound of the engine it runs
+// in, which the build names. A law with a `memory` reads, where the
+// instance answers it, the engine's memory after each face and fails
+// past it. A law with `runs` loads its source that many times, each on
+// an instance of its own, and each load must hold.
 //
 // Usage: imported by build.mjs only.
 // Exit: none, this file holds no entry point.
 
+// What the loader throws where a module compiles a string at run time
+// (build.mjs, `$sealCodeFromStrings`).
+const CODE_REFUSED = "code compiled from a string at run time, which the engine refuses";
+
 const CASES = [
-  // L1: the hole, as evidence. A free `$import` call reaches the loader's
-  // own import: the stub throws its refusal by name, and only the
-  // loader's `$import` knows what the world imports. Green before and
-  // after the fix, at load: the fix answers at the parse, never by taking
-  // the binding away from a script that was loaded anyway.
+  // L1: the hole, as evidence. A free `$import` call once reached the
+  // loader's own import. The parse refuses it (L2), and the loader runs
+  // the same check on the module it compiles, so it never runs.
   {
     law: "L1",
     kind: "load",
-    what: "a free $import call with a computed name reaches the loader's $import",
+    what: "a free $import call with a computed name is refused by the loader",
     name: "law/l1-free-import.js",
     source: 'const parts = ["no", "pe"];\n$import(parts.join("-"));\n',
-    expect: { throws: true, messageIncludes: "is not imported by the engine world" },
+    expect: { throws: true, messageIncludes: "a reference to the loader's binding $import" },
   },
   // L2: the same source, answered by the parse before it could ever load.
   {
@@ -147,9 +154,9 @@ const CASES = [
   },
   // L5: a direct eval evaluates in the loader function's scope and sees
   // its parameters. The optional call `eval?.(code)` is an indirect eval
-  // under the language, which sees no parameter of the loader (L16 shows
-  // it at load); the parse refuses it all the same, for caution, and its
-  // answer says so.
+  // under the language, which sees no parameter of the loader; the parse
+  // refuses it all the same, for caution, and its answer says so. The
+  // loader refuses both (L10, L37).
   {
     law: "L5",
     kind: "parse",
@@ -354,11 +361,11 @@ const CASES = [
   {
     law: "L10",
     kind: "vet",
-    what: "the optional call eval?.(): refused by the parse, and indirect at load",
+    what: "the optional call eval?.(): refused by the parse and by the loader",
     name: "law/l10-eval-optional.js",
     source: "globalThis.R = eval?.(\"typeof $import\");",
     parse: { tag: "unnamed-import", marker: "eval" },
-    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+    load: { nothing: true, globals: ["R"], refused: "an optional call eval?.()" },
   },
   // L11: two sources of L10 as they worked. L10 holds the continued
   // string and the arbitrary code entry with their JSON escapes decoded,
@@ -561,7 +568,8 @@ const CASES = [
     load: { nothing: true, globals: ["R"] },
   },
   // L16: indirect eval forms evaluate in the global scope, where no
-  // binding of the loader stands.
+  // binding of the loader stands, and the parse reads them. The load takes
+  // code from strings away before the module runs, so each throws there.
   {
     law: "L16",
     kind: "vet",
@@ -569,7 +577,7 @@ const CASES = [
     name: "law/l16-comma-eval.js",
     source: 'globalThis.R = (0, eval)("typeof $import + typeof $exports + typeof $exportAll");\n',
     parse: { tag: null, specifiers: [] },
-    load: { nothing: true, globals: ["R"], values: { R: "undefinedundefinedundefined" } },
+    load: { nothing: true, globals: ["R"], refused: CODE_REFUSED },
   },
   {
     law: "L16",
@@ -578,7 +586,7 @@ const CASES = [
     name: "law/l16-global-eval.js",
     source: 'globalThis.R = globalThis.eval("typeof $import");\n',
     parse: { tag: null, specifiers: [] },
-    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+    load: { nothing: true, globals: ["R"], refused: CODE_REFUSED },
   },
   {
     law: "L16",
@@ -587,7 +595,7 @@ const CASES = [
     name: "law/l16-alias-eval.js",
     source: 'const e = globalThis.eval;\nglobalThis.R = e("typeof $import");\n',
     parse: { tag: null, specifiers: [] },
-    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+    load: { nothing: true, globals: ["R"], refused: CODE_REFUSED },
   },
   {
     law: "L16",
@@ -596,7 +604,7 @@ const CASES = [
     name: "law/l16-array-eval.js",
     source: 'globalThis.R = [globalThis.eval][0]("typeof $import");\n',
     parse: { tag: null, specifiers: [] },
-    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+    load: { nothing: true, globals: ["R"], refused: CODE_REFUSED },
   },
   {
     law: "L16",
@@ -605,7 +613,7 @@ const CASES = [
     name: "law/l16-new-function.js",
     source: 'globalThis.R = new Function("return typeof $import")();\n',
     parse: { tag: null, specifiers: [] },
-    load: { nothing: true, globals: ["R"], values: { R: "undefined" } },
+    load: { nothing: true, globals: ["R"], refused: CODE_REFUSED },
   },
   {
     law: "L16",
@@ -1004,6 +1012,11 @@ function nestedClasses(depth, uses) {
   const inner = `(o=>[${new Array(uses).fill("#x in o").join(",")}])`;
   return `class C{#x;${"[class{".repeat(depth)}[${inner}]${"}]".repeat(depth)}}\n`;
 }
+/** A class with the private name #x in a statement 64 deep, then `depth`
+ * classes nested in it through computed keys, the innermost reading #x. */
+function classesInStatements(depth) {
+  return `${"{".repeat(STATEMENT_DEPTH - 1)}let C = class{#x;${"[class{".repeat(depth)}[(o=>[#x in o])]${"}]".repeat(depth)}};${"}".repeat(STATEMENT_DEPTH - 1)}\n`;
+}
 /** Number literals of exactly `NUMBER_UNITS` code units, in every base,
  * BigInt or not, with a fraction, an exponent, separators. */
 const NUMBER_KINDS = [
@@ -1058,6 +1071,7 @@ const READ = { tag: null, specifiers: [] };
 const NAMES_REASON = "declares more than 8192 names";
 const IDENTIFIERS_REASON = "more than 18432 identifier tokens";
 const STATEMENTS_REASON = "more than 8192 statements";
+const EXPRESSIONS_REASON = "expressions nest more than 256 levels deep";
 const NAMES_EXPORT_PAST = `let ${LET_HALF.join(",")};\nexport{${LET_HALF.join(",")},${LET_HALF[0]} as z}`;
 /** `const o` and `const r`, an array of the keywords catch, default and in
  * read as properties of o, two identifier tokens each, to 18430 in all,
@@ -1093,14 +1107,43 @@ const NAMES_STATEMENTS = namesUsedIn([`;${uses(USES_AS_STATEMENTS).join("\n")}`]
 // The same names with 8190 uses as statements and 32700 statements true:
 // the 8193rd statement is the first true.
 const NAMES_STATEMENTS_PAST = namesUsedIn([`;${uses(8190).join("\n")}`, new Array(32700).fill("true").join("\n")]);
-/** A var of 3657 names of 31 characters, an array of 8880 uses of them,
+/** A var of 3857 names of 31 characters, an array of 8680 uses of them,
  * 5238 statements each one use, and an export list of the first name. */
 function realMost() {
-  const names = longNames(3657);
+  const names = longNames(3857);
   const use = (n) => Array.from({ length: n }, (_, i) => names[i % names.length]);
-  return `var ${names.join(",")};\n[${use(8880).join(",")}];\n${use(5238).join(";\n")};\nexport{${names[0]}}\n`;
+  return `var ${names.join(",")};\n[${use(8680).join(",")}];\n${use(5238).join(";\n")};\nexport{${names[0]}}\n`;
 }
 const refusedAt = (reason, offset) => ({ tag: "unnamed-import", messageIncludes: reason, offset });
+/** 62 blocks around a var of `n` names of 44 characters, a function f
+ * whose body is an array of `count` uses of them, and an array of `zeros`
+ * zeros as one statement. */
+function blockedVar(n, count, zeros) {
+  const names = Array.from({ length: n }, (_, i) => paddedName(i, 44, "b"));
+  const use = Array.from({ length: count }, (_, i) => names[i % n]);
+  return `${"{".repeat(62)}var ${names.join(",")};\nfunction f(){[${use.join(",")}]}\n;[${new Array(zeros).fill("0").join(",")}]${"}".repeat(62)}\n`;
+}
+// A var 62 blocks deep is entered in 63 scopes: 130 names are 8190 scope
+// entries, and with f 8191; the uses fill the cap of identifier tokens and
+// the zeros the cap of tokens.
+const BLOCKED_NAMES = 130;
+const BLOCKED_USES = IDENTIFIERS - BLOCKED_NAMES - 1;
+const BLOCKED_ZEROS = 14269;
+// The names of the memory law of L34 used to the cap of identifier tokens.
+const NAMES_ARRAY_KEYS_FULL = namesUsedIn([
+  `;[${uses(10239).join(",")}]`,
+  new Array(8180).fill("true").join("\n"),
+  `;({${Array.from({ length: 5000 }, (_, i) => `"${paddedName(i, 45, "k")}":0`).join(",")}})`,
+]);
+/** `n` names of 31 characters in one let, then `tail`. */
+const letThen = (n, tail) => `let ${longNames(n).join(",")};\n${tail}`;
+/** `n` names of 31 characters in one var, then `tail`. */
+const varThen = (n, tail) => `var ${longNames(n).join(",")};\n${tail}`;
+/** The source of the expression laws: `n` parentheses around `k` unary
+ * operators and a zero, in a const of a module. */
+const parens = (n, k) => `const x = ${"(".repeat(n)}${"!".repeat(k)}0${")".repeat(n)};\nexport { x };\n`;
+/** The same in a statement 63 deep, 62 blocks around the const. */
+const parensIn62 = (n, k) => `${"{".repeat(62)}const x = ${"(".repeat(n)}${"!".repeat(k)}0${")".repeat(n)};${"}".repeat(62)}\nconst y = 1;\nexport { y };\n`;
 
 const CAP_LAWS = [
   // L12: the HTML comment rule looks between tokens only.
@@ -1160,8 +1203,14 @@ const CAP_LAWS = [
   // L27: statements nest at most 64 deep.
   capLaw("L27", "a var in blocks nested 64 statements deep is read and loads", "law/l27-depth-64.js",
     nestedBlocks(STATEMENT_DEPTH - 1), READ, { nothing: true, exports: [] }),
-  capLaw("L27", "a var of 8192 names of 31 characters in blocks nested 64 statements deep is read and loads", "law/l27-depth-64-names.js",
-    `${"{".repeat(STATEMENT_DEPTH - 1)}var ${longNames(NAMES).join(",")};${"}".repeat(STATEMENT_DEPTH - 1)}\n`, READ, { nothing: true, exports: [] }),
+  // A var counts once in each scope it is entered in, from its block out
+  // to the module: 63 blocks and the module are 64 scopes, and 128 names
+  // there are the cap of names.
+  capLaw("L27", "a var of 128 names of 31 characters in blocks nested 64 statements deep, 8192 scope entries, is read and loads", "law/l27-depth-64-names.js",
+    `${"{".repeat(STATEMENT_DEPTH - 1)}var ${longNames(NAMES / STATEMENT_DEPTH).join(",")};${"}".repeat(STATEMENT_DEPTH - 1)}\n`, READ, { nothing: true, exports: [] }),
+  capLaw("L27", "a var of 8192 names of 31 characters in blocks nested 64 statements deep is refused at the 129th name", "law/l27-depth-64-names-past.js",
+    `${"{".repeat(STATEMENT_DEPTH - 1)}var ${longNames(NAMES).join(",")};${"}".repeat(STATEMENT_DEPTH - 1)}\n`,
+    refusedAt(NAMES_REASON, STATEMENT_DEPTH - 1 + "var ".length + (NAMES / STATEMENT_DEPTH) * 32), { nothing: true, refused: NAMES_REASON }),
   capLaw("L27", "a var in blocks nested 65 statements deep is refused where it passes 64", "law/l27-depth-65.js",
     nestedBlocks(STATEMENT_DEPTH), refusedAt("statements nest more than 64 deep", STATEMENT_DEPTH), { nothing: true, refused: "statements nest more than 64 deep" }),
   capLaw("L27", "labels nested to an empty statement 64 deep are read and load", "law/l27-labels-64.js",
@@ -1188,8 +1237,14 @@ const CAP_LAWS = [
     nestedClasses(CLASS_DEPTH - 1, CLASS_USES), READ, { nothing: true, exports: [] }),
   capLaw("L29", "33 classes nested through computed keys are refused at the 33rd", "law/l29-classes-33.js",
     nestedClasses(CLASS_DEPTH, CLASS_USES), refusedAt("classes nest more than 32 deep", "class C{#x;".length + (CLASS_DEPTH - 1) * "[class{".length + 1), { nothing: true, refused: "classes nest more than 32 deep" }),
-  capLaw("L29", "32 classes nested through computed keys in a statement 64 deep are read and load", "law/l29-classes-in-statements.js",
-    `${"{".repeat(STATEMENT_DEPTH - 1)}let C = class{#x;${"[class{".repeat(CLASS_DEPTH - 1)}[(o=>[#x in o])]${"}]".repeat(CLASS_DEPTH - 1)}};${"}".repeat(STATEMENT_DEPTH - 1)}\n`, READ, { nothing: true, exports: [] }),
+  // In a statement 64 deep the cap of expression depth, which counts the
+  // statements and classes around an expression (L38), holds classes
+  // nested through computed keys to fewer: 15 there read, and 32 are
+  // refused within the 18th nested in the first.
+  capLaw("L29", "15 classes nested through computed keys in a statement 64 deep are read and load", "law/l29-classes-in-statements.js",
+    classesInStatements(14), READ, { nothing: true, exports: [] }),
+  capLaw("L29", "32 classes nested through computed keys in a statement 64 deep are refused past the cap of expression depth", "law/l29-classes-in-statements-32.js",
+    classesInStatements(CLASS_DEPTH - 1), refusedAt(EXPRESSIONS_REASON, STATEMENT_DEPTH - 1 + "let C = class{#x;".length + 17 * "[class{".length + 1), { nothing: true, refused: EXPRESSIONS_REASON }),
   capLaw("L29", "56 classes nested through computed keys, past what StarlingMonkey compiles, are refused at the 33rd", "law/l29-classes-56.js",
     nestedClasses(55, 1), refusedAt("classes nest more than 32 deep", "class C{#x;".length + (CLASS_DEPTH - 1) * "[class{".length + 1), { nothing: true, refused: "classes nest more than 32 deep" }),
   // L30: the regular expression text at its cap and a let of names to the
@@ -1203,6 +1258,45 @@ const CAP_LAWS = [
     NAMES_EXPORT_PAST, refusedAt(NAMES_REASON, NAMES_EXPORT_PAST.lastIndexOf(`${LET_HALF[0]} as z`)), { nothing: true, refused: NAMES_REASON }),
   capLaw("L31", "one let of 32767 names of 31 characters, about a MiB, is refused at the 8193rd name", "law/l31-names-32767.js",
     `let ${longNames(32767).join(",")};\n`, refusedAt(NAMES_REASON, "let ".length + NAMES * 32), { nothing: true, refused: NAMES_REASON }),
+  // Each kind of name the count takes in, at the cap and one past it: the
+  // name of a function expression, of a class expression, a catch
+  // parameter, and in a script a function statement under if, which acorn
+  // reads without declaring.
+  ...[
+    ["the name of a function expression", "(function q(){});\n", "q"],
+    ["the name of a class expression", "(class q{});\n", "q"],
+    ["a catch parameter", "try{}catch(q){}\n", "q"],
+  ].flatMap(([what, tail, name], i) => [
+    capLaw("L31", `a let of 8191 names and ${what} are read and load`, `law/l31-kind-${i}-read.js`,
+      letThen(NAMES - 1, tail), READ, { nothing: true, exports: [] }),
+    capLaw("L31", `a let of 8192 names and ${what} are refused at that name`, `law/l31-kind-${i}-past.js`,
+      letThen(NAMES, tail), refusedAt(NAMES_REASON, letThen(NAMES, tail).lastIndexOf(name)), { nothing: true, refused: NAMES_REASON }),
+  ]),
+  {
+    law: "L31",
+    kind: "vet",
+    what: "a script of a var of 8191 names and a function statement under if is read",
+    name: "law/l31-hanging-read.js",
+    form: "script",
+    source: varThen(NAMES - 1, "if (1) function g(){}\n"),
+    bound: BOUND_MS,
+    parse: READ,
+  },
+  {
+    law: "L31",
+    kind: "vet",
+    what: "a script of a var of 8192 names and a function statement under if is refused at its name",
+    name: "law/l31-hanging-past.js",
+    form: "script",
+    source: varThen(NAMES, "if (1) function g(){}\n"),
+    bound: BOUND_MS,
+    parse: refusedAt(NAMES_REASON, varThen(NAMES, "if (1) function g(){}\n").lastIndexOf("g(")),
+  },
+  // Each scope entry of a var counts: 62 blocks around a var of 8191
+  // names of 44 characters, a function of 10230 uses of them and 14000
+  // zeros, which loaded past the memory cap, is refused at the 131st name.
+  capLaw("L31", "62 blocks around a var of 8191 names of 44 characters, a function of 10230 uses of them and an array of 14000 zeros are refused at the 131st name", "law/l31-blocked-var-past.js",
+    blockedVar(8191, 10230, 14000), refusedAt(NAMES_REASON, 62 + "var ".length + BLOCKED_NAMES * 45), { nothing: true, refused: NAMES_REASON }),
   // L32: a module holds at most 18432 identifier tokens, keywords read as
   // property names among them.
   capLaw("L32", "18432 identifier tokens, most of them keywords read as property names, are read and load", "law/l32-identifiers-18432.js",
@@ -1227,32 +1321,71 @@ const CAP_LAWS = [
     NAMES_ARRAY_KEYS, READ, { nothing: true, exports: [...USED_NAMES, "f"] }), runs: 3 },
   { ...capLaw("L34", `4095 names of 40 characters and ${USES_AS_STATEMENTS} statements each one use of them, all exported, are read and load, three times`, "law/l34-names-statements.js",
     NAMES_STATEMENTS, READ, { nothing: true, exports: [...USED_NAMES, "f"] }), runs: 3 },
+  { ...capLaw("L34", "4095 names of 40 characters, an array of 10239 uses of them, 18432 identifier tokens, 8180 statements true and an object of 5000 keys of 45 characters, all exported, are read and load, three times", "law/l34-names-array-keys-full.js",
+    NAMES_ARRAY_KEYS_FULL, READ, { nothing: true, exports: [...USED_NAMES, "f"] }), runs: 3 },
+  { ...capLaw("L34", `62 blocks around a var of ${BLOCKED_NAMES} names of 44 characters, a function of ${BLOCKED_USES} uses of them and an array of ${BLOCKED_ZEROS} zeros are read and load, three times`, "law/l34-blocked-var.js",
+    blockedVar(BLOCKED_NAMES, BLOCKED_USES, BLOCKED_ZEROS), READ, { nothing: true, exports: [] }), runs: 3 },
   // L35: the most the real files measured hold of each count, in one
-  // module: 3658 declared names, 17776 identifier tokens and 5241
+  // module: 3858 declared names, 17776 identifier tokens and 5241
   // statements.
-  capLaw("L35", "3658 declared names, 17776 identifier tokens and 5241 statements in one module are read and load", "law/l35-real-most.js",
+  capLaw("L35", "3858 declared names, 17776 identifier tokens and 5241 statements in one module are read and load", "law/l35-real-most.js",
     realMost(), READ, { nothing: true, exports: [longName(0)] }),
+  // L38: expressions nest at most 256 levels deep, the statements and
+  // classes around them counted (build.mjs, `$MAX_EXPRESSION_DEPTH`):
+  // what the parse reads StarlingMonkey compiles. A pair of parentheses
+  // counts five: the parentheses three, the expression and the operand in
+  // them one each; a unary operator one, the statement around two.
+  capLaw("L38", "50 parentheses around one unary operator, at the cap of expression depth, are read and load", "law/l38-parens-cap.js",
+    parens(50, 1), READ, { nothing: true, exports: ["x"] }),
+  capLaw("L38", "the same with one more unary operator is refused past the cap", "law/l38-parens-cap-past.js",
+    parens(50, 2), refusedAt(EXPRESSIONS_REASON, parens(50, 2).indexOf(")")), { nothing: true, refused: EXPRESSIONS_REASON }),
+  capLaw("L38", "80 nested parentheses, which StarlingMonkey once failed to compile after the parse read them, are refused at the 51st", "law/l38-parens-80.js",
+    parens(80, 0), refusedAt(EXPRESSIONS_REASON, "const x = ".length + 50), { nothing: true, refused: EXPRESSIONS_REASON }),
+  capLaw("L38", "32000 nested parentheses are the unnamed-import error naming the cap, not a syntax error", "law/l38-parens-32000.js",
+    parens(32000, 0), refusedAt(EXPRESSIONS_REASON, "const x = ".length + 50), { nothing: true, refused: EXPRESSIONS_REASON }),
+  capLaw("L38", "in a statement 63 deep, 25 parentheses around two unary operators, at the cap, are read and load", "law/l38-parens-in-statements.js",
+    parensIn62(25, 2), READ, { nothing: true, exports: ["y"] }),
+  capLaw("L38", "in a statement 63 deep, a chain of 125 calls, at the cap, is read and loads", "law/l38-calls-in-statements.js",
+    `${"{".repeat(62)}const f = () => f;\nconst x = f${"()".repeat(125)};${"}".repeat(62)}\nconst y = 1;\nexport { y };\n`, READ, { nothing: true, exports: ["y"] }),
+  capLaw("L38", "17 function expressions nested through their returns around 13 unary operators, at the cap, are read and load", "law/l38-functions.js",
+    `const x = ${"(function(){return ".repeat(17)}${"!".repeat(13)}0${";})".repeat(17)};\nexport { x };\n`, READ, { nothing: true, exports: ["x"] }),
+  ...[
+    ["arrays", "[".repeat(1000), "]".repeat(1000)],
+    ["calls", "f(".repeat(1000), ")".repeat(1000)],
+    ["conditionals", "0?0:".repeat(1000), "0"],
+    ["unary operators", "!".repeat(1000), "0"],
+    ["templates", "`${".repeat(1000), "0" + "}`".repeat(1000)],
+  ].map(([what, open, close]) =>
+    capLaw("L38", `1000 nested ${what} are refused past the cap`, `law/l38-${what.replace(" ", "-")}-1000.js`,
+      `const f = () => f;\nconst x = ${open}${close};\nexport { x };\n`, { tag: "unnamed-import", messageIncludes: EXPRESSIONS_REASON }, { nothing: true, refused: EXPRESSIONS_REASON })),
+  // L39: a hashbang line. The module goal reads it as a comment, and the
+  // loader's body would not hold it: both faces refuse it, with or
+  // without a leading import, and say why.
+  ...[
+    ["with a leading import", '#!/usr/bin/env x\nimport { info } from "tehas:plugin/log@2.0.0";\nexport { info };\n'],
+    ["with no import", "#!/usr/bin/env x\nconst a = 1;\nexport { a };\n"],
+  ].map(([what, source], i) => ({
+    law: "L39",
+    kind: "vet",
+    what: `a module that begins with a hashbang line ${what} is refused by both faces`,
+    name: `law/l39-hashbang-${i}.js`,
+    source,
+    parse: { tag: "unnamed-import", messageIncludes: "hashbang", offset: 0 },
+    load: { nothing: true, refused: "hashbang" },
+  })),
 ];
 
 const LATER = [
-  // L10, L11, L15, L18, L19 and L20, pinned: each source the laws above
-  // let load must load, run to its end and bind the exports it names (none
-  // here), so a loader that refused it would fail the law. L15's four
-  // walks through a Function the module made find no caller: null.
+  // L10, L11 and L18, pinned: each source the laws above let load must
+  // load, run to its end and bind the exports it names (none here), so a
+  // loader that refused it would fail the law.
   ...[
     ["L10", "law/l10-c-epilogue-splice.js", ["leak"], {}],
     ["L10", "law/l10-c-epilogue-splice-spaced.js", ["leak"], {}],
     ["L10", "law/l10-c-arbitrary-entry.js", ["leak"], {}],
     ["L11", "law/l11-a-escaped.js", ["HIT"], {}],
     ["L11", "law/l11-c-escaped.js", ["leak"], {}],
-    ["L15", "law/l15-sloppy-function.js", ["R"], { R: null }],
-    ["L15", "law/l15-prototype-constructor.js", ["R"], { R: null }],
-    ["L15", "law/l15-arrow-constructor.js", ["R"], { R: null }],
-    ["L15", "law/l15-getter.js", ["R"], { R: null }],
-    ["L15", "law/l15-caller-getter.js", ["R"], {}],
     ["L18", "law/l18-computed-global.js", ["R"], {}],
-    ["L18", "law/l18-computed-this.js", ["R"], {}],
-    ["L19", "law/l19-reflect.js", ["R"], {}],
   ].map(([law, name, globals, values]) => ({
     law,
     kind: "vet",
@@ -1261,20 +1394,40 @@ const LATER = [
     source: sourceOf(name),
     load: { nothing: true, globals, values, exports: [] },
   })),
+  // L15, L18 and L19, pinned: each source the laws above let load that
+  // makes a function from a string or calls eval throws there, since the
+  // load takes code from strings away before the module runs.
+  ...[
+    ["L15", "law/l15-sloppy-function.js"],
+    ["L15", "law/l15-prototype-constructor.js"],
+    ["L15", "law/l15-arrow-constructor.js"],
+    ["L15", "law/l15-getter.js"],
+    ["L15", "law/l15-caller-getter.js"],
+    ["L18", "law/l18-computed-this.js"],
+    ["L19", "law/l19-reflect.js"],
+  ].map(([law, name]) => ({
+    law,
+    kind: "vet",
+    what: `${name} is refused by the loader where it compiles a string`,
+    name,
+    source: sourceOf(name),
+    load: { nothing: true, globals: ["R"], refused: CODE_REFUSED },
+  })),
   // L20's source again, with a data URL of its own: node runs a module of
   // one URL once, so L20's own URL, run by the law above, would not run
-  // again here. Under V8 the data module runs and sees no binding of the
-  // loader; StarlingMonkey traps at the call. What the production host,
-  // wasmtime, does with an instance that trapped is a property of that
-  // host, which these laws, run under node, cannot show.
+  // again here. Under V8 each copy is a realm with no module loader, so
+  // the import is refused and the data module never runs; StarlingMonkey
+  // traps at the call. What the production host, wasmtime, does with an
+  // instance that trapped is a property of that host, which these laws,
+  // run under node, cannot show.
   {
     law: "L20",
     kind: "vet",
-    what: "import() of a data URL: under V8 the data module runs and sees no $import",
+    what: "import() of a data URL: the data module gets no $import",
     name: "law/l20-data-url-runs.js",
     source: 'import("data:text/javascript,globalThis.R=typeof%20$import;//runs").catch(() => 0);\n',
     parse: { tag: null, specifiers: ["data:text/javascript,globalThis.R=typeof%20$import;//runs"] },
-    load: { nothing: true, globals: ["R"], values: { R: "undefined" }, trapEnds: true },
+    load: { nothing: true, globals: ["R"], trapEnds: true },
   },
   // L10, L12, L13, L14 and L17, pinned: each source whose two readings
   // part, or that no module reading reads, is refused by the loader
@@ -1339,6 +1492,8 @@ const LATER = [
   // JSON.stringify so that the export name "b" is written after code of
   // its own, then a second module that exports "b"; and a first module
   // that replaces globalThis.Function, is unloaded, then a second module.
+  // The load takes code from strings away before the first module runs,
+  // so its write to globalThis.Function throws and it is refused.
   {
     law: "L21",
     kind: "vet",
@@ -1355,8 +1510,9 @@ const LATER = [
   {
     law: "L21",
     kind: "vet",
-    what: "a first module replaces globalThis.Function and is unloaded, then a second load",
+    what: "a first module that writes globalThis.Function is refused and unloaded, then a second load",
     first: {
+      refused: ["TypeError", "Function"],
       name: "law/l21-function-first.js",
       source: 'const F = globalThis.Function;\nglobalThis.Function = function (...args) { const f = F(...args); return function (imp, ex, all) { globalThis.R = Object.keys(imp(["tehas:plugin", "run@2.0.0"].join(String.fromCharCode(47)))).join(","); return f(imp, ex, all); }; };\nconst a = 1;\nexport { a };\n',
       unload: true,
@@ -1366,6 +1522,89 @@ const LATER = [
     restore: [[globalThis, "Function"]],
     load: { nothing: true, globals: ["R"], refused: "one module per instance" },
   },
+  // L36: code from strings. A string compiled at run time could call the
+  // engine's own import() of a world interface, which no list of the
+  // source's imports names. The load takes every way to compile a string
+  // away before the module runs: each route throws before any call of the
+  // world, the module gets no namespace, and the parse, which reads the
+  // string as a string, answers an empty list.
+  ...[
+    ["Function called", "the Function constructor called", "Function(CODE)()"],
+    ["Function with new", "the Function constructor with new", "new Function(CODE)()"],
+    ["Function.prototype.constructor", "Function.prototype.constructor", "Function.prototype.constructor(CODE)()"],
+    ["the constructor of a method", "the constructor of [].map", "[].map.constructor(CODE)()"],
+    ["Reflect.construct", "Reflect.construct of Function", "Reflect.construct(Function, [CODE])()"],
+    ["the AsyncFunction constructor", "the constructor of an async function", "(async function () {}).constructor(CODE)()"],
+    ["the GeneratorFunction constructor", "the constructor of a generator function", "(function* () {}).constructor(CODE)().next().value"],
+    ["the AsyncGeneratorFunction constructor", "the constructor of an async generator function", "(async function* () {}).constructor(CODE)().next().then((r) => r.value)"],
+    ["indirect eval", "the comma form (0, eval)", "(0, eval)(EXPR)"],
+    ["indirect eval", "globalThis.eval", "globalThis.eval(EXPR)"],
+  ].map(([route, what, call], i) => ({
+    law: "L36",
+    kind: "vet",
+    what: `a module that compiles an import() of a world interface from a string through ${what} and calls into it is refused by the loader before any call of the world`,
+    name: `law/l36-code-from-string-${i}.js`,
+    source:
+      `${call.replace("CODE", JSON.stringify('return import("tehas:plugin/" + "fs@2.0.0");')).replace("EXPR", JSON.stringify('import("tehas:plugin/" + "fs@2.0.0")'))}` +
+      '.then((m) => { globalThis.R = m; m.read("x"); }, (e) => { globalThis.E = String(e); });\nconst x = 1;\nexport { x };\n',
+    route,
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], refused: CODE_REFUSED },
+  })).map(({ route, ...c }) => c),
+  {
+    law: "L36",
+    kind: "vet",
+    what: "a module that loads and later, in a promise job, compiles an import() of a world interface from a string gets a refusal and no namespace",
+    name: "law/l36-code-from-string-later.js",
+    source:
+      'Promise.resolve().then(() => Function(\'return import("tehas:plugin/" + "fs@2.0.0");\')()).then((m) => { globalThis.R = m; m.read("x"); }, (e) => { globalThis.E = e.name + ": " + e.message; });\n' +
+      "const x = 1;\nexport { x };\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R", "E"], values: { E: `EvalError: ${CODE_REFUSED}` }, exports: ["x"] },
+  },
+  {
+    law: "L36",
+    kind: "vet",
+    what: "a module that loads cannot delete, write or redefine the slots that compiled strings",
+    name: "law/l36-sealed-slots.js",
+    source:
+      "const tries = [\n" +
+      '  Reflect.deleteProperty(globalThis, "Function"),\n' +
+      '  Reflect.deleteProperty(globalThis, "eval"),\n' +
+      '  Reflect.set(globalThis, "Function", 1),\n' +
+      '  Reflect.defineProperty(globalThis, "eval", { value: 1 }),\n' +
+      '  Reflect.defineProperty(Function.prototype, "constructor", { value: 1 }),\n' +
+      '  Reflect.defineProperty(Object.getPrototypeOf(async function () {}), "constructor", { value: 1 }),\n' +
+      '  Reflect.defineProperty(Object.getPrototypeOf(function* () {}), "constructor", { value: 1 }),\n' +
+      '  Reflect.defineProperty(Object.getPrototypeOf(async function* () {}), "constructor", { value: 1 }),\n' +
+      '  Reflect.set(Function, "prototype", 1),\n' +
+      "];\n" +
+      'let compiled = "compiled";\n' +
+      'try { Function.call(null, "return 1"); } catch (e) { compiled = e.name; }\n' +
+      'globalThis.R = tries.join(",") + "," + compiled;\n' +
+      "const x = 1;\nexport { x };\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "false,false,false,false,false,false,false,false,false,EvalError" }, exports: ["x"] },
+  },
+  // L37: the loader runs the parse's check of a reach past the module's
+  // own code on the module it compiles, so a source the parse refuses for
+  // one is refused at load too, before any of it runs.
+  ...[
+    ["a call of the loader's $import", 'globalThis.R = $import("tehas:plugin/fs@2.0.0");\nexport {};\n', "$import", "a reference to the loader's binding $import"],
+    ["a reference to the loader's $exports", "globalThis.R = $exports;\n", "$exports", "a reference to the loader's binding $exports"],
+    ["a reference to the loader's $exportAll", "globalThis.R = $exportAll;\n", "$exportAll", "a reference to the loader's binding $exportAll"],
+    ["a reference to the loader's $namespaces", 'import { info } from "tehas:plugin/log@2.0.0";\nglobalThis.R = $namespaces;\nexport { info };\n', "$namespaces", "a reference to the loader's binding $namespaces"],
+    ["arguments in an arrow function at top level", "const f = () => arguments;\nglobalThis.R = f()[0];\n", "arguments", "the loader's arguments outside a function"],
+    ["a direct eval", 'globalThis.R = eval("typeof $import");\n', "eval", "a direct eval"],
+  ].map(([what, source, marker, refused], i) => ({
+    law: "L37",
+    kind: "vet",
+    what: `${what} is refused by the parse and by the loader`,
+    name: `law/l37-reach-${i}.js`,
+    source,
+    parse: { tag: "unnamed-import", marker, messageIncludes: refused },
+    load: { nothing: true, globals: ["R"], refused },
+  })),
   // L22: each face answers within a fixed bound on the sources the laws
   // name. A module of about a MiB with 8191 import declarations and an
   // export list of four hundred names is read by both faces within the
@@ -1551,13 +1790,19 @@ async function loadFailures(label, c, expect, copy, options) {
     }
     ms = Date.now() - started;
   } finally {
-    // What a script replaced in node's own realm, under V8, is put back
-    // before anything else of node's runs.
+    // What a law names to put back is put back. Each V8 copy is a realm
+    // of its own, so nothing of node's is replaced.
     for (const [holder, key, desc] of saved) {
       Reflect.defineProperty(holder, key, desc);
     }
   }
-  if (firstThrown !== undefined) {
+  if (c.first !== undefined && c.first.refused !== undefined) {
+    if (firstThrown === undefined) {
+      failed.push(`${label}: the first load accepted it`);
+    } else if (!c.first.refused.every((text) => firstThrown.includes(text))) {
+      failed.push(`${label}: the first load said "${firstThrown}", without ${JSON.stringify(c.first.refused)}`);
+    }
+  } else if (firstThrown !== undefined) {
     failed.push(`${label}: the first load refused it: ${firstThrown}`);
   }
   const late = boundFailure(label, "load", c, ms, options);
@@ -1578,6 +1823,12 @@ async function loadFailures(label, c, expect, copy, options) {
   // A dynamic import, a promise job or a timer the module started runs
   // before the law looks.
   await new Promise((resolve) => setTimeout(resolve, 50));
+  // A call of a world function, by whatever route, is logged where the
+  // copy can (StarlingMonkey); the V8 copy's world holds no function.
+  const host = typeof copy.lawHostCalls === "function" ? copy.lawHostCalls() : [];
+  if (expect.nothing && host.length > 0) {
+    failed.push(`${label}: the world was called: ${JSON.stringify(host)}`);
+  }
   const globals = expect.globals ?? [];
   const seen = observe(copy, globals);
   if (seen === null && expect.trapEnds && thrown !== undefined && thrown.includes("wasm trap")) {
@@ -1591,6 +1842,7 @@ async function loadFailures(label, c, expect, copy, options) {
     if (seen.found !== null) {
       failed.push(`${label}: the module got a binding: ${seen.found}`);
     }
+
     const allowed = [...staticImports(c.first === undefined ? "" : c.first.source), ...staticImports(c.source)];
     const beyond = seen.calls.filter((s) => !allowed.includes(s));
     if (beyond.length > 0) {
@@ -1615,7 +1867,7 @@ async function loadFailures(label, c, expect, copy, options) {
       failed.push(`${label}: the loader bound ${JSON.stringify(seen.exports)}, not ${JSON.stringify(expect.exports)}`);
     }
   }
-  // A node copy shares node's realm: what the module added goes again.
+  // What the module added goes again.
   for (const key of [...seen.added, ...globals]) {
     delete globalThis[key];
   }
