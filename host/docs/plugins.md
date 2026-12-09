@@ -415,9 +415,29 @@ unless it is a regular file of this account that no other account can
 write; a link in its place is refused. A refused file is said by the
 update with its reason, leaves no plugin standing embedded, and changes
 nothing else. `tehas plugin --json` shows each plugin's `standing` and
-`standing_why`. No annex package reaches a factory yet, so a plugin of
-`TEHAS_PLUGINS` always stands `none`: it is installed on its own
-(tehas-app/tehas-factory#4479).
+`standing_why`. A plugin of `TEHAS_PLUGINS` always stands `none`: it is
+installed on its own (tehas-app/tehas-factory#4479).
+
+Industry pushes each annex it delivers beside `vouched.json`, as
+`annexes/<annex>/` in the instance folder: the release's `key.pub` and
+each plugin root under `plugin/<name>/`, holding only
+`tehas-plugin.json`, `tehas-package.sha256`, `dist/` and `skills/`, all
+as the factory's account, folders mode 700 and files mode 600. To turn
+an annex off, industry removes its folder, pushes the set without it and
+runs `tehas update`. The update reads only the folders the set names and
+never follows a link. It refuses an annex whose folders or files are
+another account's or writable by group or others, that holds a link, a
+hard linked file, a device, fifo or socket, anything the layout does not
+name or a root the set has no record of, that lacks `key.pub`, or that
+holds over 1024 files or 64 MiB under `plugin/`; an index that differs
+from the files, a half pushed root and a key, repository id, commit or
+package digest that differs from the set leave the plugin standing
+`none` too. Each refusal is a line of the update with its reason, and
+the update's exit does not change. A folder the set does not name is
+said and not read. `tehas plugin` lists each plugin of the set after
+those of `TEHAS_PLUGINS`, with its `annex` and no `url`: `ready` and
+`embedded` while it stands, `refused` and `none` with the reason
+otherwise.
 
 ## The reference plugin: Floorplan
 
