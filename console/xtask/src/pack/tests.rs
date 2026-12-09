@@ -570,6 +570,10 @@ const NOT_INSTALLED: &[(&str, &str)] = &[
         "tehas-operator",
         "the plugins' operator, still being built: tehas plugin test finds it beside the console of a build of the workspace",
     ),
+    (
+        "tehas-adapter",
+        "the adapter host, still being built: tehas-ad-<id>'s unit of 10.5 finds it beside the console of a build of the workspace, and it reaches a host as a program of the adapter feature when that ships (#3339)",
+    ),
 ];
 
 /// Programs a release builds and carries as an asset of their own, outside

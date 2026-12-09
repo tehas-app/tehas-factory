@@ -37,38 +37,52 @@ pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down
 /// The site of `socket`'s caller over the directory `lookup` gives, its
 /// realms asked at once: `Down` when no directory is given or no host
 /// answers. The program that must stop before any work (the plugin gate)
-/// stops on the `Down`.
+/// stops on the `Down`. `pin` is the project's id on record as the
+/// program read it, which the site holds its writes to
+/// ([`AdapterSite::connect`]).
 pub fn connect_with(
     lookup: &dyn Fn(&str) -> Option<String>,
     socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
 ) -> Result<AdapterSite, Down> {
     let dir = sock_dir(lookup)?;
-    AdapterSite::connect(&dir, socket)
+    AdapterSite::connect(&dir, socket, pin)
 }
 
 /// [`connect_with`] over the process's environment.
-pub fn connect(socket: Socket) -> Result<AdapterSite, Down> {
-    connect_with(&|name| std::env::var(name).ok(), socket)
+pub fn connect(
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+) -> Result<AdapterSite, Down> {
+    connect_with(&|name| std::env::var(name).ok(), socket, pin)
 }
 
 /// The ports of `socket`'s caller: the operator's site, or, when it cannot
 /// be reached, a site whose every handle answers as a host that cannot be
 /// reached does. This is what each program's wiring takes its `Site` from.
-pub fn site(socket: Socket) -> Arc<dyn p::Site> {
-    site_with(&|name| std::env::var(name).ok(), socket)
+pub fn site(socket: Socket, pin: Result<Option<p::ProjectId>, String>) -> Arc<dyn p::Site> {
+    site_with(&|name| std::env::var(name).ok(), socket, pin)
 }
 
 /// [`site`] over `lookup`.
-pub fn site_with(lookup: &dyn Fn(&str) -> Option<String>, socket: Socket) -> Arc<dyn p::Site> {
-    match connect_with(lookup, socket) {
+pub fn site_with(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+) -> Arc<dyn p::Site> {
+    match connect_with(lookup, socket, pin) {
         Ok(site) => Arc::new(site),
         Err(down) => Arc::new(Unreached { why: down.why }),
     }
 }
 
 /// [`site`] at a directory given outright, for a caller that has it.
-pub fn site_at(dir: &Path, socket: Socket) -> Arc<dyn p::Site> {
-    match AdapterSite::connect(dir, socket) {
+pub fn site_at(
+    dir: &Path,
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+) -> Arc<dyn p::Site> {
+    match AdapterSite::connect(dir, socket, pin) {
         Ok(site) => Arc::new(site),
         Err(down) => Arc::new(Unreached { why: down.why }),
     }
