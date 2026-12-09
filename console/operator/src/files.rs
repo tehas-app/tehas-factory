@@ -465,10 +465,23 @@ impl Fs for Files {
         let disk = self
             .disk(path)
             .ok_or_else(|| missing(format!("no root for {path}")))?;
-        if let Some(parent) = disk.parent() {
-            fs::create_dir_all(parent).map_err(unavailable(path))?;
+        // A write that fails after making directories takes them away
+        // again, deepest first and each only while empty, so a failed
+        // write leaves nothing behind. A write of another run into a
+        // directory taken here may answer `unavailable`.
+        let made = not_made(disk.parent());
+        let wrote = disk
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&disk, data));
+        if let Err(e) = wrote {
+            for dir in &made {
+                if fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+            return Err(unavailable(path)(e));
         }
-        fs::write(&disk, data).map_err(unavailable(path))?;
         Ok(())
     }
 
@@ -523,6 +536,18 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
         Root::Given(None) => issue_number(name).is_some(),
         _ => true,
     }
+}
+
+/// The directories from `dir` up that are not on the disk yet, deepest
+/// first: the ones a write would make.
+fn not_made(dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut made = Vec::new();
+    let mut here = dir;
+    while let Some(dir) = here.filter(|d| fs::symlink_metadata(d).is_err()) {
+        made.push(dir.to_path_buf());
+        here = dir.parent();
+    }
+    made
 }
 
 /// Whether `path` is `/state` itself: a directory, as the fakes hold
@@ -1504,5 +1529,41 @@ mod tests {
             top.join("plugins/p1").is_dir() && top.join("plugins").is_dir(),
             "the prune went above /state"
         );
+    }
+
+    #[test]
+    fn a_state_write_that_fails_after_making_directories_leaves_none() {
+        // A last part longer than a name may be passes every bound and
+        // fails only at the file write, after its directories are made.
+        let (keep, _top, state) = plugin_state();
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8).with_state_entries(4);
+        let long = format!("/state/d/e/{}", "x".repeat(300));
+        for _ in 0..8 {
+            assert!(
+                matches!(
+                    files.write(&path(&long), b"1".to_vec()),
+                    Err(Error::Unavailable(_))
+                ),
+                "a name too long for the disk was written"
+            );
+        }
+        assert!(!state.exists(), "the failed write left /state made");
+        files
+            .write(&path("/state/s"), b"1".to_vec())
+            .expect("a later write");
+        for _ in 0..8 {
+            assert!(files.write(&path(&long), b"1".to_vec()).is_err());
+        }
+        assert!(
+            matches!(dir_bytes(&state, 4), Ok((1, 1))),
+            "failed writes raised the entry count"
+        );
+        files
+            .write(&path("/state/a/b/c"), b"1".to_vec())
+            .expect("the entries the failed writes did not keep are free");
     }
 }
