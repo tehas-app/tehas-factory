@@ -38,7 +38,7 @@ mod slots;
 pub mod vet;
 
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
-pub use files::{Files, Roots, WRITE_CAP};
+pub use files::{Files, Roots, STATE_TOTAL, WRITE_CAP};
 pub use hostfns::{add_fs, add_log};
 pub use imports::{Imports, HOST_CALLS};
 pub use limits::{Cause, Limits, MAX_HOST_CALLS, MAX_TIME, MEMORY};

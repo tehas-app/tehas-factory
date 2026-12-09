@@ -28,10 +28,15 @@ use tehas_plugin_api::grant::{refused, Grants, Live, Name, Rel, Root, RunPath};
 use tehas_plugin_api::port::Fs;
 
 /// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
-/// It is one file's cap only: it holds no total of a root, so neither the
-/// `/state` quota of part 1.4 nor a total of `/out` or `/work` is kept
-/// here.
+/// It is one file's cap only; the total of `/state` is [`STATE_TOTAL`],
+/// and `/out` and `/work` hold no total (part 1.4 names no number for
+/// them, and none is guessed here).
 pub const WRITE_CAP: usize = 256 << 20;
+
+/// What one plugin's `/state` holds in all (part 1.4): 256 MiB. A write
+/// past it answers `too-large` before the disk is touched, which fails
+/// the call, not the run.
+pub const STATE_TOTAL: usize = 256 << 20;
 
 /// Where the operator keeps one run's roots on its disk. A root with no
 /// directory holds no files for the run: it answers `missing`, its grant
@@ -123,6 +128,8 @@ pub struct Files {
     write_cap: usize,
     /// The run's read pool (part 1.4, H3): what `fs.read` charges.
     read: Budget,
+    /// What `/state` holds in all: [`STATE_TOTAL`], lowered for a law.
+    state_total: usize,
 }
 
 impl Files {
@@ -135,6 +142,7 @@ impl Files {
             roots,
             write_cap: WRITE_CAP,
             read: Budget::new(&Grants::default()),
+            state_total: STATE_TOTAL,
         }
     }
 
@@ -146,6 +154,7 @@ impl Files {
             roots,
             write_cap: WRITE_CAP,
             read,
+            state_total: STATE_TOTAL,
         }
     }
 
@@ -153,6 +162,13 @@ impl Files {
     #[cfg(test)]
     fn with_write_cap(mut self, bytes: usize) -> Files {
         self.write_cap = bytes;
+        self
+    }
+
+    /// What `/state` holds in all, lowered for a law.
+    #[cfg(test)]
+    fn with_state_total(mut self, bytes: usize) -> Files {
+        self.state_total = bytes;
         self
     }
 
@@ -335,6 +351,21 @@ impl Fs for Files {
                 self.write_cap
             )));
         }
+        // The `/state` quota of part 1.4, kept per plugin by the one
+        // directory its runs keep files in. What is there is counted
+        // again on an overwrite, which holds the total to what the disk
+        // could hold even when a run rewrites a file whole.
+        if matches!(path.root(), Root::State(_)) {
+            if let Some(dir) = self.roots.state.as_deref() {
+                let used = dir_bytes(dir);
+                if used.saturating_add(data.len()) > self.state_total {
+                    return Err(Error::TooLarge(format!(
+                        "{path}: /state holds {used} bytes of its {} total",
+                        self.state_total
+                    )));
+                }
+            }
+        }
         if self.kind(path) == Some(Kind::Dir) {
             return Err(refused(format!("{path} is a directory")));
         }
@@ -387,6 +418,20 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
         Root::Given(None) => issue_number(name).is_some(),
         _ => true,
     }
+}
+
+/// The bytes a directory holds, all the way down. An entry that cannot
+/// be seen counts as nothing: the write's own failure names the disk.
+fn dir_bytes(dir: &Path) -> usize {
+    let Ok(read) = fs::read_dir(dir) else {
+        return 0;
+    };
+    read.flatten()
+        .fold(0, |sum, child| match child.file_type() {
+            Ok(t) if t.is_dir() => sum + dir_bytes(&child.path()),
+            Ok(t) if t.is_file() => sum + child.metadata().map_or(0, |m| m.len() as usize),
+            _ => sum,
+        })
 }
 
 /// The stem of a `<stem>.json` name.
@@ -775,4 +820,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_state_quota_refuses_the_write_past_the_total_of_the_directory() {
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = Files::new(roots).with_state_total(8);
+        files
+            .write(&path("/state/a"), b"12345".to_vec())
+            .expect("under the total");
+        assert!(matches!(
+            files.write(&path("/state/b"), b"1234".to_vec()),
+            Err(Error::TooLarge(why)) if why.contains("5 bytes of its 8 total")
+        ));
+        assert!(!state.join("b").exists(), "the refused write wrote nothing");
+        files
+            .write(&path("/out/what.it.likes"), vec![b'x'; 9])
+            .expect("/out keeps no total");
+    }
+
+    #[test]
+    fn the_state_total_is_part_1_4s() {
+        assert_eq!(STATE_TOTAL, 256 << 20);
+    }
 }
