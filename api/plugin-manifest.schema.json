@@ -71,7 +71,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "description": "The immutable id of the repository the plugin was built from: one line of 1 to 64 characters, such as an immutable repository id GitHub answers, \"R_kgDOH3xk7c\". Optional in the schema, and present in an embedded annex plugin's manifest inside the annex package, written there by the annex's release workflow (plugin standard std4 §4; #4479). A manifest outside an annex package that names it is refused at the read (std4 §4). A claim, shape checked and carried, never trusted: the vouched set and the package path decide standing (std4 §11)."
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+$",
+      "description": "The immutable id of the repository the plugin was built from: one line of 1 to 64 characters, such as an immutable repository id GitHub answers, \"R_kgDOH3xk7c\". One line is the reader's rule too, which the pattern says: no control character and no line or paragraph separator. Optional in the schema, and present in an embedded annex plugin's manifest inside the annex package, written there by the annex's release workflow (plugin standard std4 §4; #4479). A manifest outside an annex package that names it is refused at the read (std4 §4). A claim, shape checked and carried, never trusted: the vouched set and the package path decide standing (std4 §11)."
     },
     "commit": {
       "type": "string",
