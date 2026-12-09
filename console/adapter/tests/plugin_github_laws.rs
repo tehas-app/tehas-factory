@@ -1243,10 +1243,26 @@ fn markers_laws() {
     body!("words_without_a_field_are_prose", |at| {
         m::words_without_a_field_are_prose(at)
     });
-    body!(
-        "markers_keep_their_order",
-        |at| m::markers_keep_their_order(at, &[Marker::HoldCleared])
-    );
+    // The ports' own order for this law, which the plugin's blueprint 7
+    // text answers with: an unreadable blocked marker, a good one,
+    // another unreadable, then the hold cleared. The old fixture named
+    // only the hold cleared, an order with no marker on each side of a
+    // good one, which fails the law before it reads.
+    let order = vec![
+        Marker::Unreadable {
+            kind: MarkerKind::Blocked,
+        },
+        Marker::Blocked {
+            by: vec![Ref::Here(k(1))],
+        },
+        Marker::Unreadable {
+            kind: MarkerKind::Blocked,
+        },
+        Marker::HoldCleared,
+    ];
+    body!("markers_keep_their_order", |at| {
+        m::markers_keep_their_order(at, &order)
+    });
     body!("another_items_marker_does_not_read", |at| {
         m::another_items_marker_does_not_read(at, &kind)
     });
