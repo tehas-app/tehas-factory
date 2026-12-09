@@ -142,12 +142,14 @@ In order, stopping at the first step that fails:
    of `TEHAS_REPO`, never the token). It then records the repository's
    id in the state store: GitHub's list of the app's repositories
    answers the id of `TEHAS_REPO`, and the store keeps the first id it
-   is given. The adapter checks a write against the id on record before
-   anything is sent, so a name that has moved to another repository
-   writes nothing; an id not on record pins nothing. An answer whose id
-   differs from the one on record stops the run with 1 and names both
-   ids: the project was made again under its name, or the name moved.
-   It prints the dashboard's address.
+   is given. A write checks the repository behind its name against the
+   id on record before anything is sent, so a name that has moved to
+   another repository writes nothing, and a write whose check GitHub
+   cannot answer is refused too; an id not on record pins nothing. An
+   answer whose id differs from the one on record stops the run with 1
+   and names both ids, or says its own read failed where that read
+   failed: the project was made again under its name, or the name
+   moved. It prints the dashboard's address.
 
 A second run changes nothing that is right: a value that is there is kept, no
 second app is made and an image that is
@@ -158,8 +160,8 @@ names each one and stops with 78 before it calls GitHub or the endpoint and
 before it writes anything.
 
 An instance set up before the id was recorded has none until its next
-`tehas setup`: writes go by unpinned until then. Run setup again to put the
-id on record.
+`tehas setup`: its writes go by unpinned until an operator runs setup
+again. Run setup again to put the id on record.
 
 The whole run is the console's (`console setup run`), and what steps 1 and 2
 say goes to standard error. It writes `models.json` with its keys sorted. A
