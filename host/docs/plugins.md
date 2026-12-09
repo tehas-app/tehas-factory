@@ -388,6 +388,28 @@ It reads the version fields of a version 2 manifest too, each optional:
   `{id, title, area, order}` and an optional parent `group`. A group named
   must be one of the manifest's, and a menu is two levels at most.
 
+### A plugin embedded in an annex
+
+An annex may carry its own plugins, each in a root `plugin/<name>/` of
+the annex package, and they come and go with the annex alone. Such a
+plugin gets its standing from industry, never from its own manifest:
+tehas reads each root of the delivered package, checks its index
+`tehas-package.sha256` against every file, and takes the sha256 of that
+index as the plugin's package digest. A root's `prototype/` folder is
+never read and is in no digest. The plugin stands embedded only when
+industry's vouched set names the annex at the same release tag and
+release key, and a plugin of the same name, repository id, commit and
+package digest. It then holds every grant its manifest asks, the ones an
+admin grants by hand on any other plugin included, and an adapter needs
+no blessing of its own. It never stands with plugins off, and it stops
+standing as soon as industry no longer vouches for that release: the
+annex turned off or removed, a new release, or a new release key. The
+release its manifest claims in `requires.annex` is the major and minor
+of the release tag, `2.0` for `v2.0.0-rc.2`. A plugin installed on its
+own whose manifest names an annex is refused at the read. No command
+takes the vouched set or an annex package yet: this is the rule the host
+keeps once one does (tehas-app/tehas-factory#4479).
+
 ## The reference plugin: Floorplan
 
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)

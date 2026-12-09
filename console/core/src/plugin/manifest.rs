@@ -585,8 +585,9 @@ fn numbers_rule() -> String {
 /// hyphen last. The word [`ANNEX`] is reserved and names no annex. The
 /// factory holds no list of annexes to check a name against: whether an
 /// annex of a name is on the host is answered where the need runs, in
-/// industry (#4479).
-fn is_annex_name(word: &str) -> bool {
+/// industry (#4479). The vetted module reads the annex names of industry's
+/// vouched set with it, so the two hold one grammar.
+pub(crate) fn is_annex_name(word: &str) -> bool {
     word != ANNEX
         && word.len() <= ANNEX_NAME_MAX
         && word.starts_with(|c: char| c.is_ascii_lowercase())
