@@ -992,10 +992,10 @@ impl AcceptedRecord {
     }
 
     /// The record back from its JSON, Err when it is corrupt: an unknown
-    /// key is corrupt as much as a malformed one, and the caller then
-    /// rebuilds from the defaults (4.1). Private to this module: the text
-    /// is read through the private wire type below, so no other crate
-    /// builds a record from text.
+    /// or a missing key is corrupt as much as a malformed one, and the
+    /// caller then rebuilds from the defaults (4.1). Private to this
+    /// module: the text is read through the private wire type below, so
+    /// no other crate builds a record from text.
     fn from_json(text: &str) -> Result<AcceptedRecord, String> {
         serde_json::from_str::<RecordWire>(text)
             .map(RecordWire::into_record)
@@ -1007,7 +1007,10 @@ impl AcceptedRecord {
 /// [`AcceptedRecord::from_json`] alone. The record and its rows derive no
 /// Deserialize of their own: this type and its two row types are private
 /// to the module, so serde builds a record nowhere else. The keys are
-/// those the record writes, and an unknown key is refused.
+/// those the record writes, every one required: an unknown key is
+/// refused, and so is a missing one, the optional ones included. The
+/// writer writes each optional key, as null when it holds none, so a
+/// record the host wrote always has them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordWire {
@@ -1025,6 +1028,7 @@ struct RecordWire {
 struct RevocationWire {
     repo: String,
     commit: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     reason: Option<String>,
 }
 
@@ -1036,6 +1040,7 @@ struct ActiveWire {
     repo: String,
     commit: String,
     dist_sha256: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     routes_sha256: Option<String>,
     approval_serial: Serial,
 }
