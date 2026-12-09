@@ -246,13 +246,6 @@ fn plain_segments(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether path segment `s` is `word` in any case, or starts so before a
-/// character no name holds, such as `search;x`.
-fn names(s: &str, word: &str) -> bool {
-    s.get(..word.len()).is_some_and(|h| h.eq_ignore_ascii_case(word))
-        && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// Whether `path` is the GraphQL endpoint: its last segment, decoded,
 /// names it. Only a persisted operation's route sends there.
 fn documents(path: &str) -> bool {

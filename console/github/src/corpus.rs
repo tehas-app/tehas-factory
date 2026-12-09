@@ -267,24 +267,39 @@ const SEARCH: &str = "a GraphQL search of another repository";
 /// is not sent.
 const REST: &str = "a search of another repository";
 
+/// The reason gh's words other than `api` are not sent: a command the
+/// gate does not take.
+const COMMAND: &str = "a gh command the gate does not take";
+
 /// The gate check of a request gh is given, `args` the words after gh,
-/// `repo` the handle's `owner/name`: None for one that is no GraphQL
-/// request nor a search, or for one of a document of the corpus and its
-/// variables alone. Otherwise the reason it is not sent: an endpoint with
-/// a `.` or `..` segment, or after a group of short flags whose last takes
-/// a value; the GraphQL endpoint named any way but gh's `graphql` right
+/// `repo` the handle's `owner/name`: None for an `api` request that is no
+/// GraphQL request nor a search, or for one of a document of the corpus
+/// and its variables alone, or for a command [`held_to`] takes. Otherwise
+/// the reason it is not sent: any other command; an endpoint with a `.`
+/// or `..` segment, or after a group of short flags whose last takes a
+/// value; the GraphQL endpoint named any way but gh's `graphql` right
 /// after `api`, a document not in the corpus, none or two, a body given
 /// whole (a batch is one), a word that is no field, an `owner` or `name`
 /// field of another repository than `repo`, or a search string
 /// ([`searched`]) that is not [`one_repository`] of `repo`, given as
 /// anything but one `-f` field; or a REST search that is not
-/// [`rest_search`]'s.
+/// [`rest_search`]'s. An endpoint is a REST search where its path, fully
+/// decoded and each `..` taken back as a server that decodes an encoded
+/// `/` would, has a segment that [`names`] `search` and is not under
+/// `repos/`.
 ///
 /// It checks a document against the whole corpus, not against the
 /// operations of the port method that sends it: keying the corpus per
 /// method is tehas-app/tehas-factory#4522.
 pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    match args {
+        ["api", ..] => {}
+        ["release", "download", words @ ..] | ["label", "create", words @ ..] => {
+            return held_to(words, repo);
+        }
+        _ => return Some(COMMAND),
+    }
     if args.get(1) != Some(&"graphql") {
         let e = match endpoint(args) {
             Err(why) => return Some(why),
@@ -305,7 +320,17 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
         if segments.next_back() == Some("graphql") {
             return Some("a GraphQL request at another spelling of its endpoint");
         }
-        if e.starts_with("repos/") || !path.split('/').any(|s| s == "search") {
+        let mut kept: Vec<&str> = Vec::new();
+        for s in path.split('/') {
+            match s {
+                "." => {}
+                ".." => {
+                    kept.pop();
+                }
+                s => kept.push(s),
+            }
+        }
+        if kept.first() == Some(&"repos") || !kept.iter().any(|s| names(s, "search")) {
             return None;
         }
         return rest_search(args, repo);
@@ -348,6 +373,32 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// The check of gh's `release download` or `label create`, `words` those
+/// after the command: None where they name `repo` once, by `--repo`,
+/// `--repo=` or `-R`, before any `--`, and no search flag. A group of
+/// short flags that holds `R` or `S` is refused rather than read.
+/// Anything else is [`COMMAND`].
+fn held_to(words: &[&str], repo: &str) -> Option<&'static str> {
+    let mut named = Vec::new();
+    let mut words = words.iter();
+    while let Some(&w) = words.next() {
+        if w == "--" {
+            break;
+        }
+        if w == "--repo" || w == "-R" {
+            named.push(words.next().copied().unwrap_or(""));
+        } else if let Some(r) = w.strip_prefix("--repo=").or(w.strip_prefix("-R")) {
+            named.push(r);
+        } else if w == "--search"
+            || w.starts_with("--search=")
+            || (w.starts_with('-') && !w.starts_with("--") && w.contains(['R', 'S']))
+        {
+            return Some(COMMAND);
+        }
+    }
+    (named != [repo]).then_some(COMMAND)
 }
 
 /// The check of a REST search, `args` gh's words after gh: None for the
@@ -912,6 +963,9 @@ mod tests {
                     one_repository(q, "acme/widgets"),
                     "{q:?}"
                 );
+            }
+            for s in ["search", "Search;x", "searches", "search_x", "searc", ""] {
+                assert_eq!(super::names(s, "search"), names(s, "search"), "{s:?}");
             }
             let texts = super::operations().expect("the corpus");
             for text in super::HIDDEN
