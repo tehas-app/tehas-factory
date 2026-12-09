@@ -5,6 +5,7 @@
 //! gate makes of a view, the words of a run, the fetch's commands, the state
 //! it leaves and the words of a review. Nothing here reaches the network.
 
+pub mod channel;
 #[cfg(feature = "mask")]
 pub mod dist;
 pub mod draft;
