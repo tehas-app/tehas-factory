@@ -26,6 +26,42 @@ use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
 const BASELINE: &str = "api/surface-2.0.txt";
 
+/// The baselines of 2.x in order: surface-2.0.txt is closed, and a name 2.1
+/// adds goes at the end of surface-2.1.txt.
+const BASELINES: [&str; 2] = ["api/surface-2.0.txt", "api/surface-2.1.txt"];
+
+/// The lines of the closed api/surface-2.0.txt, its comments included.
+const CLOSED_LINES: usize = 1331;
+
+/// The names of a shipped feature that are not frozen yet, with the feature.
+/// They stay off the surface as a building feature's do, and a row of
+/// api/commands.txt keeps its `building=` mark for them. 2.1 freezes the
+/// word, the flag and the settings of plugins; its commands, the setup flags
+/// it marks and its schemas stay open on this list until a later change
+/// freezes them, a name at a time, by taking its line out.
+const OPEN: &[(&str, &str)] = &[
+    ("plugins", "command plugin"),
+    ("plugins", "command plugin check"),
+    ("plugins", "command plugin review"),
+    ("plugins", "command plugin skills"),
+    ("plugins", "command plugin test"),
+    ("plugins", "flag setup --app-client-id"),
+    ("plugins", "flag setup --app-secret-file"),
+    ("plugins", "schema plugin"),
+    ("plugins", "schema plugin-context"),
+    ("plugins", "schema plugin-ctx"),
+    ("plugins", "schema plugin-manifest"),
+    ("plugins", "schema plugin-review"),
+    ("plugins", "schema plugin-skills"),
+    ("plugins", "schema plugin-test"),
+    ("plugins", "schema plugin-verdict"),
+    ("plugins", "schema plugin-view-answer"),
+    ("plugins", "schema plugin-view-error"),
+    ("plugins", "schema plugin-view-output"),
+    ("plugins", "schema plugin-view-press"),
+    ("plugins", "schema plugin-view-ready"),
+];
+
 /// Fields of a building feature's `--json` output, with the feature. When the
 /// feature ships its row goes and the field joins the surface.
 const BUILDING_FIELDS: &[(&str, &str)] = &[
@@ -317,11 +353,105 @@ fn every_public_name_is_in_the_baseline() {
         .into_iter()
         .filter(|n| !listed.contains(n))
         .collect();
-    assert!(
-        new.is_empty(),
+    assert!(new.is_empty(), "{}", append_message(&new));
+}
+
+/// What the gate says of public names no baseline lists.
+fn append_message(new: &[String]) -> String {
+    format!(
         "{BASELINE}: append these lines at its end:\n{}",
         new.join("\n")
+    )
+}
+
+#[test]
+fn the_append_message_names_the_open_baseline() {
+    let got = append_message(&["setting TEHAS_X".to_string()]);
+    assert_eq!(
+        got,
+        "api/surface-2.1.txt: append these lines at its end:\nsetting TEHAS_X"
     );
+}
+
+#[test]
+fn the_baseline_is_surface_2_0_then_surface_2_1() {
+    let want: Vec<String> = BASELINES
+        .iter()
+        .flat_map(|file| rows(&read(file)).map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(baseline(), want);
+}
+
+#[test]
+fn surface_2_0_is_closed_at_its_line_count() {
+    assert_eq!(
+        read(BASELINES[0]).lines().count(),
+        CLOSED_LINES,
+        "{} is closed: a new name goes at the end of {}",
+        BASELINES[0],
+        BASELINES[1]
+    );
+}
+
+#[test]
+fn no_name_is_in_both_baselines() {
+    let text = read(BASELINES[0]);
+    let closed: BTreeSet<&str> = rows(&text).collect();
+    for name in rows(&read(BASELINES[1])) {
+        assert!(
+            !closed.contains(name),
+            "{name} is in {} and in {}",
+            BASELINES[0],
+            BASELINES[1]
+        );
+    }
+}
+
+#[test]
+fn the_open_list_is_of_shipped_features_and_off_the_surface() {
+    let pinned = read("api/commands.txt");
+    let listed: BTreeSet<String> = baseline().into_iter().collect();
+    let surface = surface();
+    for (feature, name) in OPEN {
+        assert!(
+            FEATURES
+                .iter()
+                .any(|f| f.name == *feature && f.stage == Stage::Shipped),
+            "{name}: {feature} has not shipped; it is building, not open"
+        );
+        let (kind, rest) = name.split_once(' ').unwrap();
+        match kind {
+            "command" => assert!(
+                rows(&pinned).any(|l| {
+                    let words: Vec<&str> = l.split_whitespace().collect();
+                    let cmd: Vec<&str> = words
+                        .iter()
+                        .take_while(|w| !w.starts_with('-') && !w.contains('='))
+                        .copied()
+                        .collect();
+                    cmd.join(" ") == rest && words.contains(&format!("building={feature}").as_str())
+                }),
+                "api/commands.txt has no row {rest} marked building={feature}"
+            ),
+            "flag" => {
+                let (cmd, flag) = rest.rsplit_once(' ').unwrap();
+                let mark = format!("{flag}:building={feature}");
+                assert!(
+                    rows(&pinned).any(|l| l.starts_with(&format!("{cmd} ")) && l.split_whitespace().any(|w| w == mark)),
+                    "api/commands.txt marks no {mark} of {cmd}"
+                );
+            }
+            "schema" => assert!(
+                repo(&format!("api/{rest}.schema.json")).is_file(),
+                "no api/{rest}.schema.json"
+            ),
+            _ => panic!("{name}: of no kind"),
+        }
+        if kind != "schema" {
+            assert!(!surface.contains(*name), "{name} is on the surface");
+            assert!(!listed.contains(*name), "{name} is in a baseline");
+        }
+    }
 }
 
 #[test]
