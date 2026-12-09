@@ -836,18 +836,26 @@ fn ask(method: &str, path: &str, args: &[(&str, &str)], query: &[(&str, &str)]) 
     }
 }
 
+/// The path of the route of kind GraphQL in api/'s sample route table.
+fn endpoint() -> String {
+    let sample: serde_json::Value =
+        serde_json::from_str(include_str!("../../../api/adapter-routes.sample.json")).unwrap();
+    sample["routes"][2]["path"].as_str().unwrap().to_string()
+}
+
 /// The GraphQL endpoint takes a persisted operation's name alone: a route
 /// of no operation there, however its path is spelt, never begins, and
 /// one whose filled path lands there is refused, so a document with an
 /// inline search has no way out. A path that only starts so passes.
 #[test]
 fn a_plain_route_at_the_graphql_endpoint_is_refused() {
-    let lower = "/GraphQL".to_ascii_lowercase();
+    let endpoint = endpoint();
+    let api = format!("/api{endpoint}");
     for path in [
-        lower.as_str(),
+        endpoint.as_str(),
         "/GraphQL",
         "/GRAPHQL/",
-        "/api/GraphQL",
+        api.as_str(),
         "/%67raphQL",
         "/GraphQL;x",
     ] {
@@ -860,21 +868,18 @@ fn a_plain_route_at_the_graphql_endpoint_is_refused() {
     filled.vars = vec![(s("x"), Var::Adapter(Type::Label))];
     let mut g = gate();
     g.begin(call(vec![filled], 1), soon(), None).unwrap();
-    let mut req = ask("POST", "/{x}", &[("x", "GraphQL")], &[]);
+    let mut req = ask("POST", "/{x}", &[("x", &endpoint[1..])], &[]);
     req.body = Some(inline.as_bytes().to_vec());
     assert_eq!(refused(g.request(req)), Rule::Route);
     nothing_sent(&g, Rule::Route);
     let mut g = gate();
-    g.begin(
-        call(vec![plain("POST", "/GraphQLx", vec![])], 1),
-        soon(),
-        None,
-    )
-    .unwrap();
-    let mut req = ask("POST", "/GraphQLx", &[], &[]);
+    let beside = format!("{endpoint}x");
+    g.begin(call(vec![plain("POST", &beside, vec![])], 1), soon(), None)
+        .unwrap();
+    let mut req = ask("POST", &beside, &[], &[]);
     req.body = Some(b"{}".to_vec());
     g.request(req).unwrap();
-    assert_eq!(g.wire().urls, ["https://api.example.com/GraphQLx"]);
+    assert_eq!(g.wire().urls, [format!("https://api.example.com{beside}")]);
 }
 
 /// The keys of the REST issue search: its string and its paging.
@@ -1126,6 +1131,7 @@ fn a_text_of_many_nested_searches_is_made_and_held_in_bounded_time() {
 #[test]
 fn a_persisted_route_with_a_query_key_never_begins() {
     let labels = || op("Labels", Kind::Query, LABELS);
+    let endpoint = endpoint();
     for key in ["query", "variables", "operationName"] {
         for (path, why) in [
             (
@@ -1133,7 +1139,7 @@ fn a_persisted_route_with_a_query_key_never_begins() {
                 "a route of a persisted operation takes no query key",
             ),
             (
-                "/GraphQL",
+                endpoint.as_str(),
                 "a route at the GraphQL endpoint takes no query key",
             ),
         ] {
@@ -1147,7 +1153,7 @@ fn a_persisted_route_with_a_query_key_never_begins() {
             }
         }
     }
-    for path in ["/operations", "/GraphQL"] {
+    for path in ["/operations", endpoint.as_str()] {
         let mut route = persisted(labels(), false);
         route.path = s(path);
         let mut g = gate();

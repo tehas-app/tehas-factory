@@ -688,10 +688,12 @@ mod tests {
         "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint";
     const SEARCH: &str = "a search route takes no free text but one q, and each key once";
 
-    /// The gate's spelling: lowercase built at run time, as the source
-    /// counts the word.
+    /// The path of the sample's route of kind GraphQL.
     fn endpoint() -> String {
-        "/GraphQL".to_ascii_lowercase()
+        api("adapter-routes.sample.json")["routes"][2]["path"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     #[test]
