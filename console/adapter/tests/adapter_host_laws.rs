@@ -294,7 +294,8 @@ fn the_load_never_reads_the_login_users_home() {
     // And no file the host is made of names the settings' place, the
     // store's file, or the environment's home paths. Every file under
     // `src`, however deep, since a folder would else hide one.
-    let mut files = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![root.join("src")];
     let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
     while let Some(path) = files.pop() {
         if path.is_dir() {
@@ -306,6 +307,18 @@ fn the_load_never_reads_the_login_users_home() {
             texts.push((path, text));
         }
     }
+    // The one `#[path]` the host holds: its test module takes the runtime
+    // laws' fixture. That attribute alone is let through, and the file it
+    // names is read with the rest.
+    let fixture = "#[path = \"../../tests/common/mod.rs\"]";
+    for (path, text) in &mut texts {
+        if path.ends_with("src/host/sent_tests.rs") && text.contains(fixture) {
+            *text = text.replacen(fixture, "", 1);
+        }
+    }
+    let common = root.join("tests/common/mod.rs");
+    let text = fs::read_to_string(&common).expect("the fixture reads");
+    texts.push((common, text));
     // The state word is put together here so that this file, too,
     // holds no place of the home layout (R1, the home-layout count).
     let state = ["sta", "te/"].concat();
@@ -350,13 +363,23 @@ fn the_load_never_reads_the_login_users_home() {
 /// each item of a grouped `use`, nested groups too, so
 /// `tehas_core::{mark, home}` hides nothing, a comment or a raw name
 /// inside a path hides nothing, no glob of the crate, and no alias of it,
-/// which would let a later path name them unseen (10.5).
+/// which would let a later path name them unseen (10.5). A name a macro
+/// fills in after `tehas_core::` and a `#[path]` attribute, which reads a
+/// module from any file, are refused whatever they name.
 fn home_modules(text: &str) -> Result<(), String> {
     let settings = ["tehas_core::set", "tings"].concat();
     let home_mod = ["tehas_core::ho", "me"].concat();
+    if path_attribute(&use_tokens(text)) {
+        return Err("reads a module through a path attribute, which the scan cannot follow".into());
+    }
     let (uses, aliased) = core_uses(text);
     if aliased {
         return Err("names tehas_core by another name, which would hide its modules".into());
+    }
+    if uses.iter().any(|p| p.contains('$')) {
+        return Err(
+            "names a module of tehas_core a macro fills in, which the scan cannot read".into(),
+        );
     }
     for forbidden in [settings.as_str(), home_mod.as_str()] {
         // A glob of the crate brings both modules in by their own
@@ -374,7 +397,7 @@ fn home_modules(text: &str) -> Result<(), String> {
 }
 
 #[test]
-fn the_scan_of_the_home_modules_sees_every_way_a_use_is_written() {
+fn the_scan_of_the_home_modules_refuses_each_form_planted_here() {
     // Each form compiles, and each reaches a home module: the scan that
     // keeps them out of the host must see every one.
     let (home, settings) = (["ho", "me"].concat(), ["set", "tings"].concat());
@@ -398,6 +421,13 @@ fn the_scan_of_the_home_modules_sees_every_way_a_use_is_written() {
         format!("let c = '\"'; use tehas_core::r#{home};"),
         format!("let s = r#\"//\"#; use tehas_core::r#{home};"),
         format!("fn f<'a>(x: &'a str) {{}} use tehas_core::r#{home};"),
+        format!("macro_rules! m {{ ($x:ident) => {{ use tehas_core::$x; }} }} m!({home});"),
+        format!(
+            "macro_rules! m {{ ($x:ident) => {{ use tehas_core::{{mark, $x}}; }} }} m!({home});"
+        ),
+        format!("#[path = \"../../core/src/{home}.rs\"] mod h;"),
+        format!("#![path = \"../../core/src/{home}.rs\"]"),
+        format!("#[cfg_attr(all(), path = \"../../core/src/{home}.rs\")] mod h;"),
     ];
     for text in &reaching {
         assert!(home_modules(text).is_err(), "the scan missed: {text}");
@@ -406,13 +436,15 @@ fn the_scan_of_the_home_modules_sees_every_way_a_use_is_written() {
         "use tehas_core::mark;",
         "use tehas_core::{mark, grant::Origin};",
         "let s = \"tehas_core::{mark}\"; // tehas_core as c",
+        "#[derive(Debug)] struct S { path: u8 }",
+        "macro_rules! m { ($x:ident) => { let $x = 1; } }",
     ] {
         assert!(home_modules(text).is_ok(), "the scan refused: {text}");
     }
 }
 
-/// The words of a source that a `use` tree is made of: names, `::`, the
-/// braces, commas and `*`. Comments are dropped, a raw name `r#x` is read
+/// The words of a source that a `use` tree or an attribute is made of:
+/// names, `::`, the braces, brackets, commas, `*`, `#`, `!` and `$`. Comments are dropped, a raw name `r#x` is read
 /// as `x`, and a string or a character is one token that ends a tree, as
 /// is everything else.
 fn use_tokens(text: &str) -> Vec<String> {
@@ -501,7 +533,7 @@ fn use_tokens(text: &str) -> Vec<String> {
             i += 2;
             tokens.push("::".to_string());
         } else {
-            if matches!(c, '{' | '}' | ',' | '*' | ';') {
+            if matches!(c, '{' | '}' | ',' | '*' | ';' | '#' | '!' | '[' | ']' | '$') {
                 tokens.push(c.to_string());
             } else if !c.is_whitespace() {
                 tokens.push(String::new());
@@ -510,6 +542,27 @@ fn use_tokens(text: &str) -> Vec<String> {
         }
     }
     tokens
+}
+
+/// Whether an attribute, outer or inner, names `path` anywhere in it, as
+/// `#[path = ..]` and `#[cfg_attr(.., path = ..)]` do.
+fn path_attribute(tokens: &[String]) -> bool {
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate() {
+        let opens = t == "["
+            && match i.checked_sub(1).map(|j| tokens[j].as_str()) {
+                Some("#") => true,
+                Some("!") => i >= 2 && tokens[i - 2] == "#",
+                _ => false,
+            };
+        match t.as_str() {
+            "[" if opens || depth > 0 => depth += 1,
+            "]" if depth > 0 => depth -= 1,
+            "path" if depth > 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Every path a source reaches through `tehas_core`, each item of a
