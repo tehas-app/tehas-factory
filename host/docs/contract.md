@@ -470,7 +470,12 @@ save what [Amended for 2.1](#amended-for-21) changes for 2.1.
 - each release carries the front, `tehas-front-vX.Y.Z-linux-x86_64`, with
   `.sha256` and `.minisig` beside it, signed with the release key. It exits
   with a part's status, 0 for its usage, 64 for a word no part has, 1 for a
-  part that cannot be run and 141 when standard output closes.
+  part that cannot be run and 141 when standard output closes;
+- each release carries `plugins-default` and `plugins-blessed`, its default
+  vetted entries (`api/plugins-default`) and its blessed list
+  (`api/plugins-blessed`), each with a `.minisig` signed with the release
+  key, so a chain run reads the adapter's default entry and the blessed
+  list from a release alone.
 
 A command tehas adds in 2.x may take a word that is not kept for the parts,
 and then wins over a part of that word. A part that wants its word for good
@@ -1887,8 +1892,9 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `variables`, never a document, and the host sends the text it holds.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
-  is on and a ready plugin is granted `menu`, so a release writes none. Its
-  shape is not contract until the release that ships the feature.
+  is on and a ready plugin is granted `menu` or the bare v1 word `view`, so
+  a release writes none. Its shape is not contract until the release that
+  ships the feature.
 - `tehas-plugin` and its units are not installed, and no plugin container
   starts.
 - The gate's program `tehas-plugin-gate` and its unit

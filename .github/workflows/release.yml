@@ -21,6 +21,12 @@
 #   ... .sha256, ... .minisig                  factory (console/front), static,
 #                                              which a part of the family installs
 #                                              as tehas where no tehas is
+#   plugins-default, plugins-default.minisig   the release's default vetted
+#                                              entries (api/plugins-default),
+#                                              which a chain run reads from a
+#                                              release alone
+#   plugins-blessed, plugins-blessed.minisig   the release's blessed list
+#                                              (api/plugins-blessed)
 #
 # Secrets, in the environment `release` and nowhere else: MINISIGN_SECRET_KEY,
 # the whole secret key file; MINISIGN_PASSWORD, its password, only when the key
@@ -131,18 +137,38 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           target=$RUNNER_TEMP/target
           cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" -p console -p analytics -p store -p attach -p tehas-dispatch -p tehas-cycle \
-            -p tehas-plugin-gate
+            -p tehas-plugin-gate -p tehas-adapter
           cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" \
             --target x86_64-unknown-linux-musl -p tehas-mcp -p tehas-front
           mkdir -p "$RUNNER_TEMP/programs"
           cp "$target/release/console" "$target/release/analytics" "$target/release/store" "$target/release/attach" "$target/release/tehas-dispatch" "$target/release/tehas-cycle" \
-            "$target/release/tehas-plugin-gate" \
+            "$target/release/tehas-plugin-gate" "$target/release/tehas-adapter" \
             "$target/x86_64-unknown-linux-musl/release/tehas-mcp" "$target/x86_64-unknown-linux-musl/release/tehas-front" \
             "$RUNNER_TEMP/programs/"
           # An ELF for x86_64 (e_machine 0x3e), whatever the runner's defaults.
           for p in "$RUNNER_TEMP"/programs/*; do
             [ "$(od -An -tx1 -j18 -N2 "$p" | tr -d ' ')" = 3e00 ] || { echo "$p is not an x86_64 program" >&2; exit 1; }
           done
+      - name: the adapter's component, as the github plugin released it
+        run: |
+          # The factory never builds the component: it ships the one the
+          # plugin released, pinned in api/adapter/component.pin. The asset is
+          # public, so the download carries no credentials, and its hash is
+          # checked before it is unpacked. Only the component is taken out;
+          # pack-release checks its hash against the pin and holds it to the
+          # adapter's world.
+          pin=api/adapter/component.pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "$pin names no plugin tag and asset hash; nothing was published" >&2; exit 1; }
+          dir=$RUNNER_TEMP/component
+          mkdir -p "$dir"
+          tgz=$dir/github-$tag.plugin.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
+          echo "$asset  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
       - name: pack
         run: |
           # A release pins the pi-rukas commit its tag names: the one the
@@ -160,7 +186,7 @@ jobs:
           echo "pi-rukas pinned at ${rukas%% *}, ${rukas#* }"
           TEHAS_PACK_ROOT=$PWD scripts/pack-release.sh "$TAG" "$DIST" --console "$p/console" \
             --analytics "$p/analytics" --mcp "$p/tehas-mcp" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
-            --plugin-gate "$p/tehas-plugin-gate" \
+            --plugin-gate "$p/tehas-plugin-gate" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/dist/wasm/adapter.wasm" \
             --commit "$(git rev-parse HEAD)" --rukas-commit "${rukas%% *}"
           (cd "$DIST" && sha256sum -c "tehas-$TAG-linux-x86_64.tar.gz.sha256")
           if [ -f host/release/install ]; then cp host/release/install "$DIST/install"; fi
@@ -171,6 +197,16 @@ jobs:
           front=tehas-front-$TAG-linux-x86_64
           install -m 0755 "$RUNNER_TEMP/programs/tehas-front" "$DIST/$front"
           (cd "$DIST" && sha256sum "$front" >"$front.sha256")
+      - name: the plugin lists, assets of their own
+        run: |
+          # A chain run of another repository reads the adapter's default
+          # entries and the blessed list from a release alone, so each list
+          # is published beside the archives and signed with the release key.
+          # The tarball keeps its own copy under api/.
+          for f in plugins-default plugins-blessed; do
+            [ -f "api/$f" ] || { echo "the release has no api/$f; nothing was published" >&2; exit 1; }
+            install -m 0644 "api/$f" "$DIST/$f"
+          done
       - name: sign, and check the signature with the key in the tree
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -181,7 +217,7 @@ jobs:
           key=$(mktemp "$RUNNER_TEMP/key.XXXXXX")
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
-          for f in "$DIST/tehas-$TAG-linux-x86_64.tar.gz" "$DIST/install" "$DIST/tehas-front-$TAG-linux-x86_64"; do
+          for f in "$DIST/tehas-$TAG-linux-x86_64.tar.gz" "$DIST/install" "$DIST/tehas-front-$TAG-linux-x86_64" "$DIST/plugins-default" "$DIST/plugins-blessed"; do
             [ -f "$f" ] || continue
             # A key with a password reads it from standard input; one without
             # reads nothing.
