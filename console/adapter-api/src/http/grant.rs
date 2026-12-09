@@ -195,7 +195,8 @@ pub struct Operation {
 impl Operation {
     /// The operation `name` of `kind`, whose text `text` is and whose
     /// sha256 `sha256` is: a text that defines exactly that one operation,
-    /// with fragments beside it alone, or the reason it is not one.
+    /// with fragments beside it alone, each of its searches taking its
+    /// query from one variable, or the reason it is not one.
     ///
     /// The hash check proves only that the text and the hash agree. The
     /// caller takes `sha256` from the signed vetted entry or the host's
@@ -213,6 +214,9 @@ impl Operation {
         if n != name || k != kind {
             return Err(format!("{name}: the text defines another operation"));
         }
+        if super::searched(text).is_none() {
+            return Err(format!("{name}: a search whose query is not one variable"));
+        }
         Ok(Operation {
             name: name.to_string(),
             kind,
@@ -225,8 +229,9 @@ impl Operation {
 /// stand beside it; a second operation, an operation with no name, a
 /// subscription, a comment, a directive on the operation, variables
 /// anywhere but once after the operation's name, a list or a word
-/// outside a definition or text that does not close is the reason it
-/// defines none.
+/// outside a definition, text that does not close, or outside a string a
+/// character that is neither printable ASCII nor GraphQL's whitespace is
+/// the reason it defines none.
 fn defines(text: &str) -> Result<(Kind, String), &'static str> {
     const OPEN: &str = "text that does not close";
     let chars: Vec<char> = text.chars().collect();
@@ -275,6 +280,9 @@ fn defines(text: &str) -> Result<(Kind, String), &'static str> {
             }
             prev = '"';
             continue;
+        }
+        if !matches!(c, ' '..='~' | '\t' | '\n' | '\r') {
+            return Err("a character GraphQL skips or does not take");
         }
         if open.is_empty() && closed && !c.is_whitespace() && c != '{' {
             return Err("a word between an operation's variables and its selection");
