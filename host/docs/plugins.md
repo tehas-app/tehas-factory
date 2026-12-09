@@ -293,6 +293,14 @@ flood can hold off new sign-ins, though: about 1024 requests fill the gate
 for 10 minutes, and until they age out only people who already have a
 session get in.
 
+The view of an embedded UI plugin reaches its own annex only through the
+host: `request` and `subscribe` on the view's port are relayed to that
+annex alone, over its bridge with the annex key, and answered with
+`response`, `event` and `end`; the view never holds the annex key or the
+person's credential, and the frame keeps `connect-src 'none'`
+(tehas-app/tehas-factory#4485). Until the relay ships, the element answers
+these types `unknown`.
+
 ### The gate and the menu
 
 `tehas-plugin-gate.service` runs the gate, `tehasbot plugin-gate`. It listens
