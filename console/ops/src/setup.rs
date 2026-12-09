@@ -1574,11 +1574,19 @@ fn record_project_id(vars: &Vars, home: &Path, id: &str) -> Result<(), Fail> {
 fn record_id(home: &Path, repo: &str, id: &str) -> Result<bool, Fail> {
     match crate::store::try_call(home, 3, &Verb::ProjectPin { id: id.to_string() }) {
         Ok(answer) => Ok(answer["changed"].as_bool().unwrap_or(false)),
-        Err(no) if no.rc == 1 && no.word == VERB_PROJECT_PIN => Err(Die(format!(
-            "GitHub answers {repo} with id {id}, not the id on record {} \
-             (the project was made again under its name, or the name moved)",
-            id_on_record(home)
-        ))),
+        Err(no) if no.rc == 1 && no.word == VERB_PROJECT_PIN => {
+            // Both ids in the words when the record reads; where the show
+            // read fails the words name no id at all, rather than frame a
+            // blank where the recorded id should stand.
+            let on = match id_on_record(home) {
+                Some(on) => format!("not the id on record {on}"),
+                None => "not the id on record, which this run could not read".to_string(),
+            };
+            Err(Die(format!(
+                "GitHub answers {repo} with id {id}, {on} \
+                 (the project was made again under its name, or the name moved)"
+            )))
+        }
         Err(no) => {
             say(&no.line);
             Err(Stop(no.rc))
@@ -1589,13 +1597,12 @@ fn record_id(home: &Path, repo: &str, id: &str) -> Result<bool, Fail> {
 /// The verb of `store project-pin`, whose word marks its refusal.
 const VERB_PROJECT_PIN: &str = "project-pin";
 
-/// The id on record, for the words that stop the run; empty where none
+/// The id on record, for the words that stop the run: None where none
 /// reads, which the words then leave unnamed.
-fn id_on_record(home: &Path) -> String {
+fn id_on_record(home: &Path) -> Option<String> {
     crate::store::call(home, &Verb::ProjectPinShow)
         .ok()
         .and_then(|v| v["id"].as_str().map(str::to_string))
-        .unwrap_or_default()
 }
 
 fn line(k: &str, v: &str, quoted: bool) -> String {
@@ -2149,6 +2156,43 @@ mod tests {
             Some("123456"),
             "the record stands"
         );
+    }
+
+    #[test]
+    fn the_refusal_leaves_the_recorded_id_unnamed_when_its_read_fails() {
+        let home = store_home("pin-unreadable");
+        assert!(matches!(
+            record_id(&home, "acme/widget", "123456"),
+            Ok(true)
+        ));
+        // The record refuses the answered id and its own show read
+        // answers nothing: the words leave the recorded id unnamed, so
+        // no frame stands around a blank id.
+        let file = home.join("answers");
+        fs::write(
+            &file,
+            "project-pin 999|1|store: project-pin: the project reached is not the one setup recorded\n\
+             project-pin --show|1|store: timeout: the store did not answer\n",
+        )
+        .unwrap();
+        crate::store::testing::plant(&home, &file);
+        let words = match record_id(&home, "acme/widget", "999") {
+            Err(Die(words)) => words,
+            _ => panic!("another id must stop the run, not stand"),
+        };
+        assert!(
+            words.contains("999"),
+            "the answered id in the words: {words}"
+        );
+        assert!(
+            !words.contains("123456"),
+            "the unread id stays unnamed: {words}"
+        );
+        assert!(
+            words.contains("could not read"),
+            "the words tell the read failed: {words}"
+        );
+        assert!(!words.contains("  "), "no frame around a blank id: {words}");
     }
 
     #[test]
