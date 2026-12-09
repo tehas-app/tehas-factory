@@ -6,11 +6,14 @@
 // tehas-app/tehas-factory#4526 makes them one.
 
 /// The variables operation `text` passes as the `query` of a `search`
-/// field: its search strings. None for a text the rule refuses: a
-/// `search` whose `query` is anything but one variable, a search
-/// variable with a default, a comment, text that does not close, or
-/// outside a string a character that is neither printable ASCII nor
-/// GraphQL's whitespace, such as a byte order mark, which GraphQL skips.
+/// field: its search strings, each once. None for a text the rule
+/// refuses: a `search` whose `query` is anything but one variable, a
+/// search variable with a default, a `$` with no name right after it, a
+/// comment, a bracket that does not close or closes none, or outside a
+/// string a character that is neither printable ASCII nor GraphQL's
+/// whitespace, such as a byte order mark, which GraphQL skips. Its time
+/// grows with the text's length alone: each bracket's close is found in
+/// one pass, and each search reads its own arguments, not theirs.
 fn searched(text: &str) -> Option<Vec<String>> {
     #[derive(PartialEq)]
     enum T {
@@ -63,6 +66,9 @@ fn searched(text: &str) -> Option<Vec<String>> {
             while chars.get(i).is_some_and(word) {
                 i += 1;
             }
+            if i == start {
+                return None;
+            }
             let w: String = chars[start..i].iter().collect();
             tokens.push(if c == '$' { T::Var(w) } else { T::Word(w) });
             continue;
@@ -72,32 +78,43 @@ fn searched(text: &str) -> Option<Vec<String>> {
         }
         i += 1;
     }
-    let mut found = Vec::new();
+    // The token that closes each bracket, by the one that opens it.
+    let mut close = vec![0; tokens.len()];
+    let mut open = Vec::new();
     for (n, t) in tokens.iter().enumerate() {
-        if *t != T::Word("search".into()) || tokens.get(n + 1) != Some(&T::Mark('(')) {
+        match t {
+            T::Mark('(' | '[' | '{') => open.push(n),
+            T::Mark(')' | ']' | '}') => close[open.pop()?] = n,
+            _ => {}
+        }
+    }
+    if !open.is_empty() {
+        return None;
+    }
+    let named = |t: Option<&T>, name: &str| matches!(t, Some(T::Word(w)) if w == name);
+    let mut found: Vec<String> = Vec::new();
+    for n in 0..tokens.len() {
+        if !named(tokens.get(n), "search") || tokens.get(n + 1) != Some(&T::Mark('(')) {
             continue;
         }
-        let mut depth = 0;
         let mut given = Vec::new();
-        for (k, t) in tokens[n + 1..].iter().enumerate() {
-            match t {
-                T::Mark('(' | '[' | '{') => depth += 1,
-                T::Mark(')' | ']' | '}') => depth -= 1,
-                _ => {}
+        let mut k = n + 2;
+        while k < close[n + 1] {
+            if matches!(tokens[k], T::Mark('(' | '[' | '{')) {
+                k = close[k] + 1;
+                continue;
             }
-            if depth == 0 {
-                break;
+            if named(tokens.get(k), "query") && tokens.get(k + 1) == Some(&T::Mark(':')) {
+                given.push(tokens.get(k + 2));
             }
-            let at = n + 1 + k;
-            if depth == 1
-                && *t == T::Word("query".into())
-                && tokens.get(at + 1) == Some(&T::Mark(':'))
-            {
-                given.push(tokens.get(at + 2));
-            }
+            k += 1;
         }
         match given.as_slice() {
-            [Some(T::Var(v))] if depth == 0 && !v.is_empty() => found.push(v.clone()),
+            [Some(T::Var(v))] => {
+                if !found.contains(v) {
+                    found.push(v.clone());
+                }
+            }
             _ => return None,
         }
     }
@@ -131,23 +148,40 @@ const QUALIFIERS: [&str; 9] = [
 /// dated one's value of date and range characters alone, any other's a
 /// list split by commas of plain values (`[A-Za-z0-9_.-]`) or quoted
 /// phrases. A quote opens only where a term, a qualifier's value or an
-/// item of its list starts, and closes only where it ends. A backslash,
-/// a control character, a character GitHub may read as a space or not at
-/// all, and outside quotes a bracket, `+`, `%` or anything but printable
-/// ASCII are refused.
+/// item of its list starts, and closes only where it ends. Inside quotes
+/// it takes printable ASCII but `\`, and beyond ASCII letters and digits
+/// alone, none of them a character Unicode says may be drawn as nothing.
+/// Outside quotes it takes printable ASCII but `\`, `(`, `)`, `[`, `]`,
+/// `{`, `}`, `|`, `'`, `+` and `%`, and `<` and `>` only in a dated
+/// value. So a control character, a space but ASCII's, a quote mark that
+/// is not ASCII's and any character GitHub may read as a space or not at
+/// all are refused.
 fn one_repository(q: &str, repo: &str) -> bool {
     let chars: Vec<char> = q.chars().collect();
     let mut terms: Vec<String> = vec![String::new()];
     let mut quoted = false;
     for (i, &c) in chars.iter().enumerate() {
-        let unseen = (c.is_whitespace() && c != ' ')
-            || matches!(
-                c,
-                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            );
-        if c == '\\' || c.is_control() || unseen {
-            return false;
-        }
+        // Unicode's Default_Ignorable_Code_Point.
+        let ignorable = matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        );
         let Some(term) = terms.last_mut() else {
             return false;
         };
@@ -163,13 +197,19 @@ fn one_repository(q: &str, repo: &str) -> bool {
                 return false;
             }
             quoted = !quoted;
-        } else if !quoted {
+        } else if quoted {
+            let kept = (matches!(c, ' '..='~') && c != '\\')
+                || (!c.is_ascii() && c.is_alphanumeric() && !ignorable);
+            if !kept {
+                return false;
+            }
+        } else {
             match c {
                 ' ' => {
                     terms.push(String::new());
                     continue;
                 }
-                '(' | ')' | '+' | '%' => return false,
+                '\\' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\'' | '+' | '%' => return false,
                 '!'..='~' => {}
                 _ => return false,
             }
@@ -191,9 +231,10 @@ fn one_repository(q: &str, repo: &str) -> bool {
             continue;
         }
         let Some((key, value)) = term.split_once(':') else {
-            if ["OR", "AND", "NOT"]
-                .iter()
-                .any(|w| term.eq_ignore_ascii_case(w))
+            if term.contains(['<', '>'])
+                || ["OR", "AND", "NOT"]
+                    .iter()
+                    .any(|w| term.eq_ignore_ascii_case(w))
             {
                 return false;
             }
