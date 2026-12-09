@@ -85,8 +85,11 @@ fn file(path: &Path, bytes: &[u8]) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+/// One plugin root's files, each a path in the root and its bytes.
+type Files = [(String, Vec<u8>)];
+
 /// One annex's folder pushed into `instance`: its key and each root.
-fn push(instance: &Path, annex: &str, key_text: &str, roots: &[(&str, &[(String, Vec<u8>)])]) {
+fn push(instance: &Path, annex: &str, key_text: &str, roots: &[(&str, &Files)]) {
     let at = instance.join("annexes").join(annex);
     folder(&instance.join("annexes"));
     folder(&at);
@@ -109,22 +112,42 @@ fn push(instance: &Path, annex: &str, key_text: &str, roots: &[(&str, &[(String,
 struct Entry<'a> {
     annex: &'a str,
     key_sha256: String,
-    plugins: Vec<serde_json::Value>,
+    plugins: Vec<Record>,
 }
 
-fn record(name: &str, package_sha256: &str) -> serde_json::Value {
-    serde_json::json!({"name": name, "repo_id": REPO_ID, "commit": COMMIT,
-                       "package_sha256": package_sha256})
+/// One plugin record of an entry.
+struct Record {
+    name: String,
+    repo_id: String,
+    commit: String,
+    package_sha256: String,
+}
+
+fn record(name: &str, package_sha256: &str) -> Record {
+    Record {
+        name: name.to_string(),
+        repo_id: REPO_ID.to_string(),
+        commit: COMMIT.to_string(),
+        package_sha256: package_sha256.to_string(),
+    }
 }
 
 /// Industry's vouched set pushed as `vouched.json`.
 fn vouch(instance: &Path, entries: &[Entry]) {
     let mut set = serde_json::Map::new();
     for e in entries {
+        let plugins: Vec<_> = e
+            .plugins
+            .iter()
+            .map(|r| {
+                serde_json::json!({"name": r.name, "repo_id": r.repo_id,
+                                   "commit": r.commit, "package_sha256": r.package_sha256})
+            })
+            .collect();
         set.insert(
             e.annex.to_string(),
             serde_json::json!({"annex": e.annex, "tag": TAG,
-                               "key_sha256": e.key_sha256, "plugins": e.plugins}),
+                               "key_sha256": e.key_sha256, "plugins": plugins}),
         );
     }
     file(
@@ -591,7 +614,11 @@ fn a_record_that_differs_from_the_root_stands_none() {
         ];
         let changed = if field == "package_sha256" { 1 } else { 2 };
         for r in records.iter_mut().take(changed) {
-            r[field] = serde_json::json!(value);
+            match field {
+                "repo_id" => r.repo_id = value.clone(),
+                "commit" => r.commit = value.clone(),
+                _ => r.package_sha256 = value.clone(),
+            }
         }
         vouch(
             &instance,
@@ -609,7 +636,7 @@ fn a_record_that_differs_from_the_root_stands_none() {
             ],
         );
         let d = delivered(&instance);
-        let said = standing(&d, OBEYA, "panel").as_ref().err().expect(field);
+        let said = standing(&d, OBEYA, "panel").as_ref().expect_err(field);
         assert!(said.contains(why), "{field}: {said}");
         assert!(
             d.lines.iter().any(

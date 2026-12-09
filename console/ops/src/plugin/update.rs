@@ -388,7 +388,7 @@ mod tests {
         let home = TestDir::new("plugin-update-annexes");
         let instance = super::super::annexes::tests::world("plugin-update-annexes-instance");
         let mut x = Fake::new();
-        x.on("systemctl", ok(""));
+        x.on(SYSTEMCTL_BIN, ok(""));
         let said = step(&mut x, &home, &instance, &on(&[]));
         assert!(!said.refused);
         for line in [
