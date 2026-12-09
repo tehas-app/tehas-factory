@@ -296,17 +296,19 @@ impl Files {
     }
 
     /// The directories a removed `/state` file left empty, taken with
-    /// it: each parent up to but not including `/state` itself goes
-    /// while it is empty. A parent that holds something, or that the
-    /// operator cannot take away, stops the walk with the file already
-    /// gone; `/state` itself is never removed.
+    /// it: each parent strictly below `/state` goes while it is empty.
+    /// A parent that holds something, or that the operator cannot take
+    /// away, stops the walk with the file already gone; `/state` and
+    /// what is above it are never removed. Runs share `/state`, so a
+    /// write of another run into a directory taken here may answer
+    /// `unavailable`; it fails closed and keeps nothing.
     fn prune_empty_parents(&self, disk: &Path) {
         let Some(state) = self.roots.state.as_deref() else {
             return;
         };
         let mut parent = disk.parent();
         while let Some(dir) = parent {
-            if dir == state || fs::remove_dir(dir).is_err() {
+            if dir == state || !dir.starts_with(state) || fs::remove_dir(dir).is_err() {
                 break;
             }
             parent = dir.parent();
@@ -394,6 +396,9 @@ impl Fs for Files {
                 self.write_cap
             )));
         }
+        if is_state_root(path) {
+            return Err(refused(format!("{path} is a directory")));
+        }
         // The `/state` quota of part 1.4, kept per plugin by the one
         // directory its runs keep files in. The write truncates its
         // target in place (`fs::write` below), so the old copy of the
@@ -468,6 +473,9 @@ impl Fs for Files {
     }
 
     fn remove(&mut self, path: &RunPath) -> Result<(), Error> {
+        if is_state_root(path) {
+            return Err(refused(format!("{path} is a directory")));
+        }
         match self.kind(path) {
             None => Err(missing(format!("no file {path}"))),
             Some(Kind::Dir) => Err(refused(format!("{path} is a directory"))),
@@ -515,6 +523,12 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
         Root::Given(None) => issue_number(name).is_some(),
         _ => true,
     }
+}
+
+/// Whether `path` is `/state` itself: a directory, as the fakes hold
+/// every root to be, whether or not the operator has made it yet.
+fn is_state_root(path: &RunPath) -> bool {
+    matches!(path.root(), Root::State(rel) if rel.parts().is_empty())
 }
 
 /// Why the walk of `/state` could not give a total, as the answer the
@@ -1425,6 +1439,70 @@ mod tests {
                 Err(Error::TooLarge(why)) if why.contains("8 bytes of its 8 total")
             ),
             "the bytes at the bottom went uncounted"
+        );
+    }
+
+    /// The probe's layout: the state of one plugin among the operator's
+    /// own directories, a sibling file keeping the top one.
+    fn plugin_state() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let top = keep.path().join("b");
+        fs::create_dir_all(top.join("plugins/p1")).expect("the per plugin directory");
+        fs::write(top.join("keepme"), b"1").expect("a sibling file");
+        let state = top.join("plugins/p1/state");
+        (keep, top, state)
+    }
+
+    #[test]
+    fn the_state_root_itself_is_never_written_or_removed() {
+        for made in [false, true] {
+            let (keep, top, state) = plugin_state();
+            if made {
+                fs::create_dir_all(&state).expect("the state");
+            }
+            let roots = Roots {
+                state: Some(state.clone()),
+                ..Roots::new(keep.path().join("once/out"))
+            };
+            let mut files = port(roots).with_state_total(8);
+            assert!(
+                matches!(
+                    files.write(&path("/state"), b"x".to_vec()),
+                    Err(Error::Refused(why)) if why.contains("directory")
+                ),
+                "a write of the /state root was not refused (made: {made})"
+            );
+            assert!(!state.is_file(), "/state became a file (made: {made})");
+            assert!(
+                matches!(
+                    files.remove(&path("/state")),
+                    Err(Error::Refused(why)) if why.contains("directory")
+                ),
+                "a remove of the /state root was not refused (made: {made})"
+            );
+            assert_eq!(state.is_dir(), made, "the remove changed /state");
+            assert!(
+                top.join("plugins/p1").is_dir() && top.join("plugins").is_dir(),
+                "the operator's directories above /state went (made: {made})"
+            );
+            assert!(top.join("keepme").is_file(), "the sibling file went");
+        }
+    }
+
+    #[test]
+    fn the_prune_never_goes_above_state() {
+        // The state not made yet leaves the directories above it empty.
+        let (keep, top, state) = plugin_state();
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let files = port(roots);
+        files.prune_empty_parents(&state);
+        files.prune_empty_parents(&top.join("plugins/p1/other"));
+        assert!(
+            top.join("plugins/p1").is_dir() && top.join("plugins").is_dir(),
+            "the prune went above /state"
         );
     }
 }
