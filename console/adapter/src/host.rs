@@ -626,6 +626,15 @@ mod tests {
         }
     }
 
+    /// 10.4: a token is renewed while it has fewer than ten minutes left,
+    /// and a token past the renewal window outlasts any one request.
+    #[test]
+    fn renewal_begins_with_fewer_than_ten_minutes_left() {
+        let l = limits();
+        assert!(l.renew < Duration::from_secs(600), "{:?}", l.renew);
+        assert!(l.renew > l.request + l.margin);
+    }
+
     /// The margin law of 10.9, told without a clock race: a call with no
     /// more time left than a request needs asks its request nowhere, and
     /// one with time to spare puts it to the gate, which answers it on

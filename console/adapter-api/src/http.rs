@@ -391,7 +391,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 let renew = self.limits.renew.as_secs() as i64;
                 let fresh = |t: &Token| t.until.secs() - secs() >= renew;
                 if !f.factory.as_ref().is_some_and(fresh) {
-                    f.factory = self.keys.factory(&f.call.method);
+                    f.factory = self.keys.factory(&f.call.method, end);
                 }
             }
             let credential = match kind {
@@ -666,7 +666,7 @@ mod tests {
     struct NoKeys;
 
     impl Keys for NoKeys {
-        fn factory(&mut self, _: &str) -> Option<Token> {
+        fn factory(&mut self, _: &str, _: Instant) -> Option<Token> {
             None
         }
         fn secret_in(&self, _: &[u8]) -> bool {

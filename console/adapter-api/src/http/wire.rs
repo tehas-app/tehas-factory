@@ -58,8 +58,9 @@ pub trait Wire {
 /// caller's socket, for the port call in flight.
 pub trait Keys {
     /// The factory's token for the port call `call`, minted for it; None
-    /// when core has none to give.
-    fn factory(&mut self, call: &str) -> Option<Token>;
+    /// when core has none to give. `by` is when the request it goes with
+    /// must leave: a renewal waits no longer than that.
+    fn factory(&mut self, call: &str, by: Instant) -> Option<Token>;
     /// Whether `bytes` hold a secret the host keeps, other than the tokens
     /// the gate holds itself.
     fn secret_in(&self, bytes: &[u8]) -> bool;

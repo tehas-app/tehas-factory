@@ -57,11 +57,17 @@ struct FakeKeys {
     tokens: VecDeque<Token>,
     asked: u32,
     secrets: Vec<Vec<u8>>,
+    /// How long each token takes to come.
+    pause: Duration,
+    /// When the gate said each token's request must leave by.
+    by: Vec<Instant>,
 }
 
 impl Keys for FakeKeys {
-    fn factory(&mut self, _call: &str) -> Option<Token> {
+    fn factory(&mut self, _call: &str, by: Instant) -> Option<Token> {
         self.asked += 1;
+        self.by.push(by);
+        std::thread::sleep(self.pause);
         self.tokens.pop_front()
     }
     fn secret_in(&self, bytes: &[u8]) -> bool {
@@ -217,6 +223,8 @@ fn gate_with(limits: Limits, tokens: Vec<Token>) -> Gate<FakeWire, FakeKeys> {
             tokens: tokens.into(),
             asked: 0,
             secrets: vec![b"the-app-key".to_vec()],
+            pause: Duration::ZERO,
+            by: Vec::new(),
         },
     )
 }
@@ -1261,6 +1269,38 @@ fn each_hop_takes_what_remains_less_the_one_second_margin() {
         deadline - Duration::from_secs(1),
         "the wire stops one second before the call does"
     );
+}
+
+#[test]
+fn a_token_that_comes_past_the_margin_sends_nothing_and_answers_the_timeout() {
+    // The keys may wait on the caller for a renewal: the clock is read
+    // again once the token came, and a request whose time went while it
+    // waited is held, sent no.
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        grant(),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys {
+            tokens: vec![token(FACTORY, 3600)].into(),
+            asked: 0,
+            secrets: Vec::new(),
+            pause: Duration::from_secs(2),
+            by: Vec::new(),
+        },
+    );
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    g.begin(reads(), deadline, None).unwrap();
+    assert_eq!(g.request(item("7")), Err(Error::Timeout(WSent::No)));
+    assert!(g.wire().seen.is_empty(), "nothing left past the margin");
+    assert_eq!(g.keys_asked(), 1);
+    assert_eq!(
+        g.keys().by,
+        [deadline - Duration::from_secs(1)],
+        "the keys were told the request's own end"
+    );
+    assert_eq!(g.records()[0].decision, Decision::Held);
 }
 
 #[test]

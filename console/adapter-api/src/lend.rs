@@ -223,7 +223,7 @@ impl Keys for Desk {
     /// first when less than the renewal time is left. None outside a call,
     /// on another thread than the call's, and where the renewal is refused
     /// or the token it brings has expired: the gate then sends nothing.
-    fn factory(&mut self, _call: &str) -> Option<Token> {
+    fn factory(&mut self, _call: &str, _by: std::time::Instant) -> Option<Token> {
         let mut live = lock(&self.inner.live);
         let l = live.as_mut()?;
         if l.thread != std::thread::current().id() {

@@ -19,7 +19,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use tehas_adapter::host;
-use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbound};
+use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbound, Rule};
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::frame::{self, Body as Payload, Frame, Item, Kind};
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
@@ -45,23 +45,63 @@ struct Saw {
     sent: Option<Result<(), Error>>,
     /// The credential of each request the wire saw.
     wire: Vec<Option<String>>,
+    /// How long the gate took over its one request.
+    took: Option<Duration>,
+    /// The answer of the last call's gate, still begun, asked once more
+    /// from inside this call, and the credentials its wire saw for it.
+    stale: Option<(Result<(), Error>, Vec<Option<String>>)>,
 }
 
-/// A wire that answers every request, and keeps the credential each
-/// carried.
-#[derive(Default)]
-struct Rec(Vec<Option<String>>);
+/// A wire that answers every request with `body`, and keeps the
+/// credential each carried.
+struct Rec {
+    seen: Vec<Option<String>>,
+    body: Vec<u8>,
+}
 
 impl Wire for Rec {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
-        self.0
+        self.seen
             .push(out.credential.map(|t| t.secret.expose().to_string()));
         Ok(Incoming {
             status: 200,
             headers: Vec::new(),
-            body: Vec::new(),
+            body: self.body.clone(),
             peer: None,
         })
+    }
+}
+
+/// What the probes of a law do in each call.
+#[derive(Clone)]
+struct Shape {
+    /// Where the first connection's probe waits, twice, as its call
+    /// begins, while the law looks on.
+    hold: Option<Arc<Barrier>>,
+    /// The time the gate's call has from its begin.
+    deadline: Duration,
+    /// Whether the probe asks the desk for the call's token itself
+    /// before the gate does.
+    peek: bool,
+    /// Whether the probe only asks the desk, with no time left.
+    spent: bool,
+    /// Whether each call leaves its gate begun, for the next call to ask
+    /// through it first.
+    stale: bool,
+    /// The body of every answer the wire gives.
+    answer: &'static [u8],
+}
+
+impl Default for Shape {
+    fn default() -> Shape {
+        Shape {
+            hold: None,
+            deadline: Duration::from_secs(30),
+            peek: true,
+            spent: false,
+            stale: false,
+            answer: b"",
+        }
     }
 }
 
@@ -73,8 +113,9 @@ struct Probe {
     log: Arc<Mutex<Vec<Saw>>>,
     /// Another connection's desk, asked from inside this one's calls.
     foreign: Option<Desk>,
-    /// Where the probe waits mid-call, twice, while the law looks on.
-    hold: Option<Arc<Barrier>>,
+    shape: Shape,
+    /// The last call's gate, where the shape keeps it begun.
+    kept: Mutex<Option<Gate<Rec, Desk>>>,
     /// What the desk gave when the probe went, after its connection
     /// ended, on the thread that served it.
     gone: Arc<Mutex<Vec<Option<String>>>>,
@@ -84,7 +125,7 @@ impl Drop for Probe {
     fn drop(&mut self) {
         let left = self
             .desk
-            .factory("tickets.open")
+            .factory("tickets.open", Instant::now() + Duration::from_secs(30))
             .map(|t| t.secret.expose().to_string());
         self.gone.lock().expect("one lock").push(left);
     }
@@ -103,59 +144,85 @@ fn route() -> Route {
     }
 }
 
+fn outbound() -> Outbound {
+    Outbound {
+        origin: "up".to_string(),
+        method: "GET".to_string(),
+        path: "/items".to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    }
+}
+
 impl Probe {
     fn look(&self) {
+        if let Some(hold) = &self.shape.hold {
+            hold.wait();
+            hold.wait();
+        }
         let secret = |t: Token| t.secret.expose().to_string();
+        let soon = || Instant::now() + Duration::from_secs(30);
         let mut desk = self.desk.clone();
-        let token = desk
-            .factory("tickets.open")
-            .map(|t| (t.secret.expose().to_string(), t.until.secs()));
+        let read = |t: Token| (t.secret.expose().to_string(), t.until.secs());
+        if self.shape.spent {
+            let token = desk.factory("tickets.open", Instant::now()).map(read);
+            self.log.lock().expect("one lock").push(Saw {
+                token,
+                ..Saw::default()
+            });
+            return;
+        }
+        let stale = self.kept.lock().expect("one lock").take().map(|mut old| {
+            let before = old.wire().seen.len();
+            let sent = old.request(outbound()).map(|_| ());
+            (sent, old.wire().seen[before..].to_vec())
+        });
+        let token = self
+            .shape
+            .peek
+            .then(|| desk.factory("tickets.open", soon()))
+            .flatten()
+            .map(read);
         let foreign = self
             .foreign
             .clone()
-            .and_then(|mut d| d.factory("tickets.open"))
+            .and_then(|mut d| d.factory("tickets.open", soon()))
             .map(secret);
         let origin = Origin::new("up", "https://up.example", true, &["GET"], Body::None)
             .expect("the origin is exact");
         let grant = Grant::new(vec![origin], &[], &[]).expect("the grant is kept");
-        let mut gate = Gate::new(
-            "p",
-            "i",
-            grant,
-            Limits::default(),
-            Rec::default(),
-            self.desk.clone(),
-        );
+        let wire = Rec {
+            seen: Vec::new(),
+            body: self.shape.answer.to_vec(),
+        };
+        let mut gate = Gate::new("p", "i", grant, Limits::default(), wire, self.desk.clone());
         let call = Call {
             method: "tickets.open".to_string(),
             credential: Credential::Factory,
             routes: vec![route()],
             writes: 0,
         };
-        gate.begin(call, Instant::now() + Duration::from_secs(30), None)
+        gate.begin(call, Instant::now() + self.shape.deadline, None)
             .expect("the call begins");
-        let sent = gate
-            .request(Outbound {
-                origin: "up".to_string(),
-                method: "GET".to_string(),
-                path: "/items".to_string(),
-                args: Vec::new(),
-                query: Vec::new(),
-                headers: Vec::new(),
-                body: None,
-            })
-            .map(|_| ());
-        gate.end();
+        let at = Instant::now();
+        let sent = gate.request(outbound()).map(|_| ());
+        let took = at.elapsed();
+        let wire = gate.wire().seen.clone();
+        if self.shape.stale {
+            *self.kept.lock().expect("one lock") = Some(gate);
+        } else {
+            gate.end();
+        }
         self.log.lock().expect("one lock").push(Saw {
             token,
             foreign,
             sent: Some(sent),
-            wire: gate.wire().0.clone(),
+            wire,
+            took: Some(took),
+            stale,
         });
-        if let Some(hold) = &self.hold {
-            hold.wait();
-            hold.wait();
-        }
     }
 }
 
@@ -244,9 +311,9 @@ impl Keyring for Lends {
     }
 }
 
-/// The host of a law: its sockets served from probes, one per connection
-/// in the order they connect, the first held mid-call where `hold` is
-/// given, and each later one asking the first's desk.
+/// The host of a law: its sockets served from probes of `shape`, one per
+/// connection in the order they connect, the first held where the shape
+/// holds, and each later one asking the first's desk.
 struct Rig {
     sock: common::Temp,
     log: Arc<Mutex<Vec<Saw>>>,
@@ -255,7 +322,11 @@ struct Rig {
 }
 
 impl Rig {
-    fn start(hold: Option<Arc<Barrier>>) -> Rig {
+    fn start() -> Rig {
+        Rig::with(Shape::default())
+    }
+
+    fn with(shape: Shape) -> Rig {
         let sock = temp();
         let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
         let fake = Arc::new(FakeSite::new(&World::same_item()));
@@ -272,7 +343,11 @@ impl Rig {
                     desk: desk.clone(),
                     log: log.clone(),
                     foreign: known.first().cloned(),
-                    hold: hold.clone().filter(|_| first),
+                    shape: Shape {
+                        hold: shape.hold.clone().filter(|_| first),
+                        ..shape.clone()
+                    },
+                    kept: Mutex::new(None),
                     gone: gone.clone(),
                 };
                 known.push(desk.clone());
@@ -308,7 +383,7 @@ fn opens(site: &dyn Site) {
 
 #[test]
 fn a_token_reaches_the_host_as_a_handle_with_its_expiry_on_each_port_call() {
-    let rig = Rig::start(None);
+    let rig = Rig::start();
     let now = secs();
     let keys = Lends::of(&[("tok-1", now + 3600), ("tok-2", now + 3700)]);
     let caller = rig.caller(Socket::Dispatch, &keys);
@@ -332,7 +407,7 @@ fn a_token_reaches_the_host_as_a_handle_with_its_expiry_on_each_port_call() {
 
 #[test]
 fn a_token_near_its_end_is_renewed_inside_its_call_over_its_callers_socket() {
-    let rig = Rig::start(None);
+    let rig = Rig::start();
     let now = secs();
     let keys = Lends::of(&[("short", now + 120), ("fresh", now + 3600)]);
     let caller = rig.caller(Socket::Dispatch, &keys);
@@ -354,7 +429,7 @@ fn a_token_near_its_end_is_renewed_inside_its_call_over_its_callers_socket() {
 
 #[test]
 fn renewal_outside_a_live_call_is_refused_and_asks_the_caller_nothing() {
-    let rig = Rig::start(None);
+    let rig = Rig::start();
     let now = secs();
     let keys = Lends::of(&[
         ("tok-1", now + 120),
@@ -366,7 +441,8 @@ fn renewal_outside_a_live_call_is_refused_and_asks_the_caller_nothing() {
     let asked = keys.asked();
     let mut desk = rig.desk(0);
     assert!(
-        desk.factory("tickets.open").is_none(),
+        desk.factory("tickets.open", Instant::now() + Duration::from_secs(30))
+            .is_none(),
         "no call is in flight, so no token and no renewal"
     );
     assert_eq!(keys.asked(), asked, "the caller was asked nothing");
@@ -388,45 +464,108 @@ fn renewal_outside_a_live_call_is_refused_and_asks_the_caller_nothing() {
 #[test]
 fn renewal_over_another_callers_socket_is_refused() {
     let hold = Arc::new(Barrier::new(2));
-    let rig = Rig::start(Some(hold.clone()));
+    let rig = Rig::with(Shape {
+        hold: Some(hold.clone()),
+        ..Shape::default()
+    });
     let now = secs();
-    let dispatch = Lends::of(&[("d-1", now + 3600)]);
+    // The dispatcher's token is short: a renewal of it is due, and its
+    // keyring has a second one to give.
+    let dispatch = Lends::of(&[("d-1", now + 120), ("d-2", now + 3600)]);
     let mcp = Lends::of(&[("m-1", now + 3600)]);
     let first = rig.caller(Socket::Dispatch, &dispatch);
     let second = rig.caller(Socket::Mcp, &mcp);
     let held = std::thread::spawn(move || opens(&first));
-    // The dispatcher's call is in flight, its token live on its desk.
+    // The dispatcher's call is in flight, its short token live on its
+    // desk and not yet renewed.
     hold.wait();
     opens(&second);
+    // A renewal question on the dispatcher's socket is answered from its
+    // keyring for the handle of its call in flight, which is the one the
+    // dispatcher's desk would ask of: a question that reached it would
+    // have lent d-2.
+    assert_eq!(
+        dispatch.asked(),
+        1,
+        "no renewal question reached the dispatcher"
+    );
     hold.wait();
     held.join().expect("the held call ends");
     let saw = rig.saw();
-    assert_eq!(saw[0].token, Some(("d-1".to_string(), now + 3600)));
-    assert_eq!(saw[1].token, Some(("m-1".to_string(), now + 3600)));
+    assert_eq!(saw[0].token, Some(("m-1".to_string(), now + 3600)));
     assert_eq!(
-        saw[1].foreign, None,
+        saw[0].foreign, None,
         "the MCP server's call gets nothing of the dispatcher's"
     );
-    assert_eq!(dispatch.asked(), 1, "the dispatcher was asked nothing more");
+    // The dispatcher's own call renews over its own socket.
+    assert_eq!(saw[1].token, Some(("d-2".to_string(), now + 3600)));
+    assert_eq!(dispatch.asked(), 2);
 }
 
 #[test]
 fn the_handle_is_gone_when_its_call_ends_and_a_later_use_sends_nothing() {
-    let rig = Rig::start(None);
+    // Each call leaves its gate begun: the gate a call used is asked once
+    // more from inside the next call, on the thread that serves both.
+    let rig = Rig::with(Shape {
+        stale: true,
+        ..Shape::default()
+    });
     let now = secs();
     let keys = Lends::of(&[("tok-1", now + 3600)]);
     let caller = rig.caller(Socket::Dispatch, &keys);
     opens(&caller);
     assert_eq!(rig.saw()[0].wire, [Some("tok-1".to_string())]);
-    let mut desk = rig.desk(0);
-    assert!(desk.factory("tickets.open").is_none(), "the handle is gone");
-    assert!(!desk.secret_in(b"tok-1"), "the desk holds nothing of it");
-    // The next call lends nothing: the old handle is not used for it.
+    // The next call lends nothing: the old handle is not used for it,
+    // neither by the desk nor by the gate that held it.
     opens(&caller);
     let saw = rig.saw();
-    assert_eq!(saw[1].token, None);
+    assert_eq!(saw[1].token, None, "the desk gives nothing in a later call");
+    assert_eq!(
+        saw[1].stale,
+        Some((Err(Error::Unavailable(WSent::No)), Vec::new())),
+        "the gate of the ended call holds no token, and sends nothing"
+    );
     assert_eq!(saw[1].sent, Some(Err(Error::Unavailable(WSent::No))));
     assert!(saw[1].wire.is_empty(), "nothing was sent");
+    // The token's secret is still watched for while it is valid.
+    assert!(rig.desk(0).secret_in(b"tok-1"));
+}
+
+#[test]
+fn a_renewal_that_does_not_clear_the_renewal_window_is_refused_and_asked_once() {
+    let rig = Rig::start();
+    let now = secs();
+    let keys = Lends::of(&[
+        ("short", now + 120),
+        ("still-short", now + 300),
+        ("spare", now + 3600),
+    ]);
+    let caller = rig.caller(Socket::Dispatch, &keys);
+    opens(&caller);
+    let saw = rig.saw();
+    assert_eq!(saw[0].token, None, "a token that is due again is no token");
+    assert_eq!(saw[0].sent, Some(Err(Error::Unavailable(WSent::No))));
+    assert!(saw[0].wire.is_empty());
+    assert_eq!(keys.asked(), 2, "lent once, asked to renew once");
+}
+
+#[test]
+fn an_answer_carrying_the_token_a_renewal_replaced_is_refused() {
+    let rig = Rig::with(Shape {
+        answer: b"{\"leak\":\"old-secret-1\"}",
+        ..Shape::default()
+    });
+    let now = secs();
+    let keys = Lends::of(&[("old-secret-1", now + 120), ("new-secret-2", now + 3600)]);
+    let caller = rig.caller(Socket::Dispatch, &keys);
+    opens(&caller);
+    let saw = rig.saw();
+    assert_eq!(saw[0].wire, [Some("new-secret-2".to_string())]);
+    assert_eq!(
+        saw[0].sent,
+        Some(Err(Error::RefusedAfterSend(Rule::Secret))),
+        "the replaced token is watched for as the live one is"
+    );
 }
 
 /// A caller written by hand, frame by frame: what a caller that breaks
@@ -447,6 +586,11 @@ impl Raw {
     }
 
     fn send(&mut self, kind: Kind, call: u64, body: Payload) {
+        self.try_send(kind, call, body).expect("the frame goes");
+    }
+
+    /// As `send`, where the host may have closed the connection already.
+    fn try_send(&mut self, kind: Kind, call: u64, body: Payload) -> std::io::Result<()> {
         let frame = Frame {
             v: frame::PROTOCOL_V,
             seq: self.seq,
@@ -455,9 +599,7 @@ impl Raw {
             body,
         };
         self.seq += 1;
-        self.stream
-            .write_all(&frame::encode(&frame))
-            .expect("the frame goes");
+        self.stream.write_all(&frame::encode(&frame))
     }
 
     /// The next frame, or None where the host closed the connection.
@@ -498,7 +640,7 @@ fn handle(id: i64, secret: &str, until: i64) -> Item {
 
 #[test]
 fn a_token_that_does_not_read_refuses_its_call_before_anything_runs() {
-    let rig = Rig::start(None);
+    let rig = Rig::start();
     let mut raw = Raw::connect(&rig);
     raw.open(Item::Map(vec![(
         "id".to_string(),
@@ -513,7 +655,7 @@ fn a_token_that_does_not_read_refuses_its_call_before_anything_runs() {
 
 #[test]
 fn a_renewal_answered_out_of_step_closes_the_connection_and_sends_nothing() {
-    let rig = Rig::start(None);
+    let rig = Rig::start();
     let mut raw = Raw::connect(&rig);
     raw.open(handle(0, "short", secs() + 120));
     let ask = raw.recv().expect("the host asks for a renewal");
@@ -530,4 +672,50 @@ fn a_renewal_answered_out_of_step_closes_the_connection_and_sends_nothing() {
     assert_eq!(saw[0].token, None);
     assert_eq!(saw[0].sent, Some(Err(Error::Unavailable(WSent::No))));
     assert!(saw[0].wire.is_empty(), "nothing went with the short token");
+}
+
+#[test]
+fn a_renewal_answered_past_the_margin_sends_nothing_and_answers_the_timeout() {
+    // The gate's call has 2.5 s: its request must leave within 1.5 s, the
+    // one second margin kept. The caller answers the renewal after 3 s.
+    let rig = Rig::with(Shape {
+        deadline: Duration::from_millis(2500),
+        peek: false,
+        ..Shape::default()
+    });
+    let mut raw = Raw::connect(&rig);
+    raw.open(handle(0, "short", secs() + 120));
+    let ask = raw.recv().expect("the host asks for a renewal");
+    assert_eq!(ask.kind, Kind::Callback);
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = raw.try_send(
+        Kind::Callback,
+        0,
+        Payload::item(handle(1, "fresh", secs() + 3600)),
+    );
+    assert!(
+        raw.recv().is_none(),
+        "the renewal went unanswered in time: the host closed, and answered nothing"
+    );
+    let saw = rig.saw();
+    assert_eq!(saw[0].sent, Some(Err(Error::Timeout(WSent::No))));
+    assert!(saw[0].wire.is_empty(), "nothing left past the margin");
+    let took = saw[0].took.expect("the gate was asked");
+    assert!(
+        took < Duration::from_millis(2500),
+        "the renewal waited no longer than the request had: {took:?}"
+    );
+}
+
+#[test]
+fn a_renewal_with_no_time_left_asks_the_caller_nothing() {
+    let rig = Rig::with(Shape {
+        spent: true,
+        ..Shape::default()
+    });
+    let mut raw = Raw::connect(&rig);
+    raw.open(handle(0, "short", secs() + 120));
+    let first = raw.recv().expect("the call is answered");
+    assert_eq!(first.kind, Kind::End, "no renewal was asked first");
+    assert_eq!(rig.saw()[0].token, None);
 }
