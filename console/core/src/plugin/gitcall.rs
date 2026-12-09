@@ -125,7 +125,10 @@ fn default_branch(clone: &Path) -> Result<Answer, Reply> {
 /// `git.diff`: the diff of two commits, each section held to the left-out
 /// rules: a section that names a left-out path, or a path the rules
 /// cannot read, goes whole. Names are written as they are, not as octal,
-/// so a name that is not ASCII reads as itself.
+/// so a name that is not ASCII reads as itself. The argv pins every
+/// header line the sections are read from, whatever the clone's own
+/// config sets: the `a/` and `b/` prefixes, and a submodule as a section
+/// of its own.
 fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Result<Answer, Reply> {
     let (base, head) = (commit(clone, run, base)?, commit(clone, run, head)?);
     let out = ask(
@@ -138,6 +141,9 @@ fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Resul
             "--no-textconv",
             "--no-color",
             "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--submodule=short",
             &base,
             &head,
         ],

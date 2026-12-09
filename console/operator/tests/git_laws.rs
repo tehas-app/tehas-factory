@@ -340,11 +340,18 @@ fn core(clone: &Clone) -> CoreChannel {
 /// A channel whose end is the core's own, over `clone` under the default
 /// left-out rules, for a run that reads the commit `run`.
 fn core_at(clone: &Clone, run: &str) -> CoreChannel {
+    core_ruled(clone, run, &[])
+}
+
+/// A channel whose end is the core's own, over `clone` under the default
+/// left-out rules and `added`, for a run that reads the commit `run`.
+fn core_ruled(clone: &Clone, run: &str, added: &[&str]) -> CoreChannel {
     let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
     let path = clone.dir.path().to_path_buf();
     let run = run.to_string();
+    let added: Vec<String> = added.iter().map(|a| a.to_string()).collect();
     thread::spawn(move || {
-        let rules = Rules::new(&[]).expect("the default rules");
+        let rules = Rules::new(&added).expect("the rules");
         let _ = serve(&mut theirs, |request| {
             gitcall::respond(&path, &run, &rules, request)
         });
@@ -886,6 +893,117 @@ fn git_diff_keeps_a_section_whose_name_git_quotes() {
         }
         Ok(())
     });
+}
+
+/// The rules the laws of the clone's diff settings add: a left-out file
+/// `secrets/k` and a left-out submodule `lockbox`, which git diffs right
+/// after the kept `kept.txt`.
+const DIFF_RULES: [&str; 2] = ["secrets/k", "lockbox"];
+
+/// A clone whose last commit changes a kept file, the left-out file
+/// `secrets/k` and the left-out submodule `lockbox`, with the clone's own
+/// `settings` in its config: the clone, the commit before and the last.
+fn diff_clone(settings: &[(&str, &str)]) -> (Clone, String, String) {
+    let c = clean_clone();
+    let at = c.dir.path();
+    let lockbox = at.join("lockbox");
+    std::fs::create_dir(&lockbox).expect("a directory");
+    git(&lockbox, &["init", "-q", "-b", "main"]);
+    write(&lockbox, "v", "one\n");
+    git(&lockbox, &["add", "-A"]);
+    git(&lockbox, &["commit", "-q", "-m", "The lockbox"]);
+    write(at, "secrets/k", "one\n");
+    write(at, "kept.txt", "one\n");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The lockbox added"]);
+    let before = git(at, &["rev-parse", "HEAD"]);
+    write(&lockbox, "v", "two\n");
+    git(&lockbox, &["commit", "-q", "-a", "-m", &format!("{SECRET} subject")]);
+    write(at, "secrets/k", &format!("{SECRET} two\n"));
+    write(at, "kept.txt", "two\n");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The lockbox changed"]);
+    let after = git(at, &["rev-parse", "HEAD"]);
+    for (key, value) in settings {
+        git(at, &["config", key, value]);
+    }
+    (c, before, after)
+}
+
+/// `git.diff` of the last commit of `diff_clone(settings)`.
+fn diff_under(settings: &[(&str, &str)]) -> String {
+    let (c, before, after) = diff_clone(settings);
+    law(core_ruled(&c, &after, &DIFF_RULES), |e| {
+        Ok(diff(e, &before, &after).expect("a diff"))
+    })
+}
+
+/// Whether a diff answers anything of the left-out file or submodule.
+fn diff_leaks(changed: &str) -> bool {
+    changed.contains(SECRET)
+        || changed.contains("secrets")
+        || changed.contains("lockbox")
+        || changed.contains("Submodule")
+}
+
+/// Law: with the clone's own `diff.srcPrefix` and `diff.dstPrefix` set
+/// to `a/x/` and `b/x/`, a left-out file's section is still left out,
+/// and the answer is the one of a clone with no such settings.
+#[test]
+fn git_diff_leaves_out_a_section_whatever_prefixes_the_clone_sets() {
+    let plain = diff_under(&[]);
+    assert!(
+        plain.contains("diff --git a/kept.txt b/kept.txt\n"),
+        "{plain}"
+    );
+    assert!(!diff_leaks(&plain), "{plain}");
+    let changed = diff_under(&[("diff.srcPrefix", "a/x/"), ("diff.dstPrefix", "b/x/")]);
+    assert!(!diff_leaks(&changed), "{changed}");
+    assert_eq!(changed, plain);
+}
+
+/// Law: with the clone's own `diff.noprefix` set, the sections no rule
+/// leaves out are still kept.
+#[test]
+fn git_diff_keeps_its_sections_though_the_clone_sets_no_prefix() {
+    let changed = diff_under(&[("diff.noprefix", "true")]);
+    assert!(
+        changed.contains("diff --git a/kept.txt b/kept.txt\n"),
+        "{changed}"
+    );
+    assert_eq!(changed, diff_under(&[]));
+}
+
+/// Law: with the clone's own `diff.submodule` set to `log`, nothing of
+/// a left-out submodule is answered, its commits' subjects neither.
+#[test]
+fn git_diff_answers_nothing_of_a_left_out_submodule_whatever_the_clone_sets() {
+    let changed = diff_under(&[("diff.submodule", "log")]);
+    assert!(!diff_leaks(&changed), "{changed}");
+    assert_eq!(changed, diff_under(&[]));
+}
+
+/// Law: no other diff or colour setting of the clone changes the lines
+/// `git.diff` reads its sections from: the answer is the one of a clone
+/// with no settings.
+#[test]
+fn git_diff_answers_the_same_whatever_else_the_clone_sets() {
+    let plain = diff_under(&[]);
+    let settings = [
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.submodule", "diff"),
+        ("diff.renames", "copies"),
+        ("diff.external", "false"),
+        ("diff.relative", "true"),
+        ("diff.ignoreSubmodules", "all"),
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+    ];
+    for setting in settings {
+        let changed = diff_under(&[setting]);
+        assert!(!diff_leaks(&changed), "{setting:?}: {changed}");
+        assert_eq!(changed, plain, "{setting:?}");
+    }
 }
 
 /// Law: a revision that names a `HEAD` other than the leading `HEAD`
