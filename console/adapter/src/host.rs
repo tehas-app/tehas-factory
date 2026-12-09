@@ -101,6 +101,17 @@ impl Wire for NoWire {
     }
 }
 
+/// The gate's way out, whichever wire it is: [`NoWire`] in the host
+/// until the settings give the grant it sends under, a wire of the laws'
+/// own in the laws that prove what a request that left the host counts.
+struct Way(Box<dyn Wire + Send>);
+
+impl Wire for Way {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.0.send(out)
+    }
+}
+
 /// The keys, until core gives the host a way to mint: there are none, so
 /// no secret of the host's is one the gate watches for.
 struct NoKeys;
@@ -134,7 +145,7 @@ fn limits() -> Limits {
 /// flight, the files of the write call in flight, the limits of the
 /// instance's memory, and the count of what its log has taken.
 pub struct Data {
-    gate: Gate<NoWire, NoKeys>,
+    gate: Gate<Way, NoKeys>,
     files: Files,
     limits: StoreLimits,
     /// The bytes the instance's linear memories have grown by, all of
@@ -171,7 +182,18 @@ impl Data {
         // The grant carries no origin yet: the selector brings the
         // adapter's upstream with each call (#3338), and its hosts join
         // here as its origins come.
-        let origins: Vec<Origin> = Vec::new();
+        Data::with_wire(plugin, instance, Vec::new(), Box::new(NoWire), site_hosts)
+    }
+
+    /// As [`Data::new`], with the gate granted `origins` and sending
+    /// through `wire`.
+    fn with_wire(
+        plugin: &str,
+        instance: &str,
+        origins: Vec<Origin>,
+        wire: Box<dyn Wire + Send>,
+        site_hosts: &[String],
+    ) -> Result<Data, String> {
         let grant = Grant::new(origins.clone(), &[], &[])?;
         let mut hosts: Vec<String> = site_hosts.to_vec();
         hosts.extend(
@@ -180,7 +202,7 @@ impl Data {
                 .filter_map(|o| o.url().host_str().map(str::to_string)),
         );
         Ok(Data {
-            gate: Gate::new(plugin, instance, grant, limits(), NoWire, NoKeys),
+            gate: Gate::new(plugin, instance, grant, limits(), Way(wire), NoKeys),
             files: Files::default(),
             limits: StoreLimitsBuilder::new()
                 .memories(MEMORIES)
@@ -548,6 +570,9 @@ fn accept<F>(
         serve::answer(stream, socket, site.as_ref());
     });
 }
+
+#[cfg(test)]
+pub mod sent_tests;
 
 #[cfg(test)]
 mod tests {

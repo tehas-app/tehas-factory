@@ -18,6 +18,11 @@
 //! not the state store, not the keys (10.5; the unit hides the home
 //! besides). Its laws are in `tests/adapter_host_laws.rs`.
 
+// The laws the crate keeps beside its source share the fixture of its
+// own laws, which names the crate as they do.
+#[cfg(test)]
+extern crate self as tehas_adapter;
+
 pub mod config;
 pub mod fetch;
 pub mod host;

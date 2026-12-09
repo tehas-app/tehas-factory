@@ -31,6 +31,13 @@ pub const C: Caller = Caller::new("test.runtime");
 /// of the module's memory so the bump allocator never reaches it.
 const DATA: i32 = 100_000;
 
+/// What the asking kinds' one request names, as a granted origin and a
+/// route of the call would: the origin's id, the method and the path,
+/// the three strings back to back at [`ASKED_AT`].
+pub const ASKED: (&str, &str, &str) = ("up", "GET", "/items");
+/// Where the asking request's strings sit, past the remote text.
+const ASKED_AT: i32 = DATA + 1024;
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// A temporary directory of a case, removed when the case lets go of it;
@@ -245,9 +252,9 @@ fn wat_quote(text: &str) -> String {
 }
 
 /// The world's `http.request` as an export calls it: the name of its
-/// interface, the count of its flat arguments (the outbound, all zeros,
-/// and the return pointer last), and the size of the answer the host
-/// lowers into that pointer.
+/// interface, the count of its flat arguments (the outbound and the
+/// return pointer last), and the size of the answer the host lowers into
+/// that pointer.
 fn http_request(resolve: &Resolve, sizes: &SizeAlign) -> (String, usize, usize) {
     let http = resolve
         .interfaces
@@ -267,6 +274,28 @@ fn http_request(resolve: &Resolve, sizes: &SizeAlign) -> (String, usize, usize) 
         .size(f.result.as_ref().expect("an answer"))
         .size_wasm32();
     (name, export.params.len(), anssize)
+}
+
+/// The flat arguments of the asking request: the outbound's origin,
+/// method and path as [`ASKED`] names them, its lists empty and no body,
+/// and the answer's place in `$a`, last.
+fn asked_args(params: usize) -> String {
+    // The outbound lowers flat: three strings and three lists of two
+    // words each, the body's case and its two words, then the pointer.
+    assert_eq!(
+        params, 16,
+        "the outbound lowers flat, as these laws write it"
+    );
+    let (origin, method, path) = ASKED;
+    let mut at = ASKED_AT;
+    let mut args = Vec::new();
+    for text in [origin, method, path] {
+        args.push(format!("(i32.const {at}) (i32.const {})", text.len()));
+        at += i32::try_from(text.len()).expect("a short text");
+    }
+    args.extend((0..9).map(|_| "(i32.const 0)".to_string()));
+    args.push("(local.get $a)".to_string());
+    args.join(" ")
 }
 
 /// The core module of the fixture: one export per function the site
@@ -299,6 +328,12 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                 imports,
                 "(import \"{name}\" \"request\"\n\
                  \x20 (func $http (param {flat})))"
+            )
+            .unwrap();
+            let (origin, method, path) = ASKED;
+            writeln!(
+                data,
+                "(data (i32.const {ASKED_AT}) \"{origin}{method}{path}\")"
             )
             .unwrap();
             (params, anssize)
@@ -446,12 +481,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             let Some((http_params, anssize)) = &http else {
                 unreachable!("the asking kind asks")
             };
-            let mut args: Vec<String> = (0..*http_params)
-                .map(|_| "(i32.const 0)".to_string())
-                .collect();
-            let last = args.len() - 1;
-            args[last] = "(local.get $a)".to_string();
-            let args = args.join(" ");
+            let args = asked_args(*http_params);
             writeln!(
                 funcs,
                 "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $a i32)\n\
@@ -474,12 +504,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             let (size, at, len_at) =
                 string_result(resolve, &sizes, f.result.as_ref().expect("an answer"));
             writeln!(data, "(data (i32.const {DATA}) \"0\")").unwrap();
-            let mut args: Vec<String> = (0..*http_params)
-                .map(|_| "(i32.const 0)".to_string())
-                .collect();
-            let last = args.len() - 1;
-            args[last] = "(local.get $a)".to_string();
-            let args = args.join(" ");
+            let args = asked_args(*http_params);
             writeln!(
                 funcs,
                 "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
@@ -617,6 +642,12 @@ impl ShimData {
             limits: StoreLimitsBuilder::new().build(),
             end: None,
         }
+    }
+}
+
+impl Default for ShimData {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

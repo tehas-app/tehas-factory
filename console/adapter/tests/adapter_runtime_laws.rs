@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use common::{
     bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Kind,
-    ShimData, C, TIMEOUT, TIMEOUT_MAYBE,
+    ShimData, ASKED, C, TIMEOUT, TIMEOUT_MAYBE,
 };
 use tehas_adapter::host;
 use tehas_adapter_api::bindings::tehas::adapter::{
@@ -468,7 +468,12 @@ impl wh::Host for AskData {
     /// The one request of the call: it leaves the host, and the answer
     /// comes after a pause long enough that the asking call is cut while
     /// its request is the last thing the call made.
-    fn request(&mut self, _req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+    fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        assert_eq!(
+            (req.origin.as_str(), req.method.as_str(), req.path.as_str()),
+            ASKED,
+            "the fixture asks the request it names"
+        );
         self.asked = true;
         std::thread::sleep(Duration::from_millis(1500));
         Ok(wh::Answer {
