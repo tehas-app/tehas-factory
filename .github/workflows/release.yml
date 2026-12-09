@@ -21,6 +21,12 @@
 #   ... .sha256, ... .minisig                  factory (console/front), static,
 #                                              which a part of the family installs
 #                                              as tehas where no tehas is
+#   plugins-default, plugins-default.minisig   the release's default vetted
+#                                              entries (api/plugins-default),
+#                                              which a chain run reads from a
+#                                              release alone
+#   plugins-blessed, plugins-blessed.minisig   the release's blessed list
+#                                              (api/plugins-blessed)
 #
 # Secrets, in the environment `release` and nowhere else: MINISIGN_SECRET_KEY,
 # the whole secret key file; MINISIGN_PASSWORD, its password, only when the key
@@ -171,6 +177,16 @@ jobs:
           front=tehas-front-$TAG-linux-x86_64
           install -m 0755 "$RUNNER_TEMP/programs/tehas-front" "$DIST/$front"
           (cd "$DIST" && sha256sum "$front" >"$front.sha256")
+      - name: the plugin lists, assets of their own
+        run: |
+          # A chain run of another repository reads the adapter's default
+          # entries and the blessed list from a release alone, so each list
+          # is published beside the archives and signed with the release key.
+          # The tarball keeps its own copy under api/.
+          for f in plugins-default plugins-blessed; do
+            [ -f "api/$f" ] || { echo "the release has no api/$f; nothing was published" >&2; exit 1; }
+            install -m 0644 "api/$f" "$DIST/$f"
+          done
       - name: sign, and check the signature with the key in the tree
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -181,7 +197,7 @@ jobs:
           key=$(mktemp "$RUNNER_TEMP/key.XXXXXX")
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
-          for f in "$DIST/tehas-$TAG-linux-x86_64.tar.gz" "$DIST/install" "$DIST/tehas-front-$TAG-linux-x86_64"; do
+          for f in "$DIST/tehas-$TAG-linux-x86_64.tar.gz" "$DIST/install" "$DIST/tehas-front-$TAG-linux-x86_64" "$DIST/plugins-default" "$DIST/plugins-blessed"; do
             [ -f "$f" ] || continue
             # A key with a password reads it from standard input; one without
             # reads nothing.
