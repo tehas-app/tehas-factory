@@ -13,10 +13,17 @@
 //! (`main-worktree/HEAD`, `ORIG_HEAD`) is refused. git runs
 //! with the settings of `crate::plugin::exec::local_git` (the work tree
 //! the clone itself, no config of the host or the system,
-//! `safe.directory` the clone alone, no hooks, no replaced objects), with
-//! no external diff and no text conversion, with literal pathspecs, and
-//! with no optional lock, so an answer writes nothing to the clone. The
-//! pinned work tree and the argv (`--no-relative`, `--full-tree`) fix the
+//! `safe.directory` the clone alone, no replaced objects, and pinned over
+//! the clone's own config: no hook, pager, editor, prompt, credential
+//! helper, signature check, file system monitor, attributes file outside
+//! the clone, external diff or transport, and no lazy fetch), with no
+//! external diff and no text conversion, with literal pathspecs, and
+//! with no optional lock, so an answer writes nothing to the clone.
+//! `git.status`, the one row that reads the work tree, also turns off
+//! every filter driver the clone's config defines, by name, so
+//! no clean or process filter runs whatever attributes name it. The laws
+//! hold that no program the clone's own config names runs for any row.
+//! The pinned work tree and the argv (`--no-relative`, `--full-tree`) fix the
 //! path lines the sections and listings are read from: each path from
 //! the top of the clone, whatever `core.worktree` or `diff.relative` the
 //! clone's own config sets. The request's shapes are checked again before
@@ -409,7 +416,8 @@ fn tree(clone: &Path, run: &str, rules: &Rules, rev: &str, path: &str) -> Result
 /// commit shows is not the product's. A merge shows what it changed
 /// against each of its parents, so a conflict's resolution is found:
 /// `-m` asks for that on every git, and the setting keeps a clone's own
-/// `log.diffMerges` from turning it into another form.
+/// `log.diffMerges` from turning it into another form. The root commit
+/// shows its paths whatever the clone's `log.showRoot`.
 fn blob(clone: &Path, rules: &Rules, sha: &str) -> Result<Answer, Reply> {
     let find = format!("--find-object={sha}");
     let out = ask(
@@ -418,6 +426,7 @@ fn blob(clone: &Path, rules: &Rules, sha: &str) -> Result<Answer, Reply> {
             "-c",
             "log.diffMerges=separate",
             "log",
+            "--no-show-signature",
             "--all",
             "--raw",
             "-m",
@@ -486,34 +495,46 @@ fn is_ancestor(clone: &Path, run: &str, ancestor: &str, rev: &str) -> Result<Ans
 /// which can move while the run reads; the left-out ones never listed. A
 /// file the clone does not track is never listed. A run's commit that is
 /// no full hash is answered unavailable, one the clone does not hold
-/// missing, and neither falls back to HEAD.
+/// missing, and neither falls back to HEAD. A clone with no work tree is
+/// answered missing: its git directory is not read as one. No filter
+/// driver of the clone's config runs: each is turned off by name.
 fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
     if !carried_sha(run) {
         return Err(unavailable("git.status: the run's commit is not a hash"));
     }
     let run = commit(clone, run, run)?;
-    let out = ask(
-        clone,
-        &[
-            "--no-optional-locks",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-relative",
-            "--name-status",
-            "-z",
-            "--no-renames",
-            "--ignore-submodules=all",
-            &run,
-            "--",
-        ],
-    )?
-    .ok_or_else(|| {
+    let no_work_tree = || {
         failure(
             ErrorName::Missing,
             "git.status: the clone has no work tree".to_string(),
         )
-    })?;
+    };
+    let git_dir = ask(clone, &["rev-parse", "--absolute-git-dir"])?
+        .map(|out| String::from_utf8_lossy(&out).trim_end().to_string())
+        .ok_or_else(no_work_tree)?;
+    match (
+        std::fs::canonicalize(&git_dir),
+        std::fs::canonicalize(clone),
+    ) {
+        (Ok(dir), Ok(top)) if dir != top => {}
+        _ => return Err(no_work_tree()),
+    }
+    let off = drivers_off(clone)?;
+    let mut args: Vec<&str> = off.iter().map(String::as_str).collect();
+    args.extend([
+        "--no-optional-locks",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--name-status",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=all",
+        &run,
+        "--",
+    ]);
+    let out = ask(clone, &args)?.ok_or_else(no_work_tree)?;
     let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
     let fields = match fields.split_last() {
         Some(([], rest)) => rest,
@@ -547,9 +568,46 @@ fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
     Ok(Answer::Changes(changes))
 }
 
+/// The `-c` settings that turn off every filter driver the clone's
+/// config defines, an included file's too: an attribute of any
+/// source names a driver only by the name config gives it, and a `-c`
+/// wins over every file. A name git cannot be given in a `-c` (one with
+/// a `=`, or not UTF-8) is refused, and so is a config git cannot list.
+fn drivers_off(clone: &Path) -> Result<Vec<String>, Reply> {
+    let listed = ask(clone, &["config", "--list", "--name-only", "-z"])?
+        .ok_or_else(|| unavailable("git.status: git could not read the clone's config"))?;
+    let mut off = Vec::new();
+    let refused =
+        || unavailable("git.status: the clone's config names a filter git cannot turn off");
+    for key in listed.split(|b| *b == 0) {
+        let Some(rest) = key.strip_prefix(b"filter.") else {
+            continue;
+        };
+        let Some((name, _)) = text(rest).and_then(|rest| rest.rsplit_once('.')) else {
+            return Err(refused());
+        };
+        if name.contains('=') {
+            return Err(refused());
+        }
+        for (var, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            let set = format!("filter.{name}.{var}={value}");
+            if !off.contains(&set) {
+                off.extend(["-c".to_string(), set]);
+            }
+        }
+    }
+    Ok(off)
+}
+
 /// `git.log`: at most `max` commits from `rev` back, those touching
 /// `path` when given, each with the paths it changed that the left-out
-/// rules leave standing. A left-out `path` is refused.
+/// rules leave standing, the root commit's too. A left-out `path` is
+/// refused.
 fn log(
     clone: &Path,
     run: &str,
@@ -572,6 +630,7 @@ fn log(
     let mut args = vec![
         "--literal-pathspecs",
         "log",
+        "--no-show-signature",
         "--no-color",
         "--no-relative",
         "--no-renames",

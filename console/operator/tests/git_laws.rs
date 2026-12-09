@@ -35,6 +35,9 @@ use tehas_plugin_api::grant::{Grant, Grants};
 use tehas_plugin_api::host::Host;
 use wasmtime::component::Component;
 
+#[path = "git_laws/programs.rs"]
+mod programs;
+
 /// The bytes of every left-out file of the clone: never in an answer.
 const SECRET: &str = "OUTSIDE-SECRET";
 
