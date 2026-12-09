@@ -840,6 +840,54 @@ fn git_diff_keeps_a_section_whose_hunk_lines_read_like_headers() {
     });
 }
 
+/// Law: `git.diff` keeps the section of a file whose name git would
+/// quote, a name that is not ASCII or holds a `"`, and still leaves out
+/// a left-out file of such a name, a name with a `\` (no listing shows
+/// one) and a name that is not UTF-8.
+#[test]
+fn git_diff_keeps_a_section_whose_name_git_quotes() {
+    use std::os::unix::ffi::OsStrExt;
+    let c = clean_clone();
+    let at = c.dir.path();
+    let names = ["café.txt", "say \"hi\".txt", "back\\slash.txt", "clé.pem"];
+    let bad = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
+    for name in names {
+        write(at, name, "one\n");
+    }
+    std::fs::write(at.join(bad), "one\n").expect("a file");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The names"]);
+    let before = git(at, &["rev-parse", "HEAD"]);
+    for name in names {
+        write(at, name, &format!("{SECRET} two\n"));
+    }
+    std::fs::write(at.join(bad), format!("{SECRET} two\n")).expect("a file");
+    write(at, "plain.txt", "two\n");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The names changed"]);
+    let after = git(at, &["rev-parse", "HEAD"]);
+    law(core_at(&c, &after), |e| {
+        let changed = diff(e, &before, &after).expect("a diff");
+        for kept in &names[..2] {
+            let header = format!("--- a/{kept}");
+            let quoted = format!("--- \"a/{}\"", kept.replace('"', "\\\""));
+            assert!(
+                changed.contains(&header) || changed.contains(&quoted),
+                "{kept}: {changed}"
+            );
+        }
+        assert!(
+            changed.contains("diff --git a/plain.txt b/plain.txt\n"),
+            "{changed}"
+        );
+        assert_eq!(changed.matches(SECRET).count(), 2, "{changed}");
+        for gone in ["pem", "bad", "slash"] {
+            assert!(!changed.contains(gone), "{gone}: {changed}");
+        }
+        Ok(())
+    });
+}
+
 /// Law: a revision that names a `HEAD` other than the leading `HEAD`
 /// read as the run's commit (the main work tree's `main-worktree/HEAD`,
 /// another work tree's `worktrees/<name>/HEAD`, a pseudo-ref such as

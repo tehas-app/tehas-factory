@@ -124,12 +124,15 @@ fn default_branch(clone: &Path) -> Result<Answer, Reply> {
 
 /// `git.diff`: the diff of two commits, each section held to the left-out
 /// rules: a section that names a left-out path, or a path the rules
-/// cannot read, goes whole.
+/// cannot read, goes whole. Names are written as they are, not as octal,
+/// so a name that is not ASCII reads as itself.
 fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Result<Answer, Reply> {
     let (base, head) = (commit(clone, run, base)?, commit(clone, run, head)?);
     let out = ask(
         clone,
         &[
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -140,7 +143,7 @@ fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Resul
         ],
     )?
     .ok_or_else(|| unavailable("git.diff: git did not diff the two commits"))?;
-    let kept = kept_sections(&String::from_utf8_lossy(&out), rules);
+    let kept = kept_sections(&out, rules);
     if kept.len() > ANSWER_MAX {
         return Err(too_large("git.diff: the diff"));
     }
@@ -149,11 +152,11 @@ fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Resul
 
 /// The sections of a diff that the left-out rules leave standing, each
 /// line as git wrote it, its line end too.
-fn kept_sections(text: &str, rules: &Rules) -> String {
+fn kept_sections(out: &[u8], rules: &Rules) -> String {
     let mut kept = String::new();
-    let mut section: Vec<&str> = Vec::new();
-    for line in text.split_inclusive('\n') {
-        if line.starts_with("diff --git ") && !section.is_empty() {
+    let mut section: Vec<&[u8]> = Vec::new();
+    for line in out.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff --git ") && !section.is_empty() {
             keep(&mut kept, &section, rules);
             section.clear();
         }
@@ -163,20 +166,29 @@ fn kept_sections(text: &str, rules: &Rules) -> String {
     kept
 }
 
-fn keep(kept: &mut String, section: &[&str], rules: &Rules) {
+fn keep(kept: &mut String, section: &[&[u8]], rules: &Rules) {
     if !left_out_section(section, rules) {
-        section.iter().for_each(|line| kept.push_str(line));
+        section
+            .iter()
+            .for_each(|line| kept.push_str(&String::from_utf8_lossy(line)));
     }
 }
 
 /// Whether a diff section names a left-out path, or a path that cannot
 /// be read from its header for sure. Only the header is read, the lines
 /// before the first `@@`: a hunk line such as `--- x` is the file's own.
+/// A header line that is not UTF-8 names a path the channel cannot carry.
 /// With no renames, `diff --git a/P b/P` names one path twice, so it is
 /// split where its halves are equal and never at the first ` b/`; the
-/// `---` and `+++` lines must name that path or `/dev/null`.
-fn left_out_section(section: &[&str], rules: &Rules) -> bool {
-    let Some((first, rest)) = section.split_first() else {
+/// `---` and `+++` lines must name that path or `/dev/null`. A name git
+/// quotes, one with a `"`, a `\` or a control character, is unquoted.
+fn left_out_section(section: &[&[u8]], rules: &Rules) -> bool {
+    let header: Option<Vec<&str>> = section
+        .iter()
+        .take_while(|line| !line.starts_with(b"@@"))
+        .map(|line| std::str::from_utf8(line).ok())
+        .collect();
+    let Some((first, rest)) = header.as_deref().and_then(<[&str]>::split_first) else {
         return true;
     };
     let Some(path) = first
@@ -185,10 +197,10 @@ fn left_out_section(section: &[&str], rules: &Rules) -> bool {
     else {
         return true;
     };
-    if rules.left_out(path) {
+    if rules.left_out(&path) {
         return true;
     }
-    for line in rest.iter().take_while(|line| !line.starts_with("@@")) {
+    for line in rest {
         let line = line.strip_suffix('\n').unwrap_or(line);
         let Some(side) = line
             .strip_prefix("--- ")
@@ -197,20 +209,78 @@ fn left_out_section(section: &[&str], rules: &Rules) -> bool {
             continue;
         };
         let side = side.strip_suffix('\t').unwrap_or(side);
+        if side == "/dev/null" {
+            continue;
+        }
+        let side = match side.strip_prefix('"') {
+            Some(quoted) => match unquote(quoted) {
+                Some((name, "")) => name,
+                _ => return true,
+            },
+            None => side.to_string(),
+        };
         let named = side.strip_prefix("a/").or_else(|| side.strip_prefix("b/"));
-        if side != "/dev/null" && named != Some(path) {
+        if named != Some(path.as_str()) {
             return true;
         }
     }
     false
 }
 
-/// The one path of `a/P b/P`, the two halves equal.
-fn one_path(names: &str) -> Option<&str> {
+/// The one path of `a/P b/P`, the two halves equal, or of
+/// `"a/P" "b/P"` as git quotes it.
+fn one_path(names: &str) -> Option<String> {
+    if let Some(quoted) = names.strip_prefix('"') {
+        let (a, rest) = unquote(quoted)?;
+        let (b, rest) = unquote(rest.strip_prefix(" \"")?)?;
+        let (a, b) = (a.strip_prefix("a/")?, b.strip_prefix("b/")?);
+        return (rest.is_empty() && a == b).then(|| a.to_string());
+    }
     let half = names.len().checked_sub(5).filter(|n| n % 2 == 0)? / 2;
     let a = names.strip_prefix("a/")?.get(..half)?;
     let b = names.get(2 + half..)?.strip_prefix(" b/")?;
-    (a == b).then_some(a)
+    (a == b).then(|| a.to_string())
+}
+
+/// A name git quoted, read from after its opening `"` to its closing
+/// one: the name, and the text after it. None when an escape is not
+/// one git writes or the name is not UTF-8.
+fn unquote(text: &str) -> Option<(String, &str)> {
+    let bytes = text.as_bytes();
+    let mut name = Vec::new();
+    let mut at = 0;
+    loop {
+        match *bytes.get(at)? {
+            b'"' => return Some((String::from_utf8(name).ok()?, text.get(at + 1..)?)),
+            b'\\' => {
+                let escaped = *bytes.get(at + 1)?;
+                at += 2;
+                name.push(match escaped {
+                    b'a' => 7,
+                    b'b' => 8,
+                    b't' => b'\t',
+                    b'n' => b'\n',
+                    b'v' => 11,
+                    b'f' => 12,
+                    b'r' => b'\r',
+                    b'"' | b'\\' => escaped,
+                    b'0'..=b'3' => {
+                        let rest = bytes.get(at..at + 2)?;
+                        if !rest.iter().all(|d| (b'0'..=b'7').contains(d)) {
+                            return None;
+                        }
+                        at += 2;
+                        (escaped - b'0') * 64 + (rest[0] - b'0') * 8 + (rest[1] - b'0')
+                    }
+                    _ => return None,
+                });
+            }
+            byte => {
+                name.push(byte);
+                at += 1;
+            }
+        }
+    }
 }
 
 /// `git.show`: one file at one commit.
@@ -734,6 +804,10 @@ mod tests {
         Rules::new(&[]).expect("the default rules")
     }
 
+    fn kept(text: &str, rules: &Rules) -> String {
+        kept_sections(text.as_bytes(), rules)
+    }
+
     #[test]
     fn a_request_of_no_shape_is_refused_and_runs_nothing() {
         // No clone is there: a request that ran git would be unavailable.
@@ -803,14 +877,42 @@ mod tests {
         let text = "diff --git a/.env b/.env\n--- a/.env\n+++ /dev/null\n-x=1\n\
                     diff --git a/ok b/ok\n--- a/ok\n+++ b/ok\n+2\n";
         assert_eq!(
-            kept_sections(text, &rules()),
+            kept(text, &rules()),
             "diff --git a/ok b/ok\n--- a/ok\n+++ b/ok\n+2\n"
         );
         let unreadable = "diff --git weird other\n--- a/weird\n+++ b/other\n+x\n";
-        assert_eq!(kept_sections(unreadable, &rules()), "");
+        assert_eq!(kept(unreadable, &rules()), "");
         let renamed = "diff --git a/.env b/x\n--- a/.env\n+++ b/x\n+x\n";
-        assert_eq!(kept_sections(renamed, &rules()), "");
-        assert_eq!(kept_sections("@@ -1 +1 @@\n-x\n", &rules()), "");
+        assert_eq!(kept(renamed, &rules()), "");
+        assert_eq!(kept("@@ -1 +1 @@\n-x\n", &rules()), "");
+    }
+
+    #[test]
+    fn a_diff_section_of_a_quoted_name_is_read_and_kept_or_left_out() {
+        let cafe = "diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\n\
+                    index 1..2 100644\n--- \"a/caf\\303\\251.txt\"\n\
+                    +++ \"b/caf\\303\\251.txt\"\n@@ -1 +1 @@\n-one\n+two\n";
+        assert_eq!(kept(cafe, &rules()), cafe);
+        let bare = "diff --git a/café.txt b/café.txt\n--- a/café.txt\n+++ b/café.txt\n+x\n";
+        assert_eq!(kept(bare, &rules()), bare);
+        let quote = "diff --git \"a/say \\\"hi\\\".txt\" \"b/say \\\"hi\\\".txt\"\n\
+                     new file mode 100644\n--- /dev/null\n+++ \"b/say \\\"hi\\\".txt\"\t\n+x\n";
+        assert_eq!(kept(quote, &rules()), quote);
+        for gone in [
+            "diff --git \"a/cl\\303\\251.pem\" \"b/cl\\303\\251.pem\"\n+x\n",
+            "diff --git a/clé.pem b/clé.pem\n--- a/clé.pem\n+++ b/clé.pem\n+x\n",
+            "diff --git \"a/x\\\"\" \"b/x\\\"\"\n--- \"a/x\\\"\"\n+++ \"b/cl\\303\\251.pem\"\n+x\n",
+            "diff --git \"a/bad\\377\" \"b/bad\\377\"\n+x\n",
+            "diff --git \"a/x\\q\" \"b/x\\q\"\n+x\n",
+            "diff --git \"a/back\\\\slash\" \"b/back\\\\slash\"\n+x\n",
+            "diff --git \"a/tab\\tx\" \"b/tab\\tx\"\n+x\n",
+            "diff --git \"a/x\" \"b/y\"\n+x\n",
+            "diff --git \"a/x\" \"b/x\" z\n+x\n",
+        ] {
+            assert_eq!(kept(gone, &rules()), "", "{gone}");
+        }
+        let raw = b"diff --git a/bad\xff b/bad\xff\n+x\ndiff --git a/ok b/ok\n+y\n";
+        assert_eq!(kept_sections(raw, &rules()), "diff --git a/ok b/ok\n+y\n");
     }
 
     #[test]
@@ -829,9 +931,9 @@ mod tests {
     fn a_hunk_line_that_reads_like_a_header_keeps_its_section() {
         let text = "diff --git a/m.sql b/m.sql\nindex 1..2 100644\n--- a/m.sql\n\
                     +++ b/m.sql\n@@ -1,2 +1,2 @@\n--- create users\n+++ x\r\n select 1;\n";
-        assert_eq!(kept_sections(text, &rules()), text);
+        assert_eq!(kept(text, &rules()), text);
         let secret = "diff --git a/s b/s\n--- a/s\n+++ b/s\n@@ -1 +1 @@\n--- a/.env\n";
-        assert_eq!(kept_sections(secret, &rules()), secret);
+        assert_eq!(kept(secret, &rules()), secret);
     }
 
     #[test]
@@ -839,16 +941,16 @@ mod tests {
         let anchored = Rules::new(&["x b/secret".to_string()]).expect("the rules");
         let binary = "diff --git a/x b/secret b/x b/secret\nnew file mode 100644\n\
                       index 0000000..85e8c90\nBinary files /dev/null and b/x b/secret differ\n";
-        assert_eq!(kept_sections(binary, &anchored), "");
+        assert_eq!(kept(binary, &anchored), "");
         let mode = "diff --git a/x b/secret b/x b/secret\nold mode 100644\nnew mode 100755\n";
-        assert_eq!(kept_sections(mode, &anchored), "");
-        let kept = "diff --git a/x b/ok b/x b/ok\nold mode 100644\nnew mode 100755\n";
-        assert_eq!(kept_sections(kept, &anchored), kept);
+        assert_eq!(kept(mode, &anchored), "");
+        let fine = "diff --git a/x b/ok b/x b/ok\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(kept(fine, &anchored), fine);
         let spaced = "diff --git a/x b/ok b/x b/ok\nindex 1..2 100644\n--- a/x b/ok\t\n\
                       +++ b/x b/ok\t\n@@ -1 +1 @@\n-a\n+b\n";
-        assert_eq!(kept_sections(spaced, &anchored), spaced);
+        assert_eq!(kept(spaced, &anchored), spaced);
         let uneven = "diff --git a/x b/y b/z\nold mode 100644\nnew mode 100755\n";
-        assert_eq!(kept_sections(uneven, &rules()), "");
+        assert_eq!(kept(uneven, &rules()), "");
     }
 
     #[test]
