@@ -15,22 +15,27 @@
 //! bytes on disk instead of a map: `missing` for no file, `refused` for a
 //! directory asked as a file (the `/state` root among them), `too-large`
 //! for a write over its cap, and `budget` for a read past the run's read
-//! pool. The
-//! fakes hold no `/state` bounds; here a write past a `/state` bound of
-//! bytes, entries or depth answers `too-large`, and one the operator
-//! cannot count `/state` for answers `unavailable`.
+//! pool. The fakes hold no `/state` bounds; here a write past a `/state`
+//! bound of bytes, entries or depth answers `too-large`, and one the
+//! operator cannot count `/state` for answers `unavailable`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{refused, Grants, Live, Name, Rel, Root, RunPath};
 use tehas_plugin_api::port::Fs;
+
+use tehas_core::lock::Held;
+
+use crate::deadline::FS_CALL;
 
 /// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
 /// It is one file's cap only; the total of `/state` is its own bound,
@@ -40,8 +45,8 @@ pub const WRITE_CAP: usize = 256 << 20;
 
 /// What one plugin's `/state` holds in all (part 1.4): 256 MiB. A write
 /// past it answers `too-large` before the disk is touched, which fails
-/// the call, not the run. The bound is checked per write, not across
-/// writes that race (see [`Fs::write`]).
+/// the call, not the run. Writes that race take turns at it (see
+/// [`Fs::write`]).
 const STATE_TOTAL: usize = 256 << 20;
 
 /// The deepest a file or directory may sit below `/state`: 64 levels.
@@ -151,6 +156,9 @@ pub struct Files {
     /// The entries `/state` holds in all: [`STATE_ENTRIES_MAX`],
     /// lowered for a law.
     state_entries: usize,
+    /// How long a write or remove of `/state` waits for another run's:
+    /// [`FS_CALL`], the deadline of the call, lowered for a law.
+    lock_wait: Duration,
 }
 
 impl Files {
@@ -167,6 +175,7 @@ impl Files {
             read,
             state_total: STATE_TOTAL,
             state_entries: STATE_ENTRIES_MAX,
+            lock_wait: FS_CALL,
         }
     }
 
@@ -189,6 +198,73 @@ impl Files {
     fn with_state_entries(mut self, count: usize) -> Files {
         self.state_entries = count;
         self
+    }
+
+    /// How long a `/state` call waits for another run's, lowered for a
+    /// law.
+    #[cfg(test)]
+    fn with_lock_wait(mut self, wait: Duration) -> Files {
+        self.lock_wait = wait;
+        self
+    }
+
+    /// The lock of `/state`, held by one write or remove at a time: the
+    /// runs of a plugin share it, and a write counts it, makes its
+    /// directories and takes them back again as one step. With `make`,
+    /// a `/state` not there yet is made to lock it, and the answer says
+    /// whether this call made it; without, a `/state` not there is None.
+    /// The wait ends at [`FS_CALL`], when the call has answered `timeout`
+    /// already. A lock of a `/state` another run took away while this one
+    /// waited is let go and taken again.
+    fn lock_state(&self, path: &RunPath, make: bool) -> Result<Option<(Held, bool)>, Error> {
+        let Some(state) = self.roots.state.as_deref() else {
+            return Ok(None);
+        };
+        let start = Instant::now();
+        loop {
+            let mut made = false;
+            if make {
+                if let Some(up) = state.parent() {
+                    fs::create_dir_all(up).map_err(unavailable(path))?;
+                }
+                match fs::create_dir(state) {
+                    Ok(()) => made = true,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(unavailable(path)(e)),
+                }
+            }
+            let mut file = match fs::File::open(state) {
+                Ok(file) => Some(file),
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !make => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(unavailable(path)(e)),
+            };
+            while let Some(open) = file.take() {
+                let opened = open.metadata().map_err(unavailable(path))?;
+                match Held::try_take(open) {
+                    Ok(held) => {
+                        let same = fs::symlink_metadata(state)
+                            .is_ok_and(|m| m.dev() == opened.dev() && m.ino() == opened.ino());
+                        if same {
+                            return Ok(Some((held, made)));
+                        }
+                    }
+                    Err((fs::TryLockError::WouldBlock, open)) => {
+                        if start.elapsed() < self.lock_wait {
+                            std::thread::sleep(Duration::from_millis(1));
+                            file = Some(open);
+                        }
+                    }
+                    Err((fs::TryLockError::Error(e), _)) => return Err(unavailable(path)(e)),
+                }
+            }
+            if start.elapsed() >= self.lock_wait {
+                return Err(Error::Timeout(format!(
+                    "{path}: another run held /state past the call's deadline of {} ms",
+                    self.lock_wait.as_millis()
+                )));
+            }
+        }
     }
 
     /// The file or directory `path` names on the operator's disk, under
@@ -301,9 +377,7 @@ impl Files {
     /// it: each parent strictly below `/state` goes while it is empty.
     /// A parent that holds something, or that the operator cannot take
     /// away, stops the walk with the file already gone; `/state` and
-    /// what is above it are never removed. Runs share `/state`, so a
-    /// write of another run into a directory taken here may answer
-    /// `unavailable`; it fails closed and keeps nothing.
+    /// what is above it are never removed.
     fn prune_empty_parents(&self, disk: &Path) {
         let Some(state) = self.roots.state.as_deref() else {
             return;
@@ -315,6 +389,89 @@ impl Files {
             }
             parent = dir.parent();
         }
+    }
+
+    /// The write of [`Fs::write`] past its pure checks, with the lock of
+    /// `/state` held for a `/state` path.
+    fn write_locked(&self, path: &RunPath, data: Vec<u8>) -> Result<(), Error> {
+        // The `/state` quota of part 1.4, kept per plugin by the one
+        // directory its runs keep files in. The write truncates its
+        // target in place (`fs::write` below), so the old copy of the
+        // target never stands on the disk beside the new bytes: only a
+        // regular file already there is taken off the used total.
+        //
+        // A write may not build a tree the walk of `/state` would
+        // later refuse: its own path holds to [`STATE_DEPTH_MAX`], and
+        // the entries it would add (the directories it must make, plus
+        // a file that is not there yet) hold `/state` to
+        // [`STATE_ENTRIES_MAX`]. Both answer before any directory is
+        // made, so a refused write leaves nothing behind.
+        if let Root::State(rel) = path.root() {
+            if let Some(dir) = self.roots.state.as_deref() {
+                let disk = self.disk(path).expect("a state path has its place");
+                let replaces = fs::symlink_metadata(&disk)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map_or(0, |m| m.len() as usize);
+                let mut adds = 0usize;
+                let mut part = dir.to_path_buf();
+                for name in rel.parts() {
+                    part.push(name);
+                    if fs::symlink_metadata(&part).is_err() {
+                        adds += 1;
+                    }
+                }
+                let (used, entries) =
+                    dir_bytes(dir, self.state_entries).map_err(|why| match why {
+                        CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
+                        CountFail::Io(why) => Error::Unavailable(format!(
+                            "{path}: the operator could not count /state: {why}"
+                        )),
+                    })?;
+                let used = used.saturating_sub(replaces);
+                if used.saturating_add(data.len()) > self.state_total {
+                    return Err(Error::TooLarge(format!(
+                        "{path}: /state holds {used} bytes of its {} total",
+                        self.state_total
+                    )));
+                }
+                if entries.saturating_add(adds) > self.state_entries {
+                    return Err(Error::TooLarge(format!(
+                        "{path}: /state holds {entries} entries of its {}",
+                        self.state_entries
+                    )));
+                }
+            }
+        }
+        if self.kind(path) == Some(Kind::Dir) {
+            return Err(refused(format!("{path} is a directory")));
+        }
+        let disk = self
+            .disk(path)
+            .ok_or_else(|| missing(format!("no root for {path}")))?;
+        // A write that fails after making directories takes them away
+        // again, deepest first and each only while empty, so a failed
+        // write leaves nothing behind. A part the disk refused was never
+        // made, nor anything below it, so those are passed over. The
+        // walk stops at `/state`, as the prune does.
+        let floor = match path.root() {
+            Root::State(_) => self.roots.state.as_deref(),
+            _ => None,
+        };
+        let made = not_made(disk.parent(), floor);
+        let wrote = disk
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&disk, data));
+        if let Err(e) = wrote {
+            for dir in made.iter().filter(|d| fs::symlink_metadata(d).is_ok()) {
+                if fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+            return Err(unavailable(path)(e));
+        }
+        Ok(())
     }
 }
 
@@ -401,102 +558,44 @@ impl Fs for Files {
         if is_state_root(path) {
             return Err(refused(format!("{path} is a directory")));
         }
-        // The `/state` quota of part 1.4, kept per plugin by the one
-        // directory its runs keep files in. The write truncates its
-        // target in place (`fs::write` below), so the old copy of the
-        // target never stands on the disk beside the new bytes: only a
-        // regular file already there is taken off the used total. The
-        // check and the write are not one locked step: writes that
-        // share a state directory can pass against the same figure,
-        // and the overshoot past the total is bounded per racing
-        // writer, each of them by [`WRITE_CAP`].
-        //
-        // A write may not build a tree the walk of `/state` would
-        // later refuse: its own path holds to [`STATE_DEPTH_MAX`], and
-        // the entries it would add (the directories it must make, plus
-        // a file that is not there yet) hold `/state` to
-        // [`STATE_ENTRIES_MAX`]. Both answer before any directory is
-        // made, so a refused write leaves nothing behind.
         if let Root::State(rel) = path.root() {
-            if let Some(dir) = self.roots.state.as_deref() {
-                if rel.parts().len() > STATE_DEPTH_MAX {
-                    return Err(Error::TooLarge(format!(
-                        "{path}: the write is {} levels below /state, past the {} levels /state may hold",
-                        rel.parts().len(),
-                        STATE_DEPTH_MAX
-                    )));
-                }
-                let disk = self.disk(path).expect("a state path has its place");
-                let replaces = fs::symlink_metadata(&disk)
-                    .ok()
-                    .filter(|m| m.is_file())
-                    .map_or(0, |m| m.len() as usize);
-                let mut adds = 0usize;
-                let mut part = dir.to_path_buf();
-                for name in rel.parts() {
-                    part.push(name);
-                    if fs::symlink_metadata(&part).is_err() {
-                        adds += 1;
-                    }
-                }
-                let (used, entries) =
-                    dir_bytes(dir, self.state_entries).map_err(|why| match why {
-                        CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
-                        CountFail::Io(why) => Error::Unavailable(format!(
-                            "{path}: the operator could not count /state: {why}"
-                        )),
-                    })?;
-                let used = used.saturating_sub(replaces);
-                if used.saturating_add(data.len()) > self.state_total {
-                    return Err(Error::TooLarge(format!(
-                        "{path}: /state holds {used} bytes of its {} total",
-                        self.state_total
-                    )));
-                }
-                if entries.saturating_add(adds) > self.state_entries {
-                    return Err(Error::TooLarge(format!(
-                        "{path}: /state holds {entries} entries of its {}",
-                        self.state_entries
-                    )));
-                }
+            if rel.parts().len() > STATE_DEPTH_MAX {
+                return Err(Error::TooLarge(format!(
+                    "{path}: the write is {} levels below /state, past the {} levels /state may hold",
+                    rel.parts().len(),
+                    STATE_DEPTH_MAX
+                )));
             }
         }
-        if self.kind(path) == Some(Kind::Dir) {
-            return Err(refused(format!("{path} is a directory")));
-        }
-        let disk = self
-            .disk(path)
-            .ok_or_else(|| missing(format!("no root for {path}")))?;
-        // A write that fails after making directories takes them away
-        // again, deepest first and each only while empty, so a failed
-        // write leaves nothing behind. A part the disk refused was never
-        // made, nor anything below it, so those are passed over. The
-        // walk stops at `/state`, as the prune does. A write of another
-        // run into a directory taken here may answer `unavailable`.
-        let floor = match path.root() {
-            Root::State(_) => self.roots.state.as_deref(),
+        // Runs of a plugin share `/state`: a write holds its lock from
+        // the count to the cleanup, so another run never makes or takes
+        // a directory in its way. A `/state` this write made to lock it
+        // goes again with a write that fails.
+        let lock = match path.root() {
+            Root::State(_) => self.lock_state(path, true)?,
             _ => None,
         };
-        let made = not_made(disk.parent(), floor);
-        let wrote = disk
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&disk, data));
-        if let Err(e) = wrote {
-            for dir in made.iter().filter(|d| fs::symlink_metadata(d).is_ok()) {
-                if fs::remove_dir(dir).is_err() {
-                    break;
-                }
-            }
-            return Err(unavailable(path)(e));
+        let wrote = self.write_locked(path, data);
+        if let (Err(_), Some((_, true)), Some(state)) = (&wrote, &lock, &self.roots.state) {
+            let _ = fs::remove_dir(state);
         }
-        Ok(())
+        drop(lock);
+        wrote
     }
 
     fn remove(&mut self, path: &RunPath) -> Result<(), Error> {
         if is_state_root(path) {
             return Err(refused(format!("{path} is a directory")));
         }
+        // A remove and its prune hold the lock of `/state` as a write
+        // does; with no `/state` there is no file in it.
+        let _lock = match path.root() {
+            Root::State(_) => match self.lock_state(path, false)? {
+                Some(lock) => Some(lock),
+                None => return Err(missing(format!("no file {path}"))),
+            },
+            _ => None,
+        };
         match self.kind(path) {
             None => Err(missing(format!("no file {path}"))),
             Some(Kind::Dir) => Err(refused(format!("{path} is a directory"))),
@@ -1679,5 +1778,112 @@ mod tests {
             top.join("plugins/p2").is_dir(),
             "the cleanup went above /state"
         );
+    }
+
+    /// Every entry under `dir`, as paths below it.
+    fn tree(dir: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(here) = stack.pop() {
+            for child in fs::read_dir(&here).expect("a directory").flatten() {
+                let at = child.path();
+                found.push(at.strip_prefix(dir).expect("below").display().to_string());
+                if child.file_type().expect("a kind").is_dir() {
+                    stack.push(at);
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn racing_runs_of_one_plugin_leave_nothing_but_their_good_files() {
+        // Runs of one plugin share its /state. Racing failed writes once
+        // left the directories another run made in their way, and enough
+        // of them filled the entry bound for good.
+        let (keep, _top, state) = plugin_state();
+        let runs = 8;
+        let rounds = 400;
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(runs));
+        let long = "x".repeat(300);
+        let racers: Vec<_> = (0..runs)
+            .map(|run| {
+                let roots = Roots {
+                    state: Some(state.clone()),
+                    ..Roots::new(keep.path().join(format!("once{run}/out")))
+                };
+                let gate = gate.clone();
+                let long = long.clone();
+                std::thread::spawn(move || {
+                    let mut files = port(roots);
+                    gate.wait();
+                    for n in 0..rounds {
+                        let failing = format!("/state/s{}/m/{long}/f", n % 16);
+                        assert!(files.write(&path(&failing), b"1".to_vec()).is_err());
+                        let good = format!("/state/g{run}/k{n}");
+                        if files.write(&path(&good), b"1".to_vec()).is_ok() && n + 1 < rounds {
+                            let _ = files.remove(&path(&good));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for racer in racers {
+            racer.join().expect("a run ended");
+        }
+        let mut good: Vec<String> = (0..runs)
+            .flat_map(|run| [format!("g{run}"), format!("g{run}/k{}", rounds - 1)])
+            .collect();
+        good.sort();
+        assert_eq!(
+            tree(&state),
+            good,
+            "the racing runs left more than their files"
+        );
+        port(Roots {
+            state: Some(state),
+            ..Roots::new(keep.path().join("later/out"))
+        })
+        .write(&path("/state/later/f"), b"1".to_vec())
+        .expect("a later write");
+    }
+
+    #[test]
+    fn a_state_held_past_the_deadline_answers_timeout_and_never_hangs() {
+        let (keep, _top, state) = plugin_state();
+        fs::create_dir_all(&state).expect("the state");
+        fs::write(state.join("kept"), b"1").expect("a kept file");
+        let wait = Duration::from_millis(200);
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_lock_wait(wait);
+        let other = fs::File::open(&state).expect("the state, as another run opens it");
+        other.lock().expect("another run's lock");
+        let start = Instant::now();
+        let wrote = files.write(&path("/state/a/f"), b"1".to_vec());
+        let took = start.elapsed();
+        assert!(matches!(&wrote, Err(Error::Timeout(_))), "{wrote:?}");
+        assert!(
+            took >= wait && took < wait * 10,
+            "the write waited {took:?}"
+        );
+        assert!(
+            !state.join("a").exists(),
+            "the write went on without the lock"
+        );
+        let removed = files.remove(&path("/state/kept"));
+        assert!(matches!(&removed, Err(Error::Timeout(_))), "{removed:?}");
+        assert!(
+            state.join("kept").exists(),
+            "the remove went on without the lock"
+        );
+        other.unlock().expect("the other run is done");
+        files
+            .write(&path("/state/a/f"), b"1".to_vec())
+            .expect("the lock let go");
+        files.remove(&path("/state/kept")).expect("the lock let go");
     }
 }
