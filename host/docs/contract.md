@@ -1737,8 +1737,8 @@ A feature is `building` or `shipped` in a release (`console/core/src/features.rs
 Only a shipped feature can be on. A building feature leaves nothing on the
 frozen surface ([the rules for 2.x](#the-rules-for-2x)), save the fields of
 an adapter's route table ([plugins](#plugins)): its switch set to
-`on`, or a line that gives one of its own settings a value, stops every
-command with exit 78 and names the feature; it adds no command, no label, no
+`on`, its selector given any value, or a line that gives one of its own
+settings a value, stops every command with exit 78 and names the feature; it adds no command, no label, no
 `--json` field and no MCP tool; and its settings, its key in `flags`, its
 commands, fields and MCP tools are not contract until the release that ships
 it. `tehas api --json` lists every feature in `flags`, `false` while it is
@@ -1950,22 +1950,31 @@ The rest is library code that nothing in core calls yet:
 
 ### adapter
 
-Building, for 2.1. Nothing of the adapter is in 2.0 save the fields of its
-route table, which are on the surface list now and ship in 2.1
-([plugins](#plugins)). Beyond them the registry only reserves its settings,
-so an instance written for 2.1 is refused here with 78 rather than loaded
-and ignored. Off by default; `TEHAS_ADAPTER=on` stops
-every command with exit 78 and says `adapter` is still being built.
+Building. Nothing of the adapter is in 2.0 save the fields of its route
+table, which are on the surface list now and ship in 2.1
+([plugins](#plugins)).
+
+The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
+role: unset or empty runs the adapter the release names as its default,
+through the adapter host. This release takes no other value: any value,
+`on`, `off`, `1` and `0` among them, and any `plugin:` form, stops every
+command with exit 78 and names `TEHAS_ADAPTER` with the reason, before any
+call or write. Values are only added within 2.x: a value refused today may
+be accepted by a later 2.x release, and a value once accepted never changes
+its meaning. `plugin:<name>@<40 lower hex>` is the planned admin pin, the
+full commit of a blessed plugin: it is not accepted yet, and its form is
+fixed only when its reading and its wiring land, as an addition named then.
+In `api/settings-rules.json` its row has the rule `selector`, no default,
+and `"building": true` until the release that ships the feature.
 
 - `tehas api --json` has `"adapter": false` in `flags`, and no word
   `adapter` in `features`.
-- The settings `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
-  `TEHAS_ADAPTER_UPSTREAM_CERT`, `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
-  `TEHAS_PLUGIN_ORIGINS_<NAME>` and `TEHAS_ADAPTER_EGRESS_DENY` are in
-  `api/settings-rules.json`, marked `"building": true`, but they are not
-  contract: a line that gives one a value stops every command with exit 78
-  and names `adapter`. A value of a shape the row refuses is refused as
-  malformed first. `TEHAS_ADAPTER=off` and empty lines load as if left out.
+- The adapter's upstream, its egress refusals and each plugin's origin are
+  a feature of their own, still being built: [adapter-upstream](#adapter-upstream).
+- The worlds `tehas:adapter` and `tehas:plugin`, and
+  `api/adapter/shapes-2.0.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
+  number of the plugin specification, 2.0.0, through 2.x: it is the
+  specification's number, not the release's.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program. What 2.1 builds, and what the adapter's parts
   promise, will be contract in the release that ships it.
@@ -1973,6 +1982,27 @@ every command with exit 78 and says `adapter` is still being built.
   identity, is host only for all of 2.x: the world holds no
   `public` export, the adapter host answers it, and no 2.x minor joins it
   to the world.
+
+### adapter-upstream
+
+Building. The upstream the adapter speaks to, its pinning and its
+certificate, the hosts its egress refuses, and each plugin's origin:
+reserved under `adapter` since 2.0, and still being built when the adapter
+ships. `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset or empty, the
+adapter speaks to GitHub directly.
+
+- `tehas api --json` has `"adapter-upstream": false` in `flags`, and no
+  word `adapter-upstream` in `features`.
+- The settings `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+  `TEHAS_ADAPTER_UPSTREAM_CERT`, `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
+  `TEHAS_PLUGIN_ORIGINS_<NAME>` and `TEHAS_ADAPTER_EGRESS_DENY` are in
+  `api/settings-rules.json`, marked `"building": true`, but they are not
+  contract: a line that gives one a value stops every command with exit 78
+  and names `adapter-upstream`. A value of a shape the row refuses is
+  refused as malformed first. Empty lines load as if left out.
+- No command, no label, no `--json` field of another command, no MCP tool,
+  no unit, no program. Its settings become public by an addition in the
+  release that publishes them.
 
 ### work-orders
 
@@ -2221,7 +2251,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The request is written |
-| 1 | The read of GitHub failed, took more than 20 seconds or named no pull request, which writes nothing, or the request could not be written |
+| 1 | The read of GitHub failed, took more than 20 seconds or named no pull request, or the adapter cannot run now, which writes nothing; or the request could not be written |
 | 3 | It is not a pull request the factory refreshes, or it does not conflict; nothing is written |
 | 64 | No `--pr`, or N is not a whole number above 0 |
 | 78 | The settings are missing or malformed, or `tehas-dispatch` is not installed or cannot run |
@@ -2286,7 +2316,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The poll ran, or there was nothing to do, or `--soon` wrote its file |
-| 1 | A call to GitHub failed or could not be read, the state store could not be read, systemd cannot load the cycle unit, a cycle could not be started, or `--soon` could not write its file |
+| 1 | A call to GitHub failed or could not be read, the adapter cannot run now, the state store could not be read, systemd cannot load the cycle unit, a cycle could not be started, or `--soon` could not write its file |
 | 64 | An argument it does not know; no poll |
 | 78 | The settings are missing or malformed, or the dispatcher or the state store is not installed or cannot be used |
 
@@ -2392,7 +2422,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | 0 | Every label is there and every granting label is pinned |
-| 1 | A label could not be made, or a granting label could not be pinned or is not the pinned one |
+| 1 | A label could not be made, a granting label could not be pinned or is not the pinned one, or the adapter cannot run now |
 | 64 | Any argument |
 | 78 | The settings are missing or malformed |
 
@@ -2429,7 +2459,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | 0 | The check passed, or the writes were printed |
-| 1 | No token could be had, it does not reach `TEHAS_REPO`, or no home is set |
+| 1 | No token could be had, it does not reach `TEHAS_REPO`, no home is set, or the adapter cannot run now; and from 2.1 `tehas github writes` always, with a reason in plain words |
 | 64 | An argument it does not know |
 | 78 | Settings that are missing, malformed or name no app |
 
