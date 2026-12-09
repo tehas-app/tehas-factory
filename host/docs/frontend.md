@@ -799,6 +799,21 @@ boundary.
     nonce. A load that changed before the run ends gets nothing of it.
   - `error`: a message of the view dropped, by `code`, with the element's own
     `text`, never words of the view.
+  - The annex relay, for an embedded UI plugin only (a plugin read under an
+    annex whose manifest names that annex in `requires.annex`): the view
+    sends `request` `{id, method, path, body?}` and `subscribe` `{id, path}`;
+    the element answers with `response` `{id, status, body}`, one `event`
+    `{id, name, data}` per event of a stream, and one `end` `{id, why}` when
+    the stream stops. The host relays a call only to the plugin's own annex,
+    over the annex's bridge with the annex key; the view never holds the
+    annex key or the person's credential, and the frame keeps
+    `connect-src 'none'`. A path is relative to the annex's own API root,
+    never an absolute address: the host refuses one that is not, and a
+    refused read ends its stream with `why` `refused`. `why` says `refused`,
+    `lost` (the annex's stream dropped), `closed` (the host closed it: a new
+    load, off, sign out) or `down` (the annex is not reachable); a view
+    reads a word it does not know as an end. Until the relay ships, the
+    element answers these five types with `unknown`.
   - Each nonce is single use and revokes the one issued before it. A replay,
     a revoked nonce, one of another load or a press before `ready` is
     refused with `nonce`.
@@ -809,6 +824,12 @@ boundary.
     (`too-large`, `too-many`, `busy`). An `output`
     or an `answer` is at most 1 MiB: the page's output past it is refused,
     and an answer past it is `failed`.
+  - The relay's limits: a `request` or a `subscribe` counts toward `RATE`
+    and `LOAD_MAX` as every message of the view does, and a whole one is at
+    most 16777216 bytes as JSON. A `response`, an `event` and an `end` are
+    at most `HOST_MAX` bytes each. An id is 1 to 32 characters of letters,
+    digits, underscore and dash, unique among the open calls and streams of
+    the load.
   - Anything else is refused: a message that is not plain JSON data, nests
     deeper than 32, has a field its schema does not name, a transferred port
     or a key `__proto__` is `malformed`, and a type the element does not take
