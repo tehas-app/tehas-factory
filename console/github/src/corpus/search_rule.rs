@@ -225,9 +225,8 @@ fn one_repository(q: &str, repo: &str) -> bool {
         }
         let mut rest = value;
         loop {
-            let item = if rest.starts_with('"') {
-                let end = rest[1..].find('"').map_or(rest.len(), |k| k + 2);
-                &rest[..end]
+            let item = if let Some(inside) = rest.strip_prefix('"') {
+                &rest[..inside.find('"').map_or(rest.len(), |k| k + 2)]
             } else {
                 rest.split(',').next().unwrap_or("")
             };
