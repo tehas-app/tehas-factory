@@ -2185,51 +2185,59 @@ fn commit(text: String) -> Got<CommitId> {
     CommitId::new(text).map_err(|_| from::MALFORMED)
 }
 
-/// The authority a remote names: the host its text gives, without user
-/// info, port, path or scheme, as the three forms a {@link GitRemote}
-/// takes hold it. `None` where the text names no host the rule could
-/// judge: no host, or user info on the one form that has no user to strip.
+/// The authority a remote names: the host its text gives, with its port
+/// and without user info, path or scheme, as the three forms a
+/// {@link GitRemote} takes hold it. The authority ends where git ends it:
+/// at the first `/`, `?` or `#` of a URL, at the first `:` of the short
+/// `user@host:path` form, and the user is taken off inside it alone.
+/// `None` where the text names no host the rule could judge: no host, a
+/// backslash anywhere (the URL reader takes it for `/`), an authority with
+/// a character outside letters, digits and `.:@_-`, or user info on the
+/// one form that has no user to strip.
 fn remote_authority(text: &str) -> Option<String> {
-    let (rest, colon_ends_host) = if let Some(rest) = text.strip_prefix("https://") {
-        if rest.contains('@') {
+    if text.contains('\\') {
+        return None;
+    }
+    let url_ends: &[char] = &['/', '?', '#'];
+    let host = if let Some(rest) = text.strip_prefix("https://") {
+        let authority = rest.split(url_ends).next()?;
+        if !authority_chars(authority) || authority.contains('@') {
             return None;
         }
-        (rest, false)
+        authority
     } else if let Some(rest) = text.strip_prefix("ssh://") {
-        (
-            match rest.rsplit_once('@') {
-                Some((_, host)) => host,
-                None => rest,
-            },
-            false,
-        )
+        let authority = rest.split(url_ends).next()?;
+        if !authority_chars(authority) {
+            return None;
+        }
+        authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host)
     } else {
-        // The short `user@host:path` form: a user before the host, and a
-        // colon after it, or the text names no host.
-        (
-            match text.split_once('@') {
-                Some((user, rest))
-                    if !user.is_empty() && !user.contains(':') && rest.contains(':') =>
-                {
-                    rest
-                }
-                _ => return None,
-            },
-            true,
-        )
+        // The short form: a user, an `@` and the host before the first
+        // colon, which opens the path.
+        let (authority, path) = text.split_once(':')?;
+        let (user, host) = authority.rsplit_once('@')?;
+        if !authority_chars(authority) || user.is_empty() || path.is_empty() {
+            return None;
+        }
+        host
     };
     // A URL carries its port with its host: the gate's rule compares the
-    // port too, so it is kept. In the short form a colon ends the host
-    // and opens the path.
-    let ends: &[char] = if colon_ends_host {
-        &['/', '?', '#', ':']
-    } else {
-        &['/', '?', '#']
-    };
-    rest.split(ends)
-        .next()
-        .filter(|a| !a.is_empty())
-        .map(str::to_string)
+    // port too, so it is kept.
+    let name = host.split(':').next().unwrap_or("");
+    if name.is_empty() {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+/// Whether every character of a remote's authority is one a host name, a
+/// port or a plain user may hold: no percent sign, no backslash, no space.
+fn authority_chars(authority: &str) -> bool {
+    authority
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'@' | b'_' | b'-'))
 }
 
 /// Whether a remote's text names a host this host may serve. Each allowed
@@ -3105,6 +3113,8 @@ mod laws {
             "https://good.example:443/tehas-app/tehas-factory.git",
             "ssh://git@good.example/tehas-app/tehas-factory.git",
             "ssh://good.example/tehas-app/tehas-factory.git",
+            "ssh://git@GOOD.example/tehas-app/tehas-factory.git",
+            "ssh://git@good.example/o/p.git",
             "git@good.example:tehas-app/tehas-factory.git",
         ] {
             assert!(remote_holds(&allowed, text), "the rule refused {text}");
@@ -3123,6 +3133,22 @@ mod laws {
             "https://[::1]/tehas-app/tehas-factory.git",
             "ssh://git@evil.example/tehas-app/tehas-factory.git",
             "git@evil.example:tehas-app/tehas-factory.git",
+            "ssh://evil.example/x@good.example/repo.git",
+            "ssh://git@evil.example/o/p@good.example",
+            "ssh://evil.example?@good.example/",
+            "https://good.example\\.evil.example/o/p.git",
+            "ssh://evil.example#@good.example/r",
+            "ssh://git@good.example@evil.example/r",
+            "ssh://good.example%2f@evil.example/r",
+            "ssh://git@good.example\\@evil.example/r",
+            "ssh://@/r",
+            "ssh:///r",
+            "https://",
+            "git@good.example@evil.example:o/p",
+            "git@evil.example/x@good.example:o/p",
+            "@good.example:o/p",
+            "git@good.example:",
+            "git@:o/p",
             "not a remote at all",
             "",
         ] {
