@@ -161,7 +161,10 @@ pub struct Recorded {
 }
 
 /// The `record` step, or the exit status. A driver `asked` for by hand wins
-/// over the approval's; with neither the driver is classic.
+/// over the approval's; with neither, or with a record that names no driver,
+/// the environment's `TEHAS_DRIVER` says. A record that names no driver is
+/// the four words that read as classic because nothing was said: those, and
+/// no record at all, leave the choice to the environment.
 pub fn record(
     home: &Path,
     issue: u64,
@@ -170,9 +173,14 @@ pub fn record(
 ) -> Result<Recorded, i32> {
     let n = issue.to_string();
     let (file, why) = read_record(home, &n, attempt);
+    let of_env = || Driver::default_of(&std::env::var("TEHAS_DRIVER").unwrap_or_default());
     let bound = match file.as_deref().and_then(record_value) {
-        Some(r) => Driver::of_record(&r),
-        None => Some(Driver::Classic),
+        Some(r) => match r.get("driver") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => Some(of_env()),
+            Some(Value::String(s)) if s.is_empty() => Some(of_env()),
+            _ => Driver::of_record(&r),
+        },
+        None => Some(of_env()),
     };
     let Some(driver) = asked.or(bound) else {
         if let Some(f) = &file {
