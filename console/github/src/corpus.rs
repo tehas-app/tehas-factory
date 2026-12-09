@@ -814,7 +814,7 @@ mod tests {
             one_repository(q, repo)
         }
 
-        pub(super) fn found(text: &str) -> Vec<String> {
+        pub(super) fn found(text: &str) -> Option<Vec<String>> {
             searched(text)
         }
     }
