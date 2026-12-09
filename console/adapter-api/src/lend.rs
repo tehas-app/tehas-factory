@@ -8,13 +8,17 @@
 //! each way, so the renewal question rides the call's own connection and
 //! no other, and the handle of the call in flight, which only the thread
 //! serving that call may take. Outside a call it has no token and asks
-//! nothing. A renewal is asked at most once a call, waits no longer than
-//! the request it serves has, and is taken only where the new token
-//! clears the renewal window. Every doubt is no token: the gate then
-//! sends nothing that needs one (10.7). The secret of every token lent on
-//! the connection is watched for in answers until the token expires.
+//! nothing. A renewal is asked at most once a call, its answer must be
+//! in whole before the request it serves must leave, and it is taken only
+//! where the new token clears the renewal window. An answer that had not
+//! begun by then is read and put aside as the call ends, within the time
+//! a callback is given; any other late answer closes the connection.
+//! Every doubt is no token: the gate then sends nothing that needs one
+//! (10.7). The secret of every token lent on the connection is watched
+//! for in answers until the token expires; where the watch is full of
+//! tokens still valid, a call is lent no token rather than one forgotten.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
@@ -43,8 +47,8 @@ struct Inner {
     watch: Mutex<Vec<Token>>,
 }
 
-/// The most tokens the desk watches for at once. Past it the one that
-/// expires first goes.
+/// The most tokens the desk watches for at once. Past it a call is lent
+/// no token.
 const WATCHED: usize = 64;
 
 /// The handle of the call in flight.
@@ -67,6 +71,17 @@ struct Line {
     /// A renewal left the connection out of step: it is closed after the
     /// call.
     broken: bool,
+    /// A renewal whose answer had not begun in its time: the call it was
+    /// asked in, and when its answer is due at the latest.
+    owed: Option<(u64, Instant)>,
+}
+
+/// Why no whole frame came in its time.
+enum Missed {
+    /// Not a byte of it: the connection is still in step.
+    Nothing,
+    /// Part of it, or one that does not read: out of step.
+    Broken,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -113,7 +128,49 @@ impl Line {
         let mut buffer = vec![0u8; 4 + len];
         buffer[..4].copy_from_slice(&head);
         self.stream.read_exact(&mut buffer[4..]).ok()?;
-        let frame = frame::decode(&buffer).ok()?;
+        self.take(&buffer)
+    }
+
+    /// One frame in, whole by `by`, however its bytes are spread.
+    fn recv_by(&mut self, by: Instant) -> Result<Frame, Missed> {
+        let mut head = [0u8; 4];
+        match self.fill_by(&mut head, by) {
+            Ok(()) => {}
+            Err(0) => return Err(Missed::Nothing),
+            Err(_) => return Err(Missed::Broken),
+        }
+        let len = u32::from_be_bytes(head) as usize;
+        if len > frame::MAX_FRAME {
+            return Err(Missed::Broken);
+        }
+        let mut buffer = vec![0u8; 4 + len];
+        buffer[..4].copy_from_slice(&head);
+        self.fill_by(&mut buffer[4..], by)
+            .map_err(|_| Missed::Broken)?;
+        self.take(&buffer).ok_or(Missed::Broken)
+    }
+
+    /// `buf` filled by `by`: each read waits no longer than what is left.
+    /// Err holds how many bytes came.
+    fn fill_by(&mut self, buf: &mut [u8], by: Instant) -> Result<(), usize> {
+        let mut n = 0;
+        while n < buf.len() {
+            let left = by.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.stream.set_read_timeout(Some(left)).is_err() {
+                return Err(n);
+            }
+            match self.stream.read(&mut buf[n..]) {
+                Ok(0) => return Err(n),
+                Ok(k) => n += k,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return Err(n),
+            }
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, buffer: &[u8]) -> Option<Frame> {
+        let frame = frame::decode(buffer).ok()?;
         self.in_bound.take(&frame, &mut self.calls).ok()?;
         Some(frame)
     }
@@ -156,23 +213,42 @@ impl Line {
     }
 
     /// The caller's fresh handle for the handle `id` of call `call`, asked
-    /// on this connection and waited for no longer than `wait`: None where
-    /// the caller refuses. No answer in time, or one that is not the
-    /// call's own callback, leaves the connection out of step.
-    fn renew(&mut self, call: u64, id: u64, wait: Duration) -> Option<(u64, Token)> {
+    /// on this connection and in whole by `by`: None where the caller
+    /// refuses. An answer not begun by then is owed, and put aside as the
+    /// call ends. Part of one, or one that is not the call's own
+    /// callback, leaves the connection out of step.
+    fn renew(&mut self, call: u64, id: u64, by: Instant) -> Option<(u64, Token)> {
         let ask = Body::map(vec![
             ("why".to_string(), Item::Text("token".to_string())),
             ("id".to_string(), Item::Int(i64::try_from(id).ok()?)),
         ]);
-        let answer = self
-            .send(Kind::Callback, call, ask)
-            .and_then(|()| self.recv(wait))
-            .filter(|f| f.kind == Kind::Callback && f.call == call);
-        let Some(answer) = answer else {
+        if self.send(Kind::Callback, call, ask).is_none() {
             self.broken = true;
             return None;
-        };
-        handle_of(&answer.body.item_of())
+        }
+        let due = Instant::now() + ANSWER_WAIT;
+        match self.recv_by(by.min(due)) {
+            Ok(f) if f.kind == Kind::Callback && f.call == call => handle_of(&f.body.item_of()),
+            Err(Missed::Nothing) => {
+                self.owed = Some((call, due));
+                None
+            }
+            _ => {
+                self.broken = true;
+                None
+            }
+        }
+    }
+
+    /// The answer of a renewal owed, read and put aside by the time it
+    /// was due; none by then leaves the connection out of step.
+    fn settle(&mut self) {
+        if let Some((call, due)) = self.owed.take() {
+            let answered = self
+                .recv_by(due)
+                .is_ok_and(|f| f.kind == Kind::Callback && f.call == call);
+            self.broken |= !answered;
+        }
     }
 }
 
@@ -198,6 +274,7 @@ impl Desk {
             in_bound: Direction::new(),
             calls: Calls::new(),
             broken: false,
+            owed: None,
         });
     }
 
@@ -230,11 +307,10 @@ impl Desk {
         lock(&self.inner.line).as_ref().is_some_and(|l| l.broken)
     }
 
-    /// Call `call` is in flight on this thread, with the handle it lent.
+    /// Call `call` is in flight on this thread, with the handle it lent:
+    /// none where the watch has no room for its token.
     pub(crate) fn open(&self, call: u64, lent: Option<(u64, Token)>) {
-        if let Some((_, token)) = &lent {
-            self.watch(token);
-        }
+        let lent = lent.filter(|(_, token)| self.watch(token));
         *lock(&self.inner.live) = lent.map(|(id, token)| Live {
             call,
             id,
@@ -244,23 +320,36 @@ impl Desk {
         });
     }
 
-    /// `token` is watched for until it expires.
-    fn watch(&self, token: &Token) {
+    /// `token` is watched for until it expires: false, with nothing
+    /// forgotten, where the watch is full of tokens still valid.
+    fn watch(&self, token: &Token) -> bool {
         let now = now_secs();
         let mut watch = lock(&self.inner.watch);
-        watch.retain(|t| t.until.secs() > now && t.secret.expose() != token.secret.expose());
-        if watch.len() >= WATCHED {
-            let first = (0..watch.len()).min_by_key(|&i| watch[i].until.secs());
-            if let Some(i) = first {
-                watch.remove(i);
+        watch.retain(|t| t.until.secs() > now);
+        let same = watch
+            .iter_mut()
+            .find(|t| t.secret.expose() == token.secret.expose());
+        if let Some(t) = same {
+            if token.until.secs() > t.until.secs() {
+                *t = token.clone();
             }
+            return true;
+        }
+        if watch.len() >= WATCHED {
+            return false;
         }
         watch.push(token.clone());
+        true
     }
 
-    /// The call in flight ended: its handle is dropped.
+    /// The call in flight ended: its handle is dropped, and the answer of
+    /// a renewal it owes is put aside.
     pub(crate) fn close(&self) {
         *lock(&self.inner.live) = None;
+        self.line(|line| {
+            line.settle();
+            Some(())
+        });
     }
 }
 
@@ -269,9 +358,10 @@ impl Keys for Desk {
     /// first when less than the renewal time is left. None outside a call
     /// and on another thread than the call's. None too, asking nothing,
     /// where no time is left before `by`. A renewal is asked once a call
-    /// and waited for until `by` at most; one refused, unanswered in time,
-    /// or bringing a token that does not clear the renewal window drops
-    /// the handle: the gate then sends nothing.
+    /// and its answer must be in whole by `by`; one refused, unanswered in
+    /// time, bringing a token that does not clear the renewal window, or
+    /// one the watch has no room for drops the handle: the gate then
+    /// sends nothing.
     fn factory(&mut self, _call: &str, by: Instant) -> Option<Token> {
         let me = std::thread::current().id();
         // The round trip is made without the handle's lock: the watch
@@ -292,17 +382,17 @@ impl Keys for Desk {
         if left.is_zero() {
             return None;
         }
-        let fresh = self.line(|line| line.renew(call, id, left.min(ANSWER_WAIT)));
+        let fresh = self.line(|line| line.renew(call, id, by));
         let mut live = lock(&self.inner.live);
         // Only this thread opens and closes the call, so it is still the
         // one in flight; the check keeps that true if it ever is not.
         let l = live.as_mut().filter(|l| l.call == call && l.thread == me)?;
         l.renewed = true;
-        let Some((id, token)) = fresh.filter(|(_, t)| self.clears(t)) else {
+        let fresh = fresh.filter(|(_, t)| self.clears(t) && self.watch(t));
+        let Some((id, token)) = fresh else {
             *live = None;
             return None;
         };
-        self.watch(&token);
         l.id = id;
         l.token = token.clone();
         Some(token)

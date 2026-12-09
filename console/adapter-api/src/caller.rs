@@ -6,8 +6,9 @@
 //! acks every chunk, and answers the host's `callback` questions on the
 //! call's own id (10.2): today the only question is a token renewal. A
 //! caller with no token to give answers refused, and the host then drops
-//! the call's handle and sends nothing that needs the token; a renewal
-//! left unanswered in time closes the connection. Nothing here invents a
+//! the call's handle and sends nothing that needs the token. An answer
+//! too late for its request is put aside, and one later than the time a
+//! callback is given closes the connection. Nothing here invents a
 //! second protocol: what the host answers is the host's word alone, and
 //! a host that is down, silent or unreadable is never read as allow.
 
