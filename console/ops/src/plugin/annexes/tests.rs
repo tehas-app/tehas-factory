@@ -3,8 +3,8 @@
 //! finding with its reason and leaving no embedded standing, a full
 //! delivery of two annexes standing embedded, and an annex turned off
 //! ending it. The trees are built on disk with this account's owner and
-//! the modes industry pushes them with; another owner is the seam of the
-//! uid the reader is given.
+//! group and the modes industry pushes them with; another owner or group
+//! is the seam of the uid and gid the reader is given.
 
 use super::*;
 use std::fs;
@@ -201,16 +201,21 @@ fn uid(instance: &Path) -> Option<u32> {
     Some(fs::metadata(instance).unwrap().uid())
 }
 
+/// This account's gid, as the instance folder's group answers it.
+fn gid(instance: &Path) -> Option<u32> {
+    Some(fs::metadata(instance).unwrap().gid())
+}
+
 /// The reader run over `instance` as the update runs it, as the account
-/// `uid`.
-fn delivered_as(instance: &Path, uid: Option<u32>) -> Delivered {
-    let (blessing, said) = super::super::vouched::held(instance, uid, None);
+/// `uid` of the group `gid`.
+fn delivered_as(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Delivered {
+    let (blessing, said) = super::super::vouched::held(instance, uid, gid);
     assert_eq!(said, None, "the vouched set reads");
-    read(instance, &blessing, uid)
+    read(instance, &blessing, uid, gid)
 }
 
 fn delivered(instance: &Path) -> Delivered {
-    delivered_as(instance, uid(instance))
+    delivered_as(instance, uid(instance), gid(instance))
 }
 
 /// The standing of `annex`'s plugin `name`: Ok embedded, Err why not.
@@ -363,14 +368,31 @@ fn a_tree_of_another_owner_is_refused() {
     // folder and file of the tree is another owner's.
     let instance = world("annexes-owner");
     let other = uid(&instance).map(|u| u + 1);
-    let blessing = super::super::vouched::held(&instance, uid(&instance), None).0;
-    let d = read(&instance, &blessing, other);
+    let blessing = super::super::vouched::held(&instance, uid(&instance), gid(&instance)).0;
+    let d = read(&instance, &blessing, other, gid(&instance));
     for annex in [OBEYA, KANBAN] {
         refused(&d, annex, "annexes is not owned by this account");
     }
     // No uid known: nothing is this account's.
-    let d = read(&instance, &blessing, None);
+    let d = read(&instance, &blessing, None, gid(&instance));
     refused(&d, OBEYA, "is not owned by this account");
+}
+
+#[test]
+fn a_tree_of_the_right_user_and_another_group_is_refused() {
+    // The seam: the reader is told it runs as this user of another group,
+    // so every folder and file of the tree is this user's and another
+    // group's (the layout: owned by the factory user and group).
+    let instance = world("annexes-group");
+    let (uid, other) = (uid(&instance), gid(&instance).map(|g| g + 1));
+    let blessing = super::super::vouched::held(&instance, uid, gid(&instance)).0;
+    let d = read(&instance, &blessing, uid, other);
+    for annex in [OBEYA, KANBAN] {
+        refused(&d, annex, "annexes is not of this account's group");
+    }
+    // No gid known: nothing is this account's group.
+    let d = read(&instance, &blessing, uid, None);
+    refused(&d, OBEYA, "is not of this account's group");
 }
 
 #[test]

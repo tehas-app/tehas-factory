@@ -90,13 +90,19 @@ pub(super) struct Delivered {
 }
 
 /// The annex folders of `instance` read against `blessing`'s vouched set,
-/// as the account `uid` (with no uid known nothing is this account's).
-/// Only the folders the set names are read; each other is named and left.
-/// The caller reads nothing with the plugin feature off.
-pub(super) fn read(instance: &Path, blessing: &Blessing, uid: Option<u32>) -> Delivered {
+/// as the account `uid` of the group `gid` (with either not known nothing
+/// is this account's). Only the folders the set names are read; each other
+/// is named and left. The caller reads nothing with the plugin feature off.
+pub(super) fn read(
+    instance: &Path,
+    blessing: &Blessing,
+    uid: Option<u32>,
+    gid: Option<u32>,
+) -> Delivered {
+    let who = Account { uid, gid };
     let mut out = Delivered::default();
     let vouched = blessing.vouched_annexes();
-    let top = annexes(instance, uid);
+    let top = annexes(instance, who);
     let present: BTreeSet<&str> = match &top {
         Ok(Some((_, names))) => names.iter().map(String::as_str).collect(),
         _ => BTreeSet::new(),
@@ -110,7 +116,7 @@ pub(super) fn read(instance: &Path, blessing: &Blessing, uid: Option<u32>) -> De
     for v in &vouched {
         let read = match &top {
             Err(why) => Err(why.clone()),
-            Ok(Some((dir, _))) if present.contains(v.annex) => annex(dir, v, uid),
+            Ok(Some((dir, _))) if present.contains(v.annex) => annex(dir, v, who),
             // An annex package with no plugins may come with no folder.
             _ if v.plugins.is_empty() => continue,
             _ => Err(format!("it has no folder {FOLDER}/{}", v.annex)),
@@ -174,11 +180,19 @@ fn delivery(
     }
 }
 
+/// The account the tree must be owned by: its user and its group, each
+/// None when it is not known (and then nothing is this account's).
+#[derive(Clone, Copy)]
+struct Account {
+    uid: Option<u32>,
+    gid: Option<u32>,
+}
+
 /// The folder of annexes, open and judged, with the names it holds; None
 /// when there is none.
 type Top = Option<(OwnedFd, Vec<String>)>;
 
-fn annexes(instance: &Path, uid: Option<u32>) -> Result<Top, String> {
+fn annexes(instance: &Path, who: Account) -> Result<Top, String> {
     // The instance folder is where the settings put it; below it nothing
     // is followed.
     let base = open(
@@ -187,7 +201,7 @@ fn annexes(instance: &Path, uid: Option<u32>) -> Result<Top, String> {
         Mode::empty(),
     )
     .map_err(|e| format!("the instance folder cannot be read: {e}"))?;
-    let dir = match folder(&base, FOLDER, FOLDER, uid) {
+    let dir = match folder(&base, FOLDER, FOLDER, who) {
         Ok(d) => d,
         Err(Fault::Absent) => return Ok(None),
         Err(f) => return Err(f.why(FOLDER)),
@@ -227,7 +241,7 @@ enum Kind {
 /// The entry `name` of the open folder `dir`, shown as `shown`, opened
 /// without following a link and without opening it for reading, and
 /// judged on that handle.
-fn judge(dir: &OwnedFd, name: &str, shown: &str, uid: Option<u32>) -> Result<(Kind, Stat), Fault> {
+fn judge(dir: &OwnedFd, name: &str, shown: &str, who: Account) -> Result<(Kind, Stat), Fault> {
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let fd = match openat(dir, name, flags, Mode::empty()) {
         Ok(fd) => fd,
@@ -235,14 +249,14 @@ fn judge(dir: &OwnedFd, name: &str, shown: &str, uid: Option<u32>) -> Result<(Ki
         Err(e) => return Err(Fault::Refused(format!("{shown} cannot be read: {e}"))),
     };
     let st = fstat(&fd).map_err(|e| Fault::Refused(format!("{shown} cannot be read: {e}")))?;
-    let kind = held(&st, shown, uid).map_err(Fault::Refused)?;
+    let kind = held(&st, shown, who).map_err(Fault::Refused)?;
     Ok((kind, st))
 }
 
 /// The rules of the instance files on one handle's stat: a link, anything
 /// but a regular file or a folder, another owner, a mode group or others
 /// can write, and a file with more than one link are refused.
-fn held(st: &Stat, shown: &str, uid: Option<u32>) -> Result<Kind, String> {
+fn held(st: &Stat, shown: &str, who: Account) -> Result<Kind, String> {
     let kind = match FileType::from_raw_mode(st.st_mode) {
         FileType::Symlink => {
             return Err(format!(
@@ -257,7 +271,7 @@ fn held(st: &Stat, shown: &str, uid: Option<u32>) -> Result<Kind, String> {
             ))
         }
     };
-    if uid != Some(st.st_uid) {
+    if who.uid != Some(st.st_uid) {
         return Err(format!("{shown} is not owned by this account"));
     }
     if st.st_mode & 0o022 != 0 {
@@ -276,7 +290,7 @@ fn reopen(
     dir: &OwnedFd,
     name: &str,
     shown: &str,
-    uid: Option<u32>,
+    who: Account,
     judged: &Stat,
     flags: OFlags,
 ) -> Result<(OwnedFd, Stat), Fault> {
@@ -289,7 +303,7 @@ fn reopen(
     )
     .map_err(cannot)?;
     let st = fstat(&fd).map_err(cannot)?;
-    held(&st, shown, uid).map_err(Fault::Refused)?;
+    held(&st, shown, who).map_err(Fault::Refused)?;
     if (st.st_dev, st.st_ino) != (judged.st_dev, judged.st_ino) {
         return Err(Fault::Refused(format!("{shown} changed while it was read")));
     }
@@ -297,15 +311,15 @@ fn reopen(
 }
 
 /// The folder `name` of `dir`, judged, then opened for listing.
-fn folder(dir: &OwnedFd, name: &str, shown: &str, uid: Option<u32>) -> Result<OwnedFd, Fault> {
-    let (kind, st) = judge(dir, name, shown, uid)?;
+fn folder(dir: &OwnedFd, name: &str, shown: &str, who: Account) -> Result<OwnedFd, Fault> {
+    let (kind, st) = judge(dir, name, shown, who)?;
     if kind != Kind::Folder {
         return Err(Fault::Refused(format!(
             "{shown} is a file, where a folder belongs"
         )));
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY;
-    Ok(reopen(dir, name, shown, uid, &st, flags)?.0)
+    Ok(reopen(dir, name, shown, who, &st, flags)?.0)
 }
 
 /// The regular file `name` of `dir`, judged, then opened and read whole
@@ -315,17 +329,17 @@ fn regular(
     dir: &OwnedFd,
     name: &str,
     shown: &str,
-    uid: Option<u32>,
+    who: Account,
     max: u64,
 ) -> Result<Vec<u8>, Fault> {
-    let (kind, st) = judge(dir, name, shown, uid)?;
+    let (kind, st) = judge(dir, name, shown, who)?;
     if kind != Kind::File {
         return Err(Fault::Refused(format!(
             "{shown} is a folder, where a file belongs"
         )));
     }
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY;
-    let (fd, st) = reopen(dir, name, shown, uid, &st, flags)?;
+    let (fd, st) = reopen(dir, name, shown, who, &st, flags)?;
     if u64::try_from(st.st_size).map_or(true, |n| n > max) {
         return Err(Fault::Over);
     }
@@ -368,9 +382,9 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
 
 /// One vouched annex's folder read, and its package read under the tag's
 /// release; Err the first reason it is refused.
-fn annex(top: &OwnedFd, v: &VouchedAnnex, uid: Option<u32>) -> Result<Package, String> {
+fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<Package, String> {
     let shown = format!("{FOLDER}/{}", v.annex);
-    let dir = match folder(top, v.annex, &shown, uid) {
+    let dir = match folder(top, v.annex, &shown, who) {
         Ok(d) => d,
         Err(Fault::Absent) => return Err(format!("it has no folder {shown}")),
         Err(f) => return Err(f.why(&shown)),
@@ -383,7 +397,7 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, uid: Option<u32>) -> Result<Package, S
         }
     }
     let key_shown = format!("{shown}/{KEY}");
-    let key = match regular(&dir, KEY, &key_shown, uid, KEY_MAX) {
+    let key = match regular(&dir, KEY, &key_shown, who, KEY_MAX) {
         Ok(k) => k,
         Err(Fault::Absent) => return Err(format!("{shown} holds no {KEY}")),
         Err(Fault::Over) => return Err(format!("{key_shown} is over {KEY_MAX} bytes")),
@@ -391,14 +405,14 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, uid: Option<u32>) -> Result<Package, S
     };
     let key = String::from_utf8(key).map_err(|_| format!("{key_shown} is not UTF-8"))?;
     let mut walk = Walk {
-        uid,
+        who,
         shown: format!("{shown}/{PLUGINS}"),
         files: 0,
         folders: 0,
         bytes: 0,
         read: Vec::new(),
     };
-    match folder(&dir, PLUGINS, &walk.shown.clone(), uid) {
+    match folder(&dir, PLUGINS, &walk.shown.clone(), who) {
         Ok(plugins) => {
             let records: BTreeSet<&str> = v.plugins.iter().map(|(n, _)| *n).collect();
             walk.plugins(&plugins, &records)?;
@@ -414,7 +428,7 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, uid: Option<u32>) -> Result<Package, S
 /// The walk of one annex's `plugin/`: what it has counted, and the files
 /// it has read, each by its path in the package.
 struct Walk {
-    uid: Option<u32>,
+    who: Account,
     /// `annexes/<annex>/plugin`, as the reasons show it.
     shown: String,
     files: usize,
@@ -429,7 +443,7 @@ impl Walk {
     fn plugins(&mut self, dir: &OwnedFd, records: &BTreeSet<&str>) -> Result<(), String> {
         for name in entries(dir, &self.shown)? {
             let at = format!("{}/{name}", self.shown);
-            match judge(dir, &name, &at, self.uid) {
+            match judge(dir, &name, &at, self.who) {
                 Ok((Kind::Folder, _)) => {}
                 Ok((Kind::File, _)) => {
                     return Err(format!(
@@ -441,7 +455,7 @@ impl Walk {
             if !records.contains(name.as_str()) {
                 return Err(format!("{at} has no record in the vouched entry"));
             }
-            let root = folder(dir, &name, &at, self.uid).map_err(|f| f.why(&at))?;
+            let root = folder(dir, &name, &at, self.who).map_err(|f| f.why(&at))?;
             self.root(&root, &name)?;
         }
         Ok(())
@@ -483,11 +497,11 @@ impl Walk {
                 self.shown
             ));
         }
-        let fd = folder(dir, name, &shown, self.uid).map_err(|f| f.why(&shown))?;
+        let fd = folder(dir, name, &shown, self.who).map_err(|f| f.why(&shown))?;
         for entry in entries(&fd, &shown)? {
             let inner = format!("{path}/{entry}");
             let at = format!("{}/{inner}", self.shown);
-            match judge(&fd, &entry, &at, self.uid) {
+            match judge(&fd, &entry, &at, self.who) {
                 Ok((Kind::Folder, _)) => self.folder(&fd, &entry, &inner, depth + 1)?,
                 Ok((Kind::File, _)) => self.file(&fd, &entry, &inner)?,
                 Err(f) => return Err(f.why(&at)),
@@ -504,7 +518,7 @@ impl Walk {
         if self.files > FILES_MAX {
             return Err(format!("{} holds over {FILES_MAX} files", self.shown));
         }
-        let bytes = match regular(dir, name, &shown, self.uid, BYTES_MAX - self.bytes) {
+        let bytes = match regular(dir, name, &shown, self.who, BYTES_MAX - self.bytes) {
             Ok(b) => b,
             Err(Fault::Over) => return Err(format!("{} holds over 64 MiB", self.shown)),
             Err(f) => return Err(f.why(&shown)),

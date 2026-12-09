@@ -114,11 +114,11 @@ pub fn step(x: &mut dyn Exec, home: &Path, instance: &Path, get: &dyn Fn(&str) -
         return said;
     }
     plugins(x, home, get, &mut said);
-    let uid = crate::account::uid();
-    let (blessing, finding) = super::vouched::held(instance, uid, crate::account::gid());
+    let (uid, gid) = (crate::account::uid(), crate::account::gid());
+    let (blessing, finding) = super::vouched::held(instance, uid, gid);
     said.lines.extend(finding);
     said.lines
-        .extend(super::annexes::read(instance, &blessing, uid).lines);
+        .extend(super::annexes::read(instance, &blessing, uid, gid).lines);
     let args = ["--user", "try-restart", GATE];
     let d = x.run(&Cmd::new(
         "systemctl",

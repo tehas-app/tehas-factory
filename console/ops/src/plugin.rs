@@ -265,7 +265,7 @@ pub fn rows(
 /// are this account's.
 fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
     let (blessing, _) = vouched::held(instance, uid, gid);
-    annexes::read(instance, &blessing, uid)
+    annexes::read(instance, &blessing, uid, gid)
         .plugins
         .into_iter()
         .map(|d| {
