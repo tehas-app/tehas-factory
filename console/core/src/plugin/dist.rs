@@ -5,7 +5,9 @@
 //! calls need, and the hash the approval is tied to. It reads bytes it is
 //! given and nothing else: the commands fetch them.
 
-mod js;
+// Reachable from the fuzz surface (`crate::fuzz`), which reads a file as
+// vetting does (#3352).
+pub(crate) mod js;
 pub mod kit;
 mod operations;
 mod routes;

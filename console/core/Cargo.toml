@@ -32,6 +32,12 @@ mask = [
 # crate reaches them by enabling this in its dev-dependencies. A build for
 # shipping leaves them out (#4018).
 testing = []
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It asks for `mask`: the page reader and the
+# JavaScript reader of vetting are what it reads, and those are the mask's.
+# A production build gains no new public surface.
+fuzzing = ["mask"]
 # The verification of the signed vetted list (plugin spec 2.0.0 part 4,
 # tehas-app/tehas-factory#3302): the reader and the rules of 4.1 build
 # without it, and only the adapter of src/plugin/vetted/verify.rs names

@@ -578,7 +578,7 @@ fn area(s: &str) -> Option<Area> {
 /// The rule of 10.1's vetting an origin breaks, or None for an exact origin:
 /// https, a lowercase A-label host, and nothing else (5.1). The first rule
 /// broken is named, reading the URL from its scheme to its end.
-fn origin_fault(s: &str) -> Option<&'static str> {
+pub(crate) fn origin_fault(s: &str) -> Option<&'static str> {
     let Some(rest) = s.strip_prefix("https://") else {
         return Some("not https");
     };
