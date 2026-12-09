@@ -4,7 +4,7 @@
 //! `Act::Pause`, so a `tehas:pause` a person left on an issue still reads as
 //! a mark nobody acts on.
 
-use tehas_github::table;
+use tehas_github::{markers, table};
 use tehas_ports::{Mark, Marker};
 
 const THE_TABLE: &str = include_str!("../../../host/labels.tsv");
@@ -304,6 +304,16 @@ fn the_table_writes_what_the_rule_says_of_every_kind() {
         .into_iter()
         .map(|(m, _)| (m, true, true))
         .collect();
+    // A project's own marker keeps the rule, but the table has no text
+    // for it, so a write or an edit that sets one is refused.
+    let unsupported = Outcome::Refused(Refusal::Unsupported);
+    let set = std::slice::from_ref(&project);
+    assert_eq!(markers::write("Text.", set, None), Err(unsupported.clone()));
+    let edit = MarkerEdit {
+        set: set.to_vec(),
+        drop: Vec::new(),
+    };
+    assert_eq!(markers::edit("Text.", None, &edit, None), Err(unsupported));
     rows.extend([
         (project, true, false),
         (Marker::Unknown, false, false),
@@ -325,6 +335,14 @@ fn the_table_writes_what_the_rule_says_of_every_kind() {
             false,
         ),
         (Marker::Park(ParkMarker::new(bp(12), sha('a'))), true, true),
+        (
+            Marker::Park(ParkMarker::new(
+                BlueprintNo::new(1_000_000_000).unwrap(),
+                sha('a'),
+            )),
+            false,
+            false,
+        ),
         (
             Marker::Bare {
                 kind: MarkerKind::LastAttempt,
