@@ -46,7 +46,7 @@ A plugin takes two lines of `instance.env`, its pin and its grants, and
 ```
 TEHAS_PLUGIN=on
 TEHAS_PLUGINS="floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@<commit>"
-TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view product model:15000000 action:refresh hook:after:change.offered"
+TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view menu product model:15000000 action:refresh hook:after:change.offered"
 TEHAS_PLUGIN_ACCESS=write
 ```
 
@@ -176,8 +176,10 @@ chats: [obeya, wizard]
   plugin is not refused. An empty list, `chats: []`, is refused.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
-- Any other key, a missing `description`, or an unknown chat refuses the
-  plugin at `tehas update`, and the reason names the field.
+- Any other key, a missing `description`, or a chat name off the grammar
+  refuses the plugin at `tehas update`, and the reason names the field. A
+  name on the grammar is accepted even when the host has no annex of it:
+  whether the annex exists is industry's to answer, not this check's.
 
 A chat gets only the text after the frontmatter, and the chats hold at
 most 8192 bytes of skills in all. That text holds no HTML: a `<` with a
@@ -291,6 +293,14 @@ flood can hold off new sign-ins, though: about 1024 requests fill the gate
 for 10 minutes, and until they age out only people who already have a
 session get in.
 
+The view of an embedded UI plugin reaches its own annex only through the
+host: `request` and `subscribe` on the view's port are relayed to that
+annex alone, over its bridge with the annex key, and answered with
+`response`, `event` and `end`; the view never holds the annex key or the
+person's credential, and the frame keeps `connect-src 'none'`
+(tehas-app/tehas-factory#4485). Until the relay ships, the element answers
+these types `unknown`.
+
 ### The gate and the menu
 
 `tehas-plugin-gate.service` runs the gate, `tehasbot plugin-gate`. It listens
@@ -301,11 +311,15 @@ again, when a setting or the App's client files are missing.
 
 ### The plugins menu
 
-`tehas update` lists each ready plugin with a view granted in
-`live/plugins.json`: its name, its label, and each of its views it is
-granted, with the view's label, its address and whether it opens in the dock
-or a new tab. v1's `view` is the view `view`, labelled from the manifest,
-and opens in the dock. A plugin that goes or is refused leaves the file.
+`tehas update` lists each ready plugin granted `menu` or the bare v1 word
+`view` in `live/plugins.json`: its name, its label, and the views that
+open from the menu, each with its label, its address and whether it opens
+in the dock or a new tab. A `view:<id>` opens from the menu only when the
+plugin is granted `menu`: granted without it, the view is still served
+behind the sign-in but is not listed. v1's `view` is the view `view`,
+labelled from the manifest, and opens in the dock: a plugin granted only
+that word is listed in place of a panel, as 2.0 promised. A plugin that
+goes or is refused leaves the file.
 The front page reads the file and shows each plugin's label in the menu,
 after the host bridge's items, with its views as links under it. `live/` is
 public, so a plugin's name and labels are; what a view shows is behind the

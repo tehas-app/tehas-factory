@@ -131,18 +131,38 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           target=$RUNNER_TEMP/target
           cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" -p console -p analytics -p store -p attach -p tehas-dispatch -p tehas-cycle \
-            -p tehas-plugin-gate
+            -p tehas-plugin-gate -p tehas-adapter
           cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" \
             --target x86_64-unknown-linux-musl -p tehas-mcp -p tehas-front
           mkdir -p "$RUNNER_TEMP/programs"
           cp "$target/release/console" "$target/release/analytics" "$target/release/store" "$target/release/attach" "$target/release/tehas-dispatch" "$target/release/tehas-cycle" \
-            "$target/release/tehas-plugin-gate" \
+            "$target/release/tehas-plugin-gate" "$target/release/tehas-adapter" \
             "$target/x86_64-unknown-linux-musl/release/tehas-mcp" "$target/x86_64-unknown-linux-musl/release/tehas-front" \
             "$RUNNER_TEMP/programs/"
           # An ELF for x86_64 (e_machine 0x3e), whatever the runner's defaults.
           for p in "$RUNNER_TEMP"/programs/*; do
             [ "$(od -An -tx1 -j18 -N2 "$p" | tr -d ' ')" = 3e00 ] || { echo "$p is not an x86_64 program" >&2; exit 1; }
           done
+      - name: the adapter's component, as the github plugin released it
+        run: |
+          # The factory never builds the component: it ships the one the
+          # plugin released, pinned in api/adapter/component.pin. The asset is
+          # public, so the download carries no credentials, and its hash is
+          # checked before it is unpacked. Only the component is taken out;
+          # pack-release checks its hash against the pin and holds it to the
+          # adapter's world.
+          pin=api/adapter/component.pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "$pin names no plugin tag and asset hash; nothing was published" >&2; exit 1; }
+          dir=$RUNNER_TEMP/component
+          mkdir -p "$dir"
+          tgz=$dir/github-$tag.plugin.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
+          echo "$asset  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
       - name: pack
         run: |
           # A release pins the pi-rukas commit its tag names: the one the
@@ -160,7 +180,7 @@ jobs:
           echo "pi-rukas pinned at ${rukas%% *}, ${rukas#* }"
           TEHAS_PACK_ROOT=$PWD scripts/pack-release.sh "$TAG" "$DIST" --console "$p/console" \
             --analytics "$p/analytics" --mcp "$p/tehas-mcp" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
-            --plugin-gate "$p/tehas-plugin-gate" \
+            --plugin-gate "$p/tehas-plugin-gate" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/dist/wasm/adapter.wasm" \
             --commit "$(git rev-parse HEAD)" --rukas-commit "${rukas%% *}"
           (cd "$DIST" && sha256sum -c "tehas-$TAG-linux-x86_64.tar.gz.sha256")
           if [ -f host/release/install ]; then cp host/release/install "$DIST/install"; fi
