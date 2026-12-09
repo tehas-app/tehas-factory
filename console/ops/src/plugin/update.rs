@@ -360,7 +360,7 @@ mod tests {
         let instance = TestDir::new("plugin-update-vouched-instance");
         fs::write(instance.join("vouched.json"), "{\"Obeya\":{}}").unwrap();
         let mut x = Fake::new();
-        x.on("systemctl", ok(""));
+        x.on(SYSTEMCTL_BIN, ok(""));
         let said = step(&mut x, &home, &instance, &on(&[]));
         assert!(!said.refused);
         assert!(

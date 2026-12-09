@@ -11,12 +11,27 @@ use tehas_core::testdir::TestDir;
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-fn entry() -> serde_json::Value {
-    serde_json::json!({"obeya": {
+/// The answer as text, with the field at the JSON pointer `edit` set to
+/// the JSON text `value` first; no edit when `edit` is empty.
+fn entry_with(edit: &str, value: &str) -> String {
+    let mut v = serde_json::json!({"obeya": {
         "annex": "obeya", "tag": "v2.0.0-rc.2", "key_sha256": SHA,
         "plugins": [{"name": "panel", "repo_id": "R_kgDOH3xk7c",
                      "commit": COMMIT, "package_sha256": SHA}]
-    }})
+    }});
+    if let Some((parent, key)) = edit.rsplit_once('/') {
+        let value = serde_json::from_str(value).expect("JSON text");
+        let at = v.pointer_mut(parent).expect("the parent");
+        match key.parse::<usize>() {
+            Ok(i) => at[i] = value,
+            Err(_) => at[key] = value,
+        }
+    }
+    v.to_string()
+}
+
+fn entry() -> String {
+    entry_with("", "")
 }
 
 /// The instance folder with `vouched.json` holding `text`, mode `mode`, and
@@ -36,7 +51,7 @@ fn finding(dir: &Path, uid: Option<u32>, gid: Option<u32>) -> Option<String> {
 
 #[test]
 fn a_file_industry_pushed_as_this_account_mode_600_is_read() {
-    let (dir, uid, gid) = with("vouched-ok", &entry().to_string(), 0o600);
+    let (dir, uid, gid) = with("vouched-ok", &entry(), 0o600);
     let (blessing, said) = held(&dir, uid, gid);
     assert_eq!(said, None);
     assert_ne!(blessing, Blessing::none(), "the set is held");
@@ -52,7 +67,7 @@ fn no_file_vouches_for_nothing_and_says_nothing() {
 
 #[test]
 fn a_file_of_another_owner_is_refused() {
-    let (dir, uid, gid) = with("vouched-owner", &entry().to_string(), 0o600);
+    let (dir, uid, gid) = with("vouched-owner", &entry(), 0o600);
     let other = uid.map(|u| u.wrapping_add(1));
     let said = finding(&dir, other, gid).expect("refused");
     assert!(said.contains("not owned by this account"), "{said}");
@@ -62,10 +77,10 @@ fn a_file_of_another_owner_is_refused() {
 
 #[test]
 fn a_mode_wider_than_the_rule_allows_is_refused() {
-    let (dir, uid, gid) = with("vouched-mode", &entry().to_string(), 0o602);
+    let (dir, uid, gid) = with("vouched-mode", &entry(), 0o602);
     let said = finding(&dir, uid, gid).expect("refused");
     assert!(said.contains("writable by everyone"), "{said}");
-    let (dir, uid, gid) = with("vouched-group", &entry().to_string(), 0o620);
+    let (dir, uid, gid) = with("vouched-group", &entry(), 0o620);
     let other = gid.map(|g| g.wrapping_add(1));
     let said = finding(&dir, uid, other).expect("refused");
     assert!(said.contains("another group"), "{said}");
@@ -75,7 +90,7 @@ fn a_mode_wider_than_the_rule_allows_is_refused() {
 
 #[test]
 fn a_link_in_place_of_the_file_is_refused_never_followed() {
-    let (target, uid, gid) = with("vouched-target", &entry().to_string(), 0o600);
+    let (target, uid, gid) = with("vouched-target", &entry(), 0o600);
     let dir = TestDir::new("vouched-link");
     symlink(target.join(FILE), dir.join(FILE)).unwrap();
     let said = finding(&dir, uid, gid).expect("refused");
@@ -95,34 +110,23 @@ fn a_folder_in_place_of_the_file_is_refused() {
 
 #[test]
 fn each_shape_off_the_format_is_refused_with_its_reason() {
-    let off = |f: &dyn Fn(&mut serde_json::Value)| {
-        let mut v = entry();
-        f(&mut v);
-        v.to_string()
-    };
     for (text, why) in [
         (
-            off(&|v| v["obeya"]["annex_release"] = "2.0".into()),
+            entry_with("/obeya/annex_release", "\"2.0\""),
             "unknown field",
         ),
         (
-            off(&|v| v["obeya"]["annex"] = "kanban".into()),
+            entry_with("/obeya/annex", "\"kanban\""),
             "names the annex kanban",
         ),
+        (entry_with("/obeya/tag", "\"v2.0\""), "no release tag"),
         (
-            off(&|v| v["obeya"]["tag"] = "v2.0".into()),
+            entry_with("/obeya/tag", "\"v2.0.0-foo.1\""),
             "no release tag",
         ),
+        (entry_with("/obeya/tag", "\"2.0.0\""), "no release tag"),
         (
-            off(&|v| v["obeya"]["tag"] = "v2.0.0-foo.1".into()),
-            "no release tag",
-        ),
-        (
-            off(&|v| v["obeya"]["tag"] = "2.0.0".into()),
-            "no release tag",
-        ),
-        (
-            off(&|v| v["obeya"]["plugins"][0]["package_sha256"] = "abc".into()),
+            entry_with("/obeya/plugins/0/package_sha256", "\"abc\""),
             "not a sha256",
         ),
         ("not json".to_string(), "does not read"),
@@ -139,9 +143,8 @@ fn each_shape_off_the_format_is_refused_with_its_reason() {
 
 #[test]
 fn an_empty_set_and_an_entry_with_no_plugins_are_read_and_vouch_for_no_plugin() {
-    let mut empty = entry();
-    empty["obeya"]["plugins"] = serde_json::json!([]);
-    for text in ["{}".to_string(), empty.to_string()] {
+    let empty = entry_with("/obeya/plugins", "[]");
+    for text in ["{}".to_string(), empty] {
         let (dir, uid, gid) = with("vouched-empty", &text, 0o600);
         assert_eq!(finding(&dir, uid, gid), None, "{text}");
     }
