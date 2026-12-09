@@ -21,8 +21,8 @@ const TABLE_ELEMENT: usize = 8;
 
 /// Host calls per run (part 1.4, H3): 10,000. The call past the cap
 /// answers `budget` before it runs (`Run::call`), which fails the call,
-/// not the run.
-pub const MAX_HOST_CALLS: u32 = 10_000;
+/// not the run. The number leaves this module only inside a `Limits`.
+const MAX_HOST_CALLS: u32 = 10_000;
 
 // The counts of a run's core instances, memories and tables. Part 1.4 has
 // no number for them, so they are the smallest the plugins need. They
@@ -229,11 +229,11 @@ mod tests {
         assert!(!over_count(&wasmtime::format_err!("memory count too high")));
     }
 
-    /// The H3 numbers of part 1.4, pinned as the deadlines are.
+    /// The H3 numbers of part 1.4, pinned as the deadlines are. The
+    /// read pool's own number is pinned beside it, in `budget.rs`.
     #[test]
     fn the_h3_defaults_are_part_1_4s() {
         assert_eq!(MAX_HOST_CALLS, 10_000);
-        assert_eq!(tehas_plugin_api::budget::READ_MAX, 256 << 20);
         assert_eq!(
             Limits::for_timeout(Duration::ZERO).host_calls,
             MAX_HOST_CALLS

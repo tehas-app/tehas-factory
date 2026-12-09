@@ -102,7 +102,7 @@ fn run<R>(
     let component = Component::new(operator.engine(), include_str!("fs_laws/probe.wat"))
         .expect("the probe compiles");
     let ports = Ports {
-        files: Files::with_budget(roots, budget.clone()),
+        files: Files::new(roots, budget.clone()),
         reached: Arc::new(AtomicUsize::new(0)),
         logged: Arc::new(AtomicUsize::new(0)),
     };

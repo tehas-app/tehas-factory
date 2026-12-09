@@ -22,8 +22,9 @@ pub const MODULES: u32 = 16;
 /// The bytes a run may read (part 1.4, H3): 256 MiB through `fs.*` now
 /// and `git.*` when that port lands, from one pool. A read past it
 /// answers `budget`, which fails the call, not the run; a read that
-/// earns no bytes (an empty file) spends nothing.
-pub const READ_MAX: usize = 256 << 20;
+/// earns no bytes (an empty file) spends nothing. The number leaves
+/// this module only as a whole pool: [`Budget::new`] gives it.
+const READ_MAX: usize = 256 << 20;
 
 /// The tokens left of `model:<tokens>`, the issues of `files:<n>` read,
 /// the modules loaded and the bytes read. A clone is the same pool.

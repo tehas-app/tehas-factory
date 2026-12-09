@@ -30,15 +30,16 @@ use tehas_plugin_api::grant::{refused, Grants, Live, Name, Rel, Root, RunPath};
 use tehas_plugin_api::port::Fs;
 
 /// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
-/// It is one file's cap only; the total of `/state` is [`STATE_TOTAL`],
+/// It is one file's cap only; the total of `/state` is its own bound,
 /// and `/out` and `/work` hold no total (part 1.4 names no number for
 /// them, and none is guessed here).
 pub const WRITE_CAP: usize = 256 << 20;
 
 /// What one plugin's `/state` holds in all (part 1.4): 256 MiB. A write
 /// past it answers `too-large` before the disk is touched, which fails
-/// the call, not the run.
-pub const STATE_TOTAL: usize = 256 << 20;
+/// the call, not the run. The bound is checked per write, not across
+/// writes that race (see [`Fs::write`]).
+const STATE_TOTAL: usize = 256 << 20;
 
 /// Where the operator keeps one run's roots on its disk. A root with no
 /// directory holds no files for the run: it answers `missing`, its grant
@@ -135,23 +136,13 @@ pub struct Files {
 }
 
 impl Files {
-    /// The files under `roots`, with the cap of [`WRITE_CAP`] on a write
-    /// and a read pool of the full [`tehas_plugin_api::budget::READ_MAX`]:
-    /// for a port that stands outside a run. A run's own port shares its
-    /// budget with [`Files::with_budget`].
-    pub fn new(roots: Roots) -> Files {
-        Files {
-            roots,
-            write_cap: WRITE_CAP,
-            read: Budget::new(&Grants::default()),
-            state_total: STATE_TOTAL,
-        }
-    }
-
-    /// The files under `roots`, reading from `read`: the run's own pool,
-    /// the same [`Budget`] its `Host` holds, so the run's reads and its
-    /// tokens and modules come out of one whole (part 1.4, H3).
-    pub fn with_budget(roots: Roots, read: Budget) -> Files {
+    /// The files under `roots`, reading from `read`: a run's port passes
+    /// the run's own [`Budget`], the one its `Host` holds, so the run's
+    /// reads and its tokens and modules come out of one whole (part 1.4,
+    /// H3). A port that stands outside a run passes a budget of its own
+    /// ([`Budget::new`]): nothing here makes a pool silently, so a run's
+    /// port can never read from a pool the run does not spend from.
+    pub fn new(roots: Roots, read: Budget) -> Files {
         Files {
             roots,
             write_cap: WRITE_CAP,
@@ -486,6 +477,11 @@ mod tests {
         (root, roots)
     }
 
+    /// The port outside a run: its own whole read pool.
+    fn port(roots: Roots) -> Files {
+        Files::new(roots, Budget::new(&Grants::default()))
+    }
+
     fn path(text: &str) -> RunPath {
         RunPath::parse(text).expect("a run path")
     }
@@ -493,7 +489,7 @@ mod tests {
     #[test]
     fn a_file_reads_and_a_directory_is_refused() {
         let (_keep, roots) = world();
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         assert_eq!(
             files.read(&path("/product/README")).expect("the file"),
             b"the product"
@@ -511,7 +507,7 @@ mod tests {
     #[test]
     fn the_view_never_reads_a_link_or_what_hides_behind_one() {
         let (_keep, roots) = world();
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         assert_eq!(files.is_link(&path("/product/escape")), Ok(true));
         assert_eq!(files.is_link(&path("/product/README")), Ok(false));
         assert_eq!(files.is_link(&path("/product/nope")), Ok(false));
@@ -539,7 +535,7 @@ mod tests {
         fs::create_dir_all(&shut).expect("a directory");
         fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).expect("shut it");
         let looked = fs::symlink_metadata(shut.join("x"));
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         let answer = files.is_link(&path("/out/shut/x"));
         fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).expect("open it again");
         // A user the mode does not stop (root) sees no error to answer.
@@ -551,7 +547,7 @@ mod tests {
     #[test]
     fn a_listing_names_the_view_and_recursion_names_what_is_under_it() {
         let (_keep, roots) = world();
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         let top = files.list(&path("/product"), false).expect("the top");
         let top: Vec<&str> = top.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(top, ["/product/README", "/product/escape", "/product/src"]);
@@ -579,7 +575,7 @@ mod tests {
     #[test]
     fn a_root_the_run_holds_no_files_under_answers_missing() {
         let (_keep, roots) = world();
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         assert!(matches!(
             files.read(&path("/state/notes")),
             Err(Error::Missing(_))
@@ -593,7 +589,7 @@ mod tests {
     #[test]
     fn a_write_lands_under_its_root_and_a_read_round_trips_it() {
         let (keep, roots) = world();
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         files
             .write(&path("/out/report.json"), b"{}".to_vec())
             .expect("a write");
@@ -618,13 +614,13 @@ mod tests {
     #[test]
     fn the_scratch_is_the_runs_own_and_answers_missing_until_placed() {
         let (keep, roots) = world();
-        let mut files = Files::new(roots.clone());
+        let mut files = port(roots.clone());
         assert!(matches!(
             files.write(&path("/work/a"), b"x".to_vec()),
             Err(Error::Missing(_))
         ));
         let work = keep.path().join("once/work");
-        let mut files = Files::new(Roots {
+        let mut files = port(Roots {
             work: Some(work.clone()),
             ..roots
         });
@@ -645,7 +641,7 @@ mod tests {
     #[test]
     fn a_write_past_the_cap_is_too_large() {
         let (_keep, roots) = world();
-        let mut files = Files::new(roots).with_write_cap(4);
+        let mut files = port(roots).with_write_cap(4);
         assert!(matches!(
             files.write(&path("/out/x"), b"12345".to_vec()),
             Err(Error::TooLarge(why)) if why.contains("over the cap of 4")
@@ -676,7 +672,7 @@ mod tests {
             given: Some(given),
             ..Roots::new(keep.path().join("out"))
         };
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         let listing = files.list(&path("/feed"), false).expect("the feed");
         let names: Vec<&str> = listing.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(names, ["/feed/host.json"]);
@@ -721,7 +717,7 @@ mod tests {
             .expect("the feeds placed");
         fs::write(source.join("host.json"), b"host later").expect("core writes again");
         fs::write(source.join("late.json"), b"late").expect("a feed after the start");
-        let mut files = Files::new(roots);
+        let mut files = port(roots);
         assert_eq!(
             files.read(&path("/feed/host.json")).expect("the feed"),
             b"host at start"
@@ -783,7 +779,7 @@ mod tests {
     fn the_cap_is_one_files_and_a_root_holds_more() {
         assert_eq!(WRITE_CAP, 256 << 20);
         let (_keep, roots) = world();
-        let mut files = Files::new(roots).with_write_cap(4);
+        let mut files = port(roots).with_write_cap(4);
         for name in ["/out/a", "/out/b", "/out/c"] {
             files
                 .write(&path(name), b"1234".to_vec())
@@ -797,12 +793,12 @@ mod tests {
     #[test]
     fn the_read_pool_keeps_to_the_cap_and_the_read_past_it_answers_budget() {
         let (_keep, roots) = world();
-        let mut files = Files::with_budget(roots.clone(), Budget::with_read_cap(12));
+        let mut files = Files::new(roots.clone(), Budget::with_read_cap(12));
         assert_eq!(
             files.read(&path("/product/README")).expect("under the cap"),
             b"the product"
         );
-        let mut files = Files::with_budget(roots, Budget::with_read_cap(11));
+        let mut files = Files::new(roots, Budget::with_read_cap(11));
         assert_eq!(
             files.read(&path("/product/README")).expect("to the cap"),
             b"the product"
@@ -832,7 +828,7 @@ mod tests {
             state: Some(state.clone()),
             ..Roots::new(keep.path().join("once/out"))
         };
-        let mut files = Files::new(roots).with_state_total(8);
+        let mut files = port(roots).with_state_total(8);
         files
             .write(&path("/state/a"), b"12345".to_vec())
             .expect("under the total");
@@ -850,4 +846,5 @@ mod tests {
     fn the_state_total_is_part_1_4s() {
         assert_eq!(STATE_TOTAL, 256 << 20);
     }
+
 }
