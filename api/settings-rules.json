@@ -105,15 +105,14 @@
       "name": "TEHAS_LEAN",
       "rule": "one-of",
       "when": "always",
-      "default": "0",
+      "default": "1",
       "words": [
         "on",
         "off",
         "1",
         "0"
       ],
-      "reason": "expected on or off",
-      "building": true
+      "reason": "expected on or off"
     },
     {
       "name": "TEHAS_READ_ONLY",

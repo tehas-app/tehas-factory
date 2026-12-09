@@ -265,8 +265,9 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   takes both the old and the new name through 2.x.
 - **Driver labels and settings.** The labels `tehas:lean` and `tehas:classic`
   and the words `lean` and `classic` of `TEHAS_DRIVER` are kept, not
-  renamed, through 2.x. Today `TEHAS_DRIVER=lean` stops with 78 and
-  `tehas:lean` starts nothing, while lean is building.
+  renamed, through 2.x. The lean driver ships in 2.2 and has been the only
+  driver since: `TEHAS_DRIVER=lean` loads, `tehas:lean` starts on lean, and
+  a line of `TEHAS_LEAN=off` is refused with 78.
 - **The default driver.** Which driver is the default is not contract; a
   2.x release may make lean the default once it is proven, without a new
   major.
@@ -1778,28 +1779,25 @@ What each registered feature leaves visible while its flag is off:
 
 ### lean
 
-Building, and experimental. It stays building in 2.0: classic is 2.0's
-driver, and lean runs only on a lab host (T13). Off by
-default; `TEHAS_LEAN=on` stops every command with exit 78 and says `lean` is
-still being built, and so does `TEHAS_DRIVER=lean`, which names the feature
-it needs.
+Shipped in 2.2, and on: the lean driver has been the only driver since 2.2
+(T13). The switch has no off state: a line of `TEHAS_LEAN=off` stops every
+command with exit 78 and says to take the line out or set it to on.
 
-- `tehas api --json` has `"lean": false` in `flags`, and no word `lean` in
+- `tehas api --json` has `"lean": true` in `flags`, and the word `lean` in
   `features`.
-- `TEHAS_DRIVER` takes `classic`; every cycle runs the classic driver.
-- `tehas work --driver lean` exits 78 and starts no cycle. `--driver classic`
-  works as before.
+- `TEHAS_DRIVER` takes `classic` and `lean`; with `lean` a start with no
+  driver label runs lean when the issue's text holds a `pi-spec v1` block.
+- `tehas work --driver lean` runs lean. `--driver classic` works as before.
 - The labels `tehas:lean` and `tehas:classic` stay in the label set, so
-  `tehas labels` does not remove them. `tehas:lean` is inert: a start that
-  would run lean starts nothing, the label that asked comes off and the issue
-  says once that lean is still being built. Classic never runs in its place.
-  `tehas:classic` and an issue with no driver label run classic.
-- An approval record that names driver `lean` is refused with 78 by
-  `tehas work`; it does not run as classic.
+  `tehas labels` does not remove them. `tehas:lean` from an allowed account
+  starts the issue on lean, `tehas:classic` on classic, and an issue with
+  both labels starts nothing.
+- An approval record that names driver `lean` runs lean; `tehas work` never
+  runs it as classic.
 - No command, no `--json` field, no MCP tool.
 
-[Choosing the driver](/operating#choosing-the-driver) says what the feature
-does once it ships.
+[Choosing the driver](/operating#choosing-the-driver) says how the driver is
+chosen.
 
 ### plugins
 

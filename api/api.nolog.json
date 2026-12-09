@@ -37,10 +37,11 @@
     "cycle-ids",
     "questions",
     "events",
-    "config-set"
+    "config-set",
+    "lean"
   ],
   "flags": {
-    "lean": false,
+    "lean": true,
     "plugins": false,
     "adapter": false,
     "work-orders": false,
