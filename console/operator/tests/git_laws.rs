@@ -935,6 +935,36 @@ fn a_path_that_is_not_utf8_is_dropped_from_listings() {
     });
 }
 
+/// Law: `git.blob` reads a blob that only a merge commit shows, a
+/// conflict's resolution in the run's own tree, and refuses one that a
+/// merge shows only at a left-out path.
+#[test]
+fn a_blob_only_a_merge_shows_is_answered_and_left_out_by_its_path() {
+    let c = clean_clone();
+    let at = c.dir.path();
+    git(at, &["checkout", "-q", "-b", "side", &c.first]);
+    write(at, "README", "side\n");
+    git(at, &["commit", "-q", "-a", "-m", "The side"]);
+    git(at, &["checkout", "-q", "main"]);
+    write(at, "README", "main\n");
+    git(at, &["commit", "-q", "-a", "-m", "The main"]);
+    git(at, &["merge", "-q", "--no-commit", "-s", "ours", "side"]);
+    write(at, "README", "resolved\n");
+    write(at, ".env", &format!("{SECRET} merged\n"));
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "The merge"]);
+    let merge = git(at, &["rev-parse", "HEAD"]);
+    let resolved = git(at, &["rev-parse", "HEAD:README"]);
+    let merged = git(at, &["rev-parse", "HEAD:.env"]);
+    law(core_at(&c, &merge), |e| {
+        let root = tree(e, "HEAD", "").expect("a tree");
+        assert!(root.iter().any(|t| t.sha == resolved), "{root:?}");
+        assert_eq!(blob(e, &resolved), Ok(b"resolved\n".to_vec()));
+        assert_eq!(named(&blob(e, &merged)), "refused");
+        Ok(())
+    });
+}
+
 /// Law: a `git.*` call the grants do not cover answers `not-granted`, and
 /// nothing is written to the channel.
 #[test]

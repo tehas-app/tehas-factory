@@ -321,7 +321,8 @@ fn tree(clone: &Path, run: &str, rules: &Rules, rev: &str, path: &str) -> Result
 /// `git.blob`: one blob by its hash. Answered only when the blob shows
 /// at a path of some commit and at no left-out one: a secret committed
 /// and then removed is left out by its hash as well, and an object no
-/// commit shows is not the product's.
+/// commit shows is not the product's. A merge shows what it changed
+/// against each of its parents, so a conflict's resolution is found.
 fn blob(clone: &Path, rules: &Rules, sha: &str) -> Result<Answer, Reply> {
     let find = format!("--find-object={sha}");
     let out = ask(
@@ -330,6 +331,7 @@ fn blob(clone: &Path, rules: &Rules, sha: &str) -> Result<Answer, Reply> {
             "log",
             "--all",
             "--raw",
+            "--diff-merges=separate",
             "--no-renames",
             "--no-abbrev",
             "--format=",
