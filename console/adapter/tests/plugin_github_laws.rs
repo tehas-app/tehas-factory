@@ -478,7 +478,9 @@ impl<'a> Score<'a> {
         for a in &asked {
             let _ = write!(line, "; {a}");
         }
-        eprintln!("{line}");
+        // A fresh line: under `--nocapture` the harness may hold an open
+        // status line here, and a score must start on a line of its own.
+        eprintln!("\n{line}");
         if verdict == "fail" {
             self.failed.push(format!("{name}: {what}"));
         }
