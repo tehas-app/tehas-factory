@@ -31,6 +31,8 @@
 //!   socket directory, and its caller socket in it.
 //! - `http`: `http.request`, the host function an adapter reaches the
 //!   network by, in `api/adapter/http.wit`.
+//! - `lend`: the tokens core lends the host with each port call (10.4),
+//!   the gate's keys while that call is in flight.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
@@ -44,6 +46,7 @@ pub mod cross;
 pub mod frame;
 pub mod http;
 pub mod imports;
+pub mod lend;
 pub mod operator;
 pub mod serve;
 pub mod shim;

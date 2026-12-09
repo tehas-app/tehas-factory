@@ -26,6 +26,8 @@ struct Seen {
     credential: Option<String>,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
+    /// When the gate told the wire to stop waiting.
+    deadline: Instant,
 }
 
 #[derive(Default)]
@@ -44,6 +46,7 @@ impl Wire for FakeWire {
             credential: out.credential.map(|t| t.secret.expose().to_string()),
             headers: out.headers.to_vec(),
             body: out.body.map(<[u8]>::to_vec),
+            deadline: out.deadline,
         });
         std::thread::sleep(self.pause);
         self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
@@ -1197,11 +1200,86 @@ fn requests_answered_unsent_cost_from_a_cap_of_their_own() {
 
 #[test]
 fn past_the_calls_deadline_nothing_is_sent() {
+    // Half a second left is inside the one second margin: the call does
+    // not begin, so no request of it can leave.
     let mut g = gate();
-    g.begin(reads(), Instant::now() + Duration::from_millis(500), None)
-        .unwrap();
-    assert_eq!(g.request(item("7")), Err(Error::Timeout(WSent::No)));
+    assert_eq!(
+        g.begin(reads(), Instant::now() + Duration::from_millis(500), None),
+        Err(Begin::Late)
+    );
+    assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
     assert!(g.wire().seen.is_empty());
+}
+
+#[test]
+fn a_call_begun_at_or_past_its_deadline_less_the_margin_never_begins() {
+    // #4493: begin takes the call's deadline, and one begun at it, past
+    // it, or within the one second margin of it is refused before any
+    // byte leaves. A write call so refused reserves nothing.
+    let now = Instant::now();
+    for (what, deadline) in [
+        (
+            "past",
+            now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
+        ),
+        ("at", now),
+        ("inside the margin", now + Duration::from_millis(900)),
+    ] {
+        let mut g = gate();
+        let left = g.left();
+        assert_eq!(
+            g.begin(
+                call(Credential::Factory, vec![label_route()], 3),
+                deadline,
+                None
+            ),
+            Err(Begin::Late),
+            "{what}"
+        );
+        assert_eq!(g.left(), left, "{what}: no write was reserved");
+        assert_eq!(refused(g.request(label("bug"))), Rule::NoCall, "{what}");
+        assert!(g.wire().seen.is_empty(), "{what}: nothing left");
+        assert_eq!(g.keys_asked(), 0, "{what}: no token was asked for");
+    }
+    let mut g = gate();
+    g.begin(reads(), Instant::now() + Duration::from_secs(3), None)
+        .expect("a call with time past its margin begins");
+    g.request(item("7")).expect("and its request leaves");
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn each_hop_takes_what_remains_less_the_one_second_margin() {
+    // The deadline the wire is given is the call's, less one second: the
+    // margin this hop keeps before it hands the rest on.
+    let mut g = gate();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    g.begin(reads(), deadline, None).unwrap();
+    g.request(item("7")).unwrap();
+    assert_eq!(
+        g.wire().seen[0].deadline,
+        deadline - Duration::from_secs(1),
+        "the wire stops one second before the call does"
+    );
+}
+
+#[test]
+fn a_call_that_enters_just_before_its_deadline_and_pages_sends_nothing_past_it() {
+    // #4493, the gate's half: with the margin of 10.9, a call begun with
+    // a little more than its margin left sends its first page, and the
+    // page asked once the margin is reached answers the timeout, sent no.
+    let mut g = gate();
+    let deadline = Instant::now() + Duration::from_millis(1600);
+    g.begin(reads(), deadline, None)
+        .expect("the call begins in time");
+    g.request(item("1")).expect("the first page leaves");
+    std::thread::sleep(
+        (deadline - Duration::from_secs(1)).saturating_duration_since(Instant::now())
+            + Duration::from_millis(50),
+    );
+    assert_eq!(g.request(item("2")), Err(Error::Timeout(WSent::No)));
+    assert_eq!(g.wire().seen.len(), 1, "nothing left past the margin");
+    assert_eq!(g.records()[1].decision, Decision::Held);
 }
 
 #[test]

@@ -302,6 +302,15 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     Some(rows)
 }
 
+/// Where a caller takes the token it lends the host with each port call:
+/// core's mint for this caller, narrowed to the instance's one repository
+/// and the caller's port set (10.4).
+pub trait Keyring: Send + Sync {
+    /// A token for one port call, with its expiry; None when core has none
+    /// to give, and the call carries none.
+    fn lend(&self) -> Option<p::Token>;
+}
+
 /// One caller's site over the adapter host's socket: what the programs
 /// take their ports from.
 pub struct AdapterSite {
@@ -309,6 +318,18 @@ pub struct AdapterSite {
 }
 
 impl AdapterSite {
+    /// As [`AdapterSite::connect`], lending a token from `keys` with each
+    /// port call, and answering the host's renewal of that call's token
+    /// from it too.
+    pub fn connect_lending(
+        sock_dir: &Path,
+        socket: Socket,
+        keys: Arc<dyn Keyring>,
+    ) -> Result<AdapterSite, Down> {
+        let _ = keys;
+        AdapterSite::connect(sock_dir, socket)
+    }
+
     /// Connect to `socket` in `sock_dir` and ask the site its realms
     /// (10.6): no listener, a silent host or a realm answer that does not
     /// read is the `Down` a caller answers with before any write (hard

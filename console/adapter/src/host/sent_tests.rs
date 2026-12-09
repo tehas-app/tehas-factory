@@ -18,7 +18,9 @@ use tehas_adapter_api::http::grant::{Body, Call, Credential, Origin, Route};
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_ports::{self as p, At, Outcome, Sent, Site};
 
-use super::{now_secs, Data};
+use tehas_adapter_api::lend::Desk;
+
+use super::{limits, now_secs, Data};
 use common::{bound, full, secs, shim, Kind, ASKED, C, TIMEOUT, TIMEOUT_MAYBE};
 
 /// What the wire of a law does with the one request the gate lets out.
@@ -61,8 +63,15 @@ fn data(case: Case) -> Data {
     let (origin, method, path) = ASKED;
     let granted = Origin::new(origin, "https://up.example", false, &[method], Body::None)
         .expect("the origin is exact");
-    let mut d = Data::with_wire("p", "i", vec![granted], Box::new(Answering(case)), &[])
-        .expect("the data starts");
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        vec![granted],
+        Box::new(Answering(case)),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
     if !matches!(case, Case::Refused) {
         let call = Call {
             method: "tickets.list".to_string(),

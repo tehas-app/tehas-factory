@@ -113,6 +113,9 @@ pub enum Begin {
     Invalid(String),
     /// The pass's budget cannot hold the call's writes.
     Spent,
+    /// The call's deadline, less the margin each hop keeps, has come: no
+    /// request of it may leave.
+    Late,
 }
 
 /// A request the gate let through, built.

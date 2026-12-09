@@ -42,9 +42,10 @@ use std::time::Duration;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
-use tehas_adapter_api::http::grant::{Grant, Limits, Origin};
+use tehas_adapter_api::http::grant::{Call, Credential, Grant, Limits, Origin};
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
 use tehas_adapter_api::http::Gate;
+use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
 use tehas_ports::{self as p, At, SameItem, Sent, Token};
@@ -175,17 +176,43 @@ pub struct Data {
     /// The hosts a remote may name: the site's own hosts, and the hosts
     /// of the grant's origins (10.7).
     hosts: Vec<String>,
+    /// The port call each entry begins the gate with.
+    #[allow(dead_code)]
+    call: Call,
+}
+
+/// The call an entry begins the gate with until the route table reaches
+/// the host: the factory's credential, and no route.
+fn no_routes() -> Call {
+    Call {
+        method: "adapter".to_string(),
+        credential: Credential::Factory,
+        routes: Vec::new(),
+        writes: 0,
+    }
 }
 
 impl Data {
     /// The data of a pass of `plugin` in the instance `instance`, with
     /// `site_hosts` as the hosts its site serves: a remote crosses only
     /// a URL whose host is one of them, or of a granted origin.
-    fn new(plugin: &str, instance: &str, site_hosts: &[String]) -> Result<Data, String> {
+    fn new(
+        plugin: &str,
+        instance: &str,
+        site_hosts: &[String],
+        desk: Desk,
+    ) -> Result<Data, String> {
         // The grant carries no origin yet: the selector brings the
         // adapter's upstream with each call (#3338), and its hosts join
         // here as its origins come.
-        Data::with_wire(plugin, instance, Vec::new(), Box::new(NoWire), site_hosts)
+        Data::with_wire(
+            plugin,
+            instance,
+            Vec::new(),
+            Box::new(NoWire),
+            site_hosts,
+            desk,
+        )
     }
 
     /// As [`Data::new`], with the gate granted `origins` and sending
@@ -196,7 +223,9 @@ impl Data {
         origins: Vec<Origin>,
         wire: Box<dyn Wire + Send>,
         site_hosts: &[String],
+        desk: Desk,
     ) -> Result<Data, String> {
+        let _ = desk;
         let grant = Grant::new(origins.clone(), &[], &[])?;
         let mut hosts: Vec<String> = site_hosts.to_vec();
         hosts.extend(
@@ -220,6 +249,7 @@ impl Data {
             until: None,
             asked: false,
             hosts,
+            call: no_routes(),
         })
     }
 }
@@ -473,7 +503,7 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 
 /// One pass's instance of the adapter: its store, its imports linked, the
 /// host's links for the board the adapter leaves to the host.
-pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
+pub fn instance(rt: &Runtime, desk: &Desk) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
         .as_ref()
@@ -482,7 +512,7 @@ pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
     link(&mut linker).map_err(|why| why.to_string())?;
     let store = Store::new(
         &rt.engine,
-        Data::new(&rt.plugin, &rt.instance, &rt.site_hosts)?,
+        Data::new(&rt.plugin, &rt.instance, &rt.site_hosts, desk.clone())?,
     );
     Adapter::new(store, component, &linker, Arc::new(SameItem))
         .map_err(|why| format!("the adapter does not answer: {why}"))
@@ -504,7 +534,7 @@ impl Drop for Slot {
 /// place bound of #4346 come before any frame is read.
 pub fn bind_and_serve_with(
     cfg: &Config,
-    make: impl Fn() -> Arc<dyn p::Site> + Send + Sync + 'static,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
     let make = Arc::new(make);
     // One count for the host, not one per socket: the cap of 10.9 is
@@ -533,7 +563,7 @@ pub fn bind_and_serve_with(
 /// adapter per connection, or, where the adapter is held, a site that
 /// answers as a host that cannot be reached (10.7).
 pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
-    bind_and_serve_with(cfg, move || match instance(&rt) {
+    bind_and_serve_with(cfg, move |desk| match instance(&rt, desk) {
         Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
         Err(why) => Arc::new(Unreached {
             why: format!("the adapter is held: {why}"),
@@ -552,7 +582,7 @@ fn accept<F>(
     make: &Arc<F>,
     live: &Arc<AtomicUsize>,
 ) where
-    F: Fn() -> Arc<dyn p::Site> + Send + Sync + 'static,
+    F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
 {
     if let Err(why) = peer::check(&stream, want, group) {
         eprintln!("adapter: {} closed a connection: {why}", socket.name());
@@ -571,13 +601,17 @@ fn accept<F>(
     let live = live.clone();
     std::thread::spawn(move || {
         let _slot = Slot(live);
-        let site = make();
-        serve::answer(stream, socket, site.as_ref());
+        let desk = Desk::new(limits().renew);
+        let site = make(&desk);
+        serve::answer(stream, socket, site.as_ref(), &desk);
     });
 }
 
 #[cfg(test)]
 pub mod sent_tests;
+
+#[cfg(test)]
+mod deadline_tests;
 
 #[cfg(test)]
 mod tests {
@@ -601,7 +635,7 @@ mod tests {
     /// its own rules.
     #[test]
     fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", &[], Desk::new(limits().renew)).expect("the data starts");
         // One second to its end: the margin each hop keeps, so a call
         // this short of its deadline sends nothing. The count is written
         // here, not from the constant, so the law moves when the margin
@@ -629,7 +663,7 @@ mod tests {
     /// call made.
     #[test]
     fn a_failed_growth_takes_back_its_own_bytes_alone() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", &[], Desk::new(limits().renew)).expect("the data starts");
         let page = 64 << 10;
         assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
         assert_eq!(d.mem_bytes, 10 * page);
@@ -656,7 +690,7 @@ mod tests {
     /// clean as each call enters.
     #[test]
     fn the_count_of_requests_is_the_calls_own() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", &[], Desk::new(limits().renew)).expect("the data starts");
         d.bounded(At::new(now_secs() + 30));
         assert!(wh::Host::request(&mut d, outbound()).is_err());
         assert!(!d.made_request(), "the gate refused; the host sent nothing");

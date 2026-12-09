@@ -24,6 +24,8 @@ use tehas_ports as p;
 
 use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use crate::http::grant::Limits;
+use crate::lend::Desk;
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -890,7 +892,8 @@ impl Peer<'_> {
 
 /// Answer one caller's connection on `socket` from `site` until the caller
 /// closes it or breaks the profile, which closes it from this end.
-pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
+pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site, desk: &Desk) {
+    let _ = desk;
     let mut peer = Peer {
         stream,
         out: Direction::new(),
@@ -1072,7 +1075,12 @@ fn accept(
                 let site = site.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
-                    answer(stream, socket, site.as_ref());
+                    answer(
+                        stream,
+                        socket,
+                        site.as_ref(),
+                        &Desk::new(Limits::default().renew),
+                    );
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);
