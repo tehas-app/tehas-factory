@@ -46,7 +46,7 @@ A plugin takes two lines of `instance.env`, its pin and its grants, and
 ```
 TEHAS_PLUGIN=on
 TEHAS_PLUGINS="floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@<commit>"
-TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view product model:15000000 action:refresh hook:after:change.offered"
+TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view menu product model:15000000 action:refresh hook:after:change.offered"
 TEHAS_PLUGIN_ACCESS=write
 ```
 
@@ -311,11 +311,15 @@ again, when a setting or the App's client files are missing.
 
 ### The plugins menu
 
-`tehas update` lists each ready plugin with a view granted in
-`live/plugins.json`: its name, its label, and each of its views it is
-granted, with the view's label, its address and whether it opens in the dock
-or a new tab. v1's `view` is the view `view`, labelled from the manifest,
-and opens in the dock. A plugin that goes or is refused leaves the file.
+`tehas update` lists each ready plugin granted `menu` or the bare v1 word
+`view` in `live/plugins.json`: its name, its label, and the views that
+open from the menu, each with its label, its address and whether it opens
+in the dock or a new tab. A `view:<id>` opens from the menu only when the
+plugin is granted `menu`: granted without it, the view is still served
+behind the sign-in but is not listed. v1's `view` is the view `view`,
+labelled from the manifest, and opens in the dock: a plugin granted only
+that word is listed in place of a panel, as 2.0 promised. A plugin that
+goes or is refused leaves the file.
 The front page reads the file and shows each plugin's label in the menu,
 after the host bridge's items, with its views as links under it. `live/` is
 public, so a plugin's name and labels are; what a view shows is behind the
