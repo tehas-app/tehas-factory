@@ -346,7 +346,7 @@ fn the_load_never_reads_the_login_users_home() {
         // `tehas_core::{mark, home}` hides nothing, no glob of the crate,
         // and no alias of it, which would let a later path name them
         // unseen (10.5).
-        let (paths, aliased) = core_uses(text);
+        let (uses, aliased) = core_uses(text);
         assert!(
             !aliased,
             "{} names tehas_core by another name, which would hide its modules",
@@ -355,7 +355,7 @@ fn the_load_never_reads_the_login_users_home() {
         for forbidden in [settings.as_str(), home_mod.as_str()] {
             // A glob of the crate brings both modules in by their own
             // names, so it reaches them too.
-            let reached = paths.iter().find(|p| {
+            let reached = uses.iter().find(|p| {
                 *p == forbidden || p.starts_with(&format!("{forbidden}::")) || *p == "tehas_core::*"
             });
             assert!(
@@ -401,7 +401,7 @@ fn use_tokens(text: &str) -> Vec<String> {
 /// tehas_core as c`, `use tehas_core::{self as c}`).
 fn core_uses(text: &str) -> (Vec<String>, bool) {
     let tokens = use_tokens(text);
-    let mut paths = Vec::new();
+    let mut uses = Vec::new();
     let mut aliased = false;
     for (i, t) in tokens.iter().enumerate() {
         if t != "tehas_core" {
@@ -410,21 +410,21 @@ fn core_uses(text: &str) -> (Vec<String>, bool) {
         match tokens.get(i + 1).map(String::as_str) {
             Some("as") => aliased = true,
             Some("::") => {
-                use_tree(&tokens, i + 2, "tehas_core", &mut paths, &mut aliased);
+                use_tree(&tokens, i + 2, "tehas_core", &mut uses, &mut aliased);
             }
             _ => {}
         }
     }
-    (paths, aliased)
+    (uses, aliased)
 }
 
 /// Reads the `use` tree at `tokens[at]` under `prefix`, adding each path
-/// it names to `paths`; answers where the tree ends.
+/// it names to `uses`; answers where the tree ends.
 fn use_tree(
     tokens: &[String],
     at: usize,
     prefix: &str,
-    paths: &mut Vec<String>,
+    uses: &mut Vec<String>,
     aliased: &mut bool,
 ) -> usize {
     match tokens.get(at).map(String::as_str) {
@@ -436,7 +436,7 @@ fn use_tree(
                     Some(",") => at += 1,
                     None => return at,
                     Some(_) => {
-                        let next = use_tree(tokens, at, prefix, paths, aliased);
+                        let next = use_tree(tokens, at, prefix, uses, aliased);
                         // A tree that read nothing would loop: step past it.
                         at = next.max(at + 1);
                     }
@@ -450,16 +450,16 @@ fn use_tree(
                 format!("{prefix}::{word}")
             };
             match tokens.get(at + 1).map(String::as_str) {
-                Some("::") => use_tree(tokens, at + 2, &path, paths, aliased),
+                Some("::") => use_tree(tokens, at + 2, &path, uses, aliased),
                 Some("as") => {
                     if path == "tehas_core" {
                         *aliased = true;
                     }
-                    paths.push(path);
+                    uses.push(path);
                     at + 3
                 }
                 _ => {
-                    paths.push(path);
+                    uses.push(path);
                     at + 1
                 }
             }
