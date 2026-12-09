@@ -834,14 +834,21 @@ impl Blessing {
     }
 
     /// The reader of `api/plugins-blessed`: one immutable repository id
-    /// per line, `#` comments and blank lines allowed. Any other line
-    /// refuses the file whole, naming the line: a host reads a file it
+    /// per line, `#` comments and blank lines allowed. A line is trimmed
+    /// of ASCII whitespace and must then be an id whole: any other
+    /// whitespace is content, and content that is no id refuses the file
+    /// whole, naming the line. A repeated id is kept as one, so the list
+    /// is append friendly. A byte order mark at the start of the text
+    /// refuses the file, the refusal naming it. A host reads a file it
     /// cannot read whole as no file at all, blessing nobody. The bytes
     /// come from the edge; nothing here opens a file.
     pub fn from_list(text: &str) -> Result<Blessing, String> {
+        if text.starts_with('\u{feff}') {
+            return Err("the blessed list begins with a byte order mark".to_string());
+        }
         let mut ids = BTreeSet::new();
         for (n, line) in text.lines().enumerate() {
-            let line = line.trim();
+            let line = line.trim_matches(|c: char| c.is_ascii_whitespace());
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }

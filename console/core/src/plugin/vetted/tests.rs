@@ -944,16 +944,40 @@ fn an_absent_file_blesses_nobody() {
 #[test]
 fn a_malformed_file_refuses_the_file_whole() {
     // A bad line below good ids refuses the whole file, naming the
-    // line; the edge then holds none, so nothing above it blesses.
+    // line, so the edge holds none and nothing above it blesses.
     let text = format!("{BLESSED_ID}\n# a comment\nR kg DO own ed\n");
     let err = Blessing::from_list(&text).expect_err("a space is no id");
     assert!(err.contains("line 3"), "{err}");
-    let blessing = Blessing::from_list(&text).unwrap_or_else(|_| Blessing::none());
-    assert!(!blessing.names(BLESSED_ID), "a refused file blesses nobody");
     for bad in ["owner/name", "R_kg/DO", "R_kg;DO", &"a".repeat(65)] {
         assert!(
             Blessing::from_list(bad).is_err(),
             "the file names {bad} as a blessed repository"
+        );
+    }
+}
+
+#[test]
+fn a_byte_order_mark_at_the_start_refuses_the_file_by_name() {
+    // A release file saved with a byte order mark blesses nobody, and
+    // the refusal names the mark, so it does not fail in silence.
+    let err = Blessing::from_list(&format!("\u{feff}{BLESSED_ID}\n"))
+        .expect_err("a byte order mark refuses the file");
+    assert!(err.contains("byte order mark"), "{err}");
+}
+
+#[test]
+fn a_line_padded_with_other_whitespace_is_malformed() {
+    // The reader trims ASCII whitespace only: any other whitespace is
+    // content, and content that is no id refuses the file whole. A
+    // padded id blesses nobody rather than blessing a near miss.
+    for bad in [
+        format!("{BLESSED_ID}\u{a0}"),
+        format!("\u{2003}{BLESSED_ID}"),
+        "R\u{a0}other".to_string(),
+    ] {
+        assert!(
+            Blessing::from_list(&bad).is_err(),
+            "the file names {bad:?} as a blessed repository"
         );
     }
 }
