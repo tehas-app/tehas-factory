@@ -6,8 +6,8 @@
 // tehas-app/tehas-factory#4526 makes them one.
 
 /// The variables operation `text` passes as the `query` of a `search`
-/// field: its search strings.
-fn searched(text: &str) -> Vec<String> {
+/// field: its search strings. None for a text the rule refuses.
+fn searched(text: &str) -> Option<Vec<String>> {
     #[derive(PartialEq)]
     enum T {
         Word(String),
@@ -81,7 +81,7 @@ fn searched(text: &str) -> Vec<String> {
             }
         }
     }
-    found
+    Some(found)
 }
 
 /// The qualifiers a search string may hold beside its one `repo:`: none

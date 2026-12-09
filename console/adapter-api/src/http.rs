@@ -177,7 +177,9 @@ fn operation_body<'a>(
     {
         return Err(Rule::Body);
     }
-    let searches = searched(&op.text);
+    let Some(searches) = searched(&op.text) else {
+        return Err(Rule::Body);
+    };
     if !searches.is_empty() {
         let held = |k: &str| {
             r.vars.iter().find_map(|(v, s)| match s {

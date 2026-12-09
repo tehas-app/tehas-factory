@@ -306,7 +306,10 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
         [_] => return Some("a GraphQL document outside the corpus"),
         _ => return Some("a GraphQL request of no document or of two"),
     };
-    for var in searched(text) {
+    let Some(searches) = searched(text) else {
+        return Some(SEARCH);
+    };
+    for var in searches {
         // gh makes `q[]` and `q[k]` fields the variable `q` too.
         let given: Vec<_> = fields
             .iter()
