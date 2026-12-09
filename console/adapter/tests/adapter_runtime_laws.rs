@@ -1,364 +1,72 @@
 //! The runtime laws of the adapter host (plugin spec 10.9, tehas-factory
-//! #3339, review round 1): nothing of a component's run is unbounded. The
-//! engine has epoch interruption on and a ticker advances it, so an export
-//! that loops is cut at the deadline of its call and answers the ports'
-//! timeout with nothing sent; the store's bounds cut what a component may
-//! hold, so one that grows its memory past them is trapped and answered,
-//! and its place comes back either way.
+//! #3339): nothing of a component's run is unbounded. The engine has
+//! epoch interruption on and a ticker advances it, and the shim arms
+//! every entry that lets guest code run, so an export that loops is cut
+//! at the bound of its call and answered as the ports' timeout; the
+//! store's bounds cut what a component may hold, so one that grows its
+//! memories past the bound summed over all of them is trapped and
+//! answered; the place of any ended call comes back while the others
+//! still run; and a call the cut at its deadline says what it sent
+//! (10.10): nothing where the gate made no request, maybe where it did.
 //!
-//! The components these laws run are written here, from the world's own
-//! WIT under `api/adapter`: a core module whose exports the world names,
-//! every method of which traps save the ones a law asks to loop or grow,
-//! wrapped into a component the way a component's own build does it.
+//! The components these laws run are made by the shared fixture
+//! (`common`), from the world's own WIT under `api/adapter`.
+//!
+//! Each law is proved by mutation too: with its subject taken out (the
+//! epoch off, an entry's arm taken, the summed bound let through, the
+//! place not freed, the remote check let through) the law fails at its
+//! own assertion; the mutations and their failing lines are in the
+//! report of the round, run in a scratch copy of the tree.
 
-use std::fmt::Write as _;
+mod common;
+
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::num::NonZeroU64;
+use std::time::{Duration, Instant};
 
-use tehas_adapter::config::Config;
+use common::{
+    bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Kind,
+    ShimData, C, TIMEOUT, TIMEOUT_MAYBE,
+};
 use tehas_adapter::host;
-use tehas_adapter::peer::Peer;
+use tehas_adapter_api::bindings::tehas::adapter::{
+    blobs as wb, http as wh, log as wl, outcome as w,
+};
+use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::operator;
 use tehas_adapter_api::sockets::Socket;
-use tehas_ports::{self as p, Actor, At, Bound, Caller, Filter, Outcome, Scope, Site};
-use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId};
-
-const C: Caller = Caller::new("test.runtime");
-
-static NEXT: AtomicU32 = AtomicU32::new(0);
-
-/// A temporary directory of a case, removed when the case lets go of it;
-/// the name stays short so a socket bound in it stays under the kernel's
-/// path limit, however long the gate's TMPDIR is.
-struct Temp(PathBuf);
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-impl std::ops::Deref for Temp {
-    type Target = std::path::Path;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-/// The root a socket directory may sit under: the kernel gives a socket
-/// path at most 107 bytes, and the name of the directory and of the
-/// longest socket (fifteen bytes) leave room only under a short root. The
-/// gate's TMPDIR can be longer than that, so where it is, the cases bind
-/// under `/tmp`: a short fixed name, removed by the case as ever.
-fn socket_root() -> PathBuf {
-    let dir = std::env::temp_dir();
-    if dir.as_os_str().len() + 40 < 107 {
-        dir
-    } else {
-        PathBuf::from("/tmp")
-    }
-}
-
-fn temp() -> Temp {
-    let dir = socket_root().join(format!(
-        "ah-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .expect("a temporary directory");
-    Temp(dir)
-}
-
-fn full() -> Actor {
-    Actor::Ours(Scope::Full)
-}
-
-fn own_uid() -> u32 {
-    rustix::process::getuid().as_raw()
-}
-
-fn secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-/// The config of a host serving in `sock_dir`, with this very process
-/// standing for the login user.
-fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
-    Config {
-        id: id.to_string(),
-        sock_dir: sock_dir.to_path_buf(),
-        component,
-        run: sock_dir.to_path_buf(),
-        peer: Peer {
-            login_uid: own_uid(),
-            login_name: "tehas-user".to_string(),
-            group: format!("tehas-{id}"),
-            group_gid: fs::metadata(sock_dir)
-                .expect("the socket directory answers")
-                .gid(),
-        },
-        group_text: String::new(),
-    }
-}
-
-fn runtime(cfg: &Config) -> Arc<host::Runtime> {
-    Arc::new(host::Runtime::open(&cfg.component, "adapter", &cfg.id).expect("the engine starts"))
-}
-
-/// The port's timeout with nothing sent: what a cut call answers.
-const TIMEOUT: Outcome = Outcome::Unavailable {
-    why: p::Passing::Timeout,
-    sent: p::Sent::No,
+use tehas_ports::{
+    self as p, Access, At, Blobs, Body, Branch, CommitId, NewChange, Outcome, Proposal, Site,
+    Takeover,
 };
+use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
-// The fixture: the world's own WIT makes the component; each kind says
-// how `[method]tickets.list` behaves. The other methods trap, so only a
-// law's own export runs.
-enum Kind {
-    /// The export loops: only the epoch can end the call.
-    Loop,
-    /// The export grows its memory past the store's bound: the limiter
-    /// ends the call, and the answer is the adapter's own fault.
-    Grow,
-}
+/// A file list no `Blobs` is asked of: the proposal of the given entry
+/// carries no files, and its sums are read before the adapter is entered.
+struct NoFiles;
 
-fn dir(path: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
-}
-
-fn wasm_type(t: WasmType) -> &'static str {
-    match t {
-        WasmType::I32 | WasmType::Pointer | WasmType::Length => "i32",
-        WasmType::I64 | WasmType::PointerOrI64 => "i64",
-        WasmType::F32 => "f32",
-        WasmType::F64 => "f64",
+impl Blobs for NoFiles {
+    fn open(&self, _: &p::Sum) -> Option<Box<dyn std::io::Read + '_>> {
+        None
     }
 }
 
-/// Whether the answer is an `own` handle, alone (false) or as a
-/// `result`'s value (true, with the `result`'s error type).
-fn owned(resolve: &Resolve, ty: &Type) -> Option<(bool, Type)> {
-    let Type::Id(id) = ty else { return None };
-    match &resolve.types[*id].kind {
-        TypeDefKind::Handle(Handle::Own(_)) => Some((false, *ty)),
-        TypeDefKind::Result(r) => match &r.ok {
-            Some(Type::Id(ok)) => match &resolve.types[*ok].kind {
-                TypeDefKind::Handle(Handle::Own(_)) => Some((true, r.err.unwrap_or(Type::Bool))),
-                _ => None,
-            },
-            _ => None,
+fn proposal() -> Proposal {
+    Proposal {
+        base: CommitId::new("abc1234").expect("a commit"),
+        branch: Branch::new("arm").expect("a branch"),
+        files: Vec::new(),
+        message: "Arm the entry.".to_string(),
+        change: NewChange {
+            head: Branch::new("arm").expect("a branch"),
+            base: Branch::new("main").expect("a branch"),
+            title: "Arm".to_string(),
+            body: Body::Text("Arm the entry.".to_string()),
+            draft: false,
+            closes: vec![],
         },
-        TypeDefKind::Type(inner) => owned(resolve, inner),
-        _ => None,
+        takeover: Takeover::Never,
     }
-}
-
-/// The name of the resource whose own handle the answer carries, alone
-/// or as a `result`'s value: the maker calls that resource's `new`.
-fn resource_name(resolve: &Resolve, ty: &Type) -> Option<String> {
-    let Type::Id(id) = ty else { return None };
-    let name = |id| resolve.types[id].name.clone();
-    match &resolve.types[*id].kind {
-        TypeDefKind::Handle(Handle::Own(id)) => name(*id),
-        TypeDefKind::Result(r) => r.ok.as_ref().and_then(|ok| resource_name(resolve, ok)),
-        TypeDefKind::Type(inner) => resource_name(resolve, inner),
-        _ => None,
-    }
-}
-
-/// The core module of the fixture: one export per function the site
-/// interface holds, its types the world's own, and a bump allocator for
-/// the answers. `realms` and the site's plain answers are zeroed memory,
-/// which reads as the empty list or string; the resource makers answer an
-/// own handle; `list` runs as `kind` asks; every other method traps.
-fn module(resolve: &Resolve, kind: &Kind) -> String {
-    let site = resolve
-        .interfaces
-        .iter()
-        .find(|(_, i)| i.name.as_deref() == Some("site"))
-        .map(|(id, _)| id)
-        .expect("the world has a site");
-    let mut sizes = SizeAlign::default();
-    sizes.fill(resolve).expect("the sizes of the world");
-    let iface = &resolve.interfaces[site];
-    let site_name = resolve.id_of(site).expect("the site's name");
-    let site_name = site_name.as_str();
-    let mut funcs = String::new();
-    let mut imports = String::new();
-    for (_, resource) in iface.types.iter() {
-        let name = resolve.types[*resource].name.clone().expect("a named type");
-        if !matches!(resolve.types[*resource].kind, TypeDefKind::Resource) {
-            continue;
-        }
-        writeln!(
-            funcs,
-            "(func (export \"{site_name}#[dtor]{name}\") (param i32))"
-        )
-        .unwrap();
-        writeln!(
-            imports,
-            "(import \"[export]{site_name}\" \"[resource-new]{name}\"\n\
-             \x20 (func $new_{name} (param i32) (result i32)))"
-        )
-        .unwrap();
-    }
-    for (_, f) in iface.functions.iter() {
-        let export = resolve.wasm_signature(AbiVariant::GuestExport, f);
-        let params: Vec<&str> = export.params.iter().map(|t| wasm_type(*t)).collect();
-        let params = params.join(" ");
-        let makes_a_handle = matches!(
-            f.kind,
-            FunctionKind::Static(_) | FunctionKind::Constructor(_)
-        );
-        let is_method = f.name.starts_with("[method]") || f.name.starts_with("[constructor]");
-        if f.name == "realms" {
-            // The one realm the fixture serves: a host that answers no
-            // realm is treated as down by the caller, and every law
-            // begins by opening a handle.
-            writeln!(
-                funcs,
-                "(func (export \"{site_name}#realms\") (result i32) (local $r i32) (local $b i32)\n\
-                 \x20 (local.set $r (call $alloc (i32.const 8)))\n\
-                 \x20 (local.set $b (call $alloc (i32.const 4)))\n\
-                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const 8))\n\
-                 \x20 (memory.fill (local.get $b) (i32.const 0) (i32.const 4))\n\
-                 \x20 (i32.store (local.get $r) (local.get $b))\n\
-                 \x20 (i32.store offset=4 (local.get $r) (i32.const 1))\n\
-                 \x20 (local.get $r))"
-            )
-            .unwrap();
-            continue;
-        }
-        if !makes_a_handle && !is_method {
-            // The site's own answers: zeroed memory, which reads as the
-            // empty list or string of nothing.
-            let size = sizes
-                .size(f.result.as_ref().expect("an answer"))
-                .size_wasm32();
-            writeln!(
-                funcs,
-                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
-                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
-                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
-                 \x20 (local.get $r))",
-                f.name,
-            )
-            .unwrap();
-            continue;
-        }
-        if makes_a_handle {
-            // The resource maker: the ok tag and a handle born of the
-            // resource's own `new`, the same count of one for each; the
-            // host passes it back unopened, opaque.
-            let ty = f.result.as_ref().expect("an answer");
-            let size = sizes.size(ty).size_wasm32();
-            let (in_result, err) = owned(resolve, ty).expect("a maker answers a handle");
-            assert!(in_result, "{} answers a handle in a result", f.name);
-            let resource = resource_name(resolve, ty).expect("the handle's resource");
-            let offset = sizes
-                .payload_offset(wit_parser::Int::U8, [Some(&Type::U32), Some(&err)])
-                .size_wasm32();
-            writeln!(
-                funcs,
-                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
-                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
-                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
-                 \x20 (i32.store offset={offset} (local.get $r) (call $new_{resource} (i32.const 1)))\n\
-                 \x20 (local.get $r))",
-                f.name,
-            )
-            .unwrap();
-            continue;
-        }
-        // The methods: the law's own export runs, every other traps.
-        if f.name == "[method]tickets.list" {
-            match kind {
-                Kind::Loop => writeln!(
-                    funcs,
-                    "(func (export \"{site_name}#{}\") (param {params}) (result i32) \
-                     (loop $l (br $l)) unreachable)",
-                    f.name,
-                )
-                .unwrap(),
-                Kind::Grow => writeln!(
-                    funcs,
-                    "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
-                     \x20 (drop (memory.grow (i32.const 65536)))\n\
-                     \x20 unreachable)",
-                    f.name,
-                )
-                .unwrap(),
-            }
-            continue;
-        }
-        writeln!(
-            funcs,
-            "(func (export \"{site_name}#{}\") (param {params}) (result i32) unreachable)",
-            f.name,
-        )
-        .unwrap();
-    }
-    format!(
-        "(module\n\
-         {imports}\n\
-         (memory (export \"memory\") 1)\n\
-         (global $top (mut i32) (i32.const 1024))\n\
-         (func $realloc (export \"cabi_realloc\") (param i32 i32 i32 i32) (result i32) (local $p i32)\n\
-         \x20 (local.set $p (i32.and (i32.add (global.get $top) (i32.sub (local.get 2) (i32.const 1)))\n\
-         \x20   (i32.sub (i32.const 0) (local.get 2))))\n\
-         \x20 (global.set $top (i32.add (local.get $p) (local.get 3)))\n\
-         \x20 (block $room\n\
-         \x20   (br_if $room (i32.le_u (global.get $top) (i32.mul (memory.size) (i32.const 65536))))\n\
-         \x20   (drop (memory.grow (i32.add (i32.const 1)\n\
-         \x20     (i32.div_u (i32.sub (global.get $top) (i32.mul (memory.size) (i32.const 65536)))\n\
-         \x20       (i32.const 65536))))))\n\
-         \x20 (local.get $p))\n\
-         (func $alloc (param i32) (result i32)\n\
-         \x20 (call $realloc (i32.const 0) (i32.const 0) (i32.const 8) (local.get 0)))\n\
-         {funcs})\n"
-    )
-}
-
-/// The bytes of the fixture component of `kind`: the core module above,
-/// with the world's types around it, as a component's own build wraps it.
-fn component(kind: Kind) -> Vec<u8> {
-    let mut resolve = Resolve::new();
-    let (package, _) = resolve
-        .push_dir(dir("../../api/adapter"))
-        .expect("api/adapter resolves");
-    let world: WorldId = resolve
-        .select_world(&[package], Some("adapter"))
-        .expect("the adapter world");
-    let wat = module(&resolve, &kind);
-    let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
-    wit_component::embed_component_metadata(
-        &mut core,
-        &resolve,
-        world,
-        wit_component::StringEncoding::UTF8,
-        false,
-    )
-    .expect("the world embeds");
-    wit_component::ComponentEncoder::default()
-        .module(&core)
-        .expect("the module reads")
-        .validate(true)
-        .encode()
-        .unwrap_or_else(|e| panic!("the fixture does not encode: {e:?}\n{wat}"))
-}
-
-fn bound(n: u32) -> Bound {
-    Bound::new(n).expect("a bound")
 }
 
 // The laws.
@@ -378,7 +86,7 @@ fn a_looping_export_is_cut_at_its_deadline_and_answered_as_timeout() {
         .tickets(&full(), C)
         .expect("the handle opens before the deadline");
     let at = Instant::now();
-    let got = h.list(&Filter::default(), bound(4));
+    let got = h.list(&p::Filter::default(), bound(4));
     let took = at.elapsed();
     assert_eq!(got.err(), Some(TIMEOUT), "the cut call answers the timeout");
     assert!(
@@ -412,7 +120,7 @@ fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() 
                 let mut h = view
                     .tickets(&full(), C)
                     .expect("the handle opens before the deadline");
-                assert_eq!(h.list(&Filter::default(), bound(4)).err(), Some(TIMEOUT));
+                assert_eq!(h.list(&p::Filter::default(), bound(4)).err(), Some(TIMEOUT));
             })
         })
         .collect();
@@ -450,7 +158,10 @@ fn a_component_past_its_memory_bound_is_answered_and_frees_its_place() {
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
     let site = operator::site_at(&sock, Socket::Dispatch);
     let mut h = site.tickets(&full(), C).expect("the handle opens");
-    let got = h.list(&Filter::default(), bound(4));
+    let got = h.list(&p::Filter::default(), bound(4));
+    // The two growths are each of one memory alone: only a bound summed
+    // over the instance's memories refuses the second, and only then
+    // does the export find itself trapped where it asked.
     assert!(
         matches!(
             got.as_ref().err(),
@@ -459,7 +170,7 @@ fn a_component_past_its_memory_bound_is_answered_and_frees_its_place() {
                 ..
             })
         ),
-        "the grow past the bound answers the adapter's own fault: {got:?}"
+        "the growth past the summed bound answers the adapter's own fault: {got:?}"
     );
     drop(h);
     drop(site);
@@ -468,4 +179,371 @@ fn a_component_past_its_memory_bound_is_answered_and_frees_its_place() {
         next.tickets(&full(), C).is_ok(),
         "the place of the trapped call came back"
     );
+}
+
+#[test]
+fn every_entry_that_lets_guest_code_run_is_armed() {
+    // Each entry of the pass is run alone, after an entry of its own has
+    // armed the pass late (the plain site's own call, with no view: to
+    // the cap of a served call, some 29 seconds hence). Unarmed, the
+    // entry would inherit that late arm and its law's own two-second
+    // bound would never cut it; the law of each entry therefore asserts
+    // its call came back within ten seconds, and armed, each comes back
+    // cut at about two.
+    let cut = Duration::from_secs(10);
+
+    // The open of a handle, the site's own call, the raw call of `list`
+    // and the write call of `propose`: the maker, the site export, the
+    // method and the given entry each loop in turn. The release of a
+    // handle is the shim's own and runs in process, beside the making
+    // and the cap.
+    for (kind, entry) in [
+        (Kind::LoopIn("open"), "open"),
+        (Kind::LoopIn("meter"), "meter"),
+        (Kind::Loop, "list"),
+        (Kind::LoopIn("propose"), "propose"),
+    ] {
+        let sock = temp();
+        fs::write(sock.join("adapter.wasm"), component(kind.clone())).expect("the bytes go");
+        let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+        let rt = runtime(&cfg);
+        let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+        let plain = operator::site_at(&sock, Socket::Dispatch);
+        let view = plain.until(At::new(secs() + 2));
+        match entry {
+            "open" => {
+                plain.meter(); // the late arm
+                let at = Instant::now();
+                let got = view.tickets(&full(), C);
+                let took = at.elapsed();
+                assert_eq!(got.err(), Some(TIMEOUT), "{entry} answers the timeout");
+                assert!(took < cut, "{entry} ran past its bound: {took:?}");
+            }
+            "meter" => {
+                let held = plain.tickets(&full(), C).expect("the maker answers");
+                drop(held);
+                let at = Instant::now();
+                view.meter(); // the meter loops: only the bound ends it
+                let took = at.elapsed();
+                assert!(took < cut, "{entry} ran past its bound: {took:?}");
+            }
+            "list" => {
+                let late = plain.tickets(&full(), C).expect("the maker answers");
+                let mut h = view.tickets(&full(), C).expect("the handle opens");
+                plain.meter(); // the late arm, after the early open
+                let at = Instant::now();
+                let got = h.list(&p::Filter::default(), bound(4));
+                let took = at.elapsed();
+                assert_eq!(got.err(), Some(TIMEOUT), "{entry} answers the timeout");
+                assert!(took < cut, "{entry} ran past its bound: {took:?}");
+                drop(late);
+            }
+            "propose" => {
+                let late = plain.tickets(&full(), C).expect("the maker answers");
+                let mut w = view
+                    .code_host_writes(&full(), C)
+                    .expect("the write handle opens");
+                plain.meter(); // the late arm, after the early open
+                let at = Instant::now();
+                let got = w.propose(&proposal(), &NoFiles);
+                let took = at.elapsed();
+                let stopped = got.expect_err("{entry} stops, it does not answer");
+                let why = stopped.stopped.expect("the branch says why");
+                assert_eq!(why.1, TIMEOUT, "{entry} answers the timeout");
+                assert!(took < cut, "{entry} ran past its bound: {took:?}");
+                drop(late);
+            }
+            _ => unreachable!("the four entries above are the matrix"),
+        }
+        drop(plain);
+    }
+}
+
+#[test]
+fn the_making_of_an_instance_is_armed() {
+    // The making asks the adapter's `realms` once, and that export
+    // loops. The making arms the pass before it enters the component, so
+    // it ends at the cap of a call, some 29 seconds hence; taken that
+    // arm, the store's first deadline (zero ticks, wasmtime's own) cuts
+    // the making at once, and the time is what the law shows.
+    let (_engine, component, linker, store) = rig(ShimData::new(), Kind::Boot);
+    let at = Instant::now();
+    let got = tehas_adapter_api::Adapter::new(
+        store,
+        &component,
+        &linker,
+        std::sync::Arc::new(p::SameItem),
+    );
+    let took = at.elapsed();
+    assert!(got.is_err(), "the instance was never made");
+    assert!(
+        took >= Duration::from_secs(25) && took < Duration::from_secs(60),
+        "the making ran to the cap of a call and no further: {took:?}"
+    );
+}
+
+#[test]
+fn the_releasing_of_a_handle_is_armed() {
+    // The release of a handle runs the adapter's destructor: the pass is
+    // armed for it too, to the handle's own bound. A late arm sits
+    // between the opening and the release (the plain site's own call, at
+    // the cap of a served call): unarmed, the destructor would run on
+    // that late arm, some 29 seconds, and the release would show it.
+    let (_engine, adapter) = shim(ShimData::new(), Kind::LoopIn("dtor"));
+    let view = adapter.until(At::new(secs() + 2));
+    let h = view.tickets(&full(), C).expect("the handle opens");
+    adapter.meter(); // the late arm, after the opening
+    let at = Instant::now();
+    drop(h);
+    let took = at.elapsed();
+    assert!(
+        took < Duration::from_secs(10),
+        "the release ran to the handle's bound and no further: {took:?}"
+    );
+}
+
+#[test]
+fn a_far_deadline_is_cut_at_the_cap_of_a_served_call() {
+    // The poll's bound is the cap of the call it caused (10.9): a view
+    // made an hour hence still ends its call at the cap, some 29
+    // seconds after it entered, and not at the hour. The answer is the
+    // ports' timeout, unsent: the call made no request, and the cap is
+    // the bound of the poll that caused it, not a fault of the adapter.
+    let (_engine, adapter) = shim(ShimData::new(), Kind::Loop);
+    let view = adapter.until(At::new(secs() + 3600));
+    let mut h = view
+        .tickets(&full(), C)
+        .expect("the handle opens before the deadline");
+    let at = Instant::now();
+    let got = h.list(&p::Filter::default(), bound(4));
+    let took = at.elapsed();
+    assert_eq!(
+        got.err(),
+        Some(TIMEOUT),
+        "the capped call answers the timeout"
+    );
+    assert!(
+        took >= Duration::from_secs(25) && took < Duration::from_secs(45),
+        "the loop ran to the cap of a served call and no further: {took:?}"
+    );
+}
+
+#[test]
+fn a_trapped_call_frees_its_place_while_the_others_run() {
+    // Seven calls hold seven of the eight places, and the eighth holds a
+    // call that traps on its own: its place must come back at once,
+    // while the seven still run, for the ninth connection to be served.
+    let sock = temp();
+    fs::write(sock.join("adapter.wasm"), component(Kind::GrowBoard)).expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let rt = runtime(&cfg);
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let held: Vec<_> = (0..host::MAX_LIVE - 1)
+        .map(|_| {
+            let sock = sock.0.clone();
+            std::thread::spawn(move || {
+                let site = operator::site_at(&sock, Socket::Dispatch);
+                let view = site.until(At::new(secs() + 12));
+                let got = view.board(&full(), C);
+                assert!(got.is_err(), "the board's maker loops");
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300)); // the seven are in
+    let site = operator::site_at(&sock, Socket::Dispatch);
+    let mut h = site.tickets(&full(), C).expect("the handle opens");
+    let got = h.list(&p::Filter::default(), bound(4));
+    assert!(
+        matches!(
+            got.as_ref().err(),
+            Some(Outcome::Unavailable {
+                why: p::Passing::Server,
+                ..
+            })
+        ),
+        "the trapped call is answered: {got:?}"
+    );
+    drop(h);
+    drop(site);
+    // The trapped call's place came back while the seven still loop: the
+    // ninth is served inside a bound well short of their own twelve.
+    let mut served = false;
+    let mut last = None;
+    for _ in 0..40 {
+        let ninth = operator::site_at(&sock, Socket::Dispatch);
+        match ninth.tickets(&full(), C) {
+            Ok(_) => {
+                served = true;
+                break;
+            }
+            Err(o) => last = Some(o),
+        }
+        std::thread::sleep(Duration::from_millis(75));
+    }
+    assert!(
+        served,
+        "the place of the trapped call came back while the others ran: {last:?}"
+    );
+    for thread in held {
+        thread.join().expect("every looping call came back cut");
+    }
+}
+
+#[test]
+fn a_remote_crosses_only_for_a_host_the_site_names() {
+    // The site names `good.example`; the gate's own origin rule judges
+    // the host of the URL the adapter answers, and nothing of a remote
+    // of another host leaves the host.
+    let good = "https://good.example/tehas-app/tehas-factory.git";
+    let sock = temp();
+    fs::write(sock.join("adapter.wasm"), component(Kind::Remote(good))).expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let rt = runtime_hosts(&cfg, &["good.example"]);
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Dispatch);
+    let mut h = site.code_host(&full(), C).expect("the handle opens");
+    let got = h.remote(Access::Fetch);
+    assert_eq!(
+        got.as_ref().map(|r| r.url.as_str()).ok(),
+        Some(good),
+        "a remote of a host the site names crosses: {got:?}"
+    );
+    drop(h);
+    drop(site);
+
+    let sock = temp();
+    fs::write(
+        sock.join("adapter.wasm"),
+        component(Kind::Remote(
+            "https://evil.example/tehas-app/tehas-factory.git",
+        )),
+    )
+    .expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let rt = runtime_hosts(&cfg, &["good.example"]);
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Dispatch);
+    let mut h = site.code_host(&full(), C).expect("the handle opens");
+    let got = h.remote(Access::Fetch);
+    assert_eq!(
+        got.err(),
+        Some(Outcome::Refused(p::Refusal::Invalid)),
+        "a remote of a host none names is refused"
+    );
+}
+
+// The sent laws (plugin spec 10.10): what a late call says about what it
+// sent. A call the cut at its deadline answers the ports' timeout with
+// `sent no` where the gate made no request in it, and `sent maybe` where
+// it did, so a caller never retries a call that may already have sent
+// its request. The store's own count is what the shim reads, set as the
+// call enters and kept across the requests of that call alone. The
+// fixture runs the asking component directly over the shim, without a
+// served socket: its store answers the component's one request after a
+// pause, the way a gate that lets bytes out does.
+
+/// The store's data of one pass: the count the shim reads when a late
+/// call says what it sent, and the files the shim gives a write call.
+struct AskData {
+    files: Files,
+    limits: StoreLimits,
+    /// Whether the gate made a request in the call in flight.
+    asked: bool,
+    /// The time the call in flight was armed to end by.
+    end: Option<At>,
+}
+
+impl wh::Host for AskData {
+    /// The one request of the call: it leaves the host, and the answer
+    /// comes after a pause long enough that the asking call is cut while
+    /// its request is the last thing the call made.
+    fn request(&mut self, _req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        self.asked = true;
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(wh::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }
+}
+
+impl wb::Host for AskData {
+    fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
+        wb::Host::read(&mut self.files, file, at, len)
+    }
+}
+
+impl wl::Host for AskData {
+    fn log(&mut self, _line: String) {}
+}
+
+impl Given for AskData {
+    fn files(&mut self) -> &mut Files {
+        &mut self.files
+    }
+
+    /// The count is the call's own: it begins clean at every entry.
+    fn bounded(&mut self, end: At) {
+        self.asked = false;
+        self.end = Some(end);
+    }
+
+    fn made_request(&self) -> bool {
+        self.asked
+    }
+
+    fn ends_by(&self) -> Option<At> {
+        self.end
+    }
+}
+
+impl AsMut<dyn ResourceLimiter> for AskData {
+    fn as_mut(&mut self) -> &mut (dyn ResourceLimiter + 'static) {
+        &mut self.limits
+    }
+}
+
+#[test]
+fn a_late_call_reports_whether_the_gate_sent() {
+    let (_engine, adapter) = shim(
+        AskData {
+            files: Files::default(),
+            limits: StoreLimitsBuilder::new().build(),
+            asked: false,
+            end: None,
+        },
+        Kind::Ask,
+    );
+    let view = adapter.until(At::new(secs() + 4));
+    let mut h = view.tickets(&full(), C).expect("the handle opens");
+    // A read that asked and answered: the call itself is in time, and
+    // the gate's request is what later calls are counted against.
+    assert!(
+        h.count(&p::Filter::default()).is_ok(),
+        "the asking read answers"
+    );
+    // The call cut past its deadline made its own request: what left the
+    // host is known, its answer is not, and the retry risk is the
+    // caller's to see.
+    let at = Instant::now();
+    let got = h.list(&p::Filter::default(), bound(4));
+    let took = at.elapsed();
+    assert_eq!(
+        got.err(),
+        Some(TIMEOUT_MAYBE),
+        "the cut call that sent answers maybe"
+    );
+    assert!(took < Duration::from_secs(8), "the loop ran on: {took:?}");
+    // The next call makes no request: past its deadline it is the call
+    // that sent nothing, and the caller may retry it.
+    let at = Instant::now();
+    let got = h.what_is(NonZeroU64::new(1).expect("one"));
+    let took = at.elapsed();
+    assert_eq!(
+        got.err(),
+        Some(TIMEOUT),
+        "the cut call that sent nothing answers no"
+    );
+    assert!(took < Duration::from_secs(8), "the loop ran on: {took:?}");
 }

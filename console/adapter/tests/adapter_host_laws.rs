@@ -292,22 +292,36 @@ fn the_load_never_reads_the_login_users_home() {
     );
     drop(asked);
     // And no file the host is made of names the settings' place, the
-    // store's file, or the environment's home paths.
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in fs::read_dir(&src).expect("the sources read") {
-        let text = fs::read_to_string(entry.expect("an entry").path()).expect("a source reads");
-        // The state word is put together here so that this file, too,
-        // holds no place of the home layout (R1, the home-layout count).
-        let state = ["sta", "te/"].concat();
-        // The same rule against the other ways in: no read of the home
-        // from the environment, and no use of the core module that knows
-        // the home's layout or of the state store's module (10.5).
-        let home_var = ["env::var(\"HO", "ME\")"].concat();
-        let home_var_os = ["env::var_os(\"HO", "ME\")"].concat();
-        let home_dir = ["home_", "dir"].concat();
-        let settings = ["tehas_core::set", "tings"].concat();
-        let home_mod = ["tehas_core::ho", "me"].concat();
-        let store_mod = ["::sto", "re::"].concat();
+    // store's file, or the environment's home paths. Every file under
+    // `src`, however deep, since a folder would else hide one.
+    let mut files = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            for entry in fs::read_dir(&path).expect("the sources read") {
+                files.push(entry.expect("an entry").path());
+            }
+        } else {
+            let text = fs::read_to_string(&path).expect("a source reads");
+            texts.push((path, text));
+        }
+    }
+    // The state word is put together here so that this file, too,
+    // holds no place of the home layout (R1, the home-layout count).
+    let state = ["sta", "te/"].concat();
+    // The same rule against the other ways in: no read of the home
+    // from the environment at all (the whole of it, or one named by a
+    // constant), and no use of the core module that knows
+    // the home's layout or of the state store's module (10.5).
+    let home_var = ["env::var(\"HO", "ME\")"].concat();
+    let home_var_os = ["env::var_os(\"HO", "ME\")"].concat();
+    let home_vars = ["env::var", "s"].concat();
+    let home_word = ["\"", "HOME", "\""].concat();
+    let home_dir = ["home_", "dir"].concat();
+    let settings = ["tehas_core::set", "tings"].concat();
+    let home_mod = ["tehas_core::ho", "me"].concat();
+    let store_mod = ["::sto", "re::"].concat();
+    for (path, text) in &texts {
         for forbidden in [
             ".config",
             "tehas.db",
@@ -316,14 +330,29 @@ fn the_load_never_reads_the_login_users_home() {
             state.as_str(),
             home_var.as_str(),
             home_var_os.as_str(),
+            home_vars.as_str(),
+            home_word.as_str(),
             home_dir.as_str(),
-            settings.as_str(),
-            home_mod.as_str(),
             store_mod.as_str(),
         ] {
             assert!(
                 !text.contains(forbidden),
-                "the host names {forbidden}, which belongs to the login user's home"
+                "{} names {forbidden}, which belongs to the login user's home",
+                path.display()
+            );
+        }
+        // The two modules, read twice: once as written, and once with
+        // the spaces and braces of a grouped `use` taken out, so
+        // `tehas_core::{mark, home}` hides nothing (10.5).
+        let flat: String = text
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '{' && *c != '}')
+            .collect();
+        for forbidden in [settings.as_str(), home_mod.as_str()] {
+            assert!(
+                !text.contains(forbidden) && !flat.contains(forbidden),
+                "{} reaches {forbidden}, which belongs to the login user's home",
+                path.display()
             );
         }
     }
@@ -423,7 +452,9 @@ fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
 }
 
 fn runtime(cfg: &Config) -> Arc<host::Runtime> {
-    Arc::new(host::Runtime::open(&cfg.component, "adapter", &cfg.id).expect("the engine starts"))
+    Arc::new(
+        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[]).expect("the engine starts"),
+    )
 }
 
 /// The host closed this end without an answer: nothing was read, and a
