@@ -318,8 +318,6 @@ fn the_load_never_reads_the_login_users_home() {
     let home_vars = ["env::var", "s"].concat();
     let home_word = ["\"", "HOME", "\""].concat();
     let home_dir = ["home_", "dir"].concat();
-    let settings = ["tehas_core::set", "tings"].concat();
-    let home_mod = ["tehas_core::ho", "me"].concat();
     let store_mod = ["::sto", "re::"].concat();
     for (path, text) in &texts {
         for forbidden in [
@@ -341,55 +339,174 @@ fn the_load_never_reads_the_login_users_home() {
                 path.display()
             );
         }
-        // The two modules, read as written and through every `use` of
-        // the crate: each item of a grouped `use`, nested groups too, so
-        // `tehas_core::{mark, home}` hides nothing, no glob of the crate,
-        // and no alias of it, which would let a later path name them
-        // unseen (10.5).
-        let (uses, aliased) = core_uses(text);
-        assert!(
-            !aliased,
-            "{} names tehas_core by another name, which would hide its modules",
-            path.display()
-        );
-        for forbidden in [settings.as_str(), home_mod.as_str()] {
-            // A glob of the crate brings both modules in by their own
-            // names, so it reaches them too.
-            let reached = uses.iter().find(|p| {
-                *p == forbidden || p.starts_with(&format!("{forbidden}::")) || *p == "tehas_core::*"
-            });
-            assert!(
-                !text.contains(forbidden) && reached.is_none(),
-                "{} reaches {forbidden}, which belongs to the login user's home",
-                path.display()
-            );
+        if let Err(why) = home_modules(text) {
+            panic!("{} {why}", path.display());
         }
     }
 }
 
+/// Whether a source reaches the two core modules that know the login
+/// user's home, read as written and through every `use` of the crate:
+/// each item of a grouped `use`, nested groups too, so
+/// `tehas_core::{mark, home}` hides nothing, a comment or a raw name
+/// inside a path hides nothing, no glob of the crate, and no alias of it,
+/// which would let a later path name them unseen (10.5).
+fn home_modules(text: &str) -> Result<(), String> {
+    let settings = ["tehas_core::set", "tings"].concat();
+    let home_mod = ["tehas_core::ho", "me"].concat();
+    let (uses, aliased) = core_uses(text);
+    if aliased {
+        return Err("names tehas_core by another name, which would hide its modules".into());
+    }
+    for forbidden in [settings.as_str(), home_mod.as_str()] {
+        // A glob of the crate brings both modules in by their own
+        // names, so it reaches them too.
+        let reached = uses.iter().any(|p| {
+            *p == forbidden || p.starts_with(&format!("{forbidden}::")) || *p == "tehas_core::*"
+        });
+        if text.contains(forbidden) || reached {
+            return Err(format!(
+                "reaches {forbidden}, which belongs to the login user's home"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_scan_of_the_home_modules_sees_every_way_a_use_is_written() {
+    // Each form compiles, and each reaches a home module: the scan that
+    // keeps them out of the host must see every one.
+    let (home, settings) = (["ho", "me"].concat(), ["set", "tings"].concat());
+    let reaching = [
+        format!("use tehas_core::{{mark, {home}}};"),
+        format!("use tehas_core::{{mark, {settings}::Thing}};"),
+        format!("use tehas_core::{{mark, {{x, {home}::Y}}}};"),
+        format!("use tehas_core::{{mark, r#{settings}::Thing}};"),
+        "use tehas_core::*;".to_string(),
+        "use tehas_core::{*};".to_string(),
+        "use tehas_core as c;".to_string(),
+        "extern crate tehas_core as c;".to_string(),
+        "use tehas_core::{self as c};".to_string(),
+        "use {tehas_core as c};".to_string(),
+        format!("use tehas_core::r#{home};"),
+        format!("use tehas_core::/* gap */{settings};"),
+        format!("use tehas_core:: // gap\n    {home} as h2;"),
+        format!("use tehas_core::/* a /* nested */ gap */{home};"),
+        format!("use r#tehas_core::{home};"),
+        format!("let s = \"//\"; use tehas_core::r#{home};"),
+        format!("let c = '\"'; use tehas_core::r#{home};"),
+        format!("let s = r#\"//\"#; use tehas_core::r#{home};"),
+        format!("fn f<'a>(x: &'a str) {{}} use tehas_core::r#{home};"),
+    ];
+    for text in &reaching {
+        assert!(home_modules(text).is_err(), "the scan missed: {text}");
+    }
+    for text in [
+        "use tehas_core::mark;",
+        "use tehas_core::{mark, grant::Origin};",
+        "let s = \"tehas_core::{mark}\"; // tehas_core as c",
+    ] {
+        assert!(home_modules(text).is_ok(), "the scan refused: {text}");
+    }
+}
+
 /// The words of a source that a `use` tree is made of: names, `::`, the
-/// braces, commas and `*`. Everything else ends a tree.
+/// braces, commas and `*`. Comments are dropped, a raw name `r#x` is read
+/// as `x`, and a string or a character is one token that ends a tree, as
+/// is everything else.
 fn use_tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
     let mut tokens = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_alphanumeric() || c == '_' {
-            let mut word = c.to_string();
-            while let Some(&n) = chars.peek() {
-                if !(n.is_alphanumeric() || n == '_') {
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        if c == '/' && at(i + 1) == Some('/') {
+            while at(i).is_some_and(|c| c != '\n') {
+                i += 1;
+            }
+        } else if c == '/' && at(i + 1) == Some('*') {
+            // Block comments nest.
+            let mut depth = 0;
+            while i < chars.len() {
+                if at(i) == Some('/') && at(i + 1) == Some('*') {
+                    depth += 1;
+                    i += 2;
+                } else if at(i) == Some('*') && at(i + 1) == Some('/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if c == '"' {
+            i += 1;
+            while let Some(c) = at(i) {
+                i += if c == '\\' { 2 } else { 1 };
+                if c == '"' {
                     break;
                 }
-                word.push(n);
-                chars.next();
             }
-            tokens.push(word);
-        } else if c == ':' && chars.peek() == Some(&':') {
-            chars.next();
-            tokens.push("::".to_string());
-        } else if matches!(c, '{' | '}' | ',' | '*' | ';') {
-            tokens.push(c.to_string());
-        } else if !c.is_whitespace() {
             tokens.push(String::new());
+        } else if c == '\'' {
+            // A character, or else a lifetime or a label, whose name
+            // reads on as a word.
+            if at(i + 1) == Some('\\') {
+                i += 3;
+                while at(i).is_some_and(|c| c != '\'') {
+                    i += 1;
+                }
+                i += 1;
+            } else if at(i + 2) == Some('\'') {
+                i += 3;
+            } else {
+                i += 1;
+            }
+            tokens.push(String::new());
+        } else if word_char(c) {
+            let start = i;
+            while at(i).is_some_and(word_char) {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let raw = matches!(word.as_str(), "r" | "br" | "cr");
+            let hashes = chars[i..].iter().take_while(|&&c| c == '#').count();
+            if raw && at(i + hashes) == Some('"') {
+                // A raw string: it ends at a quote and as many hashes.
+                let close: Vec<char> = std::iter::once('"')
+                    .chain(std::iter::repeat_n('#', hashes))
+                    .collect();
+                i += hashes + 1;
+                while i < chars.len() && !chars[i..].starts_with(&close) {
+                    i += 1;
+                }
+                i += close.len();
+                tokens.push(String::new());
+            } else if word == "r" && hashes == 1 && at(i + 1).is_some_and(word_char) {
+                // A raw name: the name alone.
+                i += 1;
+                let start = i;
+                while at(i).is_some_and(word_char) {
+                    i += 1;
+                }
+                tokens.push(chars[start..i].iter().collect());
+            } else {
+                tokens.push(word);
+            }
+        } else if c == ':' && at(i + 1) == Some(':') {
+            i += 2;
+            tokens.push("::".to_string());
+        } else {
+            if matches!(c, '{' | '}' | ',' | '*' | ';') {
+                tokens.push(c.to_string());
+            } else if !c.is_whitespace() {
+                tokens.push(String::new());
+            }
+            i += 1;
         }
     }
     tokens
