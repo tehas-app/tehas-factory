@@ -10,8 +10,9 @@
 //! routes; vetting holds the two files to each other. Beyond the schema,
 //! vetting refuses what the wasm gate holds back: a route of no persisted
 //! operation at the GraphQL endpoint, and a search route with free text
-//! besides one `q`, each read on the path decoded whole; and a path that
-//! climbs above its root.
+//! besides one `q`, each read on the path decoded whole; a route of kind
+//! GraphQL that declares a query key; and a path that climbs above its
+//! root.
 
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
@@ -282,9 +283,10 @@ fn free_text(ty: &str) -> bool {
 }
 
 /// Why route `r` would send what the wasm gate holds back: a route of no
-/// persisted operation at the GraphQL endpoint, or a search route with
-/// free text the search rule does not hold, or a path of any kind that
-/// climbs above its root. Its filled `q` stays the gate's.
+/// persisted operation at the GraphQL endpoint, a route of kind GraphQL
+/// that declares a query key, a search route with free text the search
+/// rule does not hold, or a path of any kind that climbs above its root.
+/// Its filled `q` stays the gate's.
 fn unheld(r: &Route) -> Option<&'static str> {
     let segments = match r.path.as_deref().map(plain_segments) {
         Some(None) => return Some("a route's path climbs above its root"),
@@ -292,7 +294,7 @@ fn unheld(r: &Route) -> Option<&'static str> {
         None => Vec::new(),
     };
     if r.kind == RouteKind::Graphql {
-        return None;
+        return (!r.keys.is_empty()).then_some("a route of kind GraphQL takes no query key");
     }
     if segments.last().is_some_and(|s| names(s, "GraphQL")) {
         return Some(

@@ -425,15 +425,16 @@ impl Call {
     /// path, a trailing slash read as absent and a literal in any case, so
     /// a request is charged the same whichever route names it.
     ///
-    /// A route of a persisted operation has no path variable, takes a
-    /// body, fills its variables from the instance alone, each once, and
+    /// A route of a persisted operation has no path variable and no query
+    /// key, takes a body, fills its variables from the instance alone, each once, and
     /// sends a mutation on a write route or a query on a read route; no
     /// two routes send one operation, and no route of no operation names
     /// its path. A mutation and a query on one path are two classes, so
     /// one call never mixes them.
     ///
     /// A route of no operation never names the GraphQL endpoint: its last
-    /// segment, decoded, is no `graphql` in any case. A route whose path
+    /// segment, decoded, is no `graphql` in any case, and no route there
+    /// takes a query key, whose text no check reads. A route whose path
     /// has a `search` segment takes each query key once, and no key of
     /// free text but `q`, which the gate holds to the search rule.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
@@ -452,6 +453,11 @@ impl Call {
             if r.persisted.is_none() && super::documents(&r.path) {
                 return Err(format!(
                     "{at}: only a persisted operation's route names the GraphQL endpoint"
+                ));
+            }
+            if super::documents(&r.path) && !r.query.is_empty() {
+                return Err(format!(
+                    "{at}: a route at the GraphQL endpoint takes no query key"
                 ));
             }
             if super::searching(&r.path) {
@@ -516,8 +522,8 @@ impl Call {
 }
 
 /// Why graphql route `r` of `op` breaks the rules of one, `before` the
-/// routes of its call before it: a path with a variable, a variable the
-/// adapter fills or one filled twice, no body, a mutation on a read route
+/// routes of its call before it: a path with a variable, a query key, a
+/// variable the adapter fills or one filled twice, no body, a mutation on a read route
 /// or a query on a write one, or an operation a route before it sends.
 fn persisted_ok(r: &Route, op: &Operation, before: &[Route]) -> Result<(), &'static str> {
     if r.path.split('/').any(|s| rules::variable(s).is_some()) {
@@ -527,6 +533,9 @@ fn persisted_ok(r: &Route, op: &Operation, before: &[Route]) -> Result<(), &'sta
         if !matches!(v, Var::Instance(_)) || r.vars[..n].iter().any(|(j, _)| j == k) {
             return Err("a persisted operation's variables are the instance's, each once");
         }
+    }
+    if !r.query.is_empty() {
+        return Err("a route of a persisted operation takes no query key");
     }
     if r.body.is_none() {
         return Err("a route of a persisted operation takes a body");
