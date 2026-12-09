@@ -22,11 +22,16 @@
 //! earlier of the caller's deadline, the view's, and the cap of a served
 //! call: a component that runs past it is cut there and its call answers
 //! the ports' timeout, with nothing sent where the gate made no request
-//! in the call and with the request maybe sent where it did. The
-//! `http` import answers from a gate with no granted origins: the
-//! adapter's settings, its upstream and its tokens come with each call
-//! once the selector lands (10.5, #3338), and until then every request
-//! the adapter asks for is refused as off its routes, which is the same
+//! in the call and with the request maybe sent where it did. Each entry
+//! begins the gate's call with that same bound, so a call begun within
+//! its margin sends nothing and every request of it keeps the margin
+//! (#4493). The gate's keys are the connection's desk: the token the
+//! caller lent with the port call in flight, renewed only inside it over
+//! the caller's own socket, and gone when the call ends (10.4, #3338).
+//! The `http` import answers from a gate with no granted origins and no
+//! routes: the adapter's settings and its upstream come with each call
+//! once the selector lands (10.5), and until then every request the
+//! adapter asks for is refused as off its routes, which is the same
 //! answer the gate gives a request past its grant today. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
 //! own origin rule (10.7); with no site named yet, no remote crosses.
@@ -37,18 +42,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::http::grant::{Call, Credential, Grant, Limits, Origin};
-use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
-use tehas_adapter_api::http::Gate;
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
-use tehas_ports::{self as p, At, SameItem, Sent, Token};
+use tehas_ports::{self as p, At, SameItem, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -113,20 +118,6 @@ impl Wire for Way {
     }
 }
 
-/// The keys, until core gives the host a way to mint: there are none, so
-/// no secret of the host's is one the gate watches for.
-struct NoKeys;
-
-impl Keys for NoKeys {
-    fn factory(&mut self, _: &str) -> Option<Token> {
-        None
-    }
-
-    fn secret_in(&self, _: &[u8]) -> bool {
-        false
-    }
-}
-
 /// The caps of 10.9, as the gate reads them.
 fn limits() -> Limits {
     Limits {
@@ -138,7 +129,8 @@ fn limits() -> Limits {
         pass: 1000,
         redirects: 2,
         unsent: 64,
-        renew: Duration::from_secs(300),
+        // 10.4: with fewer than 10 minutes left, a new one is asked for.
+        renew: Duration::from_secs(600),
     }
 }
 
@@ -146,7 +138,7 @@ fn limits() -> Limits {
 /// flight, the files of the write call in flight, the limits of the
 /// instance's memory, and the count of what its log has taken.
 pub struct Data {
-    gate: Gate<Way, NoKeys>,
+    gate: Gate<Way, Desk>,
     files: Files,
     limits: StoreLimits,
     /// The bytes the instance's linear memories have grown by, all of
@@ -177,8 +169,10 @@ pub struct Data {
     /// of the grant's origins (10.7).
     hosts: Vec<String>,
     /// The port call each entry begins the gate with.
-    #[allow(dead_code)]
     call: Call,
+    /// Whether the call in flight began within its margin: none of its
+    /// requests leaves, each answers the timeout, sent no (#4493).
+    late: bool,
 }
 
 /// The call an entry begins the gate with until the route table reaches
@@ -195,7 +189,8 @@ fn no_routes() -> Call {
 impl Data {
     /// The data of a pass of `plugin` in the instance `instance`, with
     /// `site_hosts` as the hosts its site serves: a remote crosses only
-    /// a URL whose host is one of them, or of a granted origin.
+    /// a URL whose host is one of them, or of a granted origin. `desk` is
+    /// the connection's, the gate's keys.
     fn new(
         plugin: &str,
         instance: &str,
@@ -225,7 +220,6 @@ impl Data {
         site_hosts: &[String],
         desk: Desk,
     ) -> Result<Data, String> {
-        let _ = desk;
         let grant = Grant::new(origins.clone(), &[], &[])?;
         let mut hosts: Vec<String> = site_hosts.to_vec();
         hosts.extend(
@@ -234,7 +228,7 @@ impl Data {
                 .filter_map(|o| o.url().host_str().map(str::to_string)),
         );
         Ok(Data {
-            gate: Gate::new(plugin, instance, grant, limits(), Way(wire), NoKeys),
+            gate: Gate::new(plugin, instance, grant, limits(), Way(wire), desk),
             files: Files::default(),
             limits: StoreLimitsBuilder::new()
                 .memories(MEMORIES)
@@ -250,16 +244,10 @@ impl Data {
             asked: false,
             hosts,
             call: no_routes(),
+            late: false,
         })
     }
 }
-
-/// The margin the host keeps between the end of a request and the time
-/// the call that made it must end by (10.9): a request that would end at
-/// the very end of its call is answered as a past-deadline one is, unsent
-/// and unanswered, so the call keeps its bound and the request that is
-/// made has time to end inside it.
-const REQUEST_MARGIN: i64 = 1;
 
 /// Whether this decision of the gate is a request that left the host: an
 /// answer came, or the bytes were out before the refusal or the failure
@@ -278,17 +266,11 @@ fn left_host(decision: &Decision) -> bool {
 
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
-        // A request of the call in flight asked past its time, or so near
-        // its end that it could not finish inside it, was not sent and
-        // never will be: the gate holds every request to the deadline the
-        // call began with, and past it the answer is the ports' timeout
-        // with nothing sent (10.9, the paging case of 10.3: a component
-        // that enters just before its deadline and then pages reads its
-        // first past-deadline request as unsent).
-        if self
-            .until
-            .is_some_and(|end| end.secs() <= now_secs().saturating_add(REQUEST_MARGIN))
-        {
+        // A call begun within its margin has no call in the gate: its
+        // requests answer the ports' timeout with nothing sent. One begun
+        // in time is held by the gate to the deadline it began with, the
+        // margin kept at each request (10.9, the paging case of 10.3).
+        if self.late {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
         let before = self.gate.records().len();
@@ -327,6 +309,11 @@ impl Given for Data {
 
     fn bounded(&mut self, end: At) {
         self.until = Some(end);
+        // The entry begins its own call in the gate, to end by the same
+        // bound: what the last entry held, its token among it, goes.
+        self.gate.end();
+        let begun = self.gate.begin(self.call.clone(), instant_of(end), None);
+        self.late = matches!(begun, Err(Begin::Late));
         // The call entering now has made no request yet.
         self.asked = false;
         // A growth of an earlier call has happened by now.
@@ -346,7 +333,17 @@ impl Given for Data {
     }
 }
 
+/// The instant the wall clock reads `at`, now where that has passed.
+fn instant_of(at: At) -> Instant {
+    let then = UNIX_EPOCH + Duration::from_secs(u64::try_from(at.secs()).unwrap_or(0));
+    Instant::now()
+        + then
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO)
+}
+
 /// The wall clock, seconds since the epoch.
+#[cfg(test)]
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

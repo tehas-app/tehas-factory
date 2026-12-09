@@ -31,7 +31,7 @@ enum Case {
     TimesOutMaybe,
     TooLarge,
     FailsUnsent,
-    /// The gate has no call in flight, so it refuses the request and the
+    /// The call names no route of the request, so the gate refuses it and the
     /// wire is never asked.
     Refused,
 }
@@ -88,9 +88,8 @@ fn data(case: Case) -> Data {
             }],
             writes: 0,
         };
-        d.gate
-            .begin(call, Instant::now() + Duration::from_secs(60), None)
-            .expect("the call begins");
+        // Each entry begins this call, as the host's own begins its.
+        d.call = call;
     }
     d
 }

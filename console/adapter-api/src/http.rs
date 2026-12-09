@@ -151,10 +151,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
-    /// Opens `call`, to end by `deadline`. A write call reserves its writes
-    /// from the pass's budget here, or is refused whole. `person` is the
-    /// token of the person a `Credential::Person` call serves, valid until
-    /// the call ends.
+    /// Opens `call`, to end by `deadline`. A call begun with no more than
+    /// the margin left is refused before anything of it is reserved or
+    /// sent (10.9, #4493). A write call reserves its writes from the
+    /// pass's budget here, or is refused whole. `person` is the token of
+    /// the person a `Credential::Person` call serves, valid until the call
+    /// ends.
     pub fn begin(
         &mut self,
         call: Call,
@@ -163,6 +165,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     ) -> Result<(), Begin> {
         if self.call.is_some() {
             return Err(Begin::InFlight);
+        }
+        let last = deadline.checked_sub(self.limits.margin);
+        if last.is_none_or(|last| last <= Instant::now()) {
+            return Err(Begin::Late);
         }
         call.check(&self.grant).map_err(Begin::Invalid)?;
         if (call.credential == Credential::Person) != person.is_some() {
