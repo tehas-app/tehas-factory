@@ -47,7 +47,7 @@ pub struct BoardAsk {
     pub filter: Filter,
     /// The control ticket, read whole with its history beside the rest,
     /// whatever the ask's depth and history say. Kept for the 2.0 port
-    /// freeze, unused by core: the control issue is gone and the factory
+    /// freeze, no host asks it: the control issue is gone and the factory
     /// asks for none.
     pub control: Option<TicketKey>,
     /// Marks the ask reads no events of: a page whose timeline names none
@@ -113,7 +113,7 @@ pub struct OpenWork {
     pub items: Whole<(TicketKey, Got<WorkItem>)>,
     /// The control ticket with its own answer, if it was asked for. Its
     /// failure fails it alone, not the list. Kept for the 2.0 port freeze,
-    /// unused by core: core never asks, so it is always `None`.
+    /// no host asks it, so a component answers none.
     pub control: Option<Got<Ticket>>,
 }
 

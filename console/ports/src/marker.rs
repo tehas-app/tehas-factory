@@ -333,7 +333,7 @@ new!(MillwrightMarker {
 });
 
 /// What the millwright decides. A word outside this set does not read: it
-/// is `Unreadable { kind: Millwright }`, a millwright's marker and no
+/// is `Unreadable` of kind `millwright`, a millwright's marker and no
 /// decision. The set has no unknown case of its own: a new word is a new
 /// row and a new variant at a tag, and an older copy reads it as
 /// `Unreadable`, which holds.

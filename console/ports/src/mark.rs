@@ -144,8 +144,8 @@ closed_set! {
         /// Start once every ticket its Blocked marker names is closed; hold
         /// until then.
         Block,
-        /// Pause the factory. Kept for the 2.0 port freeze, unused by core:
-        /// pause is the host flag alone since 2.0.
+        /// Pause the factory. Kept for the 2.0 port freeze, no host asks
+        /// it: pause is the host flag alone since 2.0.
         Pause,
     },
     "An act this copy does not know. It authorises nothing.",
