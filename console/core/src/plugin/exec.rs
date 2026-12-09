@@ -18,8 +18,9 @@ pub enum Git {
     /// host's own config, with its credential helper, speaks for it.
     Fetch,
     /// A read of the repository: no config of the host or the system
-    /// either, and the settings of [`PINNED`] over the repository's own, so
-    /// no program that any config names runs, and nothing is fetched.
+    /// but a file the repository's own includes, and the settings of
+    /// [`PINNED`] over the repository's own, so no program those settings
+    /// name runs, and nothing is fetched.
     Local,
 }
 
