@@ -64,6 +64,12 @@ pub trait Keys {
     /// Whether `bytes` hold a secret the host keeps, other than the tokens
     /// the gate holds itself.
     fn secret_in(&self, bytes: &[u8]) -> bool;
+    /// Whether the keys keep the call's token themselves and watch for
+    /// it: the gate then asks them at each hop and holds no copy, so no
+    /// token outlives its call in the gate.
+    fn keeps(&self) -> bool {
+        false
+    }
 }
 
 /// What became of a request.

@@ -387,17 +387,26 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             } else {
                 Credential::None
             };
+            let mut lent = None;
             if kind == Credential::Factory {
                 let renew = self.limits.renew.as_secs() as i64;
                 let fresh = |t: &Token| t.until.secs() - secs() >= renew;
-                if !f.factory.as_ref().is_some_and(fresh) {
+                if self.keys.keeps() {
+                    lent = self.keys.factory(&f.call.method, end);
+                } else if !f.factory.as_ref().is_some_and(fresh) {
                     f.factory = self.keys.factory(&f.call.method, end);
                 }
+            }
+            // The keys may have waited on the caller for a renewal: the
+            // request leaves only while its time is still left.
+            if end <= Instant::now() {
+                let e = Error::Timeout(after(Sent::No, hops));
+                return Err(self.held(req, &path, hops, started, e));
             }
             let credential = match kind {
                 Credential::None => None,
                 Credential::Person => f.person.as_ref(),
-                Credential::Factory => f.factory.as_ref(),
+                Credential::Factory => lent.as_ref().or(f.factory.as_ref()),
             }
             .filter(|t| t.until.secs() > secs());
             if kind != Credential::None && credential.is_none() {

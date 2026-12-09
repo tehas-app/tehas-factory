@@ -129,8 +129,10 @@ fn limits() -> Limits {
         pass: 1000,
         redirects: 2,
         unsent: 64,
-        // 10.4: with fewer than 10 minutes left, a new one is asked for.
-        renew: Duration::from_secs(600),
+        // 10.4: a token is renewed while it has fewer than 10 minutes
+        // left, so the window is under 600 s, and a renewal is taken only
+        // where the new token clears it.
+        renew: Duration::from_secs(540),
     }
 }
 

@@ -711,15 +711,15 @@ impl Peer<'_> {
     /// caller that goes silent, at its first frame or mid-exchange, is
     /// closed rather than held (10.5).
     fn recv(&mut self, wait: Duration) -> Option<Frame> {
-        self.desk.line(|line| line.recv(wait))
+        self.desk.recv(wait)
     }
 
     fn send(&mut self, kind: Kind, call: u64, body: Body) -> Option<()> {
-        self.desk.line(|line| line.send(kind, call, body))
+        self.desk.send(kind, call, body)
     }
 
     fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
-        self.desk.line(|line| line.stream(call, bytes))
+        self.desk.stream(call, bytes)
     }
 
     /// One call with the token it lent, if any, live on the desk while it
