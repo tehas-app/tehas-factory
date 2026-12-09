@@ -749,11 +749,14 @@ pub struct Active {
 }
 
 /// The accepted state: one record, written in one transaction (4.1).
-/// The record's keys are closed: only the accept rule of
-/// [`accept_candidate`] moves a record forward through `merged`, the
-/// constructors here start one, and the fields are read through the
-/// accessors here, by this module's rules alone. None of these compile,
-/// written from another crate:
+/// Only the accept rule of [`accept_candidate`] merges a verified list
+/// into the record, through `merged`. The two public constructors start
+/// a record with no list accepted, the rebuilt one keeping the
+/// revocations its caller passes. A stored record is read back only
+/// inside this module, and its reader refuses an unknown or a missing
+/// key. The fields are private, read through the accessors here by this
+/// module's rules alone. None of these compile, written from another
+/// crate:
 ///
 /// Each forbidden line below sits in a snippet that is otherwise the
 /// same as the plain snippet that follows it, so a failure there is the

@@ -1,3 +1,3 @@
 ### Changes
 
-- The accepted record can be built only by the accept rule from a verified list, and a stored record refuses unknown fields (#4467).
+- Only the accept rule merges a verified list into the accepted record, and a stored record is read only inside the vetted module, where an unknown or a missing key makes it corrupt (#4467).
