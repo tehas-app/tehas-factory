@@ -699,6 +699,7 @@ impl World {
             .env("T", self.t.path())
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
+            .env("TEHAS_TEST_GH_STUB", "1")
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
             .env("TEHAS_WORK_DIR", self.home.join("work/widget"))
             .env("TEHAS_WORK_REPO", self.home.join("repos/widget"))
