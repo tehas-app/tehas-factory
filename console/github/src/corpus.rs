@@ -1297,7 +1297,7 @@ mod tests {
             &[
                 "label",
                 "create",
-                "tehas:running",
+                "kind:bug",
                 "--repo",
                 "acme/widgets",
                 "--color",
