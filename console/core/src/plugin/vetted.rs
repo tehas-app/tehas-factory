@@ -828,14 +828,14 @@ fn is_owner_and_name(s: &str) -> bool {
 }
 
 /// The code host's answer for one repository: the repository asked for,
-/// owner and name as the caller asked it, and the immutable id the code
-/// host answered for it. The gate asks the code host itself for the
-/// repository the vetted entry names, and reads the id from that answer
-/// alone: never from the plugin, its manifest or the vetted list's text.
-/// This type is the only way an id reaches the seam,
-/// [`WhichCase::with_blessing`], and [`RepositoryAnswer::from_code_host`]
-/// is its only constructor, so no code can hand the seam an id by
-/// itself:
+/// owner and name as the caller asked it, which is also the code host's
+/// own name for it, and the immutable id the code host answered for it.
+/// [`RepositoryAnswer::from_code_host`] is the only way to build one,
+/// and it ties the id to the repository asked and to the code host's
+/// own name for it. The type does not prove where the text came from:
+/// the gate call site carries the duty that the answer it passes is its
+/// own read of the code host, for the repository the vetted entry
+/// names. A field by field build does not compile:
 ///
 /// ```compile_fail,E0451
 /// use tehas_core::plugin::vetted::RepositoryAnswer;
@@ -851,14 +851,45 @@ pub struct RepositoryAnswer {
     id: String,
 }
 
+/// The two fields of the code host's repository answer the reader
+/// takes. Each keeps what the answer holds, `null` included, so a
+/// missing field and a field of the wrong kind are told apart, and the
+/// derived reader refuses a field named twice instead of keeping the
+/// last. Every other field of the answer is passed over.
+#[derive(Deserialize)]
+struct CodeHostRepository {
+    #[serde(default, deserialize_with = "present")]
+    node_id: Option<AnswerField>,
+    #[serde(default, deserialize_with = "present")]
+    full_name: Option<AnswerField>,
+}
+
+/// One field of the code host's answer, as the answer holds it.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct AnswerField {
+    value: serde_json::Value,
+}
+
+/// A field that is there, whatever it holds.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AnswerField>, D::Error> {
+    AnswerField::deserialize(d).map(Some)
+}
+
 impl RepositoryAnswer {
     /// Reads the code host's answer to its repository read, a JSON
     /// object, for the repository `asked`, and takes its `node_id`, the
     /// immutable id. `asked` must be one owner, one slash and one name;
-    /// the answer must be an object whose `node_id` is a repository id.
-    /// Anything else is refused, the reason naming the field, and a
-    /// host that holds no answer blesses nobody. No other field of the
-    /// answer and no other text gives the id.
+    /// the answer must be an object that names each of its fields once,
+    /// whose `node_id` is a repository id and whose `full_name`, the
+    /// code host's own name for the repository, is `asked` byte for
+    /// byte. An answer for another name is refused, naming both
+    /// spellings: that is another repository, a renamed one the code
+    /// host followed to its new name, or the same name in another case,
+    /// and an entry names its repository as the code host answers it.
+    /// A legacy `node_id` with `=` padding is no repository id and is
+    /// refused. Anything else is refused, the reason naming the field.
+    /// No other field of the answer gives the id.
     pub fn from_code_host(asked: &str, answer: &str) -> Result<RepositoryAnswer, String> {
         if !is_owner_and_name(asked) {
             return Err(format!(
@@ -867,19 +898,36 @@ impl RepositoryAnswer {
         }
         let value: serde_json::Value = serde_json::from_str(answer)
             .map_err(|e| format!("the code host's answer does not parse: {e}"))?;
-        let Some(object) = value.as_object() else {
+        if !value.is_object() {
             return Err("the code host's answer is not an object".to_string());
-        };
-        let Some(node_id) = object.get("node_id") else {
+        }
+        let fields: CodeHostRepository = serde_json::from_str(answer)
+            .map_err(|e| format!("the code host's answer names a field twice: {e}"))?;
+        let Some(AnswerField { value: node_id }) = fields.node_id else {
             return Err("the code host's answer has no node_id".to_string());
         };
-        match node_id.as_str() {
-            Some(id) if is_repository_id(id) => Ok(RepositoryAnswer {
+        let id = match node_id.as_str() {
+            Some(id) if is_repository_id(id) => id.to_string(),
+            _ => {
+                return Err(format!(
+                    "the code host's answer's node_id is no repository id: {node_id}"
+                ))
+            }
+        };
+        let Some(AnswerField { value: full_name }) = fields.full_name else {
+            return Err("the code host's answer has no full_name".to_string());
+        };
+        match full_name.as_str() {
+            Some(name) if name == asked => Ok(RepositoryAnswer {
                 asked: asked.to_string(),
-                id: id.to_string(),
+                id,
             }),
-            _ => Err(format!(
-                "the code host's answer's node_id is no repository id: {node_id}"
+            Some(name) => Err(format!(
+                "the code host's answer names the repository {name:?}, the entry {asked:?}: \
+                 an entry names its repository as the code host answers it"
+            )),
+            None => Err(format!(
+                "the code host's answer's full_name is no name: {full_name}"
             )),
         }
     }
@@ -895,7 +943,7 @@ impl RepositoryAnswer {
 /// no file holds, and no mark of the list is ever enough by itself. The
 /// seam asks it only for the id of a [`RepositoryAnswer`], the code
 /// host's answer for the repository every entry of the plugin names, so
-/// a listed id of another repository blesses nothing.
+/// a listed id under another repository's name blesses nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blessing {
     ids: BTreeSet<String>,
@@ -1001,8 +1049,9 @@ pub struct WhichCase<'a> {
 impl<'a> WhichCase<'a> {
     /// The case the plugin gate path builds: the fields as given, and
     /// `blessed` answered by the source instead of set by hand.
-    /// `repository` is the code host's answer for the repository the
-    /// vetted entry names, asked by the gate itself. A plugin is
+    /// `repository` is a [`RepositoryAnswer`]; the gate call site
+    /// carries the duty that it is the gate's own read of the code host
+    /// for the repository the vetted entry names. A plugin is
     /// blessed only when the host holds at least one entry of it, every
     /// entry it holds, its vetted entry of the list and its release
     /// defaults alike, carries the mark, every entry names byte for
