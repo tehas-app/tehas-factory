@@ -1076,6 +1076,40 @@ impl Blessing {
     pub fn names(&self, repository_id: &str) -> bool {
         self.ids.contains(repository_id)
     }
+
+    /// The annexes the held vouched set names, by annex name: what the
+    /// reader of the annex folders industry pushes needs to find each
+    /// folder, read it under its tag's release and show each record.
+    pub fn vouched_annexes(&self) -> Vec<VouchedAnnex<'_>> {
+        self.vouched
+            .values()
+            .map(|v| VouchedAnnex {
+                annex: &v.annex,
+                tag: &v.tag,
+                // The set holds no entry whose tag is no release tag; an
+                // empty release would refuse every package read under it.
+                release: release_of(&v.tag).unwrap_or_default(),
+                plugins: v
+                    .plugins
+                    .iter()
+                    .map(|p| (p.name.as_str(), p.commit.as_str()))
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// One annex of the held vouched set, as [`Blessing::vouched_annexes`]
+/// lists it: its name, the release tag industry pinned, the release that
+/// tag stands for ([`release_of`]), and each plugin record's name and
+/// commit in the order the set gives them. It vouches for nothing by
+/// itself: only [`Blessing`]'s embedded standing reads a vouch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VouchedAnnex<'a> {
+    pub annex: &'a str,
+    pub tag: &'a str,
+    pub release: String,
+    pub plugins: Vec<(&'a str, &'a str)>,
 }
 
 /// Which entry runs (4.1, the one rule, in this function alone): a commit

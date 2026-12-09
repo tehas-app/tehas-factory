@@ -199,14 +199,7 @@ impl Blessing {
                 package.annex
             ));
         };
-        if !vouches(entry, package, root) {
-            return Err(format!(
-                "industry's vouch for the annex {} does not match the plugin {plugin} \
-                 as delivered: its release, its key or the plugin's repository, commit \
-                 or package digest differ",
-                package.annex
-            ));
-        }
+        vouches(entry, package, root)?;
         Ok(Standing {
             manifest: &root.manifest,
             files: &root.files,
@@ -223,18 +216,52 @@ impl Blessing {
 
 /// The match of std4 §11: the entry is of the package's release tag and
 /// release version (the one its manifests' claims were read under), under
-/// the package's key, and one record equals the root on every field.
-fn vouches(entry: &Vouched, package: &Package, root: &Root) -> bool {
-    entry.annex == package.annex
-        && entry.tag == package.tag
-        && super::release_of(&entry.tag).as_deref() == Some(package.release.as_str())
-        && entry.key_sha256 == package.key_sha256
-        && entry.plugins.iter().any(|p| {
-            p.name == root.name
-                && p.repo_id == root.repo_id
-                && p.commit == root.commit
-                && p.package_sha256 == root.package_sha256
-        })
+/// the package's key, and its record of the root's name equals the root on
+/// every field; never a name or a digest alone. A name is given once in an
+/// entry, so the record of that name is the only one that could match.
+/// Err names the first part that differs, so a refusal says its reason.
+fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String> {
+    let annex = &package.annex;
+    if entry.annex != package.annex {
+        return Err(format!(
+            "industry's vouch names the annex {} and not {annex}",
+            entry.annex
+        ));
+    }
+    if entry.tag != package.tag
+        || super::release_of(&entry.tag).as_deref() != Some(package.release.as_str())
+    {
+        return Err(format!(
+            "industry vouches for the annex {annex} at the tag {}, and the package is of \
+             the tag {}",
+            entry.tag, package.tag
+        ));
+    }
+    if entry.key_sha256 != package.key_sha256 {
+        return Err(format!(
+            "industry vouches for the annex {annex} under another release key than the \
+             one the package came with"
+        ));
+    }
+    let Some(record) = entry.plugins.iter().find(|p| p.name == root.name) else {
+        return Err(format!(
+            "industry's vouch for the annex {annex} has no record of the plugin {}",
+            root.name
+        ));
+    };
+    for (field, vouched, found) in [
+        ("repo_id", &record.repo_id, &root.repo_id),
+        ("commit", &record.commit, &root.commit),
+        ("package_sha256", &record.package_sha256, &root.package_sha256),
+    ] {
+        if vouched != found {
+            return Err(format!(
+                "the plugin {}'s {field} differs from industry's vouch for the annex {annex}",
+                root.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The `key_sha256` of a release public key as its file holds it: the
