@@ -6,6 +6,8 @@
   past it answering `budget`. A read that would go past the pool spends
   what is left of it, so every later read of a non empty file of that
   run answers `budget` too.
+- The plugin world's `budget` error now names the read, token, module and
+  host-call budgets a run can spend (#3297).
 - A host call the run turns away because its time is up, or because its
   calls past their deadline are still running, still counts toward the
   10,000.
