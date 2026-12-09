@@ -263,15 +263,22 @@ const ANOTHER: &str = "a GraphQL request of another repository";
 /// repository is not sent.
 const SEARCH: &str = "a GraphQL search of another repository";
 
+/// The reason a REST search that asks more than the handle's repository
+/// is not sent.
+const REST: &str = "a search of another repository";
+
 /// The gate check of a request gh is given, `args` the words after gh,
 /// `repo` the handle's `owner/name`: None for one that is no GraphQL
-/// request, or for one of a document of the corpus and its variables
-/// alone. Otherwise the reason it is not sent: the GraphQL endpoint named
-/// any way but gh's `graphql` right after `api`, a document not in the
-/// corpus, none or two, a body given whole (a batch is one), a word that
-/// is no field, an `owner` or `name` field of another repository than
-/// `repo`, or a search string ([`searched`]) that is not
-/// [`one_repository`] of `repo`, given as anything but one `-f` field.
+/// request nor a search, or for one of a document of the corpus and its
+/// variables alone. Otherwise the reason it is not sent: an endpoint with
+/// a `.` or `..` segment, or after a group of short flags whose last takes
+/// a value; the GraphQL endpoint named any way but gh's `graphql` right
+/// after `api`, a document not in the corpus, none or two, a body given
+/// whole (a batch is one), a word that is no field, an `owner` or `name`
+/// field of another repository than `repo`, or a search string
+/// ([`searched`]) that is not [`one_repository`] of `repo`, given as
+/// anything but one `-f` field; or a REST search that is not
+/// [`rest_search`]'s.
 ///
 /// It checks a document against the whole corpus, not against the
 /// operations of the port method that sends it: keying the corpus per
@@ -279,9 +286,29 @@ const SEARCH: &str = "a GraphQL search of another repository";
 pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     if args.get(1) != Some(&"graphql") {
-        return endpoint(args)
-            .filter(|e| graphql(e))
-            .map(|_| "a GraphQL request at another spelling of its endpoint");
+        let e = match endpoint(args) {
+            Err(why) => return Some(why),
+            Ok(None) => return None,
+            Ok(Some(e)) => e,
+        };
+        // A segment is cut at a `/` as written: an encoded `/` is in it.
+        let raw = e.split(['?', '#']).next().unwrap_or("");
+        if raw
+            .split('/')
+            .any(|s| matches!(decoded(s).as_str(), "." | ".."))
+        {
+            return Some("an endpoint with a dot segment");
+        }
+        let path = decoded(e);
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        let mut segments = path.trim_end_matches('/').split('/');
+        if segments.next_back() == Some("graphql") {
+            return Some("a GraphQL request at another spelling of its endpoint");
+        }
+        if e.starts_with("repos/") || !path.split('/').any(|s| s == "search") {
+            return None;
+        }
+        return rest_search(args, repo);
     }
     let mut documents = Vec::new();
     let mut fields = Vec::new();
@@ -323,9 +350,37 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
     None
 }
 
+/// The check of a REST search, `args` gh's words after gh: None for the
+/// endpoint spelt `search/issues` alone, after `-X GET` or no method, with
+/// `-f` fields alone, one of them `q`, which is [`one_repository`] of
+/// `repo`. Any other word, spelling or field is [`REST`].
+fn rest_search(args: &[&str], repo: &str) -> Option<&'static str> {
+    let mut endpoint = None;
+    let mut q = Vec::new();
+    let mut words = args[1..].iter();
+    while let Some(w) = words.next() {
+        match *w {
+            "-X" | "--method" if words.next() == Some(&"GET") => {}
+            "-f" => match words.next().and_then(|f| f.split_once('=')) {
+                // gh makes `q[]` and `q[k]` fields `q` too.
+                Some((k, v)) if k.split('[').next() == Some("q") => q.push((k, v)),
+                Some((k, _)) if !k.is_empty() => {}
+                _ => return Some(REST),
+            },
+            e if endpoint.is_none() && !e.starts_with('-') => endpoint = Some(e),
+            _ => return Some(REST),
+        }
+    }
+    match (endpoint, q.as_slice()) {
+        (Some("search/issues"), [("q", v)]) if one_repository(v, repo) => None,
+        _ => Some(REST),
+    }
+}
+
 /// The endpoint of gh's `api` words: the first that is no flag nor a
-/// flag's value.
-fn endpoint<'a>(args: &[&'a str]) -> Option<&'a str> {
+/// flag's value. A group of short flags whose last takes a value, such as
+/// `-iX`, takes the next word: it is refused rather than read.
+fn endpoint<'a>(args: &[&'a str]) -> Result<Option<&'a str>, &'static str> {
     const VALUED: [&str; 17] = [
         "-X",
         "--method",
@@ -346,23 +401,24 @@ fn endpoint<'a>(args: &[&'a str]) -> Option<&'a str> {
         "--preview",
     ];
     if args.first() != Some(&"api") {
-        return None;
+        return Ok(None);
     }
     let mut words = args[1..].iter();
     while let Some(w) = words.next() {
+        let grouped = w.len() > 2 && w.starts_with('-') && !w.starts_with("--");
         if VALUED.contains(w) {
             words.next();
+        } else if grouped && w.ends_with(['X', 'H', 'f', 'F', 'q', 't', 'p']) {
+            return Err("a group of gh's flags that takes a value");
         } else if !w.starts_with('-') {
-            return Some(w);
+            return Ok(Some(w));
         }
     }
-    None
+    Ok(None)
 }
 
-/// Whether gh's endpoint `e` is GitHub's GraphQL endpoint, however it is
-/// spelt: its last path segment, case and percent encoding aside, is
-/// `graphql`.
-fn graphql(e: &str) -> bool {
+/// `e` with its percent encoding undone, in lowercase.
+fn decoded(e: &str) -> String {
     let bytes = e.as_bytes();
     let mut plain = Vec::new();
     let mut i = 0;
@@ -382,9 +438,7 @@ fn graphql(e: &str) -> bool {
             }
         }
     }
-    let plain = String::from_utf8_lossy(&plain).to_ascii_lowercase();
-    let path = plain.split(['?', '#']).next().unwrap_or("");
-    path.trim_end_matches('/').rsplit('/').next() == Some("graphql")
+    String::from_utf8_lossy(&plain).to_ascii_lowercase()
 }
 
 include!("corpus/search_rule.rs");
