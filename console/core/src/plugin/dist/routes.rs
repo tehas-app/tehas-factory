@@ -10,7 +10,8 @@
 //! routes; vetting holds the two files to each other. Beyond the schema,
 //! vetting refuses what the wasm gate holds back: a route of no persisted
 //! operation at the GraphQL endpoint, and a search route with free text
-//! besides one `q`.
+//! besides one `q`, each read on the path decoded whole; and a path that
+//! climbs above its root.
 
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
@@ -249,6 +250,29 @@ fn names(s: &str, word: &str) -> bool {
         && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The segments of `path` as a server may read it: the whole path
+/// percent-decoded, as the wasm gate decodes it, then split at `/`, each
+/// `.` dropped and each `..` taking back the segment before it, and the
+/// empty segments at the end dropped. None when a `..` climbs above the
+/// root. A private copy for core: the gate itself refuses an escaped `/`
+/// and any dot segment outright.
+fn plain_segments(path: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for s in decoded(path).split('/').skip(1) {
+        match s {
+            "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            _ => out.push(s.to_string()),
+        }
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    Some(out)
+}
+
 /// Whether a key's type is free text: `text(max)`, alone, in a list or
 /// with a `?`.
 fn free_text(ty: &str) -> bool {
@@ -259,18 +283,17 @@ fn free_text(ty: &str) -> bool {
 
 /// Why route `r` would send what the wasm gate holds back: a route of no
 /// persisted operation at the GraphQL endpoint, or a search route with
-/// free text the search rule does not hold. Its filled `q` stays the
-/// gate's.
+/// free text the search rule does not hold, or a path of any kind that
+/// climbs above its root. Its filled `q` stays the gate's.
 fn unheld(r: &Route) -> Option<&'static str> {
+    let segments = match r.path.as_deref().map(plain_segments) {
+        Some(None) => return Some("a route's path climbs above its root"),
+        Some(Some(s)) => s,
+        None => Vec::new(),
+    };
     if r.kind == RouteKind::Graphql {
         return None;
     }
-    let segments: Vec<String> = r
-        .path
-        .iter()
-        .flat_map(|p| p.trim_end_matches('/').split('/'))
-        .map(decoded)
-        .collect();
     if segments.last().is_some_and(|s| names(s, "GraphQL")) {
         return Some(
             "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint",
