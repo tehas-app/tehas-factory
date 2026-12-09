@@ -16,7 +16,7 @@ use tehas_plugin_api::budget::{Budget, MODULES};
 use tehas_plugin_api::grant::{
     Access, EntryPath, Grant, Grants, Live, Name, RepoPath, Rev, RunPath, Sha,
 };
-use tehas_plugin_api::host::{open_path, Host};
+use tehas_plugin_api::host::{open_path, Host, MESSAGES_MAX, PROMPT_MAX};
 use tehas_plugin_api::port::{Fs, Git, Log, Model, Run, Wasm};
 
 use std::sync::Barrier;
@@ -788,6 +788,66 @@ fn a_git_path_is_never_a_pathspec_magic() {
     for path in ["a:b", "docs/:x", "README"] {
         assert!(RepoPath::parse(path).is_ok(), "{path:?}");
     }
+}
+
+/// Law: a prompt is bounded (the #3599 note): more than `MESSAGES_MAX`
+/// messages, or more than `PROMPT_MAX` bytes of them together, fails
+/// too-large; no message or no token asked fails refused. The model is
+/// not asked and no token is spent.
+#[test]
+fn a_prompt_past_its_bounds_is_refused_before_the_model() {
+    let mut h = host([Grant::Model { tokens: 100 }]);
+    let message = |content: &str| Message {
+        role: Role::User,
+        content: content.into(),
+    };
+    let half = "y".repeat(PROMPT_MAX / 2 + 1);
+    let split = ChatRequest {
+        messages: vec![message(&half), message(&half)],
+        max_tokens: 10,
+    };
+    assert!(matches!(answer(h.chat(split)), Err(Error::TooLarge(_))));
+    let many = ChatRequest {
+        messages: (0..=MESSAGES_MAX).map(|_| message("x")).collect(),
+        max_tokens: 10,
+    };
+    assert!(matches!(answer(h.chat(many)), Err(Error::TooLarge(_))));
+    let none = ChatRequest {
+        messages: Vec::new(),
+        max_tokens: 10,
+    };
+    assert!(is_refused(&answer(h.chat(none))));
+    assert!(is_refused(&answer(h.chat(chat(0)))));
+    assert_eq!(h.ports().calls, Vec::<String>::new());
+    assert_eq!(h.tokens_left(), 100);
+    let at_cap = ChatRequest {
+        messages: vec![message(&"z".repeat(PROMPT_MAX))],
+        max_tokens: 10,
+    };
+    assert!(answer(h.chat(at_cap)).is_ok());
+}
+
+/// Law: a model call reserves its ask before the model is asked, so calls
+/// that run at once cannot pass `model:<tokens>`; its end gives back what
+/// it did not use, and a call that failed gives back all of it.
+#[test]
+fn a_model_call_reserves_its_ask_and_gives_back_what_it_did_not_use() {
+    let h = host([Grant::Model { tokens: 100 }]);
+    let budget = h.budget();
+    let (first, reserved) = h.chat_rules(&chat(70)).expect("let through");
+    assert_eq!((first.max_tokens, reserved), (70, 70));
+    assert_eq!(h.tokens_left(), 30);
+    let (second, held) = h.chat_rules(&chat(70)).expect("let through");
+    assert_eq!(
+        (second.max_tokens, held),
+        (30, 30),
+        "two asks passed the grant"
+    );
+    assert!(matches!(h.chat_rules(&chat(1)), Err(Error::Budget(_))));
+    budget.settle_tokens(reserved, 20);
+    assert_eq!(h.tokens_left(), 50);
+    budget.settle_tokens(held, 0);
+    assert_eq!(h.tokens_left(), 80);
 }
 
 #[test]

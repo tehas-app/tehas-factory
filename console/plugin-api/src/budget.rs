@@ -45,6 +45,19 @@ impl Budget {
         self.spent().tokens_left
     }
 
+    /// The end of a model call that took `reserved` tokens before it was
+    /// asked (`crate::host::Host::chat_rules`): it spends the `used` it
+    /// answered, so what was reserved and not used goes back, and what was
+    /// used past the reservation is spent too, down to none left. A call
+    /// that failed used nothing. A call abandoned at its deadline never
+    /// ends here, and its reservation stays spent.
+    pub fn settle_tokens(&self, reserved: u32, used: u32) {
+        let mut spent = self.spent();
+        let back = reserved.saturating_sub(used);
+        let over = used.saturating_sub(reserved);
+        spent.tokens_left = spent.tokens_left.saturating_add(back).saturating_sub(over);
+    }
+
     // A panic while the lock is held leaves the numbers whole.
     pub(crate) fn spent(&self) -> MutexGuard<'_, Spent> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
