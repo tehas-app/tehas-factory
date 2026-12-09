@@ -477,6 +477,50 @@ mod tests {
         );
     }
 
+    /// The repository a document asks is the handle's: another's `owner`
+    /// or `name`, or a field named like a repository's locator, is not
+    /// sent.
+    #[test]
+    fn another_repositorys_owner_or_name_is_refused() {
+        let query = format!("query={}", some_document());
+        let ask = |fields: &[&str]| {
+            let mut args = vec!["api", "graphql"];
+            for f in fields {
+                args.extend(["-f", f]);
+            }
+            args.extend(["-f", query.as_str()]);
+            refused(&args, "acme/widgets")
+        };
+        assert_eq!(ask(&["owner=acme", "name=widgets", "first=3"]), None);
+        assert_eq!(ask(&["first=3"]), None);
+        for fields in [
+            &["owner=evil", "name=widgets"][..],
+            &["owner=acme", "name=secrets"],
+            &["owner=ACME", "name=widgets"],
+            &["owner=acme", "name=widgets", "owner=evil"],
+            &["owner=acme/widgets"],
+            &["name="],
+            &["repo=evil/secrets"],
+            &["repository=evil/secrets"],
+            &["repositoryId=R_1"],
+            &["nameWithOwner=evil/secrets"],
+            &["Owner=evil"],
+        ] {
+            assert_eq!(
+                ask(fields),
+                Some("a GraphQL request of another repository"),
+                "{fields:?}"
+            );
+        }
+        assert_eq!(
+            refused(
+                &["api", "graphql", "-F", "owner=evil", "-f", &query],
+                "acme/widgets"
+            ),
+            Some("a GraphQL request of another repository")
+        );
+    }
+
     /// A batched body, an array of operations, can only be given whole:
     /// gh's `--input`. No word but a field passes.
     #[test]

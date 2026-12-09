@@ -1,0 +1,458 @@
+//! The laws of the persisted GraphQL operations at `http.request`
+//! (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.3): the adapter
+//! names an operation of the port call in flight and gives its variables,
+//! and the host sends the text it holds. Each law runs through the host
+//! function on a wire held in memory, so what reaches the wire is what the
+//! gate sent, and a refused request leaves nothing on it.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+use tehas_adapter_api::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
+use tehas_adapter_api::http::grant::{
+    Body, Call, Credential, Grant, Kind, Limits, Operation, Origin, Route, Var,
+};
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
+use tehas_adapter_api::http::{Begin, Gate};
+use tehas_ports::{At, Secret, Token};
+
+const EXTRAS: &str = "query TicketExtras($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { id title } } }";
+
+const LABELS: &str = "query Labels($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { labels(first: 100) { nodes { ...L } } } } fragment L on Label { name }";
+
+const LABEL_ADD: &str = "mutation LabelAdd($labelable: ID!, $labels: [ID!]!) { addLabelsToLabelable(input: {labelableId: $labelable, labelIds: $labels}) { clientMutationId } }";
+
+#[derive(Default)]
+struct FakeWire {
+    seen: Vec<Vec<u8>>,
+}
+
+impl Wire for FakeWire {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.seen.push(out.body.map(<[u8]>::to_vec).unwrap_or_default());
+        Ok(Incoming {
+            status: 200,
+            headers: vec![],
+            body: b"{\"data\":{}}".to_vec(),
+            peer: None,
+        })
+    }
+}
+
+struct FakeKeys;
+
+impl Keys for FakeKeys {
+    fn factory(&mut self, _call: &str) -> Option<Token> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        Some(Token::new(Secret::new("factory"), At::new(now + 3600)))
+    }
+    fn secret_in(&self, _bytes: &[u8]) -> bool {
+        false
+    }
+}
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+fn sum(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn op(name: &str, kind: Kind, text: &str) -> Operation {
+    Operation::new(name, kind, &sum(text), text).unwrap()
+}
+
+fn grant() -> Grant {
+    Grant::new(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "POST"],
+            Body::Bounded(8192),
+        )
+        .unwrap()],
+        &[],
+        &[],
+    )
+    .unwrap()
+}
+
+/// The graphql route of `operation`, `owner` and `name` filled by the host.
+fn graphql(operation: Operation, write: bool) -> Route {
+    Route {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/graphql"),
+        vars: vec![
+            (s("owner"), Var::Instance(s("acme"))),
+            (s("name"), Var::Instance(s("widgets"))),
+        ],
+        query: vec![],
+        body: Some(4096),
+        write,
+        idempotent: false,
+        graphql: Some(operation),
+    }
+}
+
+fn call(routes: Vec<Route>, writes: u32) -> Call {
+    Call {
+        method: s("tickets.extras"),
+        credential: Credential::Factory,
+        routes,
+        writes,
+    }
+}
+
+/// A read call of the two queries.
+fn reads() -> Call {
+    call(
+        vec![
+            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
+            graphql(op("Labels", Kind::Query, LABELS), false),
+        ],
+        0,
+    )
+}
+
+fn gate() -> Gate<FakeWire, FakeKeys> {
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        grant(),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys,
+    )
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(30)
+}
+
+fn post(body: &str) -> Outbound {
+    Outbound {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/graphql"),
+        args: vec![],
+        query: vec![],
+        headers: vec![(s("Content-Type"), s("application/json"))],
+        body: Some(body.as_bytes().to_vec()),
+    }
+}
+
+fn refused(r: Result<Answer, Error>) -> Rule {
+    match r {
+        Err(Error::Refused(rule)) => rule,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// The request was refused before its first byte, and recorded so.
+fn nothing_sent(g: &Gate<FakeWire, FakeKeys>, rule: Rule) {
+    assert!(g.wire().seen.is_empty(), "sent: {:?}", g.wire().seen);
+    let last = g.records().last().expect("a record");
+    assert_eq!(last.decision, Decision::Refused(rule));
+}
+
+fn sent_json(g: &Gate<FakeWire, FakeKeys>, k: usize) -> serde_json::Value {
+    serde_json::from_slice(&g.wire().seen[k]).expect("a JSON body")
+}
+
+#[test]
+fn a_named_operation_goes_out_as_the_hosts_text_with_its_repository() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(post(
+        r#"{"operation":"TicketExtras","variables":{"number":7}}"#,
+    ))
+    .unwrap();
+    g.request(post(r#"{"operation":"Labels"}"#)).unwrap();
+    let first = sent_json(&g, 0);
+    assert_eq!(first["query"], EXTRAS);
+    assert_eq!(first["operationName"], "TicketExtras");
+    assert_eq!(
+        first["variables"],
+        serde_json::json!({"owner": "acme", "name": "widgets", "number": 7})
+    );
+    let second = sent_json(&g, 1);
+    assert_eq!(second["query"], LABELS);
+    assert_eq!(
+        second["variables"],
+        serde_json::json!({"owner": "acme", "name": "widgets"})
+    );
+    assert_eq!(g.wire().seen.len(), 2);
+}
+
+#[test]
+fn an_unknown_operation_is_refused() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    for name in ["Viewer", "ticketextras", "TicketExtras ", ""] {
+        let body = serde_json::json!({ "operation": name }).to_string();
+        assert_eq!(refused(g.request(post(&body))), Rule::Route, "{name:?}");
+        nothing_sent(&g, Rule::Route);
+    }
+    for body in [r#"{"operation":7}"#, r#"{"variables":{}}"#] {
+        assert_eq!(refused(g.request(post(body))), Rule::Body, "{body}");
+        nothing_sent(&g, Rule::Body);
+    }
+}
+
+/// An operation is held to the hash of its text when it is made: a text
+/// one byte longer is another document.
+#[test]
+fn an_operation_whose_text_differs_from_its_hash_is_never_made() {
+    assert!(Operation::new("TicketExtras", Kind::Query, &sum(EXTRAS), EXTRAS).is_ok());
+    let longer = format!("{EXTRAS} ");
+    assert!(Operation::new("TicketExtras", Kind::Query, &sum(EXTRAS), &longer).is_err());
+    assert!(Operation::new("Other", Kind::Query, &sum(EXTRAS), EXTRAS).is_err());
+}
+
+/// A mutation is no read: a read call may not hold one, a write call may
+/// not hold one on a read route, and in a read call a mutation's name is
+/// an operation the call does not have.
+#[test]
+fn a_mutation_in_a_read_call_is_refused() {
+    let add = || op("LabelAdd", Kind::Mutation, LABEL_ADD);
+    assert!(Operation::new("LabelAdd", Kind::Query, &sum(LABEL_ADD), LABEL_ADD).is_err());
+    assert!(Operation::new("TicketExtras", Kind::Mutation, &sum(EXTRAS), EXTRAS).is_err());
+    let mut g = gate();
+    let read = call(vec![graphql(add(), true)], 0);
+    assert!(matches!(g.begin(read, soon(), None), Err(Begin::Invalid(_))));
+    let on_a_read_route = call(vec![graphql(add(), false)], 1);
+    assert!(matches!(
+        g.begin(on_a_read_route, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+    let query_on_a_write_route = call(
+        vec![graphql(op("TicketExtras", Kind::Query, EXTRAS), true)],
+        1,
+    );
+    assert!(matches!(
+        g.begin(query_on_a_write_route, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+    g.begin(reads(), soon(), None).unwrap();
+    let body = r#"{"operation":"LabelAdd","variables":{"labelable":"I_1","labels":["L_1"]}}"#;
+    assert_eq!(refused(g.request(post(body))), Rule::Route);
+    nothing_sent(&g, Rule::Route);
+    g.end();
+    g.begin(call(vec![graphql(add(), true)], 1), soon(), None)
+        .unwrap();
+    g.request(post(body)).unwrap();
+    assert_eq!(sent_json(&g, 0)["query"], LABEL_ADD);
+}
+
+/// A call that holds a query and a mutation on one path is refused: a
+/// request is charged by its path, so the two would be one class.
+#[test]
+fn a_call_that_mixes_a_query_and_a_mutation_on_one_path_is_refused() {
+    let mut g = gate();
+    let mixed = call(
+        vec![
+            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
+            graphql(op("LabelAdd", Kind::Mutation, LABEL_ADD), true),
+        ],
+        1,
+    );
+    assert!(matches!(g.begin(mixed, soon(), None), Err(Begin::Invalid(_))));
+    let plain = Route {
+        graphql: None,
+        vars: vec![],
+        ..graphql(op("TicketExtras", Kind::Query, EXTRAS), false)
+    };
+    let beside = call(
+        vec![graphql(op("TicketExtras", Kind::Query, EXTRAS), false), plain],
+        0,
+    );
+    assert!(matches!(g.begin(beside, soon(), None), Err(Begin::Invalid(_))));
+    let twice = call(
+        vec![
+            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
+            graphql(op("TicketExtras", Kind::Query, EXTRAS), false),
+        ],
+        0,
+    );
+    assert!(matches!(g.begin(twice, soon(), None), Err(Begin::Invalid(_))));
+    assert!(g.wire().seen.is_empty());
+}
+
+/// The host fills the repository: the adapter's `owner` and `name`, and
+/// any variable named like a repository's locator, are refused, another
+/// repository's and this one's alike.
+#[test]
+fn another_repositorys_owner_and_name_are_refused() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    for vars in [
+        r#"{"owner":"evil","name":"widgets","number":7}"#,
+        r#"{"name":"secrets","number":7}"#,
+        r#"{"owner":"acme","number":7}"#,
+        r#"{"repo":"evil/secrets","number":7}"#,
+        r#"{"repository":"evil/secrets","number":7}"#,
+        r#"{"repositoryId":"R_1","number":7}"#,
+        r#"{"nameWithOwner":"evil/secrets","number":7}"#,
+        r#"{"repository_id":"R_1","number":7}"#,
+        r#"{"Owner":"evil","number":7}"#,
+        r#"[{"number":7}]"#,
+        r#""evil/secrets""#,
+        "null",
+    ] {
+        let body = format!(r#"{{"operation":"TicketExtras","variables":{vars}}}"#);
+        assert_eq!(refused(g.request(post(&body))), Rule::Body, "{vars}");
+        nothing_sent(&g, Rule::Body);
+    }
+    g.request(post(
+        r#"{"operation":"TicketExtras","variables":{"number":7}}"#,
+    ))
+    .unwrap();
+    assert_eq!(sent_json(&g, 0)["variables"]["owner"], "acme");
+    assert_eq!(sent_json(&g, 0)["variables"]["name"], "widgets");
+}
+
+/// The adapter never sends a document: a body that carries one, beside
+/// the name or instead of it, is refused, and so is a document of two
+/// operations, which no operation can be made of.
+#[test]
+fn a_document_of_two_operations_is_refused() {
+    let two = format!("{EXTRAS} query Other {{ viewer {{ login }} }}");
+    assert!(Operation::new("TicketExtras", Kind::Query, &sum(&two), &two).is_err());
+    let with_a_mutation = format!("{EXTRAS} {LABEL_ADD}");
+    assert!(Operation::new(
+        "TicketExtras",
+        Kind::Query,
+        &sum(&with_a_mutation),
+        &with_a_mutation
+    )
+    .is_err());
+    let anonymous = "{ viewer { login } }";
+    assert!(Operation::new("Viewer", Kind::Query, &sum(anonymous), anonymous).is_err());
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    for body in [
+        serde_json::json!({ "operation": "TicketExtras", "query": two }),
+        serde_json::json!({ "operation": "TicketExtras", "query": EXTRAS }),
+        serde_json::json!({ "query": two }),
+        serde_json::json!({ "operation": "TicketExtras", "operationName": "Other" }),
+        serde_json::json!({ "operation": "TicketExtras", "extensions": {} }),
+    ] {
+        assert_eq!(
+            refused(g.request(post(&body.to_string()))),
+            Rule::Body,
+            "{body}"
+        );
+        nothing_sent(&g, Rule::Body);
+    }
+}
+
+/// A batch, an array of operations, is no body the host takes; nor is a
+/// body that is not one JSON object, or none at all.
+#[test]
+fn a_batched_body_is_refused() {
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    let mut none = post("");
+    none.body = None;
+    assert_eq!(refused(g.request(none)), Rule::Body);
+    nothing_sent(&g, Rule::Body);
+    for body in [
+        r#"[{"operation":"TicketExtras","variables":{"number":7}},{"operation":"Labels"}]"#,
+        r#"[{"operation":"TicketExtras","variables":{"number":7}}]"#,
+        r#"[]"#,
+        r#""TicketExtras""#,
+        r#"{"operation":"TicketExtras"} {"operation":"Labels"}"#,
+        "",
+        "not json",
+    ] {
+        assert_eq!(refused(g.request(post(body))), Rule::Body, "{body}");
+        nothing_sent(&g, Rule::Body);
+    }
+}
+
+/// A subscription is no operation the host makes, of either type.
+#[test]
+fn a_subscription_is_refused() {
+    let sub = "subscription Events($owner: String!) { events(owner: $owner) { id } }";
+    for kind in [Kind::Query, Kind::Mutation] {
+        assert!(Operation::new("Events", kind, &sum(sub), sub).is_err());
+    }
+    let hidden = format!("{EXTRAS} {sub}");
+    assert!(Operation::new("TicketExtras", Kind::Query, &sum(&hidden), &hidden).is_err());
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(
+        refused(g.request(post(r#"{"operation":"Events"}"#))),
+        Rule::Route
+    );
+    nothing_sent(&g, Rule::Route);
+}
+
+/// What the host parses passes where GraphQL allows it: aliases,
+/// fragments, directives on fields, strings holding brackets and quotes,
+/// a block string. A comment, an operation named twice or text that does
+/// not close does not.
+#[test]
+fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
+    for (name, text) in [
+        ("A", "query A { s0: issue(number: 1) @include(if: true) { n } }"),
+        ("A", "query A { ...F } fragment F on Query { viewer { login } }"),
+        ("A", "query A { a(b: \"{ ) } mutation M { x }\") { c } }"),
+        ("A", "query A { a(b: \"\"\" } \" mutation M { x } \"\"\") { c } }"),
+        ("A", "query A($x: [String!] = [\"a\"]) { a(x: $x) { c } }"),
+    ] {
+        assert!(
+            Operation::new(name, Kind::Query, &sum(text), text).is_ok(),
+            "{text}"
+        );
+    }
+    for text in [
+        "query A { a # } mutation M { x }\n }",
+        "query A { a } fragment F on Query { b } query A { a }",
+        "query A { a } mutation A { a }",
+        "query A { a ",
+        "query A { a } }",
+        "query A { a(b: \"x) }",
+        "query A { a(b: \"\"\"x) }",
+        "query A @live { a }",
+        "query A B { a }",
+        "query A { a } junk",
+        "",
+    ] {
+        assert!(
+            Operation::new("A", Kind::Query, &sum(text), text).is_err(),
+            "{text}"
+        );
+    }
+}
+
+/// Every document the GitHub adapter sends, as its corpus file holds it,
+/// is an operation the host makes: the persisted operations of the
+/// adapter's release are those texts.
+#[test]
+fn every_document_of_the_github_corpus_is_an_operation_the_host_makes() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../github/query-corpus.json");
+    let held: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).expect("the corpus file")).unwrap();
+    let ops = held["operations"].as_array().unwrap();
+    assert!(ops.len() > 50, "{}", ops.len());
+    for o in ops {
+        let name = o["name"].as_str().unwrap();
+        let made = Operation::new(
+            name,
+            Kind::Query,
+            o["sha256"].as_str().unwrap(),
+            o["text"].as_str().unwrap(),
+        );
+        assert!(made.is_ok(), "{name}: {made:?}");
+    }
+}
