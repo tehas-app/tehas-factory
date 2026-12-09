@@ -796,6 +796,32 @@ mod tests {
     }
 
     #[test]
+    fn a_hunk_line_that_reads_like_a_header_keeps_its_section() {
+        let text = "diff --git a/m.sql b/m.sql\nindex 1..2 100644\n--- a/m.sql\n\
+                    +++ b/m.sql\n@@ -1,2 +1,2 @@\n--- create users\n+++ x\r\n select 1;\n";
+        assert_eq!(kept_sections(text, &rules()), text);
+        let secret = "diff --git a/s b/s\n--- a/s\n+++ b/s\n@@ -1 +1 @@\n--- a/.env\n";
+        assert_eq!(kept_sections(secret, &rules()), secret);
+    }
+
+    #[test]
+    fn a_header_whose_path_splits_two_ways_goes_whole_when_left_out() {
+        let anchored = Rules::new(&["x b/secret".to_string()]).expect("the rules");
+        let binary = "diff --git a/x b/secret b/x b/secret\nnew file mode 100644\n\
+                      index 0000000..85e8c90\nBinary files /dev/null and b/x b/secret differ\n";
+        assert_eq!(kept_sections(binary, &anchored), "");
+        let mode = "diff --git a/x b/secret b/x b/secret\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(kept_sections(mode, &anchored), "");
+        let kept = "diff --git a/x b/ok b/x b/ok\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(kept_sections(kept, &anchored), kept);
+        let spaced = "diff --git a/x b/ok b/x b/ok\nindex 1..2 100644\n--- a/x b/ok\t\n\
+                      +++ b/x b/ok\t\n@@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(kept_sections(spaced, &anchored), spaced);
+        let uneven = "diff --git a/x b/y b/z\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(kept_sections(uneven, &rules()), "");
+    }
+
+    #[test]
     fn raw_records_pair_a_meta_with_its_path() {
         let out = b"\n:000000 100644 0 1 A\0.env\0:000000 100644 0 2 A\0a b\0";
         let records = raw_records(out).expect("records");
