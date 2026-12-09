@@ -287,11 +287,17 @@ fn operator_links(_: &str) -> Option<Arc<dyn tehas_ports::Site>> {
 /// socket (10.6). The realm question is the preflight, asked on the bare
 /// connection before any handle opens: `Err` names a host that is down,
 /// silent or unreadable, and the server stops on it before it listens, with
-/// no request of its own sent and no write handle asked anywhere.
+/// no request of its own sent and no write handle asked anywhere. The site
+/// stands pinned as the built-in one does, by the id on record under
+/// TEHAS_HOME (#3437).
 fn adapter_site(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Arc<dyn tehas_ports::Site>, String> {
-    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Mcp)
+    let pin = match tehas_core::home::Home::from_env() {
+        Some(home) => tehas_github::project_pin(home.root()),
+        None => Ok(None),
+    };
+    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Mcp, pin)
         .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
         .map_err(|down| down.why)
 }
@@ -318,9 +324,14 @@ fn links_of(lookup: &dyn Fn(&str) -> Option<String>, built_in: Links) -> Result<
 fn github_site(repo: &str) -> Option<Arc<dyn tehas_ports::Site>> {
     let make: tehas_github::MakeRunner =
         Arc::new(|_| Ok(Box::new(NoCalls) as Box<dyn tehas_core::forge::GhRunner>));
-    Some(Arc::new(tehas_github::GitHubSite::new(
-        repo, "", None, make,
-    )))
+    let site = tehas_github::GitHubSite::new(repo, "", None, make);
+    // The server writes nothing, but the site stands pinned as every other
+    // production site does, by the id on record under TEHAS_HOME (#3437).
+    let site = match tehas_core::home::Home::from_env() {
+        Some(home) => site.with_pin(tehas_github::project_pin(home.root())),
+        None => site,
+    };
+    Some(Arc::new(site))
 }
 
 /// A runner of gh that runs none: the server links, and asks nothing.

@@ -29,7 +29,7 @@ pub(crate) use identity::read_grant;
 pub(crate) use named::Named;
 pub(crate) use people::People;
 pub use people::{PeopleClient, Person, Trade};
-pub use site::{GitHubSite, MakeRunner};
+pub use site::{project_pin, GitHubSite, MakeRunner};
 
 use crate::{table, ForgeError, GitHub};
 use tehas_ports::{
