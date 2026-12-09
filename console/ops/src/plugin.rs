@@ -22,12 +22,13 @@ use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
 use tehas_core::jq::{obj, J};
+use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat obeya|wizard|assistant|plugin] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -170,6 +171,10 @@ pub struct Row {
     /// The serial of the accepted vetted list. None: the host has accepted
     /// no vetted list yet.
     pub vetted_serial: Option<i64>,
+    /// Named on `TEHAS_PLUGINS_OFF`, and the reason its enablement record
+    /// keeps. The listing says off with it, whatever state.json holds: the
+    /// host serves nothing of the plugin. None: not named there.
+    off: Option<String>,
 }
 
 /// What the store's runs of a plugin come to: its last run and today's tokens.
@@ -184,18 +189,25 @@ pub(crate) fn allowed(get: &dyn Fn(&str) -> String) -> usize {
 }
 
 /// The plugins of the settings `get` gives, which the load has checked, the
-/// state `state` reads of each and what `runs` reads of its runs.
+/// state `state` reads of each, what `runs` reads of its runs and the
+/// enablement `enablement` reads of each. A plugin named on
+/// `TEHAS_PLUGINS_OFF` reads as off, with the reason its record keeps,
+/// whatever its state holds.
 pub fn rows(
     get: &dyn Fn(&str) -> String,
     state: &dyn Fn(&str) -> Option<State>,
     runs: Runs,
+    enablement: &dyn Fn(&str) -> Option<Enablement>,
 ) -> Vec<Row> {
     let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), allowed(get)).unwrap_or_default();
+    let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
+    let is_off = |name: &str| off.iter().any(|n| n == name);
     pins.into_iter()
         .map(|pin| {
             let line = get(&plugin::grants_setting(&pin.name));
             let grants = plugin::grants(&line).ok();
             let (last, tokens_today) = runs(&pin.name);
+            let off = is_off(&pin.name).then(|| off_reason(enablement(&pin.name)));
             // No source yet for the package digest and the accepted vetted
             // serial: the fetch is by git, no release package is read, and
             // there is no accepted vetted list. The fields stay null until
@@ -209,6 +221,7 @@ pub fn rows(
                     tokens_today,
                     package_sha256: None,
                     vetted_serial: None,
+                    off,
                 },
                 g => Row {
                     state: state(&pin.name)
@@ -220,10 +233,25 @@ pub fn rows(
                     tokens_today,
                     package_sha256: None,
                     vetted_serial: None,
+                    off,
                 },
             }
         })
         .collect()
+}
+
+/// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
+/// record keeps it. The words of the listing and of the update step. A
+/// record that still reads as enabled means the next `tehas update` has
+/// not rewritten it yet: the host still serves the plugin until it does.
+fn off_reason(kept: Option<Enablement>) -> String {
+    match kept {
+        Some(e) if e.enabled => {
+            "named in TEHAS_PLUGINS_OFF, not applied until tehas update".to_string()
+        }
+        Some(e) => e.why.unwrap_or_else(|| "no reason was kept".to_string()),
+        None => "named in TEHAS_PLUGINS_OFF".to_string(),
+    }
 }
 
 /// The runs of a plugin in the home's store; none when it cannot be read.
@@ -272,8 +300,20 @@ pub fn json(rows: &[Row]) -> J {
                     "grants",
                     J::Arr(r.grants.iter().map(|g| J::str(g.as_str())).collect()),
                 ),
-                ("state", J::str(r.state.state.word())),
-                ("refusal", text_or_null(&r.state.refusal)),
+                (
+                    "state",
+                    J::str(match &r.off {
+                        Some(_) => "off",
+                        None => r.state.state.word(),
+                    }),
+                ),
+                (
+                    "refusal",
+                    match &r.off {
+                        Some(why) => J::str(why),
+                        None => text_or_null(&r.state.refusal),
+                    },
+                ),
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
                 ("package_sha256", text_or_null(&r.package_sha256)),
                 ("vetted_serial", r.vetted_serial.map_or(J::Null, J::int)),
@@ -297,9 +337,10 @@ pub fn text(rows: &[Row]) -> Vec<String> {
             } else {
                 r.grants.join(" ")
             };
-            let state = match &r.state.refusal {
-                Some(why) => format!("{}: {why}", r.state.state.word()),
-                None => r.state.state.word().to_string(),
+            let state = match (&r.off, &r.state.refusal) {
+                (Some(why), _) => format!("off: {why}"),
+                (None, Some(why)) => format!("{}: {why}", r.state.state.word()),
+                (None, None) => r.state.state.word().to_string(),
             };
             let last = match &r.last {
                 None => "last run: none".to_string(),
@@ -360,6 +401,10 @@ fn review_main(
         models: &models,
         names: &names,
         operator,
+        // No store keeps an accepted vetted list yet, as the status
+        // answer's vetted_serial says: no entry, so nothing to list
+        // apart under "needs your grant".
+        vetted: None,
     };
     let r = match review::review(&mut exec::Host, &given, &pin, &commit) {
         Ok(r) => r,
@@ -423,9 +468,12 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
     };
     match asked {
         Words::List { json: json_out } => {
-            let rows = rows(&get, &|name| prepare::read_state(&home, name), &|name| {
-                store_runs(&home, name)
-            });
+            let rows = rows(
+                &get,
+                &|name| prepare::read_state(&home, name),
+                &|name| store_runs(&home, name),
+                &|name| prepare::read_enablement(&home, name),
+            );
             if json_out {
                 outln!("{}", json(&rows).dump());
             } else {
@@ -501,6 +549,10 @@ mod tests {
 
     fn never(_: &str) -> (Option<Value>, u64) {
         (None, 0)
+    }
+
+    fn no_record(_: &str) -> Option<Enablement> {
+        None
     }
 
     fn words_of(given: &[&str]) -> Result<Words, u8> {
@@ -650,16 +702,33 @@ mod tests {
                 json: false
             })
         );
-        let chats = tehas_core::plugin::manifest::CHATS.join("|");
-        assert!(USAGE.contains(&format!("[--chat {chats}]")), "{USAGE}");
-        assert_eq!(words_of(&["skills", "--chat", "slack"]), Err(64));
+        // #4479: an annex's chat is named by the annex's name, so any name
+        // of the grammar passes and the usage says `<chat>`, not a list.
+        assert_eq!(
+            words_of(&["skills", "--chat", "obeya"]),
+            Ok(Words::Skills {
+                chat: Some("obeya".into()),
+                json: false
+            })
+        );
+        assert_eq!(
+            words_of(&["skills", "--chat", "bodyshop"]),
+            Ok(Words::Skills {
+                chat: Some("bodyshop".into()),
+                json: false
+            })
+        );
+        assert!(USAGE.contains("[--chat <chat>]"), "{USAGE}");
+        assert_eq!(words_of(&["skills", "--chat", "Slack"]), Err(64));
+        assert_eq!(words_of(&["skills", "--chat", "a_b"]), Err(64));
+        assert_eq!(words_of(&["skills", "--chat", "annex"]), Err(64));
         assert_eq!(words_of(&["skills", "--chat"]), Err(64));
         assert_eq!(words_of(&["skills", "floorplan"]), Err(64));
     }
 
     #[test]
     fn no_plugin_is_the_empty_sample() {
-        let rows = rows(&vars(&[]), &none, &never);
+        let rows = rows(&vars(&[]), &none, &never, &no_record);
         assert_eq!(json(&rows), sample("empty"));
         assert_eq!(text(&rows), ["no plugins: TEHAS_PLUGINS names none"]);
     }
@@ -672,7 +741,7 @@ mod tests {
             ("TEHAS_PLUGINS", &floorplan()),
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
         ]);
-        let rows = rows(&get, &none, &never);
+        let rows = rows(&get, &none, &never, &no_record);
         assert_eq!(json(&rows), sample("sample"));
         assert_eq!(
             text(&rows),
@@ -697,16 +766,19 @@ mod tests {
             let last = serde_json::json!({"kind": "refresh", "trigger": "timer", "start": 1763700000, "end": 1763700600, "result": "done", "tokens": 120000});
             (Some(last), 120000)
         };
-        assert_eq!(json(&rows(&get, &ready, &ran)), sample("ready"));
-        assert!(text(&rows(&get, &ready, &ran))[0]
+        assert_eq!(json(&rows(&get, &ready, &ran, &no_record)), sample("ready"));
+        assert!(text(&rows(&get, &ready, &ran, &no_record))[0]
             .ends_with("\tlast run: refresh timer, done\ttokens today: 120000"));
         let refused = |_: &str| Some(State::refused(PIN, "view is asked and not granted"));
         assert_eq!(
-            text(&rows(&get, &refused, &never))[0],
+            text(&rows(&get, &refused, &never, &no_record))[0],
             format!("floorplan\t{URL}@{PIN}\trefused: view is asked and not granted\tgrants: view product model:2000000 action:refresh hook:after:change.offered\tlast run: none\ttokens today: 0")
         );
         let old = |_: &str| Some(State::new(Word::Ready, &"f".repeat(40)));
-        assert_eq!(rows(&get, &old, &never)[0].state.state, Word::Unbuilt);
+        assert_eq!(
+            rows(&get, &old, &never, &no_record)[0].state.state,
+            Word::Unbuilt
+        );
     }
 
     #[test]
@@ -717,7 +789,7 @@ mod tests {
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &other),
         ]);
         let ready = |_: &str| Some(State::new(Word::Ready, PIN));
-        let rows = rows(&get, &ready, &never);
+        let rows = rows(&get, &ready, &never, &no_record);
         assert_eq!(rows[0].state.state, Word::Refused);
         assert!(rows[0].grants.is_empty());
         assert_eq!(json(&rows), sample("refused"));
@@ -745,6 +817,7 @@ mod tests {
             tokens_today: 0,
             package_sha256: Some("a".repeat(64)),
             vetted_serial: Some(7),
+            off: None,
         };
         let want = format!(
             r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"last_run":null,"tokens_today":0}}]}}"#,
@@ -755,8 +828,152 @@ mod tests {
 
     #[test]
     fn a_plugin_with_no_grants_line_grants_nothing() {
-        let rows = rows(&vars(&[("TEHAS_PLUGINS", &floorplan())]), &none, &never);
+        let rows = rows(
+            &vars(&[("TEHAS_PLUGINS", &floorplan())]),
+            &none,
+            &never,
+            &no_record,
+        );
         assert_eq!(rows[0].state.state, Word::Unbuilt);
         assert!(rows[0].grants.is_empty());
+    }
+
+    /// A plugin named on `TEHAS_PLUGINS_OFF` keeps its state.json, but the
+    /// listing reads it as off with the reason its enablement record keeps:
+    /// the host serves nothing of it. A name not on the list reads as its
+    /// state, unchanged.
+    #[test]
+    fn a_plugin_named_off_is_listed_off_with_the_reason_its_record_keeps() {
+        let ready = |_: &str| {
+            let mut s = State::new(Word::Ready, PIN);
+            s.manifest_sha256 = Some("c".repeat(64));
+            Some(s)
+        };
+        let kept = |_: &str| Some(Enablement::off("the operator held it back"));
+        let want = |state: &str, refusal: &str| {
+            let refusal = if refusal.is_empty() {
+                "null".to_string()
+            } else {
+                format!("\"{refusal}\"")
+            };
+            format!(
+                r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"last_run":null,"tokens_today":0}}]}}"#,
+                "c".repeat(64)
+            )
+        };
+        let named = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let listed = rows(&named, &ready, &never, &kept);
+        assert_eq!(
+            text(&listed),
+            [format!("floorplan\t{URL}@{PIN}\toff: the operator held it back\tgrants: none\tlast run: none\ttokens today: 0")]
+        );
+        assert_eq!(
+            json(&listed),
+            J::parse(&want("off", "the operator held it back")).unwrap()
+        );
+        // Not named on the off list: the same state and record read ready.
+        let not_named = rows(
+            &vars(&[("TEHAS_PLUGINS", &floorplan())]),
+            &ready,
+            &never,
+            &kept,
+        );
+        assert_eq!(
+            text(&not_named),
+            [format!(
+                "floorplan\t{URL}@{PIN}\tready\tgrants: none\tlast run: none\ttokens today: 0"
+            )]
+        );
+        assert_eq!(json(&not_named), J::parse(&want("ready", "")).unwrap());
+    }
+
+    /// A plugin named on the setting with no record keeps the shape of the
+    /// ready sample and reads off with the words of the setting: the
+    /// listing's `--json` against `api/plugin.off.json`.
+    #[test]
+    fn a_plugin_named_off_prints_the_off_sample() {
+        let line =
+            format!("{PIN} view product model:2000000 action:refresh hook:after:change.offered");
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let ready = |_: &str| {
+            let mut s = State::new(Word::Ready, PIN);
+            s.manifest_sha256 = Some("c".repeat(64));
+            Some(s)
+        };
+        let ran = |_: &str| {
+            let last = serde_json::json!({"kind": "refresh", "trigger": "timer", "start": 1763700000, "end": 1763700600, "result": "done", "tokens": 120000});
+            (Some(last), 120000)
+        };
+        assert_eq!(json(&rows(&get, &ready, &ran, &no_record)), sample("off"));
+    }
+
+    /// The name decides, and the record only keeps the reason: no record
+    /// falls back to the setting's own words, and a record that keeps no
+    /// reason says so.
+    #[test]
+    fn the_off_reason_falls_back_to_the_setting_and_to_a_missing_reason() {
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let lines =
+            |kept: &dyn Fn(&str) -> Option<Enablement>| text(&rows(&get, &none, &never, kept));
+        assert!(
+            lines(&no_record)[0].contains("\toff: named in TEHAS_PLUGINS_OFF\t"),
+            "{:?}",
+            lines(&no_record)
+        );
+        let bare = |_: &str| {
+            Some(Enablement {
+                enabled: false,
+                why: None,
+            })
+        };
+        assert!(
+            lines(&bare)[0].contains("\toff: no reason was kept\t"),
+            "{:?}",
+            lines(&bare)
+        );
+        // A record of on names the setting and says the update has not
+        // applied it yet: the host still serves the plugin until it does.
+        let on = |_: &str| Some(Enablement::on());
+        assert!(
+            lines(&on)[0]
+                .contains("\toff: named in TEHAS_PLUGINS_OFF, not applied until tehas update\t"),
+            "{:?}",
+            lines(&on)
+        );
+    }
+
+    /// A plugin named on the setting whose record still reads as enabled
+    /// lists the setting's words with the pending note, in text and in the
+    /// json refusal.
+    #[test]
+    fn a_plugin_named_off_whose_record_reads_enabled_says_not_applied_yet() {
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let on = |_: &str| Some(Enablement::on());
+        let rows = rows(&get, &none, &never, &on);
+        assert!(
+            text(&rows)[0]
+                .contains("\toff: named in TEHAS_PLUGINS_OFF, not applied until tehas update\t"),
+            "{:?}",
+            text(&rows)
+        );
+        let row = json(&rows).get("plugins").items()[0].clone();
+        assert_eq!(row.get("state").as_str(), Some("off"));
+        assert_eq!(
+            row.get("refusal").as_str(),
+            Some("named in TEHAS_PLUGINS_OFF, not applied until tehas update")
+        );
     }
 }

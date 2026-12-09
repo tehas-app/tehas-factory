@@ -220,6 +220,16 @@
 //! tehasbot runs instead. It returns only when neither could be run. pin plan
 //! does the same under $TEHAS_HOME/run/plan-<issue>-<pid>/.
 //!
+//! The work, cycle, report and finish verbs read GitHub through the
+//! built-in GitHub site of the repository, made with the host's own gh.
+//! With TEHAS_ADAPTER on they take their ports from the operator's adapter
+//! instead, over the cycle caller's own socket (console/adapter-api, 10.5):
+//! the realm question is asked on the bare connection when the verb starts,
+//! and a host that is down, silent or unreadable stops the command there,
+//! with no request of its own sent and no write handle asked anywhere. The
+//! adapter is still being built, so a release refuses the setting and the
+//! built-in site answers every host today.
+//!
 //! cycle and report <issue> read $TEHAS_HOME, TEHAS_REPO and TEHAS_WORK_DIR
 //! from the environment, as tehas_load leaves them, what after reads, and
 //! TEHAS_CYCLE_RETRY_WAIT and TEHAS_CYCLE_STOP_GH_WAIT; they call gh and the
@@ -235,7 +245,8 @@
 //! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 64 an argument
 //! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
 //! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
-//! cannot be read.
+//! cannot be read, or, with the adapter setting on, a work, cycle, report or
+//! finish verb whose operator's adapter cannot be reached.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -322,6 +333,7 @@ fn main() {
             if start.console.is_empty() || start.status_cmd.is_empty() {
                 wrong(&args);
             }
+            ports_start();
             std::process::exit(apply::run(&home, &start, handles));
         }
         ["clock", "now"] => {
@@ -481,6 +493,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         after::log("ERROR: the state store is not installed (run install.sh)");
         std::process::exit(78);
     }
+    ports_start();
     let cycles = Home::new(home).cycles_dir();
     let _ = std::fs::create_dir_all(&cycles);
     let _ = std::fs::create_dir_all(home.join("logs"));
@@ -500,37 +513,111 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     std::process::exit(supervise::run(home, &g, &raised));
 }
 
+/// Whether the instance put its callers on the operator's adapter: on only
+/// at exactly 1, as the load leaves a switch. The adapter is still being
+/// built, so a release refuses the setting.
+fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
+    lookup("TEHAS_ADAPTER").is_some_and(|v| v == "1")
+}
+
+/// The command's 78 where the usage line is no help: the operator's
+/// adapter, which the command was told to read its ports from and cannot
+/// reach. Nothing was written: the realm question went on the bare
+/// connection and came back with no answer.
+fn stop(why: &str) -> ! {
+    eprintln!("tehas-cycle: {why}");
+    std::process::exit(78);
+}
+
+/// The site the operator's adapter gave at the verb's preflight, kept for
+/// the process while the setting is on. The wiring below opens every handle
+/// from this one site rather than building a `GitHubSite`, so the answer of
+/// the one realm question serves them all instead of a connection and a
+/// realm question per handle. A test of the served path puts its own site
+/// here, under `ADAPTER_TEST` with the assertions that depend on it.
+static OPERATOR: std::sync::Mutex<Option<Arc<dyn tehas_ports::Site>>> = std::sync::Mutex::new(None);
+
+/// The cycle caller's site over the socket directory the operator gives in
+/// the environment (10.6, `Socket::Cycle`). The realm question is the
+/// preflight, asked on the bare connection before any handle opens: `Err`
+/// names a host that is down, silent or unreadable.
+fn adapter_site(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Arc<dyn tehas_ports::Site>, String> {
+    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Cycle)
+        .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
+        .map_err(|down| down.why)
+}
+
+/// The operator's adapter, asked before the verb's work: with the setting
+/// on, the realm question goes on the bare connection here and the site is
+/// kept for the wiring below; a host that is down, silent or unreadable is
+/// the `Err` the verb stops on with 78, with no request of its own sent and
+/// no write handle asked anywhere. With the setting off this asks the
+/// environment for the setting alone and keeps no site.
+fn preflight(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    if !adapter_on(lookup) {
+        return Ok(());
+    }
+    let site = adapter_site(lookup)?;
+    *OPERATOR.lock().unwrap() = Some(site);
+    Ok(())
+}
+
+/// What the verbs start their ports on: the operator's preflight when the
+/// setting is on. It is the same question for the whole process, asked
+/// before the verb's first write.
+fn ports_start() {
+    if let Err(why) = preflight(&|name| std::env::var(name).ok()) {
+        stop(&format!("the adapter is not reachable: {why}"));
+    }
+}
+
+/// The site the wiring opens its handles on: the operator's, when the
+/// verb's preflight reached it, and the built-in `GitHubSite` of the
+/// repository otherwise. The adapter branch builds no site of its own and
+/// hands no runner: the operator runs the gh it holds, under the bounds it
+/// serves, so the caller's bound and the relay's token go unused there.
+fn ports_site(built_in: impl FnOnce() -> tehas_github::GitHubSite) -> Arc<dyn tehas_ports::Site> {
+    match OPERATOR.lock().unwrap().clone() {
+        Some(site) => site,
+        None => Arc::new(built_in()),
+    }
+}
+
 /// The relay's blueprints write handle, from the GitHub adapter's site,
 /// acting as the factory's account. The gh it runs is the relay's own, with
 /// the token the relay asked for this request: the site is handed that
-/// runner and holds no token of its own.
+/// runner and holds no token of its own. With the adapter setting on the
+/// operator's adapter answers the handle and the runner is never asked for:
+/// no token of the relay crosses the socket.
 fn writes(
     home: &Path,
     repo: &str,
     gh: Box<dyn tehas_core::forge::GhRunner>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
-    use tehas_ports::Site;
+    use tehas_ports::{Actor, Caller, Scope, Site};
     let (login, id) = tehas_core::accounts::bot(home);
     let runner = std::sync::Mutex::new(Some(gh));
-    let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        runner
-            .lock()
-            .ok()
-            .and_then(|mut r| r.take())
-            .ok_or(tehas_ports::Outcome::Refused(
-                tehas_ports::Refusal::Unsupported,
-            ))
-    });
-    let site = tehas_github::GitHubSite::new(repo, &login, id, make);
-    let writes = site.blueprint_writes(
-        &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
-        tehas_ports::Caller::new("relay"),
-    )?;
+    let site =
+        ports_site(|| {
+            let make: tehas_github::MakeRunner =
+                Arc::new(move |_| {
+                    runner.lock().ok().and_then(|mut r| r.take()).ok_or(
+                        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported),
+                    )
+                });
+            tehas_github::GitHubSite::new(repo, &login, id, make)
+        });
+    let writes: Box<dyn tehas_ports::BlueprintWrites> =
+        site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("relay"))?;
     Ok(writes)
 }
 
 /// What a finish asks of the code host, from the GitHub adapter's site acting
 /// as the factory's account, its gh the host's own under the finish's bound.
+/// With the adapter setting on the handles come from the operator's site
+/// instead, and the finish's bound is the operator's to keep.
 fn finish_ports(
     home: &Path,
     repo: &str,
@@ -538,15 +625,19 @@ fn finish_ports(
 ) -> tehas_ports::Got<finish::Ports> {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let (login, id) = tehas_core::accounts::bot(home);
-    let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), finish::cmd::BOUND);
-        b.grace = finish::cmd::GRACE;
-        Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
+    let site = ports_site(|| {
+        let make: tehas_github::MakeRunner = Arc::new(move |_| {
+            let mut b =
+                tehas_core::forge::Bounded::new(tehas_github::host_gh(), finish::cmd::BOUND);
+            b.grace = finish::cmd::GRACE;
+            Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
+        });
+        // The list of open pull requests is vouched by the run's own
+        // accounts, the ids under --home, never by TEHAS_HOME's. The
+        // accounts and the bot's id are the run's own facts either way:
+        // they count the open pull requests on both branches.
+        tehas_github::GitHubSite::new(repo, &login, id, make).with_accounts(accounts.clone())
     });
-    // The list of open pull requests is vouched by the run's own accounts,
-    // the ids under --home, never by TEHAS_HOME's.
-    let site =
-        tehas_github::GitHubSite::new(repo, &login, id, make).with_accounts(accounts.clone());
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
         code_host: site.code_host(&by, c)?,
@@ -559,7 +650,8 @@ fn finish_ports(
 /// The GitHub adapter's site on `repo`, knowing the factory's account by the
 /// bot's recorded id, its gh the host's own under `bound` and `grace`. The
 /// host's gh takes the factory's token itself: the site is handed a runner
-/// and holds none.
+/// and holds none. The built-in maker, which the wiring uses unless the
+/// adapter setting is on.
 fn host_site(
     home: &Path,
     repo: &str,
@@ -576,7 +668,8 @@ fn host_site(
 }
 
 /// The handles a cycle's report writes through, from the GitHub adapter, its
-/// gh the host's own under the report's bound.
+/// gh the host's own under the report's bound. With the adapter setting on
+/// they come from the operator's site instead, under the bounds it serves.
 fn handles(
     home: &Path,
     repo: &str,
@@ -584,7 +677,7 @@ fn handles(
     grace: Duration,
 ) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let site = host_site(home, repo, bound, grace);
+    let site = ports_site(|| host_site(home, repo, bound, grace));
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("report"));
     let writes: Box<dyn tehas_ports::Writes> = if tehas_core::read_only::on() {
         Box::new(tehas_ports::ReadOnly)
@@ -647,6 +740,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     if g.console.is_empty() || !home.is_absolute() {
         wrong(args);
     }
+    ports_start();
     // Under tehasbot cycle the lock comes down already held. Taken here, it is
     // handed down: every program of the cycle, the docker client among them,
     // holds it, so a run by hand and the unit's cycle never share a workspace.
@@ -878,6 +972,7 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             std::process::exit(78);
         }
     };
+    ports_start();
     let mut host = match finish::Live::new() {
         Ok(host) => host,
         Err(e) => fail(e),
@@ -989,4 +1084,424 @@ fn last_attempt(n: u64, result: &str, workspace: &Path) {
             Action::Repeat => json!({"action": "repeat", "say": last_attempt::REPEAT}),
         }
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{adapter_on, finish_ports, handles, preflight, writes};
+    use std::io::Read as _;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tehas_adapter_api::operator::SOCK_DIR;
+    use tehas_adapter_api::serve::Served;
+    use tehas_adapter_api::sockets::{serves, Port, Socket};
+    use tehas_core::forge::GhRunner;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{
+        Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
+        Identity, Mark, MeterRow, Realm, Scope, Site, TicketWrites, Tickets,
+    };
+
+    /// The repository the tests write through.
+    const REPO: &str = "acme/widget";
+
+    /// A lookup over fixed pairs: what tehas_load and the operator leave in
+    /// the environment for a test.
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| {
+            owned
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        }
+    }
+
+    /// The names a test's lookup was asked for, so one can say that the
+    /// built-in branch went looking for no socket directory at all.
+    static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A lookup that writes down each name it is asked and answers none.
+    fn asked_nothing() -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            ASKED.lock().unwrap().push(name.to_string());
+            None
+        }
+    }
+
+    /// The held site is one choice for the whole process: every test that
+    /// settles, reads or clears it holds this guard for its whole run, so
+    /// no test reads a site another one left or leaves one behind.
+    static ADAPTER_TEST: Mutex<()> = Mutex::new(());
+
+    fn clear() {
+        *super::OPERATOR.lock().unwrap() = None;
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "cy-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            name
+        ))
+    }
+
+    /// A directory holding a `cycle.sock` that takes the bytes sent and
+    /// answers nothing: a host that is up and broken.
+    fn broken_host() -> PathBuf {
+        let dir = temp("broken");
+        std::fs::create_dir_all(&dir).expect("the directory is made");
+        let listener =
+            UnixListener::bind(dir.join(Socket::Cycle.name())).expect("the socket binds");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 256];
+                let _ = stream.read(&mut buf);
+            }
+        });
+        dir
+    }
+
+    /// A runner of gh that runs none: the relay's handle of the built-in
+    /// site is handed one, and the adapter branch must never ask for it.
+    struct NoRun;
+
+    impl GhRunner for NoRun {
+        fn run(&mut self, _: &[&str]) -> Result<String, String> {
+            Err("the test runs no gh".to_string())
+        }
+    }
+
+    /// The accounts a test hands the finish: one listed login, no ids.
+    fn accounts() -> tehas_core::accounts::Accounts {
+        tehas_core::accounts::Accounts::new(vec!["millwright".to_string()], Default::default())
+    }
+
+    /// The handles the wiring asked of the kept site, by port and by the
+    /// repository they were asked for.
+    static OPENED: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+    fn opened(repo: &str) -> Vec<&'static str> {
+        OPENED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r == repo)
+            .map(|(port, _)| *port)
+            .collect()
+    }
+
+    /// A site that writes down the handle it was asked for, so a test can
+    /// name the ports the wiring opened and hold each to the table of 10.5.
+    struct Recorded {
+        repo: String,
+        inner: Arc<dyn Site>,
+    }
+
+    impl Recorded {
+        fn note(&self, port: &'static str) {
+            OPENED.lock().unwrap().push((port, self.repo.clone()));
+        }
+    }
+
+    impl Site for Recorded {
+        fn realms(&self) -> &[Realm] {
+            self.inner.realms()
+        }
+        fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+            self.note("tickets");
+            self.inner.tickets(by, caller)
+        }
+        fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+            self.note("ticket-writes");
+            self.inner.ticket_writes(by, caller)
+        }
+        fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+            self.note("blueprints");
+            self.inner.blueprints(by, caller)
+        }
+        fn blueprint_writes(
+            &self,
+            by: &Actor,
+            caller: Caller,
+        ) -> Got<Box<dyn BlueprintWrites + Send>> {
+            self.note("blueprint-writes");
+            self.inner.blueprint_writes(by, caller)
+        }
+        fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+            self.note("code-host");
+            self.inner.code_host(by, caller)
+        }
+        fn code_host_writes(
+            &self,
+            by: &Actor,
+            caller: Caller,
+        ) -> Got<Box<dyn CodeHostWrites + Send>> {
+            self.note("code-host-writes");
+            self.inner.code_host_writes(by, caller)
+        }
+        fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+            self.note("identity");
+            self.inner.identity(by, caller)
+        }
+        fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+            self.note("board");
+            self.inner.board(by, caller)
+        }
+        fn meter(&self) -> Vec<MeterRow> {
+            self.inner.meter()
+        }
+        fn mark_name(&self, mark: &Mark) -> String {
+            self.inner.mark_name(mark)
+        }
+        fn until(&self, until: At) -> Arc<dyn Site> {
+            self.inner.until(until)
+        }
+    }
+
+    #[test]
+    fn the_setting_is_on_only_at_exactly_one() {
+        assert!(!adapter_on(&lookup(&[])));
+        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "0")])));
+        assert!(!adapter_on(&lookup(&[("TEHAS_ADAPTER", "on")])));
+        assert!(adapter_on(&lookup(&[("TEHAS_ADAPTER", "1")])));
+    }
+
+    #[test]
+    fn the_default_keeps_no_site_and_asks_no_socket_directory() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        ASKED.lock().unwrap().clear();
+        preflight(&asked_nothing()).expect("the built-in branch needs no adapter");
+        // The one question the environment was asked was the setting: the
+        // built-in branch looks for no socket directory of the operator,
+        // and keeps no site: the wiring builds its own.
+        assert_eq!(*ASKED.lock().unwrap(), vec!["TEHAS_ADAPTER".to_string()]);
+        assert!(super::OPERATOR.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_ports_come_over_the_seam() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        // The change the test opens merges the issue's branch into the
+        // default one: both exist, as they do when the factory finishes.
+        let w = World::new()
+            .named(REPO)
+            .blueprint(1, |b| b.title("a plan").body("the body"));
+        w.push("main", "one", "millwright");
+        w.push("finish/issue-7", "the work", "millwright");
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        preflight(&lookup(&[
+            ("TEHAS_ADAPTER", "1"),
+            (name, dir.to_str().unwrap()),
+        ]))
+        .expect("the operator answers");
+        // The realms came from the preflight on the bare connection.
+        let held = super::OPERATOR
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the preflight kept its site");
+        assert!(!held.realms().is_empty());
+        let home = temp("home");
+        let mut ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
+        assert!(ports.code_host.facts().is_ok(), "the read crossed");
+        ports
+            .writes
+            .open_change(&tehas_ports::NewChange {
+                head: tehas_ports::Branch::new("finish/issue-7").unwrap(),
+                base: tehas_ports::Branch::new("main").unwrap(),
+                title: "the issue's change".to_string(),
+                body: tehas_ports::Body::Text("opened over the seam".to_string()),
+                draft: true,
+                closes: Vec::new(),
+            })
+            .expect("the served host opens the change");
+        // The relay's handle, its gh never asked for: a runner that runs
+        // none answers nothing, and the read still crossed. The handle's
+        // own write method is named `open`, which the in process host
+        // reads as a port open before it looks at the handle (serve.rs),
+        // so a blueprint write cannot cross this host yet: the change
+        // write above is the proof that a write crosses, and the ask to
+        // route the method by its handle is in the run's report.
+        let mut relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let plan = relay
+            .blueprint(
+                tehas_ports::BlueprintNo::new(1).unwrap(),
+                tehas_ports::Depth::All,
+            )
+            .expect("the served host answers the relay's read");
+        assert_eq!(plan.title, "a plan");
+        // The report's handles open over the socket too, its writer with
+        // them: a read-only instance is not asked here.
+        let h = handles(
+            &home,
+            REPO,
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(5),
+        )
+        .expect("the report gets its handles");
+        assert!(!h.writes.read_only());
+        assert_eq!(w.wrote().len(), 1, "the change write crossed the socket");
+        clear();
+        drop(served);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_down_or_broken_adapter_is_a_stop_before_any_write() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        // A live host sits in another directory: none of the paths below
+        // reaches it, so nothing is sent to it and nothing is written.
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+
+        // The setting is on and the operator gave no directory.
+        assert!(preflight(&lookup(&[("TEHAS_ADAPTER", "1")])).is_err());
+
+        // A directory given that holds no sockets.
+        let empty = temp("empty");
+        std::fs::create_dir_all(&empty).expect("the directory is made");
+        assert!(preflight(&lookup(&[
+            ("TEHAS_ADAPTER", "1"),
+            (SOCK_DIR, empty.to_str().unwrap())
+        ]))
+        .is_err());
+
+        // A host bound that takes the bytes and answers nothing.
+        let broken = broken_host();
+        let Err(why) = preflight(&lookup(&[
+            ("TEHAS_ADAPTER", "1"),
+            (SOCK_DIR, broken.to_str().unwrap()),
+        ])) else {
+            panic!("a silent host answered");
+        };
+        // The realm preflight refused it, before any handle of the caller.
+        assert!(why.contains("adapter"), "{why}");
+
+        // Nothing was kept: the wiring opens no handle and builds no site
+        // on a path that stopped here, so no byte went to any host and no
+        // write was asked.
+        assert!(super::OPERATOR.lock().unwrap().is_none());
+        assert_eq!(w.sent(), 0);
+        assert!(w.wrote().is_empty());
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&broken);
+        drop(served);
+    }
+
+    #[test]
+    fn the_cycle_socket_serves_every_port() {
+        // Every port the world exports, opened as the cycle caller over its
+        // own socket, answers: 10.5 gives the cycle every handle the world
+        // exports.
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let site = served.site(Socket::Cycle);
+        let by = Actor::Ours(Scope::Full);
+        let caller = Caller::new("test.cycle");
+        for word in [
+            "site",
+            "tickets",
+            "ticket-writes",
+            "blueprints",
+            "blueprint-writes",
+            "code-host",
+            "code-host-writes",
+            "identity",
+            "board",
+        ] {
+            let port = Port::parse(word).expect(word);
+            let opened = match port {
+                Port::Site => !site.realms().is_empty(),
+                Port::Tickets => site.tickets(&by, caller).is_ok(),
+                Port::TicketWrites => site.ticket_writes(&by, caller).is_ok(),
+                Port::Blueprints => site.blueprints(&by, caller).is_ok(),
+                Port::BlueprintWrites => site.blueprint_writes(&by, caller).is_ok(),
+                Port::CodeHost => site.code_host(&by, caller).is_ok(),
+                Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
+                Port::Identity => site.identity(&by, caller).is_ok(),
+                Port::Board => site.board(&by, caller).is_ok(),
+            };
+            assert_eq!(opened, serves(Socket::Cycle, port), "{word}");
+        }
+        drop(served);
+    }
+
+    #[test]
+    fn the_caller_opens_only_served_ports() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        OPENED.lock().unwrap().clear();
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        preflight(&lookup(&[
+            ("TEHAS_ADAPTER", "1"),
+            (name, dir.to_str().unwrap()),
+        ]))
+        .expect("the operator answers");
+        // A recording site in the caller's place, so the handles the wiring
+        // asks for are named port by port.
+        let held = super::OPERATOR
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the preflight kept its site");
+        *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+            repo: REPO.to_string(),
+            inner: held,
+        }));
+        let home = temp("home");
+        let _ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
+        let _relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let _report = handles(
+            &home,
+            REPO,
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(5),
+        )
+        .expect("the report gets its handles");
+        // The finish opens the code host's two handles, the relay the
+        // blueprints' write handle, the report the writes of all three and
+        // the reads of tickets, blueprints, code host and board. Every one
+        // of them is a port the caller's own socket serves (10.5).
+        let ports = opened(REPO);
+        assert!(!ports.is_empty());
+        for word in ports.iter() {
+            let port = Port::parse(word).expect(word);
+            assert!(
+                serves(Socket::Cycle, port),
+                "{word} is not served on the cycle socket"
+            );
+        }
+        for word in [
+            "tickets",
+            "ticket-writes",
+            "blueprints",
+            "blueprint-writes",
+            "code-host",
+            "code-host-writes",
+            "board",
+        ] {
+            assert!(ports.contains(&word), "the caller never opens {word}");
+        }
+        // Identity is the one served port the cycle asks nowhere: it never
+        // crosses the caller's set.
+        assert!(!ports.contains(&"identity"));
+        assert!(w.wrote().is_empty(), "opening handles writes nothing");
+        clear();
+        drop(served);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

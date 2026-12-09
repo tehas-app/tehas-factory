@@ -10,7 +10,7 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use super::manifest::{ABOUT_MAX, CHATS};
+use super::manifest::{is_chat, ABOUT_MAX, CHATS};
 
 /// The most bytes of one skill's file, its frontmatter included, and of
 /// the text a chat gets of it. The same as the chats' total of 8192 bytes,
@@ -158,16 +158,16 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
     Ok((about, chats))
 }
 
-/// One or more of [`CHATS`], each once.
+/// One or more chat hosts ([`is_chat`]), each once.
 fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
     if items.is_empty() {
         return Err("frontmatter.chats: expected at least one chat".to_string());
     }
     let mut got: Vec<String> = Vec::new();
     for c in items {
-        if !CHATS.contains(c) {
+        if !is_chat(c) {
             return Err(format!(
-                "frontmatter.chats: {c:?} is not a chat: one of {}",
+                "frontmatter.chats: {c:?} is not a chat: one of {} or an annex name",
                 CHATS.join(", ")
             ));
         }
@@ -1443,6 +1443,10 @@ mod tests {
         assert_eq!(f.about, "One at a time");
         let f = read(b"---\ndescription: A:b and c\nchats: [obeya]\n---\nAsk.\n").unwrap();
         assert_eq!(f.about, "A:b and c");
+        // #4479: an annex's chat is named by the annex's name, by the
+        // grammar: the factory names no annex itself.
+        let f = read(b"---\ndescription: Ask\nchats: [obeya, bodyshop]\n---\nAsk.\n").unwrap();
+        assert_eq!(f.chats, ["obeya", "bodyshop"]);
     }
 
     /// #3371's fallback: a frontmatter with no `chats` is read, and the
@@ -1485,7 +1489,9 @@ mod tests {
             ("---\ndescription: \"a\\nb\"\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
             ("---\ndescription: x\nname: grill\n---\nAsk.\n", "frontmatter.name: not read: a skill's frontmatter holds description and chats"),
             ("---\ndescription: x\n# note\n---\nAsk.\n", "frontmatter: \"# note\" is not a key: value line"),
-            ("---\ndescription: x\nchats: [slack]\n---\nAsk.\n", "frontmatter.chats: \"slack\" is not a chat: one of obeya, wizard, assistant, plugin"),
+            ("---\ndescription: x\nchats: [Slack]\n---\nAsk.\n", "frontmatter.chats: \"Slack\" is not a chat: one of wizard, assistant, plugin or an annex name"),
+            ("---\ndescription: x\nchats: [slack_]\n---\nAsk.\n", "frontmatter.chats: \"slack_\" is not a chat: one of wizard, assistant, plugin or an annex name"),
+            ("---\ndescription: x\nchats: [annex]\n---\nAsk.\n", "frontmatter.chats: \"annex\" is not a chat: one of wizard, assistant, plugin or an annex name"),
             ("---\ndescription: x\nchats: [obeya, obeya]\n---\nAsk.\n", "frontmatter.chats: obeya is there twice"),
             ("---\ndescription: x\nchats: []\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
             ("---\ndescription: x\nchats:\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),

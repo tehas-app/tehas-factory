@@ -1,0 +1,102 @@
+/// The engine's own interface: the operator's parse of a file's text, with
+/// none of the code running (operator spec, part 1; the vetting of part 3,
+/// "Parse"). It is named here, in `tehas:engine`, and not in the `plugin`
+/// world: a plugin sees the world it is built against and can call no
+/// export of the engine. The `engine` world is what the engine itself is
+/// built for: the plugin world's imports, the driver the engine forwards
+/// to the loaded script, and this parse.
+package tehas:engine@0.1.0;
+
+interface parse {
+  /// How one file of a `dist/` is read: the plugin's own code is a module,
+  /// whose imports the answer names; the file of a vendored library may be
+  /// a classic script, which has no `import` declarations (the parse
+  /// refuses that source as a syntax error) and whose dynamic `import`
+  /// calls the answer names too, as they are valid and would run.
+  enum form {
+    module,
+    script,
+  }
+
+  /// Where the parse stopped, or where an import it cannot name begins.
+  /// `column` and `offset` count UTF-16 code units from the start of the
+  /// source, as the bundled parser (acorn) counts them: they are not
+  /// UTF-8 byte offsets, so a caller holding bytes converts before use.
+  record position {
+    /// The line, from 1.
+    line: u32,
+    /// The column within it, from 0.
+    column: u32,
+    /// The offset from the start of the source.
+    offset: u32,
+  }
+
+  /// The source is no JavaScript of the form it was given.
+  record syntax-error {
+    /// What the parser said, as it said it.
+    message: string,
+    position: position,
+  }
+
+  /// A dynamic `import` whose argument is not a string literal and not a
+  /// template literal without expressions: an identifier, a concatenation,
+  /// a template with expressions, any other expression. The parse cannot
+  /// name that import, so it names none of them in a list that would
+  /// leave it out: it answers this error with the position of the call.
+  record unnamed-import {
+    /// How the argument is written, as the parse read it.
+    message: string,
+    position: position,
+  }
+
+  /// Why the parse answered with no list. An answer is one list or one
+  /// of these three, never both and never neither.
+  variant parse-error {
+    /// The source does not parse as the given form.
+    syntax(syntax-error),
+    /// The source holds a dynamic `import` the parse cannot name.
+    unnamed-import(unnamed-import),
+    /// `jco:script-engine/script-loader`'s `load` has been called on this
+    /// instance: see `parse-file`.
+    loaded,
+  }
+
+  /// Parse one file without running it. `name` names the file in an
+  /// answer, and is read by nothing; `source` is its whole text. The
+  /// answer is the specifiers the source names, each once, in the order
+  /// the source writes them: the specifiers of its `import` and
+  /// `export ... from` declarations, of its `export * from`, and of its
+  /// dynamic `import` calls, which are named in either form. A dynamic
+  /// `import` names a specifier when it is written as a string literal or
+  /// as a template literal without expressions, whose text is recorded;
+  /// any other argument is the `unnamed-import` error, so a list is never
+  /// silently short of an import the source makes. Specifiers are
+  /// recorded, never resolved. The answer is a `syntax` error when the
+  /// source does not parse, with where the parser stopped. None of the
+  /// source runs.
+  ///
+  /// The parse runs only on a fresh instance: once `load` of
+  /// `jco:script-engine/script-loader` has been called on the instance,
+  /// even for a script that failed to load or was unloaded since, the
+  /// answer is `loaded` and nothing else. A script that loads runs in
+  /// the engine's own realm and could change what the parser itself
+  /// sees, so the operator instantiates a fresh engine per vet and asks
+  /// no parse of an engine that has loaded.
+  parse-file: func(name: string, source: string, form: form) -> result<list<string>, parse-error>;
+}
+
+/// What the engine is built for: it stands in `plugin`'s place, so the
+/// engine keeps forwarding every call of the driver to whichever script
+/// `jco:script-engine/script-loader` loaded last, and answers the parse
+/// itself. The operator is the one who calls `parse`, on a fresh engine;
+/// no plugin can.
+world engine {
+  import tehas:plugin/fs@2.0.0;
+  import tehas:plugin/git@2.0.0;
+  import tehas:plugin/model@2.0.0;
+  import tehas:plugin/run@2.0.0;
+  import tehas:plugin/wasm@2.0.0;
+  import tehas:plugin/log@2.0.0;
+  export tehas:plugin/driver@2.0.0;
+  export parse;
+}

@@ -78,8 +78,12 @@ each setting.
    the skills and `dist/` ([the rules](/tools-control#tehas-plugin)). It
    builds no image. A plugin that breaks a rule is refused and left off;
    the rest of the update goes on, and it exits 1 at the end. `tehas
-   plugin` shows each plugin's state: `unbuilt`, `ready`, or `refused` with
-   why.
+   plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
+   why, or `off` with the reason its enablement record keeps, for a plugin
+   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` has applied the
+   setting the host serves nothing of the plugin. Until then the listing
+   says the setting is not applied yet. The update says each plugin named
+   there off with that reason, and builds nothing of it.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the
@@ -164,9 +168,12 @@ chats: [obeya, wizard]
   Quote a value YAML reads as a null, a bool, a number or a date, such
   as `~`, `null`, `yes`, `off`, `123`, `+.inf`, `1:30` or `2026-11-30`:
   plain, it is refused.
-- `chats` lists `obeya`, `wizard`, `assistant` or `plugin`, each once,
-  with no empty item. A skill with no `chats` shows in no chat; the plugin
-  is not refused. An empty list, `chats: []`, is refused.
+- `chats` lists `wizard`, `assistant`, `plugin` or an annex by its name
+  (`obeya` today), each once, with no empty item. An annex's name is of
+  the plugin standard's grammar: lowercase letters, digits and single
+  hyphens, a letter first and no hyphen last, at most 64 characters; the
+  word `annex` is reserved. A skill with no `chats` shows in no chat; the
+  plugin is not refused. An empty list, `chats: []`, is refused.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
 - Any other key, a missing `description`, or an unknown chat refuses the
@@ -361,13 +368,19 @@ It reads the version fields of a version 2 manifest too, each optional:
   release tag without the `v`: `0.3.1`, not `v0.3.1` or `0.3.1-rc.1`.
 - `requires` names what the plugin needs, each part at a
   `<major>.<minor>`: `{"tehas": "2.1", "industry": "2.1", "obeya": "1.1"}`.
-  A part tehas does not know, a range such as `>=2.1` and an empty
-  `requires` are refused. `tehas update` holds the `tehas` need to the
-  release in `docs/version.txt`: it is met by the same major at that minor
+  A part is `tehas`, `industry`, or an annex named by its name: the
+  plugin standard's annex name grammar, lowercase letters, digits and
+  single hyphens, a letter first and no hyphen last, at most 64
+  characters. The word `annex` is reserved and names no part. tehas holds
+  no list of annexes: a name is refused when it is off the grammar, and
+  whether the named annex is on the host is answered where the need runs,
+  in industry. A range such as `>=2.1` and an empty `requires` are
+  refused. `tehas update` holds the `tehas` need to the release in
+  `docs/version.txt`: it is met by the same major at that minor
   or a later one, a pre-release included, so `2.1` runs on `v2.1.0-beta.1`
   and `v2.4.0`, not on `v2.0.1` or `v3.0.0`. An unmet need, or a home whose
   `docs/version.txt` names no release, leaves the plugin refused with the
-  reason said. The `industry` and `obeya` needs are industry's to check.
+  reason said. The `industry` and annex needs are industry's to check.
 - A view's `area` (`top` or `bottom`), `group` and `order` place it in
   industry's navigation, with the plugin's own `groups`, each
   `{id, title, area, order}` and an optional parent `group`. A group named

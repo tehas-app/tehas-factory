@@ -1,5 +1,5 @@
 # The plugin engine: StarlingMonkey through componentize-js, one component
-# for the `plugin` world of api/wit that loads each plugin's JavaScript as
+# for the `engine` world of api/engine that loads each plugin's JavaScript as
 # text at run time, with WASI-Virt removing standard input and output (the
 # operator spec, part 1). componentize-js builds are not bit-reproducible, so
 # the engine is built here once for each componentize-js release, published,
@@ -56,6 +56,7 @@ on:
       - .github/workflows/engine.yml
       - tools/engine/**
       - api/wit/**
+      - api/engine/**
       - console/xtask/src/engine.rs
       - console/xtask/src/engine/**
       - console/xtask/src/main.rs
@@ -193,7 +194,7 @@ jobs:
       - name: build the engine and remove standard input and output
         run: |
           out=$RUNNER_TEMP/engine
-          node tools/engine/build.mjs api/wit "$out"
+          node tools/engine/build.mjs api/wit api/engine/engine.wit "$out"
           wasi-virt "$out/engine.wasm" --allow-random --allow-clocks --stdio=ignore -o "$out/virt.wasm"
           wasm-tools component wit "$out/virt.wasm" > "$out/listing.wit"
           sed -n '/^world root {/,/^}/p' "$out/listing.wit"
@@ -202,7 +203,8 @@ jobs:
         run: |
           out=$RUNNER_TEMP/engine
           dist=$RUNNER_TEMP/dist
-          name=$(cargo xtask engine-check --wit api/wit --listing "$out/listing.wit" --engine "$out/virt.wasm")
+          name=$(cargo xtask engine-check --wit api/wit --engine-wit api/engine \
+            --listing "$out/listing.wit" --engine "$out/virt.wasm")
           mkdir -p "$dist"
           cp "$out/virt.wasm" "$dist/$name"
           cp "$out/listing.wit" "$dist/${name%.wasm}.wit"
@@ -307,7 +309,7 @@ jobs:
           verify="gh attestation verify $NAME --repo $REPO --signer-workflow $REPO/.github/workflows/engine.yml"
           verify+=" --source-ref refs/tags/$TAG --source-digest $SHA --deny-self-hosted-runners"
           notes=$(printf '%s\n\n' \
-            "The plugin engine for componentize-js $version: StarlingMonkey through componentize-js, built for the plugin world, with standard input and output removed by WASI-Virt." \
+            "The plugin engine for componentize-js $version: StarlingMonkey through componentize-js, built for the engine world of api/engine, with standard input and output removed by WASI-Virt." \
             "sha256: $sum" \
             "It carries build provenance from this repository's engine workflow, made for this tag on its commit. Verify it with the whole command, as a shorter one accepts provenance from any workflow of the repository on any ref:" \
             "    $verify" \

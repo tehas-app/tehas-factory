@@ -8,6 +8,7 @@ api/plugins-blessed* @janit
 api/plugins-signers* @janit
 api/plugins-default* @janit
 api/plugins-review-account* @janit
+api/vetted-list* @janit
 .github/CODEOWNERS @janit
 .github/merge-train.json @janit
 .github/workflows/engine.yml @janit

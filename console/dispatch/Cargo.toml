@@ -24,6 +24,11 @@ regex = "1"
 serde = "1"
 serde_json = "1"
 sha2 = "0.10"
+# The operator's adapter and the caller side of its sockets, which the poll
+# reads its ports through when the adapter setting is on (src/main.rs). Its
+# serve::Served answers the caller from the ports' fake in the tests, over
+# the dispatcher's own caller socket.
+tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core", features = ["mask"] }
 # The GitHub adapter, named by the program's wiring (src/main.rs) alone.
 tehas-github = { path = "../github" }
@@ -33,9 +38,6 @@ tehas-ports = { path = "../ports" }
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "../core", features = ["testing"] }
-# The operator's site served from the ports' fake, which a test hands
-# the program's logic through its own caller socket (adapter-api/src/serve.rs).
-tehas-adapter-api = { path = "../adapter-api" }
 # The migration test builds a store of v1.4.0 from its SQL, as a release made it.
 rusqlite = { version = "0.41", features = ["bundled"] }
 

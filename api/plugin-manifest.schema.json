@@ -34,14 +34,14 @@
     },
     "requires": {
       "type": "object",
-      "additionalProperties": false,
       "not": {"const": {}},
+      "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"const": "annex"}},
       "properties": {
         "tehas": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The tehas version the plugin needs, <major>.<minor>."},
-        "industry": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The industry version the plugin needs, <major>.<minor>."},
-        "obeya": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The Obeya annex version the plugin needs, <major>.<minor>."}
+        "industry": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The industry version the plugin needs, <major>.<minor>."}
       },
-      "description": "Part to <major>.<minor>: the versions of the core and the annexes the plugin needs, by name; no (#4145; spec 2.2 revision 13). A plugin names only what it uses, so an empty object is refused: leave the field out. The parts are a closed list, the reader's PARTS: tehas, industry, and each annex industry runs (obeya today); a part named here that tehas does not know is refused, and a new annex is an addition. The check of a need fails closed where it runs: tehas checks its own version, and industry checks its own and each annex's; an unmet need leaves the plugin off, with the reason said. The tehas-plugins list's needs is read from this field, one source."
+      "additionalProperties": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The version of the named annex the plugin needs, <major>.<minor>, written exactly as a fixed part's need (#4479)."},
+      "description": "Part to <major>.<minor>: the versions of the core and the annexes the plugin needs, by name; no (#4145; spec 2.2 revision 13). A plugin names only what it uses, so an empty object is refused: leave the field out. The fixed parts are the reader's PARTS: tehas and industry; any other part names an annex, by the annex name grammar of the plugin standard (std4 §11): 1 to 64 characters of lowercase letters, digits and single hyphens, a letter first and no hyphen last (obeya today). The word annex is reserved: it is the embedded plugin's annex claim of the standard's §11, never a part name. A key outside these is refused. tehas holds no list of annexes: whether the named annex is on the host is checked where the need runs, in industry. The check of a need fails closed where it runs: tehas checks its own version, and industry checks its own and each annex's; an unmet need leaves the plugin off, with the reason said. The tehas-plugins list's needs is read from this field, one source."
     },
     "kind": {
       "enum": ["plugin", "adapter"],

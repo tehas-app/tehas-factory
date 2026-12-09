@@ -371,7 +371,7 @@ tehas plugin test <dir> [--filter <text>] [--json]
 ```
 
 The plugins of this factory, as its settings set them: each one's pin, what
-is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, and its last run and the
+is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
 model tokens its runs used today, from the state store. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
 checks its manifest, skills and `dist/`, then prunes the repository to the
