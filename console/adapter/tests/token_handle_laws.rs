@@ -887,6 +887,66 @@ fn a_renewal_answered_past_the_margin_sends_nothing_and_keeps_the_connection() {
 }
 
 #[test]
+fn a_renewal_answer_that_came_in_time_is_read_though_its_call_ends_after_it_was_due() {
+    // The gate's call has 2.5 s; the caller answers the renewal after 3 s,
+    // within the time a callback is given, and the call pages on until
+    // about 6.5 s, past when that answer was due.
+    let rig = Rig::with(Shape {
+        deadline: Duration::from_millis(2500),
+        peek: false,
+        again: Some(Duration::from_secs(5)),
+        ..Shape::default()
+    });
+    let mut raw = Raw::connect(&rig);
+    let at = Instant::now();
+    raw.open(handle(0, "short", secs() + 120));
+    let ask = raw.recv().expect("the host asks for a renewal");
+    assert_eq!(ask.kind, Kind::Callback);
+    std::thread::sleep(Duration::from_secs(3));
+    raw.send(
+        Kind::Callback,
+        0,
+        Payload::item(handle(1, "fresh", secs() + 3600)),
+    );
+    let end = raw.recv().expect("the call is answered");
+    assert_eq!(end.kind, Kind::End);
+    assert!(at.elapsed() > Duration::from_secs(6), "{:?}", at.elapsed());
+    let saw = rig.saw();
+    assert_eq!(saw[0].sent, Some(Err(Error::Timeout(WSent::No))));
+    assert!(saw[0].wire.is_empty(), "nothing left past the margin");
+    assert_eq!(
+        saw[0].again,
+        Some((Err(Error::Unavailable(WSent::No)), Vec::new())),
+        "the call's handle went with its renewal"
+    );
+    raw.open(handle(2, "next", secs() + 3600));
+    let end = raw.recv().expect("the next call is answered");
+    assert_eq!(end.kind, Kind::End);
+    assert_eq!(rig.saw()[1].wire, [Some("next".to_string())]);
+}
+
+#[test]
+fn a_renewal_answer_that_never_comes_closes_the_connection_with_no_end() {
+    // The gate's call has 2.5 s; the caller never answers the renewal.
+    let rig = Rig::with(Shape {
+        deadline: Duration::from_millis(2500),
+        peek: false,
+        ..Shape::default()
+    });
+    let mut raw = Raw::connect(&rig);
+    raw.open(handle(0, "short", secs() + 120));
+    let ask = raw.recv().expect("the host asks for a renewal");
+    assert_eq!(ask.kind, Kind::Callback);
+    assert!(
+        raw.recv().is_none(),
+        "the host closed, and answered nothing"
+    );
+    let saw = rig.saw();
+    assert_eq!(saw[0].sent, Some(Err(Error::Timeout(WSent::No))));
+    assert!(saw[0].wire.is_empty(), "nothing was sent");
+}
+
+#[test]
 fn a_renewal_answer_trickled_past_its_time_is_unanswered() {
     // The request must leave within a second; the caller sends its
     // answer a byte at a time, one every 300 ms.

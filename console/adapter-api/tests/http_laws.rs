@@ -72,6 +72,8 @@ struct FakeKeys {
     renew: Duration,
     /// Set, the keys have no token to give, kept or new.
     gone: Arc<AtomicBool>,
+    /// Whether the keys watch for the tokens they mint.
+    watching: bool,
 }
 
 impl FakeKeys {
@@ -85,6 +87,7 @@ impl FakeKeys {
             kept: None,
             renew,
             gone: Arc::new(AtomicBool::new(false)),
+            watching: true,
         }
     }
 }
@@ -107,7 +110,7 @@ impl Keys for FakeKeys {
         self.by.push(by);
         std::thread::sleep(self.pause);
         self.kept = self.tokens.pop_front();
-        if let Some(t) = &self.kept {
+        if let Some(t) = self.kept.as_ref().filter(|_| self.watching) {
             self.secrets.push(t.secret.expose().as_bytes().to_vec());
         }
         self.kept.clone()
@@ -1419,6 +1422,43 @@ fn the_wires_faults_are_named_errors() {
     g.begin(reads(), soon(), None).unwrap();
     g.wire_mut().script.push_back(Ok(ok(b"12345")));
     assert_eq!(g.request(item("1")), Err(Error::TooLarge));
+}
+
+/// The gate checks the answer for the token of every hop of the request,
+/// not the last hop's alone, whatever its keys watch: keys that watch
+/// nothing and give each hop a token of its own still see an answer that
+/// carries the first hop's refused, after it was sent.
+#[test]
+fn an_answer_carrying_any_hops_token_is_refused_by_the_gate_itself() {
+    for leak in [&b"{\"leak\":\"hop-one\"}"[..], b"{\"leak\":\"hop-two\"}"] {
+        let mut keys = FakeKeys::new(
+            vec![token("hop-one", 3600), token("hop-two", 3600)],
+            Duration::from_secs(7200),
+        );
+        keys.watching = false;
+        keys.secrets.clear();
+        let mut g = Gate::new(
+            "adapter",
+            "tehas-tehas",
+            None,
+            grant(),
+            Limits::default(),
+            FakeWire::default(),
+            keys,
+        );
+        g.begin(reads(), soon(), None).unwrap();
+        g.wire_mut()
+            .script
+            .push_back(redirect_to("/spaces/acme/widgets/items/8"));
+        g.wire_mut().script.push_back(Ok(ok(leak)));
+        let got = g.request(item("7"));
+        assert!(
+            matches!(got, Err(Error::RefusedAfterSend(Rule::Secret))),
+            "{got:?}"
+        );
+        let sent: Vec<_> = g.wire().seen.iter().map(|s| s.credential.clone()).collect();
+        assert_eq!(sent, [Some(s("hop-one")), Some(s("hop-two"))]);
+    }
 }
 
 fn redirect_to(location: &str) -> Result<Incoming, Fault> {

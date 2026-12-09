@@ -420,3 +420,58 @@ impl Desk {
         token.until.secs().saturating_sub(now_secs()) >= renew
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(secret: &str) -> Token {
+        Token::new(Secret::new(secret), At::new(now_secs() + 3600))
+    }
+
+    /// The watch is read in one pass over an answer, however many tokens
+    /// it holds: 64 tokens against an answer of the largest size a gate
+    /// takes, 16 MiB, in well under a second of a debug build, and a
+    /// token at its very end, or at its start, is found.
+    #[test]
+    fn a_full_watch_reads_a_large_answer_in_one_pass() {
+        let desk = Desk::new(Duration::from_secs(540));
+        let secrets: Vec<String> = (0..64).map(|n| format!("ghs_{n:036}")).collect();
+        for s in &secrets {
+            assert!(desk.watch(&token(s)));
+        }
+        let mut answer = vec![b'g'; 16 << 20];
+        let at = Instant::now();
+        assert!(!desk.secret_in(&answer));
+        let took = at.elapsed();
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        let last = secrets[63].as_bytes();
+        let end = answer.len() - last.len();
+        answer[end..].copy_from_slice(last);
+        assert!(desk.secret_in(&answer));
+        assert!(desk.secret_in(secrets[0].as_bytes()));
+        assert!(!desk.secret_in(&last[1..]));
+        assert!(!desk.secret_in(b""));
+    }
+
+    /// Tokens of different lengths are each found where they sit, and a
+    /// part of one is none.
+    #[test]
+    fn the_watch_finds_tokens_of_every_length() {
+        let desk = Desk::new(Duration::from_secs(540));
+        for s in ["a1", "tok-1", "ghs_0123456789"] {
+            assert!(desk.watch(&token(s)));
+        }
+        for text in [
+            &b"xxa1xx"[..],
+            b"..tok-1",
+            b"ghs_0123456789",
+            b"{\"t\":\"tok-1\"}",
+        ] {
+            assert!(desk.secret_in(text), "{text:?}");
+        }
+        for text in [&b"a"[..], b"tok-", b"ghs_012345678", b"tok_1"] {
+            assert!(!desk.secret_in(text), "{text:?}");
+        }
+    }
+}

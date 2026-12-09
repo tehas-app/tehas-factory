@@ -617,7 +617,11 @@ fn persisted_ok(r: &Route, op: &Operation, before: &[Route], cap: u32) -> Result
             return Err("a source of no variable of the operation");
         }
     }
-    if op.variables.iter().any(|v| !r.vars.iter().any(|(k, _)| k == v)) {
+    if op
+        .variables
+        .iter()
+        .any(|v| !r.vars.iter().any(|(k, _)| k == v))
+    {
         return Err("a variable of the operation with no source");
     }
     if r.body.is_none() {

@@ -254,7 +254,11 @@ fn an_unknown_operation_is_refused() {
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
     for name in ["Viewer", "ticketextras", "TicketExtras ", ""] {
-        assert_eq!(refused(g.request(post(&named(name)))), Rule::Route, "{name:?}");
+        assert_eq!(
+            refused(g.request(post(&named(name)))),
+            Rule::Route,
+            "{name:?}"
+        );
         nothing_sent(&g, Rule::Route);
     }
     for body in [
@@ -295,7 +299,13 @@ fn a_mutation_in_a_read_call_is_refused() {
         g.begin(on_a_read_route, soon(), None),
         Err(Begin::Invalid(_))
     ));
-    let query_on_a_write_route = call(vec![Route { write: true, ..extras() }], 1);
+    let query_on_a_write_route = call(
+        vec![Route {
+            write: true,
+            ..extras()
+        }],
+        1,
+    );
     assert!(matches!(
         g.begin(query_on_a_write_route, soon(), None),
         Err(Begin::Invalid(_))
@@ -305,7 +315,8 @@ fn a_mutation_in_a_read_call_is_refused() {
     assert_eq!(refused(g.request(post(&body))), Rule::Route);
     nothing_sent(&g, Rule::Route);
     g.end();
-    g.begin(call(vec![label_add(true)], 1), soon(), None).unwrap();
+    g.begin(call(vec![label_add(true)], 1), soon(), None)
+        .unwrap();
     g.request(post(&body)).unwrap();
     assert_eq!(sent(&g, 0, "/query"), js(LABEL_ADD));
     assert_eq!(
@@ -538,7 +549,10 @@ fn search_route(q: Var) -> Route {
 
 /// A read call of the search for `q`.
 fn searches(q: &str) -> Call {
-    call(vec![search_route(Var::Argument(Type::Text(256), Some(s(q))))], 0)
+    call(
+        vec![search_route(Var::Argument(Type::Text(256), Some(s(q))))],
+        0,
+    )
 }
 
 /// What a gate of the repository `acme/widgets` answers a search for
@@ -724,7 +738,8 @@ fn a_search_string_with_no_repository_is_refused() {
         assert_eq!(search_by(q.clone()), Err(Rule::Body), "{q:?}");
     }
     let mut g = gate();
-    g.begin(searches("repo:acme/widgets"), soon(), None).unwrap();
+    g.begin(searches("repo:acme/widgets"), soon(), None)
+        .unwrap();
     let body = r#"{"operation":"SearchIssues","variables":{"q":"repo:acme/widgets"}}"#;
     assert_eq!(refused(g.request(post(body))), Rule::Body);
     nothing_sent(&g, Rule::Body);
@@ -782,7 +797,10 @@ fn our_own_repository_in_a_search_string_passes() {
 #[test]
 fn a_gate_of_no_repository_refuses_a_search_route() {
     for routes in [
-        vec![search_route(Var::Argument(Type::Text(256), Some(s("repo:acme/widgets"))))],
+        vec![search_route(Var::Argument(
+            Type::Text(256),
+            Some(s("repo:acme/widgets")),
+        ))],
         vec![plain("GET", "/search/issues", search_keys())],
         vec![extras(), plain("GET", "/search/issues", search_keys())],
     ] {
@@ -843,7 +861,10 @@ fn an_oversized_adapter_body_is_refused_before_it_is_read() {
     assert_eq!(refused(g.request(post(&long.to_string()))), Rule::Body);
     nothing_sent(&g, Rule::Body);
     assert_eq!(refused(g.request(post(&named("Nothing")))), Rule::Route);
-    let tidy = format!(r#"{{"operation":"TicketExtras",{}"variables":{{}}}}"#, " ".repeat(100));
+    let tidy = format!(
+        r#"{{"operation":"TicketExtras",{}"variables":{{}}}}"#,
+        " ".repeat(100)
+    );
     g.request(post(&tidy)).unwrap();
 }
 
@@ -852,9 +873,10 @@ fn an_oversized_adapter_body_is_refused_before_it_is_read() {
 /// and one sized to it sends.
 #[test]
 fn a_graphql_route_whose_cap_cannot_hold_its_text_never_begins() {
-    let host = serde_json::json!({"query": EXTRAS, "operationName": "TicketExtras", "variables": {}})
-        .to_string()
-        .len() as u32;
+    let host =
+        serde_json::json!({"query": EXTRAS, "operationName": "TicketExtras", "variables": {}})
+            .to_string()
+            .len() as u32;
     for cap in [64, host - 1] {
         let mut small = extras();
         small.body = Some(cap);
@@ -923,13 +945,20 @@ fn a_route_that_leaves_a_variable_unfilled_never_begins() {
             arg("name", Type::Text(100), "secrets"),
             num(),
         ],
-        [repo(), vec![(s("Number"), Var::Argument(Type::Number, Some(s("7"))))]].concat(),
+        [
+            repo(),
+            vec![(s("Number"), Var::Argument(Type::Number, Some(s("7"))))],
+        ]
+        .concat(),
     ];
     let repo_text = "query R($repositoryId: ID!) { node(id: $repositoryId) { id } }";
     for vars in bad.drain(..) {
         let r = route(op("TicketExtras", Kind::Query, EXTRAS), false, vars.clone());
         let begun = gate().begin(call(vec![r], 0), soon(), None);
-        assert!(matches!(begun, Err(Begin::Invalid(_))), "{vars:?}: {begun:?}");
+        assert!(
+            matches!(begun, Err(Begin::Invalid(_))),
+            "{vars:?}: {begun:?}"
+        );
     }
     let r = route(
         op("R", Kind::Query, repo_text),
@@ -1001,7 +1030,11 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
     }
     let sent_as = [
         (Type::Number, "42", "42"),
-        (Type::BigId, "12345678901234567890", "\"12345678901234567890\""),
+        (
+            Type::BigId,
+            "12345678901234567890",
+            "\"12345678901234567890\"",
+        ),
         (
             Type::Sha,
             "0123456789abcdef0123456789abcdef01234567",
@@ -1011,7 +1044,11 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
         (Type::Tag, "v1.2.3", "\"v1.2.3\""),
         (Type::Label, "kind:bug", "\"kind:bug\""),
         (Type::Login, "octo-cat", "\"octo-cat\""),
-        (Type::Datetime, "2026-12-09T10:00:00Z", "\"2026-12-09T10:00:00Z\""),
+        (
+            Type::Datetime,
+            "2026-12-09T10:00:00Z",
+            "\"2026-12-09T10:00:00Z\"",
+        ),
         (Type::Text(32), "a \"b\" c", "\"a \\\"b\\\" c\""),
         (Type::Bool, "true", "true"),
         (Type::Bool, "false", "false"),
@@ -1019,13 +1056,22 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
     for (ty, v, json) in sent_as {
         assert_eq!(one(ty, v), Ok(s(json)), "{ty:?} {v:?}");
     }
-    assert_eq!(filled(Type::Number, Var::Argument(Type::Number, None)), Ok(s("null")));
     assert_eq!(
-        filled(Type::Number, Var::Arguments(Type::Number, vec![s("1"), s("2")])),
+        filled(Type::Number, Var::Argument(Type::Number, None)),
+        Ok(s("null"))
+    );
+    assert_eq!(
+        filled(
+            Type::Number,
+            Var::Arguments(Type::Number, vec![s("1"), s("2")])
+        ),
         Ok(s("[1,2]"))
     );
     assert_eq!(
-        filled(Type::Number, Var::Arguments(Type::Number, vec![s("1"), s("x")])),
+        filled(
+            Type::Number,
+            Var::Arguments(Type::Number, vec![s("1"), s("x")])
+        ),
         Err(Rule::Body)
     );
     assert_eq!(
@@ -1043,7 +1089,10 @@ fn an_operation_is_held_to_the_vetted_hash_never_the_files_own() {
     let list: serde_json::Value =
         serde_json::from_str(include_str!("../../../api/adapter-operations.sample.json")).unwrap();
     let entry = &list["operations"][0];
-    let (name, text) = (entry["name"].as_str().unwrap(), entry["text"].as_str().unwrap());
+    let (name, text) = (
+        entry["name"].as_str().unwrap(),
+        entry["text"].as_str().unwrap(),
+    );
     let vetted = entry["sha256"].as_str().unwrap().to_string();
     assert!(Operation::new(name, Kind::Query, &vetted, text).is_ok());
     let changed = text.replace("title", "title body");

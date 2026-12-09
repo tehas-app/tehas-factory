@@ -640,6 +640,14 @@ mod tests {
         assert!(l.renew > l.request + l.margin);
     }
 
+    /// The host's caps and the gate's defaults renew a token at the same
+    /// time left, so a gate made with either renews as 10.4 says.
+    #[test]
+    fn the_hosts_renewal_time_is_the_gates_default() {
+        assert_eq!(limits().renew, Limits::default().renew);
+        assert_eq!(Limits::default().renew, Duration::from_secs(540));
+    }
+
     /// The margin law of 10.9, told without a clock race: a call with no
     /// more time left than a request needs asks its request nowhere, and
     /// one with time to spare puts it to the gate, which answers it on
