@@ -341,20 +341,130 @@ fn the_load_never_reads_the_login_users_home() {
                 path.display()
             );
         }
-        // The two modules, read twice: once as written, and once with
-        // the spaces and braces of a grouped `use` taken out, so
-        // `tehas_core::{mark, home}` hides nothing (10.5).
-        let flat: String = text
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '{' && *c != '}')
-            .collect();
+        // The two modules, read as written and through every `use` of
+        // the crate: each item of a grouped `use`, nested groups too, so
+        // `tehas_core::{mark, home}` hides nothing, no glob of the crate,
+        // and no alias of it, which would let a later path name them
+        // unseen (10.5).
+        let (paths, aliased) = core_uses(text);
+        assert!(
+            !aliased,
+            "{} names tehas_core by another name, which would hide its modules",
+            path.display()
+        );
         for forbidden in [settings.as_str(), home_mod.as_str()] {
+            // A glob of the crate brings both modules in by their own
+            // names, so it reaches them too.
+            let reached = paths.iter().find(|p| {
+                *p == forbidden || p.starts_with(&format!("{forbidden}::")) || *p == "tehas_core::*"
+            });
             assert!(
-                !text.contains(forbidden) && !flat.contains(forbidden),
+                !text.contains(forbidden) && reached.is_none(),
                 "{} reaches {forbidden}, which belongs to the login user's home",
                 path.display()
             );
         }
+    }
+}
+
+/// The words of a source that a `use` tree is made of: names, `::`, the
+/// braces, commas and `*`. Everything else ends a tree.
+fn use_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '_' {
+            let mut word = c.to_string();
+            while let Some(&n) = chars.peek() {
+                if !(n.is_alphanumeric() || n == '_') {
+                    break;
+                }
+                word.push(n);
+                chars.next();
+            }
+            tokens.push(word);
+        } else if c == ':' && chars.peek() == Some(&':') {
+            chars.next();
+            tokens.push("::".to_string());
+        } else if matches!(c, '{' | '}' | ',' | '*' | ';') {
+            tokens.push(c.to_string());
+        } else if !c.is_whitespace() {
+            tokens.push(String::new());
+        }
+    }
+    tokens
+}
+
+/// Every path a source reaches through `tehas_core`, each item of a
+/// grouped `use` (nested groups too) spelled out whole, and whether the
+/// crate is ever named by an alias (`use tehas_core as c`, `extern crate
+/// tehas_core as c`, `use tehas_core::{self as c}`).
+fn core_uses(text: &str) -> (Vec<String>, bool) {
+    let tokens = use_tokens(text);
+    let mut paths = Vec::new();
+    let mut aliased = false;
+    for (i, t) in tokens.iter().enumerate() {
+        if t != "tehas_core" {
+            continue;
+        }
+        match tokens.get(i + 1).map(String::as_str) {
+            Some("as") => aliased = true,
+            Some("::") => {
+                use_tree(&tokens, i + 2, "tehas_core", &mut paths, &mut aliased);
+            }
+            _ => {}
+        }
+    }
+    (paths, aliased)
+}
+
+/// Reads the `use` tree at `tokens[at]` under `prefix`, adding each path
+/// it names to `paths`; answers where the tree ends.
+fn use_tree(
+    tokens: &[String],
+    at: usize,
+    prefix: &str,
+    paths: &mut Vec<String>,
+    aliased: &mut bool,
+) -> usize {
+    match tokens.get(at).map(String::as_str) {
+        Some("{") => {
+            let mut at = at + 1;
+            loop {
+                match tokens.get(at).map(String::as_str) {
+                    Some("}") => return at + 1,
+                    Some(",") => at += 1,
+                    None => return at,
+                    Some(_) => {
+                        let next = use_tree(tokens, at, prefix, paths, aliased);
+                        // A tree that read nothing would loop: step past it.
+                        at = next.max(at + 1);
+                    }
+                }
+            }
+        }
+        Some(word) if !word.is_empty() && word != "::" && word != "}" && word != "," => {
+            let path = if word == "self" {
+                prefix.to_string()
+            } else {
+                format!("{prefix}::{word}")
+            };
+            match tokens.get(at + 1).map(String::as_str) {
+                Some("::") => use_tree(tokens, at + 2, &path, paths, aliased),
+                Some("as") => {
+                    if path == "tehas_core" {
+                        *aliased = true;
+                    }
+                    paths.push(path);
+                    at + 3
+                }
+                _ => {
+                    paths.push(path);
+                    at + 1
+                }
+            }
+        }
+        _ => at + 1,
     }
 }
 
