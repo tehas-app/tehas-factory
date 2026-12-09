@@ -168,7 +168,11 @@ impl Verified {
     /// children, which is the adapter and no one else.
     #[cfg(feature = "vetted-list")]
     fn sealed(list: VettedList, serial: Serial, signer: SigningIdentity) -> Verified {
-        Verified { list, serial, signer }
+        Verified {
+            list,
+            serial,
+            signer,
+        }
     }
 
     /// The one constructor in tests, used only by the Fake verifier's
@@ -177,7 +181,11 @@ impl Verified {
     /// besides the adapter a verdict is built.
     #[cfg(test)]
     fn for_fixture(list: VettedList, serial: Serial, signer: SigningIdentity) -> Verified {
-        Verified { list, serial, signer }
+        Verified {
+            list,
+            serial,
+            signer,
+        }
     }
 
     /// The parsed list the verdict carries.
