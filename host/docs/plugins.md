@@ -78,8 +78,12 @@ each setting.
    the skills and `dist/` ([the rules](/tools-control#tehas-plugin)). It
    builds no image. A plugin that breaks a rule is refused and left off;
    the rest of the update goes on, and it exits 1 at the end. `tehas
-   plugin` shows each plugin's state: `unbuilt`, `ready`, or `refused` with
-   why.
+   plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
+   why, or `off` with the reason its enablement record keeps, for a plugin
+   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` has applied the
+   setting the host serves nothing of the plugin. Until then the listing
+   says the setting is not applied yet. The update says each plugin named
+   there off with that reason, and builds nothing of it.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the
