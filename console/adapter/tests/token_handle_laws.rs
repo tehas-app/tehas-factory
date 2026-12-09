@@ -431,8 +431,13 @@ impl Rig {
     }
 
     fn caller(&self, socket: Socket, keys: &Arc<Lends>) -> AdapterSite {
-        AdapterSite::connect_lending(&self.sock, socket, Ok(None), keys.clone() as Arc<dyn Lender>)
-            .expect("the caller connects")
+        AdapterSite::connect_lending(
+            &self.sock,
+            socket,
+            Ok(None),
+            keys.clone() as Arc<dyn Lender>,
+        )
+        .expect("the caller connects")
     }
 
     fn saw(&self) -> Vec<Saw> {
