@@ -379,12 +379,31 @@ pub(crate) fn refused(args: &[&str], repo: &str) -> Option<&'static str> {
 /// The check of gh's `release download` or `label create`, `words` those
 /// after the command: None where they name `repo` once, by `--repo`,
 /// `--repo=` or `-R`, before any `--`, and no search flag. A group of
-/// short flags that holds `R` or `S` is refused rather than read.
-/// Anything else is [`COMMAND`].
+/// short flags that holds `R` or `S` is refused rather than read. gh
+/// takes the word after a flag that takes a value, or after a group of
+/// short flags whose last does, as its value, a `--` too: one that starts
+/// with `-` is refused, so no repository flag hides as a value. In a
+/// group, an earlier such flag takes the rest of the group. Anything
+/// else is [`COMMAND`].
 fn held_to(words: &[&str], repo: &str) -> Option<&'static str> {
+    const VALUED: [&str; 12] = [
+        "-p",
+        "--pattern",
+        "-O",
+        "--output",
+        "-D",
+        "--dir",
+        "-A",
+        "--archive",
+        "-c",
+        "--color",
+        "-d",
+        "--description",
+    ];
     let mut named = Vec::new();
     let mut words = words.iter();
     while let Some(&w) = words.next() {
+        let short = w.starts_with('-') && !w.starts_with("--");
         if w == "--" {
             break;
         }
@@ -392,11 +411,19 @@ fn held_to(words: &[&str], repo: &str) -> Option<&'static str> {
             named.push(words.next().copied().unwrap_or(""));
         } else if let Some(r) = w.strip_prefix("--repo=").or(w.strip_prefix("-R")) {
             named.push(r);
-        } else if w == "--search"
-            || w.starts_with("--search=")
-            || (w.starts_with('-') && !w.starts_with("--") && w.contains(['R', 'S']))
+        } else if w == "--search" || w.starts_with("--search=") || (short && w.contains(['R', 'S']))
         {
             return Some(COMMAND);
+        } else if VALUED.contains(&w)
+            || (short
+                && w[1..]
+                    .find(['p', 'O', 'D', 'A', 'c', 'd'])
+                    .is_some_and(|i| i + 2 == w.len()))
+        {
+            match words.next() {
+                Some(v) if !v.starts_with('-') => {}
+                _ => return Some(COMMAND),
+            }
         }
     }
     (named != [repo]).then_some(COMMAND)
@@ -1386,6 +1413,7 @@ mod tests {
             &["api", "repos/acme/widgets/issues/1"],
             &["release", "download", "-Racme/widgets", "--", "v1"],
             &["release", "download", "-R", "acme/widgets", "--", "v1"],
+            &["release", "download", "-Racme/widgets", "-pa.d", "--", "v1"],
             &[
                 "release",
                 "download",
