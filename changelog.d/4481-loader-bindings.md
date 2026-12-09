@@ -36,7 +36,8 @@
   identifier, or holds more than 64 named groups, before the parser
   checks its pattern, in the same way; every `(?<` that no `=` or `!`
   follows counts as a named group, inside a class or after an escape
-  too. JavaScript lets two alternatives of one expression name the same
+  too, so a pattern can be refused for a group it does not name.
+  JavaScript lets two alternatives of one expression name the same
   group; the engine refuses that too, so such a plugin is refused, never
   read. The comparison of the two readings and the search for HTML
   comments now take one pass each.
@@ -55,10 +56,27 @@
   The largest regular expression text measured in real plugin and
   library code is about 84000 code units in one file. A source nested
   past the engine's stack is the `unnamed-import` error, never an error
-  of the engine's own. The loader also refuses a body longer than 32
-  times the module, which no source within these caps reaches. A `let`
-  of many names no longer takes the parser a time that grows with the
-  square of the names.
+  of the engine's own. The loader also refuses a body it writes longer
+  than 32 times the module, with "a body of the loader longer than 32
+  times the module", which no source within these caps reaches: the
+  widest a module grows is an import of names of one character, about
+  15.5 times. A `let` of many names no longer takes the parser a time
+  that grows with the square of the names.
+- A plugin file is also refused, in the same way, when it holds more
+  than 8192 declared names, more than 18432 identifier tokens or more
+  than 8192 statements. Declared names are every name a scope declares,
+  each name of a function or class expression and each specifier of an
+  export list, in every scope. Identifier tokens are the tokens the
+  parser reads as a name or a private name, keywords used as property
+  names, as in `.catch` or `.default`, among them. Statements are every
+  statement and declaration, in every scope. Without these caps the load
+  of a module of about a MiB of declared names, or of uses of them, went
+  past the 128 MiB the operator gives a run. The largest admitted real
+  files measured hold 3658 names, 17776 identifier tokens and 5241
+  statements, so the cap on identifier tokens sits close over the
+  largest real file. A refused file, a vendored library among them, is
+  the `unnamed-import` error whose message names the cap it passed. A
+  raise of a cap goes with tehas-app/tehas-factory#4537.
 - The loader writes each distinct specifier of a module once, as an
   entry of `$namespaces`, and each imported name as a reference to that
   entry, no longer as the whole specifier again for each name.
@@ -76,18 +94,18 @@
   refused by the loader, for its reason. A second load after a script
   replaced `JSON.stringify`, `Function` or methods of strings and arrays
   is refused with nothing reached. Both faces answer within a fixed
-  bound a module of about a MiB with twenty thousand import
-  declarations, a regular expression of 130001 alternatives that each
-  name one group, refused, one of 64 named groups and fifty thousand
-  alternatives, read, the same with a hundred thousand, past the cap of
-  regular expression text, refused, and a module that imports two
-  thousand names from one specifier of 900000 characters. Each cap
-  above is timed at the full size it admits and one past it, and so is
-  one module that holds both the regular expression text at its cap and
-  a `let` of names in the rest. In StarlingMonkey the laws hold the
-  engine's memory after each face to the 128 MiB the operator gives a
-  run; the load of a module of about a MiB of declared names passes it,
-  which is still open. In
-  StarlingMonkey the loader refuses every property escape today, where
-  the parse reads them. A failed law no longer leaves its temporary copy
-  of the engine behind (#4481).
+  bound a module of about a MiB with 8191 import declarations, a regular
+  expression of 130001 alternatives that each name one group, refused,
+  one of 64 named groups and fifty thousand alternatives, read, the same
+  with a hundred thousand, past the cap of regular expression text,
+  refused, and a module that imports two thousand names from one
+  specifier of 900000 characters. Each cap above is timed at the full
+  size it admits and one past it, and so is one module that holds both
+  the regular expression text at its cap and a `let` of names to the cap
+  of names. In StarlingMonkey the laws hold the engine's memory after
+  each face to the 128 MiB the operator gives a run, and load the three
+  modules of names and their uses measured highest three times each,
+  each time on an engine of its own; the highest measured is about 107
+  MiB. In StarlingMonkey the loader refuses every property escape today,
+  where the parse reads them. A failed law no longer leaves its
+  temporary copy of the engine behind (#4481).
