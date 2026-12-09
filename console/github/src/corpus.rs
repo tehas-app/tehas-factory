@@ -711,7 +711,7 @@ mod tests {
 
     /// The search strings that ask another repository's issues, or more
     /// than this one's, or that the gate cannot read as one repository's.
-    const WIDER: [&str; 39] = [
+    const WIDER: [&str; 43] = [
         "repo:evil/secrets is:issue",
         "is:issue repo:evil/secrets",
         "repo:acme/widgets-evil is:issue",
@@ -751,6 +751,10 @@ mod tests {
         "repo:acme/widgets created:repo:evil/secrets",
         "repo:acme/widgets created:x:repo:evil/secrets",
         "repo:acme/widgets created:2020,repo:evil/secrets",
+        "repo:acme/widgets \"a\",repo:evil/secrets",
+        "repo:acme/widgets label:\"x\u{a0}repo:evil/secrets\"",
+        "repo:acme/widgets \"x\u{2028}repo:evil/secrets\"",
+        "repo:acme/widgets \"a\u{feff}b\"",
     ];
 
     const SEARCH_REFUSED: Option<&str> = Some("a GraphQL search of another repository");
@@ -1147,6 +1151,7 @@ mod tests {
             ),
             Some(vec!["q".to_string()])
         );
+        assert_eq!(searched("query S($q: String!) { search(query: $q"), None);
     }
 
     /// A batched body, an array of operations, can only be given whole:

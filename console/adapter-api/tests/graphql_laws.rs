@@ -526,7 +526,7 @@ fn search_for(q: impl serde::Serialize) -> Result<(), Rule> {
 
 /// The search strings that ask another repository's issues, or more than
 /// this one's, or that the host cannot read as one repository's.
-const WIDER: [&str; 39] = [
+const WIDER: [&str; 43] = [
     "repo:evil/secrets is:issue",
     "is:issue repo:evil/secrets",
     "repo:acme/widgets-evil is:issue",
@@ -566,6 +566,10 @@ const WIDER: [&str; 39] = [
     "repo:acme/widgets created:repo:evil/secrets",
     "repo:acme/widgets created:x:repo:evil/secrets",
     "repo:acme/widgets created:2020,repo:evil/secrets",
+    "repo:acme/widgets \"a\",repo:evil/secrets",
+    "repo:acme/widgets label:\"x\u{a0}repo:evil/secrets\"",
+    "repo:acme/widgets \"x\u{2028}repo:evil/secrets\"",
+    "repo:acme/widgets \"a\u{feff}b\"",
 ];
 
 /// Texts that search with anything but one variable as the `query` of
@@ -590,14 +594,20 @@ const HIDDEN: [&str; 8] = [
 /// and such a character inside a string pass.
 #[test]
 fn a_search_given_any_way_but_one_variable_is_refused() {
-    for text in HIDDEN.iter().chain(&[
+    for text in HIDDEN {
+        assert!(
+            Operation::new("S", Kind::Query, &sum(text), text).is_err(),
+            "{text:?}"
+        );
+    }
+    for text in [
         "query A { a\u{feff} }",
         "query A { a\u{a0}b }",
         "query A\u{2028}{ a }",
-    ]) {
-        assert!(
-            Operation::new("S", Kind::Query, &sum(text), text).is_err()
-                && Operation::new("A", Kind::Query, &sum(text), text).is_err(),
+    ] {
+        assert_eq!(
+            Operation::new("A", Kind::Query, &sum(text), text),
+            Err(s("A: a character GraphQL skips or does not take")),
             "{text:?}"
         );
     }
