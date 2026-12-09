@@ -853,7 +853,8 @@ pub trait TicketWrites: Tickets {
     /// `prepare` does for each: made, or brought to the colour and text the
     /// adapter's table gives it, whatever the state of the others. A
     /// project's own mark is `ensure_mark`'s: `Refused(Invalid)` here.
-    /// Provided: `Refused(Unsupported)` (Decided 127).
+    /// A component that cannot make one mark alone answers
+    /// `Refused(Unsupported)`.
     fn prepare_one(&mut self, mark: &Mark) -> Did {
         let _ = mark;
         Err(Outcome::Refused(crate::Refusal::Unsupported))
@@ -873,9 +874,8 @@ pub trait TicketWrites: Tickets {
     /// Close the ticket and answer the site's own time of it: Some while
     /// the ticket stands closed and the site says one, None where it says
     /// none. The raiser of `ticket.closed` takes the moment from here and
-    /// never makes one up. A site that reads the time back overrides this;
-    /// the rest close and answer None, so adding the read never breaks an
-    /// adapter written against `close` alone.
+    /// never makes one up. A component that cannot read the time back
+    /// closes and answers none.
     fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
         self.close(key, reason).map(|_| None)
     }

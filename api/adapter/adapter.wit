@@ -2863,7 +2863,8 @@ interface site {
     /// `prepare` does for each: made, or brought to the colour and text the
     /// adapter's table gives it, whatever the state of the others. A
     /// project's own mark is `ensure_mark`'s: `Refused(Invalid)` here.
-    /// Provided: `Refused(Unsupported)` (Decided 127).
+    /// A component that cannot make one mark alone answers
+    /// `Refused(Unsupported)`.
     prepare-one: func(mark: mark) -> result<_, outcome>;
     /// Make sure a project's own mark exists. Already there is done. Its
     /// colour and text are made to match where the site has them and the
@@ -2880,9 +2881,8 @@ interface site {
     /// Close the ticket and answer the site's own time of it: Some while
     /// the ticket stands closed and the site says one, None where it says
     /// none. The raiser of `ticket.closed` takes the moment from here and
-    /// never makes one up. A site that reads the time back overrides this;
-    /// the rest close and answer None, so adding the read never breaks an
-    /// adapter written against `close` alone.
+    /// never makes one up. A component that cannot read the time back
+    /// closes and answers none.
     close-at: func(key: ticket-key, reason: close-reason) -> result<option<at>, outcome>;
     /// Write a note on the ticket, its markers beside it.
     note: func(key: ticket-key, body: string, markers: list<marker>) -> result<posted-comment-id, outcome>;
