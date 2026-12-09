@@ -65,9 +65,10 @@ pub const FEATURES: &[Feature] = &[
         units: &["tehas-plugin-gate.service"],
     },
     // The adapter of 2.1: the upstream it speaks to, its pinning and its
-    // egress refusals, and each plugin's origin. Nothing is built yet: the
-    // feature only reserves the settings, so a line of one stops every
-    // command with 78 before any call to GitHub, Docker or git.
+    // egress refusals, and each plugin's origin. The host's program is
+    // built and a release packs it, but it has no unit yet: the feature
+    // reserves the settings, so a line of one stops every command with 78
+    // before any call to GitHub, Docker or git.
     Feature {
         name: "adapter",
         stage: Stage::Building,
@@ -81,7 +82,7 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_ADAPTER_EGRESS_DENY",
         ],
         since: "v2.0.0-beta.1",
-        programs: &[],
+        programs: &["tehas-adapter"],
         units: &[],
     },
     // Work orders (#4290): the optional `workOrder` an industry gives a
@@ -610,8 +611,8 @@ mod tests {
             // A test that can turn the feature on may set its settings.
             assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
         }
-        // Nothing is installed for a feature only its settings are reserved.
-        assert_eq!(installs_in(&tested), (vec![], vec![]));
+        // On, the host's program is installed; it has no unit yet.
+        assert_eq!(installs_in(&tested), (vec!["tehas-adapter"], vec![]));
     }
 
     #[test]

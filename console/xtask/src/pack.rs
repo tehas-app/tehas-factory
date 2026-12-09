@@ -42,6 +42,7 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("--dispatch", "tehas-dispatch"),
     ("--cycle", "tehas-cycle"),
     ("--plugin-gate", "tehas-plugin-gate"),
+    ("--adapter", "tehas-adapter"),
 ];
 
 #[derive(Debug, Default, PartialEq)]
