@@ -341,10 +341,6 @@ struct Pass<T: 'static> {
     world: bindings::Adapter,
 }
 
-/// The refusal of a write whose project's id is not the one on record
-/// (#3437), as the ports' `laws::pin` name it.
-const PIN_REFUSED: Outcome = Outcome::Unread(Unread::Inconsistent);
-
 /// The pass now entering a call of the adapter: its store is bounded to
 /// the earlier of the deadline the call carries and the host's bound of
 /// one call (10.9), both for the `http` gate the call runs under and for
@@ -603,7 +599,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host().call_open(s, by, caller)
         })?;
-        Ok(Box::new(CodeHostHandle(h)))
+        Ok(Box::new(CodeHostHandle(h, self.pin.clone())))
     }
 
     /// The write resource, beside the read handle this site opens for the
@@ -617,7 +613,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         })?;
         Ok(Box::new(CodeHostWritesHandle {
             writes,
-            reads: CodeHostHandle(reads),
+            reads: CodeHostHandle(reads, None),
         }))
     }
 
@@ -779,10 +775,18 @@ impl<T: Given + Send + 'static> Handle<T> {
         let facts = pin.ask.ask(
             Box::new(|g, s, h| g.code_host().call_facts(s, h)),
             from::facts,
-        )?;
-        if facts.id.as_ref() != Some(&pin.id) {
+        );
+        let id = pin.id.clone();
+        self.held(&id, facts)
+    }
+
+    /// What the project's facts asked for the pin tell of `id`: a failed
+    /// question is its own outcome, another id is refused and counted for
+    /// the reports, and the recorded one confirms the handle.
+    fn held(&self, id: &ProjectId, facts: Got<Facts>) -> Got<()> {
+        if let Err(refused) = crate::pin_holds(id, &facts?) {
             self.refused.set(self.refused.get().saturating_add(1));
-            return Err(PIN_REFUSED);
+            return Err(refused);
         }
         self.confirmed.set(true);
         Ok(())
@@ -888,7 +892,7 @@ impl<T: Given + Send + 'static> Handle<T> {
         }
         let refused = self.refused.take();
         if refused > 0 {
-            let mut own = Report::new(self.port, PIN_REFUSED);
+            let mut own = Report::new(self.port, crate::PIN_REFUSED);
             own.calls = refused;
             reports.push(own);
         }
@@ -2289,8 +2293,11 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
     }
 }
 
-/// A code host read handle over the adapter's `code-host` resource.
-struct CodeHostHandle<T: 'static>(Handle<T>);
+/// A code host read handle over the adapter's `code-host` resource, and
+/// the id on record its push remote is held to (#3437): a push is a
+/// write. None beside a write handle, which holds the push to its own
+/// pin, and on a site with nothing on record.
+struct CodeHostHandle<T: 'static>(Handle<T>, Option<ProjectId>);
 
 impl<T: Given + Send + 'static> Reports for CodeHostHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
@@ -2695,8 +2702,16 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     /// answered here holds none. The host of the URL must be one the site
     /// names before the answer leaves the host: the credential is the
     /// site's, and the remote is read with it, so a URL of another host
-    /// answers the refusal outcome and crosses nowhere.
+    /// answers the refusal outcome and crosses nowhere. A push remote of a
+    /// pinned handle confirms the project's id first, once, as a write
+    /// handle's first write does.
     fn remote(&mut self, access: Access) -> Got<Remote> {
+        if let (Access::Push, Some(id)) = (access, self.1.clone()) {
+            if !self.0.confirmed.get() {
+                let facts = self.facts();
+                self.0.held(&id, facts)?;
+            }
+        }
         let access = to::access(access);
         let remote = self.0.ask(
             Box::new(move |g, s, h| g.code_host().call_remote(s, h, access)),
@@ -2865,7 +2880,11 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
         self.reads.delta(from_, bound)
     }
 
+    /// A push remote is held to the write handle's own pin.
     fn remote(&mut self, access: Access) -> Got<Remote> {
+        if access == Access::Push {
+            self.writes.confirm()?;
+        }
         self.reads.remote(access)
     }
 }
