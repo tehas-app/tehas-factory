@@ -410,7 +410,7 @@ fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
     })?;
     let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
     let fields = match fields.split_last() {
-        Some((last, rest)) if last.is_empty() => rest,
+        Some(([], rest)) => rest,
         _ => return Err(unavailable("git.status: git wrote no status")),
     };
     if fields.len() % 2 != 0 {
