@@ -20,6 +20,11 @@
   of such a directory answers missing.
 - A write or remove of `/state` itself answers `refused`, as a
   directory does.
+- Runs of one plugin that write or remove in its `/state` at the same
+  time now take turns: a run waits for the other run's write or remove
+  to end, within its call's deadline, and answers `timeout` if it does
+  not end in time. A failed write of one run no longer leaves behind
+  directories another run made.
 
 ### Adopter action
 
@@ -27,10 +32,6 @@ A plugin's `/state` now holds at most 256 MiB in all, at most 10,000
 files and directories in all, and nothing past 64 levels below
 `/state`: a write past any of these answers `too-large` and leaves
 nothing behind, so a plugin that keeps more than that between runs
-must keep the rest of its files elsewhere. The total and the 10,000
-entries are checked per write, not across writes that race: racing
-writers can take `/state` past its total by at most the 256 MiB cap of
-a write per racing writer, and past 10,000 entries by at most the 64
-entries of a write per racing writer. Past a bound every new write
-answers `too-large` until the plugin removes files, which its `keep`
-grant lets it do.
+must keep the rest of its files elsewhere. Past a bound every new
+write answers `too-large` until the plugin removes files, which its
+`keep` grant lets it do.
