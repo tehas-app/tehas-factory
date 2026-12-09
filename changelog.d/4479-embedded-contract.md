@@ -6,8 +6,11 @@
   schema gains the fields the annex's release workflow writes
   (`requires.annex`, `repo_id` and `commit`), and the manifest reader
   reads those fields only under the annex, refusing a manifest that names
-  them outside one. They are a claim: a plugin's standing comes from what
-  the industry vouches for, never from its own manifest (#4479).
+  them outside one. A manifest under an annex must carry the claim: the
+  read there refuses a manifest with no `requires.annex`, a claim value or
+  a given release that is not `<major>.<minor>`, and a fixed part named as
+  the annex. They are a claim: a plugin's standing comes from what the
+  industry vouches for, never from its own manifest (#4479).
 - The `requires` object of a manifest is bounded by a count again: at
   most four keys, the parts it needs, one need of an annex by name, and
   the annex claim (#4495).
