@@ -686,7 +686,11 @@ fn an_annex_answer_and_stream_are_open_and_bounded() {
     // Host messages are open: a field may be added in a later release, and
     // a view ignores one it does not know.
     for (name, schema, base) in [
-        ("response", &response, api("plugin-view-response.sample.json")),
+        (
+            "response",
+            &response,
+            api("plugin-view-response.sample.json"),
+        ),
         ("event", &event, api("plugin-view-event.sample.json")),
         ("end", &end, api("plugin-view-end.refused.json")),
     ] {
