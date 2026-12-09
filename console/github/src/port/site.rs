@@ -15,8 +15,8 @@ use tehas_core::accounts::Accounts;
 use tehas_core::forge::{Failed, GhRunner};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Ledger, Mark, Marker, MeterRow, Notices, Outcome, Pool, PortName, Realm, Scope, Site,
-    TicketWrites, Tickets,
+    Ledger, Mark, Marker, MeterRow, Notices, Outcome, Pool, PortName, ProjectId, Realm, Scope,
+    Site, TicketWrites, Tickets,
 };
 
 /// What makes a runner of gh for an actor: the wiring's, so the adapter
@@ -44,6 +44,16 @@ pub struct GitHubSite {
     /// The accounts its handles vouch the list of pull requests by, if the
     /// wiring gave them.
     accounts: Option<Arc<Accounts>>,
+    /// The project's id on record of setup's record (#3437, `store
+    /// project-pin`), if the wiring gave one: every write handle of a
+    /// pinned site, and every code host handle it is asked a push remote
+    /// for, is held to it (`GitHub::confirm_here`). None, where none is
+    /// on record, pins nothing.
+    pin: Option<ProjectId>,
+    /// The id on record could not be read from the store
+    /// (`project_pin`'s Err): the write handles carry the refusal, as the
+    /// pin fails closed on its own read.
+    pin_refused: bool,
 }
 
 impl GitHubSite {
@@ -74,6 +84,32 @@ impl GitHubSite {
             people: None,
             public: None,
             accounts: None,
+            pin: None,
+            pin_refused: false,
+        }
+    }
+
+    /// The same site pinning its write handles by what [`project_pin`]
+    /// read of the project's id setup recorded (#3437): each write handle
+    /// reads the repository behind its name once, before its first write,
+    /// and refuses the write with nothing sent where GitHub answers
+    /// another id, or the read fails or answers none
+    /// (`GitHub::confirm_here`). A code host handle asked for a push
+    /// remote is held to the id too, as a push is a write. Ok(None),
+    /// where no id is on record, leaves the site unpinned, and every
+    /// handle of an unpinned site behaves as it did before the pin. Err,
+    /// where the store of the record could not be read at all, refuses
+    /// every write of the site's write handles before anything is asked:
+    /// the pin fails closed on its own read as it does on GitHub's.
+    pub fn with_pin(self, pin: Result<Option<ProjectId>, String>) -> GitHubSite {
+        let (id, refused) = match pin {
+            Ok(id) => (id, false),
+            Err(_) => (None, true),
+        };
+        GitHubSite {
+            pin: id,
+            pin_refused: refused,
+            ..self
         }
     }
 
@@ -197,6 +233,15 @@ impl GitHubSite {
         gh.fetch_only = *by == Actor::Ours(Scope::Read);
         gh.people = self.people.clone();
         gh.accounts = self.accounts.clone();
+        // The pin guards writes alone: a read handle of a pinned site
+        // asks nothing of the id (#3437). The code host handle is the
+        // exception, because the remote it gives for a push is handed to
+        // git to send a branch with: `git_remote` confirms the repository
+        // before a push remote, and the pin rides the handle that check
+        // is made on.
+        let guarded = write || port == PortName::CodeHost;
+        gh.pin = self.pin.clone().filter(|_| guarded);
+        gh.pin_refused = self.pin_refused && guarded;
         Ok(gh)
     }
 }
@@ -209,6 +254,71 @@ impl GhRunner for NoCalls {
     fn run(&mut self, _: &[&str]) -> Result<String, String> {
         Err("a sign-in's handle asks GitHub nothing as the factory".into())
     }
+}
+
+/// The project's id on record of setup's record (#3437, `store
+/// project-pin --show`), read from the state store of `home` for
+/// [`GitHubSite::with_pin`]. It tells the three states apart, so a run
+/// cannot write unpinned on a store it merely failed to read:
+/// `Ok(Some(id))` where an id stands on record, `Ok(None)` where none
+/// pins (an instance set up before the record, or one whose store is not
+/// there at all, as an unpinned read has always answered), and Err where
+/// a store that is there could not be read: busy or timed out past its
+/// three tries, refusing, or answering something that does not read. Err
+/// is told on stderr once, where the runs of the factory report, and
+/// leaves a site's write handles refused: the pin fails closed on its own
+/// read as it does on GitHub's. A store that is there can be asked and
+/// can answer no id; a run that cannot see it can do no more, which is
+/// why its absence unpins rather than refuses. The one read of the pin:
+/// a wiring that gives a site its id calls this and never a copy of it.
+pub fn project_pin(home: &std::path::Path) -> Result<Option<ProjectId>, String> {
+    use tehas_core::verb::Verb;
+    let program = home.join("libexec").join("store");
+    let program = program.to_string_lossy();
+    if !tehas_core::call::store_executable(&program) {
+        return Ok(None);
+    }
+    let Some(given) = home.to_str() else {
+        return Err(told_pin_unreadable(
+            "the home names no directory the store can be asked in",
+        ));
+    };
+    let words = Verb::ProjectPinShow.args();
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    let ask = || {
+        tehas_core::call::store(
+            &program,
+            &args,
+            std::time::Duration::from_secs(20),
+            std::time::Duration::from_secs(2),
+            &[("TEHAS_HOME", given)],
+        )
+    };
+    // busy or timeout: asked again, a second apart, as every other read
+    // of the store is.
+    match tehas_core::call::store_try(3, std::time::Duration::from_secs(1), ask) {
+        Ok(answer) => match &answer["id"] {
+            serde_json::Value::Null => Ok(None),
+            serde_json::Value::String(id) => Ok(Some(ProjectId::new(id))),
+            _ => Err(told_pin_unreadable("the store's answer held no id to read")),
+        },
+        Err(no) => Err(told_pin_unreadable(
+            no.get("line")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("the store did not answer"),
+        )),
+    }
+}
+
+/// The reason the record could not be read, told on stderr once a process
+/// and returned for the caller's words (#3437).
+fn told_pin_unreadable(why: &str) -> String {
+    use std::sync::Once;
+    static TOLD: Once = Once::new();
+    TOLD.call_once(|| {
+        eprintln!("tehas: the id on record could not be read ({why}); writes are refused until the store answers (#3437)")
+    });
+    why.to_string()
 }
 
 /// The realms GitHub serves: its own issues are the blueprints and the
@@ -569,6 +679,68 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// The home of a `project_pin` read: its `libexec/store` answers the
+    /// call of the record as `body` says.
+    fn pin_home(name: &str, body: &str) -> tehas_core::testdir::TestDir {
+        let home = tehas_core::testdir::TestDir::new(name);
+        let libexec = home.path().join("libexec");
+        std::fs::create_dir_all(&libexec).unwrap();
+        tehas_core::testing::write_exe(libexec.join("store"), body).unwrap();
+        home
+    }
+
+    /// The store's own answer of the read, with `id` as it holds it.
+    fn pin_answer(id: &str) -> String {
+        format!("#!/bin/sh\nprintf '%s\\n' '{{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":{id}}}'\n")
+    }
+
+    #[test]
+    fn the_pin_reads_the_id_the_store_holds() {
+        let home = pin_home("pin-id", &pin_answer("\"7001\""));
+        match project_pin(home.path()) {
+            Ok(Some(id)) => assert_eq!(id.as_str(), "7001"),
+            other => panic!("the id on record reads as an id: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_pin_of_a_store_that_answers_with_no_id_is_none() {
+        // An instance set up before the record: the store answers, and
+        // holds no id. This is the unpinned state, not a refused read.
+        let home = pin_home("pin-none", &pin_answer("null"));
+        assert!(project_pin(home.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_pin_of_a_store_that_cannot_be_asked_is_the_read_refused() {
+        let home = pin_home("pin-refused", "#!/bin/sh\nexit 3\n");
+        assert!(
+            project_pin(home.path()).is_err(),
+            "a refusing store is no answer"
+        );
+    }
+
+    #[test]
+    fn the_pin_of_an_answer_that_does_not_read_is_the_read_refused() {
+        let home = pin_home("pin-noid", &pin_answer("7001"));
+        assert!(
+            project_pin(home.path()).is_err(),
+            "an id that is no text is no answer of the record either"
+        );
+    }
+
+    #[test]
+    fn the_pin_of_a_home_with_no_store_pins_nothing() {
+        // A store that is not there is not a store that failed: the read
+        // answers none, unpinned, as every unpinned read has. The refused
+        // state is a store that is there and could not be read.
+        let home = tehas_core::testdir::TestDir::new("pin-absent");
+        assert!(
+            project_pin(home.path()).unwrap().is_none(),
+            "no store to ask is no refusal"
+        );
     }
 
     #[test]

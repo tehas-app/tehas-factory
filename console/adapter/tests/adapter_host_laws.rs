@@ -758,7 +758,7 @@ fn a_host_without_a_component_answers_as_one_that_cannot_be_reached() {
     let rt = runtime(&cfg);
     assert!(rt.held().is_some(), "a missing component holds the adapter");
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-    let site = operator::site_at(&sock, Socket::Mcp);
+    let site = operator::site_at(&sock, Socket::Mcp, Ok(None));
     for got in [
         site.tickets(&full(), C).err(),
         site.identity(&full(), C).err(),
@@ -787,7 +787,7 @@ fn a_component_that_will_not_compile_holds_the_adapter() {
     let rt = runtime(&cfg);
     assert!(rt.held().expect("the why is kept").contains("does not"));
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-    let site = operator::site_at(&sock, Socket::Dispatch);
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     assert_eq!(
         site.tickets(&full(), C).err(),
         Some(Outcome::Unavailable {
@@ -808,7 +808,7 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
         move || fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
-    let caller = operator::site_at(&sock, Socket::Dispatch);
+    let caller = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     assert_eq!(caller.realms(), fake.realms());
     let want = fake
         .tickets(&full(), C)
@@ -826,7 +826,7 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
         "the title crossed whole"
     );
     // The socket decides the port set, never the frame: mcp is reads only.
-    let mcp = operator::site_at(&sock, Socket::Mcp);
+    let mcp = operator::site_at(&sock, Socket::Mcp, Ok(None));
     assert_eq!(
         mcp.ticket_writes(&full(), C).err(),
         Some(Outcome::Forbidden)
