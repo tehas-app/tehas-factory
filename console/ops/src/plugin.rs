@@ -868,6 +868,30 @@ mod tests {
         assert_eq!(json(&not_named), J::parse(&want("ready", "")).unwrap());
     }
 
+    /// A plugin named on the setting with no record keeps the shape of the
+    /// ready sample and reads off with the words of the setting: the
+    /// listing's `--json` against `api/plugin.off.json`.
+    #[test]
+    fn a_plugin_named_off_prints_the_off_sample() {
+        let line =
+            format!("{PIN} view product model:2000000 action:refresh hook:after:change.offered");
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let ready = |_: &str| {
+            let mut s = State::new(Word::Ready, PIN);
+            s.manifest_sha256 = Some("c".repeat(64));
+            Some(s)
+        };
+        let ran = |_: &str| {
+            let last = serde_json::json!({"kind": "refresh", "trigger": "timer", "start": 1763700000, "end": 1763700600, "result": "done", "tokens": 120000});
+            (Some(last), 120000)
+        };
+        assert_eq!(json(&rows(&get, &ready, &ran, &no_record)), sample("off"));
+    }
+
     /// The name decides, and the record only keeps the reason: no record
     /// falls back to the setting's own words, and a record that keeps no
     /// reason says so.
