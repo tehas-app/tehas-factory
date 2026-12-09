@@ -14,7 +14,8 @@
 //! beside the adapter's, and refuses any other body before its first
 //! byte: a batch, a document, a name the call does not send, a
 //! variable the host fills or named like a repository's locator, or a
-//! search string that asks more than the route's repository.
+//! search string that asks more than the route's repository. A body
+//! past the cap of every route it may name is refused before it is read.
 //!
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
@@ -489,11 +490,22 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let Some(route) = f.call.routes.iter().find(named) else {
             return refused(Rule::Route);
         };
+        let origin_cap = match origin.body {
+            Body::None => 0,
+            Body::Bounded(n) => n,
+        };
+        let cap = |r: &Route| r.body.map(|n| n.min(origin_cap).min(self.limits.body));
         // A graphql path is named by the call's graphql routes alone
         // (`Call::check`): the operation the body names picks the route.
         let (route, body) = match &route.persisted {
             None => (route, req.body.clone()),
             Some(_) => {
+                // No body is read past the cap of every route it may name.
+                let most = f.call.routes.iter().filter(named).filter_map(cap).max();
+                let len = req.body.as_ref().map_or(0, Vec::len);
+                if !most.is_some_and(|c| len <= c as usize) {
+                    return refused(Rule::Body);
+                }
                 let routes = f.call.routes.iter().filter(named);
                 match operation_body(routes, req.body.as_deref()) {
                     Ok((route, body)) => (route, Some(body)),
@@ -523,12 +535,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
         }
         if let Some(b) = &body {
-            let origin_cap = match origin.body {
-                Body::None => 0,
-                Body::Bounded(n) => n,
-            };
-            let cap = route.body.map(|n| n.min(origin_cap).min(self.limits.body));
-            if !cap.is_some_and(|c| b.len() <= c as usize) {
+            if !cap(route).is_some_and(|c| b.len() <= c as usize) {
                 return refused(Rule::Body);
             }
         }
