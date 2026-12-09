@@ -50,7 +50,9 @@ interface parse {
   /// the plugin's module three of its own bindings as parameters, and a
   /// module that can name one can call the host with the loader's import:
   /// a reference to `$import`, `$exports` or `$exportAll`, a use of
-  /// `arguments` outside a function, or a direct `eval`. Such a source
+  /// `arguments` outside a function, or a direct `eval`. The loader binds
+  /// the namespaces the module imports as `$namespaces`, so a reference to
+  /// that name is the same reach. Such a source
   /// cannot have its imports named at all, so the parse answers this
   /// error at the position of the reach instead of a list.
   ///
@@ -65,8 +67,12 @@ interface parse {
   ///
   /// It answers, in either form, a source longer than the parse reads, at
   /// the place of the cap: more than 1048576 UTF-16 code units, or more
-  /// than 65536 tokens and comments. The parse reads no more of it, so it
-  /// cannot name its imports.
+  /// than 65536 tokens and comments, the end of the source counted as
+  /// one. It answers, in either form, a regular expression literal whose
+  /// pattern names a group twice, names one with anything but a plain
+  /// identifier, or holds more than 64 named groups, at the place of the
+  /// group, before the parser checks the pattern. The parse reads no more
+  /// of such a source, so it cannot name its imports.
   record unnamed-import {
     /// What the parse found, as it read it: for a dynamic `import`, how
     /// the argument is written; for a reach into the loader's bindings,
@@ -102,7 +108,8 @@ interface parse {
   /// any other argument is the `unnamed-import` error, so a list is never
   /// silently short of an import the source makes. In module form the
   /// loader hands the plugin's module its own bindings as parameters, so
-  /// a module that references `$import`, `$exports` or `$exportAll`, uses
+  /// a module that references `$import`, `$exports`, `$exportAll` or
+  /// `$namespaces`, where the loader binds the namespaces it imports, uses
   /// `arguments` outside a function, or calls `eval` directly is the
   /// `unnamed-import` error too, at the position of the reach: such a
   /// source could call the host past the parse, and no list of its
@@ -117,7 +124,9 @@ interface parse {
   /// and the bindings from the one trailing export list, each name
   /// checked as plain and written escaped, never pasted from the source;
   /// the code between them is the source's own text, read strictly, as a
-  /// module is read. A module of any other shape does not load. Where the
+  /// module is read. The prelude imports each distinct specifier once and
+  /// refers to it for each name. A module of any other shape does not
+  /// load. Where the
   /// loader's reading of that text could part from the parse's, the
   /// module is the `unnamed-import` error (see `unnamed-import`), and the
   /// loader refuses to load it too. This rests on acorn reading a text
@@ -142,8 +151,10 @@ interface parse {
   /// module added, holds the loader's `$import`, `$exports` or
   /// `$exportAll`, the exports object the loader handed the module, or a
   /// namespace of the world, and the loader's import was asked for no
-  /// interface the module does not import. These
-  /// sources are every working input of the reviews of this change, and
+  /// interface the module does not import. These sources are every
+  /// working input of the reviews of this change but one, a module that
+  /// declares 32000 names in one `let`, which acorn reads in a time that
+  /// grows with the square of the names and no law times; and
   /// sources that walk to a caller through a sloppy `Function`,
   /// `Function.prototype.constructor`, an arrow function's constructor, a
   /// getter, or the caller getter of `Function.prototype`; that eval
@@ -159,10 +170,19 @@ interface parse {
   /// `String.prototype.slice` and methods of arrays so that the second
   /// body would be written wrong, or replaced `Function` and was
   /// unloaded, is refused, and neither script gets a binding of the
-  /// loader or an interface of the world. A module of about
-  /// a MiB with twenty thousand import declarations is answered by both
-  /// faces within a fixed bound in each engine, and a source past either
-  /// cap is refused by both. In StarlingMonkey the `import()` of a data
+  /// loader or an interface of the world. Each of these is answered by
+  /// both faces within a fixed bound in each engine: a module of about a
+  /// MiB with twenty thousand import declarations; a module of 65535
+  /// tokens and its end, read, and one of 65536, refused, as is a source
+  /// past either cap; a regular expression of 130001 alternatives that
+  /// each name the group `a`, of 128 such alternatives three hundred
+  /// groups deep, or of 65 named groups, refused; a regular expression of
+  /// 64 named groups and a hundred thousand alternatives more, read and
+  /// loaded; and a module that imports 590 or 2000 names from one
+  /// specifier of 900000 characters, or twenty thousand names after ten
+  /// thousand distinct specifiers, read by the parse and refused by the
+  /// loader at the first specifier the engine does not import. In
+  /// StarlingMonkey the `import()` of a data
   /// URL traps the instance during the load, and under node, where the
   /// laws run it, the instance can then never be entered again; that
   /// wasmtime, the production host, does the same with a trapped instance
@@ -187,8 +207,8 @@ interface parse {
 /// engine keeps forwarding every call of the driver to the one script
 /// `jco:script-engine/script-loader` loaded on the instance (the loader
 /// loads one module per instance and refuses every later load), and
-/// answers the parse itself. The operator is the one who calls `parse`, on a fresh engine;
-/// no plugin can.
+/// answers the parse itself. The operator is the one who calls `parse`,
+/// on a fresh engine; no plugin can.
 world engine {
   import tehas:plugin/fs@2.0.0;
   import tehas:plugin/git@2.0.0;

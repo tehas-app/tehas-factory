@@ -53,8 +53,12 @@
 // body, into other tokens, comments or syntax nodes than in the module
 // goal. What that proves rests on acorn reading the text as the engine
 // does; the laws below check it in StarlingMonkey itself. Both faces read
-// at most a MiB of a source and 65536 of its tokens and comments, and do
-// work linear in what they read, so a hostile source cannot stall either.
+// at most a MiB of a source and 65536 of its tokens and comments, the end
+// counted as one, refuse a regular expression that names a group twice or
+// more than 64 groups before acorn reads it, and write a loader body that
+// grows with the module and no faster. The laws time each face on the
+// sources they name, within a fixed bound; acorn's own reading is not
+// proven linear on every source.
 //
 // .github/workflows/engine.yml runs it from this directory, after
 // `npm ci --ignore-scripts` of the tree beside it, and then removes standard
@@ -234,9 +238,11 @@ function $specifiers(source, node, out, unnamed, seen = new Set()) {
 }
 
 // The names the loader hands the source as the parameters of the function
-// it evaluates it in, and \`arguments\` of that function: a source that
-// can reach any of them can call the host with the loader's own import.
-const $LOADER_NAMES = new Set(["$import", "$exports", "$exportAll"]);
+// it evaluates it in, the name of the namespaces the body it writes
+// imports, and \`arguments\` of that function: a source that can reach any
+// of them can call the host with the loader's own import, or reads a
+// binding of the loader where the module reads a global.
+const $LOADER_NAMES = new Set(["$import", "$exports", "$exportAll", "$namespaces"]);
 
 /** Under \`node\`, into \`out\`, each place the module's source reaches
  * past its own code: a name of the loader's own bindings, \`arguments\`
@@ -336,18 +342,35 @@ const $LINE_BREAK = /[\\n\\r\\u2028\\u2029]/;
 
 // The most the parse and the loader read of one source: a source of more
 // UTF-16 code units than $MAX_SOURCE is refused before it is read, and
-// one of more tokens and comments than $MAX_TOKENS is refused as soon as
-// the reading passes the count. Every step after the reading is linear
-// in the source (one pass, with the regions found by a binary search), so
-// the work either face does on a source is bounded.
+// one of more tokens and comments than $MAX_TOKENS, the end of the source
+// counted as one, is refused as soon as the reading passes the count. A
+// regular expression literal is one token, so its pattern is checked
+// before acorn reads it ($checkRegExp). The comparison of the two
+// readings and the search for HTML comments take one pass each, with the
+// regions found by a binary search.
 const $MAX_SOURCE = 1048576;
 const $MAX_TOKENS = 65536;
 // The text the loader or the parse reads in the script goal holds the
 // module's tokens and the few the loader writes for each import and each
-// export name, never more than five for each token of the module: its
-// reading is counted against this larger cap, which the module's own cap
-// keeps out of reach.
+// export name: at most eleven for each two tokens of the module, and a
+// dozen more for the whole body. Its reading is counted against this
+// larger cap, which the module's own cap keeps out of reach.
 const $MAX_TEXT_TOKENS = 8 * $MAX_TOKENS;
+// The most named groups one regular expression literal may hold. acorn
+// checks a group name used twice against every earlier group of that
+// name, at a cost that grows with the square of their count and of their
+// depth, so no name may be used twice; a name is a plain identifier, as
+// written, so that two spellings of one name cannot pass for two names.
+// 64 is a choice, well above the few groups a pattern for a date, a
+// version or a route names. Alternatives are not counted: with no name
+// used twice their cost grows with their count and no faster, and a
+// pattern of keywords holds hundreds of them.
+const $MAX_REGEXP_GROUPS = 64;
+// The longest body the loader writes for a module: this many times the
+// module's length, plus $BODY_SLACK. A body past it is refused before
+// acorn or the compiler reads it.
+const $BODY_FACTOR = 32;
+const $BODY_SLACK = 64;
 // What a reading past a cap throws: no error acorn makes holds it.
 const $CAP = Object.freeze({});
 
@@ -408,6 +431,47 @@ function $counted(cap, token, comment) {
   };
 }
 
+/** Refuse the pattern of a regular expression literal that begins at
+ * \`start\` before acorn reads it: one that names a group twice, names one
+ * with anything but a plain identifier, or holds more than
+ * \`$MAX_REGEXP_GROUPS\` named groups. Every \`(?<\` that no \`=\` or \`!\`
+ * follows is taken for a named group, inside a class or after an escape
+ * as well: a pattern is never taken to hold fewer than it does. One pass. */
+function $checkRegExp(pattern, start) {
+  const names = new Set();
+  let at = pattern.indexOf("(?<");
+  while (at !== -1) {
+    const next = pattern[at + 3];
+    let from = at + 1;
+    if (next !== "=" && next !== "!") {
+      const close = pattern.indexOf(">", at + 3);
+      const name = close === -1 ? "" : pattern.slice(at + 3, close);
+      if (!$PLAIN_NAME.test(name)) {
+        throw $capped(start + at, "a regular expression with a group name that is no plain identifier, which the parse does not read");
+      }
+      if (names.has(name)) {
+        throw $capped(start + at, "a regular expression that names the group " + name + " twice, which the parse does not read");
+      }
+      names.add(name);
+      if (names.size > $MAX_REGEXP_GROUPS) {
+        throw $capped(start + at, "a regular expression of more than " + $MAX_REGEXP_GROUPS + " named groups, which the parse does not read");
+      }
+      from = close + 1;
+    }
+    at = pattern.indexOf("(?<", from);
+  }
+}
+
+/** acorn's parser, with each regular expression literal's pattern checked
+ * (\`$checkRegExp\`) before acorn validates it. Every reading of the parse
+ * and the loader is one of this parser. */
+class $Reader extends $acorn.Parser {
+  validateRegExpPattern(state) {
+    $checkRegExp(state.source, state.start);
+    super.validateRegExpPattern(state);
+  }
+}
+
 /** The module goal's reading of \`source\`: its tree, tokens and comments.
  * Throws acorn's error when the source is no module, and a cap when it
  * is longer, or holds more tokens and comments, than the parse reads. */
@@ -416,7 +480,7 @@ function $moduleReading(source) {
   const tokens = [];
   const comments = [];
   const on = $counted($MAX_TOKENS, (t) => tokens.push(t), (c) => comments.push(c));
-  const ast = $acorn.parse(source, {
+  const ast = $Reader.parse(source, {
     ecmaVersion: "latest",
     sourceType: "module",
     onToken: on.onToken,
@@ -537,8 +601,10 @@ function $plainNames(source, ast, out) {
 
 /** A walk of the syntax nodes of \`ast\` in pre-order, the Program aside:
  * each call answers the next node for which \`keep\` answers a place, as
- * that place, or null when no node is left. A node's own start is never
- * before its parent's, nor before the end of a sibling it follows. */
+ * that place, or null when no node is left. Children are taken in the
+ * order of their node's keys, which is not always the order of place (a
+ * template's expressions come before its texts); both trees come from
+ * acorn with the same keys, so the two walks keep the same order. */
 function $walk(ast, keep) {
   const stack = [ast];
   return () => {
@@ -680,7 +746,7 @@ function $sameReading(source, module, text, regions) {
   );
   let scriptAst;
   try {
-    scriptAst = $acorn.parse(text, {
+    scriptAst = $Reader.parse(text, {
       ecmaVersion: "latest",
       sourceType: "script",
       allowReturnOutsideFunction: true,
@@ -788,9 +854,11 @@ function $sameReadingBlanked(source, module) {
  * source's text between them and the one trailing export list, and the
  * bindings are written from that list: no name is written unless it is
  * plain, and every specifier and exported name is written as a JSON
- * string. A module of any other shape, or one the parse refuses for its
- * length, its count of tokens, its HTML comments, its names or the two
- * goals, is refused here too; this throws an Error whose message says
+ * string, each distinct specifier once. A module of any other shape, or
+ * one the parse refuses for its length, its count of tokens, its regular
+ * expressions, its HTML comments, its names or the two goals, is refused
+ * here too, as is a body past \`$BODY_FACTOR\` times the module's length;
+ * this throws an Error whose message says
  * why. It runs only in the first load of an instance, before any script
  * ran, so the builtins it calls are the realm's own. */
 function $loaderBody(source) {
@@ -810,6 +878,10 @@ function $loaderBody(source) {
     throw new Error(refused[0].message);
   }
   const body = module.ast.body;
+  // Each distinct specifier is written once, where it is first imported,
+  // as an entry of $namespaces; every name refers to its entry, so the
+  // prelude grows with the module and no faster.
+  const entries = new Map();
   let prelude = "";
   let i = 0;
   for (; i < body.length; i += 1) {
@@ -820,24 +892,28 @@ function $loaderBody(source) {
     if ((node.attributes && node.attributes.length > 0) || typeof node.source.value !== "string") {
       throw new Error("an import with attributes, which the loader does not read");
     }
-    const specifier = JSON.stringify(node.source.value);
+    if (node.type === "ExportAllDeclaration" && node.exported) {
+      throw new Error("an export * as name from, which the loader does not read");
+    }
+    let entry = entries.get(node.source.value);
+    if (entry === undefined) {
+      entry = "$namespaces[" + entries.size + "]";
+      entries.set(node.source.value, entry);
+      prelude += entry + " = $import(" + JSON.stringify(node.source.value) + ");\\n";
+    }
     if (node.type === "ExportAllDeclaration") {
-      if (node.exported) {
-        throw new Error("an export * as name from, which the loader does not read");
-      }
-      prelude += "$exportAll($exports, $import(" + specifier + "));\\n";
+      prelude += "$exportAll($exports, " + entry + ");\\n";
       continue;
     }
-    prelude += "$import(" + specifier + ");\\n";
     for (const s of node.specifiers) {
       const local = s.local.name;
       if (s.type === "ImportDefaultSpecifier") {
-        prelude += "const " + local + " = $import(" + specifier + ").default;\\n";
+        prelude += "const " + local + " = " + entry + ".default;\\n";
       } else if (s.type === "ImportNamespaceSpecifier") {
-        prelude += "const " + local + " = $import(" + specifier + ");\\n";
+        prelude += "const " + local + " = " + entry + ";\\n";
       } else {
         const imported = s.imported.type === "Identifier" ? s.imported.name : s.imported.value;
-        prelude += "const " + local + " = $import(" + specifier + ")[" + JSON.stringify(imported) + "];\\n";
+        prelude += "const " + local + " = " + entry + "[" + JSON.stringify(imported) + "];\\n";
       }
     }
   }
@@ -862,11 +938,14 @@ function $loaderBody(source) {
       bindings += "[" + JSON.stringify(exported) + ", () => " + s.local.name + "], ";
     }
   }
-  const code = source.slice(bodyStart, bodyEnd);
-  const head = $STRICT + prelude;
+  const head = $STRICT + (entries.size > 0 ? "const $namespaces = [];\\n" : "") + prelude;
   // The line break ends the code's last statement where the module
   // reading ended it: no statement continues into a return.
-  const text = head + code + "\\nreturn [" + bindings + "];\\n";
+  const ending = "\\nreturn [" + bindings + "];\\n";
+  if (head.length + (bodyEnd - bodyStart) + ending.length > $BODY_FACTOR * source.length + $BODY_SLACK) {
+    throw new Error("a body of the loader longer than " + $BODY_FACTOR + " times the module, which the loader does not read");
+  }
+  const text = head + source.slice(bodyStart, bodyEnd) + ending;
   const differs = $sameReading(source, module, text, [{ from: bodyStart, to: bodyEnd, at: head.length }]);
   if (differs !== null) {
     throw new Error(differs.message);
@@ -924,7 +1003,7 @@ function $parseFile(name, source, form) {
     if (form === "script") {
       $checkLength(source);
       const on = $counted($MAX_TOKENS, null, null);
-      ast = $acorn.parse(source, {
+      ast = $Reader.parse(source, {
         ecmaVersion: "latest",
         sourceType: "script",
         onToken: on.onToken,
@@ -1069,7 +1148,9 @@ const acornText = await readFile(ACORN, "utf8");
 if (
   (acornText.match(/^export /gm) ?? []).length !== 1 ||
   !/^export \{[^}]*\bparse\b[^}]*\};\s*$/m.test(acornText) ||
-  !/^export \{[^}]*\bgetLineInfo\b[^}]*\};\s*$/m.test(acornText)
+  !/^export \{[^}]*\bgetLineInfo\b[^}]*\};\s*$/m.test(acornText) ||
+  !/^export \{[^}]*\bParser\b[^}]*\};\s*$/m.test(acornText) ||
+  !/^ {2}this\.validateRegExpPattern\(state\);$/m.test(acornText)
 ) {
   fail("the bundled acorn no longer ends in the one export line this file knows");
 }
@@ -1080,7 +1161,7 @@ if (/^import /m.test(acornText)) {
 await mkdir(dir, { recursive: true });
 const witPath = join(dir, "engine.wit");
 await writeFile(witPath, engine.wit);
-const bundle = `${bootstrap}\n${acornText.replace(/^export \{[^}]*\};\s*$/m, "")}\nconst $acorn = { parse, getLineInfo };\n${PARSE_IMPL}`;
+const bundle = `${bootstrap}\n${acornText.replace(/^export \{[^}]*\};\s*$/m, "")}\nconst $acorn = { Parser, getLineInfo };\n${PARSE_IMPL}`;
 await writeFile(join(dir, "engine.js"), bundle);
 // The laws (tools/engine/laws.mjs): what the engine must never let a
 // source reach. They are answered twice, and a build whose laws fail

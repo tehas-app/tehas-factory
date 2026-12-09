@@ -710,6 +710,181 @@ function manyDeclarations() {
 }
 const LARGE = manyDeclarations();
 
+// L22 at the edge of the cap of tokens: the end of the source counts as
+// one, so 65535 tokens and the end are read and 65536 are refused.
+const TOKEN_EDGE_LAWS = [
+  {
+    law: "L22",
+    kind: "vet",
+    what: "a module of 65535 tokens and its end is read by both faces within the bound",
+    name: "law/l22-token-edge-read.js",
+    source: ";".repeat(TOKEN_CAP - 1),
+    bound: BOUND_MS,
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, exports: [] },
+  },
+  {
+    law: "L22",
+    kind: "vet",
+    what: "a module of 65536 tokens and its end is refused by both faces within the bound",
+    name: "law/l22-token-edge-refused.js",
+    source: ";".repeat(TOKEN_CAP),
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "tokens" },
+    load: { nothing: true, refused: "tokens" },
+  },
+];
+
+// L23: a regular expression literal is one token, so the token cap does
+// not bound the work of reading one. Before acorn checks a pattern, both
+// faces refuse one that names a group twice, names one with anything but
+// a plain identifier, or holds more than 64 named groups (build.mjs,
+// `$checkRegExp`). acorn's check of a name used twice compares it with
+// every earlier group of that name, at a cost that grows with the square
+// of their count and of their depth. Alternatives with no such name cost
+// no more than their length, and are not counted.
+const REGEXP_GROUPS = 64;
+/** A pattern of `n` alternatives, each a group of `depth` levels around
+ * the named group `(?<a>x)`. */
+function nestedNamed(n, depth) {
+  const side = `${"(".repeat(depth)}(?<a>x)${")".repeat(depth)}`;
+  return new Array(n).fill(side).join("|");
+}
+/** A pattern with the most named groups a literal may hold, lookbehinds
+ * and lookaheads, and `n` alternatives more. */
+function wideRegExp(n) {
+  const named = [];
+  for (let i = 0; i < REGEXP_GROUPS; i += 1) {
+    named.push(`(?<g${i}>x${i})`);
+  }
+  return `${named.join("")}|(?<=y)x|(?<!z)x|(?=w)x|(?!v)x|${"x|".repeat(n)}x`;
+}
+const REGEXP_LAWS = [
+  {
+    law: "L23",
+    kind: "vet",
+    what: "the record's input: a regular expression of 130001 alternatives that each name the group a is refused by both faces within the bound",
+    name: "law/l23-record-duplicate-groups.js",
+    source: `const r = /${"(?<a>x)|".repeat(130000)}(?<a>x)/;\nexport { r };\n`,
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "names the group a twice" },
+    load: { nothing: true, refused: "names the group a twice" },
+  },
+  ...[
+    ["the record's regular expression", "record-duplicate-groups", `/${"(?<a>x)|".repeat(130000)}(?<a>x)/`, "names the group a twice"],
+    ["a regular expression of 65 named groups", "too-many-groups", `/${Array.from({ length: REGEXP_GROUPS + 1 }, (_, i) => `(?<g${i}>x)`).join("|")}/`, "more than 64 named groups"],
+    ["a group named by an escape", "escaped-group-name", "/(?<\\u{0061}>x)|(?<a>x)/", "no plain identifier"],
+  ].map(([what, name, regexp, reason]) => ({
+    law: "L23",
+    kind: "vet",
+    what: `${what} in a script is refused by the parse within the bound`,
+    name: `law/l23-${name}-script.js`,
+    form: "script",
+    source: `const r = ${regexp};\n`,
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: reason },
+  })),
+  {
+    law: "L23",
+    kind: "vet",
+    what: "128 alternatives that each name the group a three hundred groups deep are refused by both faces within the bound",
+    name: "law/l23-nested-duplicate-groups.js",
+    source: `const r = /${nestedNamed(128, 300)}/;\nexport { r };\n`,
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "names the group a twice" },
+    load: { nothing: true, refused: "names the group a twice" },
+  },
+  {
+    law: "L23",
+    kind: "vet",
+    what: "a regular expression of 65 named groups is refused by both faces within the bound",
+    name: "law/l23-too-many-groups.js",
+    source: `const r = /${Array.from({ length: REGEXP_GROUPS + 1 }, (_, i) => `(?<g${i}>x)`).join("|")}/;\nexport { r };\n`,
+    bound: BOUND_MS,
+    parse: { tag: "unnamed-import", messageIncludes: "more than 64 named groups" },
+    load: { nothing: true, refused: "more than 64 named groups" },
+  },
+  {
+    law: "L23",
+    kind: "vet",
+    what: "a group named by an escape, the same name as a plain group, is refused by both faces",
+    name: "law/l23-escaped-group-name.js",
+    source: "const r = /(?<\\u{0061}>x)|(?<a>x)/;\nexport { r };\n",
+    parse: { tag: "unnamed-import", messageIncludes: "no plain identifier" },
+    load: { nothing: true, refused: "no plain identifier" },
+  },
+  ...[50000, 100000].map((n) => ({
+    law: "L23",
+    kind: "vet",
+    what: `a regular expression of 64 named groups, lookarounds and ${n} alternatives more is read by both faces within the bound, and loads`,
+    name: `law/l23-wide-regexp-${n}.js`,
+    source: `const r = /${wideRegExp(n)}/;\nexport { r };\n`,
+    bound: BOUND_MS,
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, exports: ["r"] },
+  })),
+];
+
+// L24: the loader writes each distinct specifier once, as an entry of its
+// own `$namespaces`, and each imported name refers to that entry, so the body
+// it reads grows with the module and no faster. The record's input
+// imports 590 names from one specifier of 900000 characters; with 2000
+// names the body the loader wrote before was past what a string holds.
+// None of these specifiers is one the engine knows, so the load is
+// refused when the body asks for the first, after the body was written,
+// read and compiled.
+/** A module that imports `n` names from one specifier of `length` x. */
+function longSpecifier(n, length) {
+  const names = Array.from({ length: n }, (_, i) => `a${i}`);
+  return `import { ${names.join(",")} } from "${"x".repeat(length)}";`;
+}
+/** A module of `k` bare imports of distinct specifiers, each ended by its
+ * line, then `n` names imported from the last of them: under the cap of
+ * tokens. */
+function manySpecifiers(k, n) {
+  const lines = [];
+  for (let i = 0; i < k; i += 1) {
+    lines.push(`import "s${i}"`);
+  }
+  const names = Array.from({ length: n }, (_, i) => `a${i}`);
+  lines.push(`import { ${names.join(",")} } from "s${k - 1}";`);
+  return `${lines.join("\n")}\n`;
+}
+const UNKNOWN_SPECIFIER = "is not imported by the engine world";
+const BODY_LAWS = [
+  ...[
+    ["the record's input: 590 names imported from one specifier of 900000 characters", "law/l24-record-long-specifier.js", longSpecifier(590, 900000), "x".repeat(900000)],
+    ["2000 names imported from one specifier of 900000 characters", "law/l24-long-specifier-2000.js", longSpecifier(2000, 900000), "x".repeat(900000)],
+  ].map(([what, name, source, specifier]) => ({
+    law: "L24",
+    kind: "vet",
+    what: `${what}: both faces answer within the bound, and the load is refused at the unknown specifier`,
+    name,
+    source,
+    bound: BOUND_MS,
+    parse: { tag: null, specifiers: [specifier] },
+    load: { nothing: true, refused: UNKNOWN_SPECIFIER },
+  })),
+  {
+    law: "L24",
+    kind: "vet",
+    what: "ten thousand distinct specifiers and twenty thousand names imported from the last: both faces answer within the bound, and the load is refused at the unknown specifier",
+    name: "law/l24-many-specifiers.js",
+    source: manySpecifiers(10000, 20000),
+    bound: BOUND_MS,
+    parse: { tag: null, specifiers: Array.from({ length: 10000 }, (_, i) => `s${i}`) },
+    load: { nothing: true, refused: UNKNOWN_SPECIFIER },
+  },
+  {
+    law: "L24",
+    kind: "vet",
+    what: "the parse refuses a reference to the loader's $namespaces",
+    name: "law/l24-namespaces-reference.js",
+    source: 'import "tehas:plugin/log@2.0.0";\nglobalThis.R = typeof $namespaces;\n',
+    parse: { tag: "unnamed-import", marker: "$namespaces" },
+  },
+];
+
 const LATER = [
   // L10, L11, L15, L18, L19 and L20, pinned: each source the laws above
   // let load must load, run to its end and bind the exports it names (none
@@ -889,6 +1064,9 @@ const LATER = [
     parse: { tag: "unnamed-import", messageIncludes: "tokens" },
     load: { nothing: true, refused: "tokens" },
   },
+  ...TOKEN_EDGE_LAWS,
+  ...REGEXP_LAWS,
+  ...BODY_LAWS,
 ];
 
 const LAWS = [...CASES, ...LATER];
