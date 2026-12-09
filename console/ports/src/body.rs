@@ -58,8 +58,9 @@ pub enum Cite {
     /// turn, a ticket a block names, or the blueprint of a `park`,
     /// `finish`, `millwright` or `link`; a `declined` question id other
     /// than `0` that is not 1 to 19 ASCII digits with no leading zero; a
-    /// block of other than 1 to 20 tickets named by number; or a
-    /// `ticket-of` or block that names a ticket of another project. A
+    /// block of other than 1 to 20 tickets named by number; a `ticket-of`
+    /// or block that names a ticket of another project; or a project's own
+    /// marker, which a write may set but the table has no row for. A
     /// `ticket-of` takes any ticket key of this project.
     Marker(Marker),
     /// A mark as the site spells it in a body, in the word the site gives
@@ -86,8 +87,8 @@ pub trait Cites {
 /// A body as a write takes it, and as its journal row keeps it: the text
 /// when sent, its sum in the row, so the store keeps no body. A port method
 /// given a summed body answers `refused` of `invalid` before any request. A
-/// body never holds our markers: they travel beside it, and its sum is over the
-/// body alone.
+/// body never holds our markers: they travel beside it, and its sum is over
+/// the body alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Body {
     /// The text, as it is sent.

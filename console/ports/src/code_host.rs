@@ -976,9 +976,9 @@ pub trait CodeHost: Reports + Cites {
     /// runs of two events, stay apart. A suite the site does not place in a
     /// workflow keeps the fold by App, suite and name, and a read that
     /// cannot learn the workflows fails: `forbidden` where it is refused,
-    /// else `unread`. `overall` adds
-    /// all of them up, so a failed status beside a passing run is `fail`.
-    /// The fold of a status is the checks record's own rule.
+    /// else `unread`. `overall` adds all of them up, so a failed status
+    /// beside a passing run is `fail`. The fold of a status is the checks
+    /// record's own rule.
     fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks>;
     /// The commit a branch points at and the checks on it, or those of
     /// this name: what `branch` then `checks` answer, None when there is

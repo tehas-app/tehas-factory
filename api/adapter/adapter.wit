@@ -290,8 +290,8 @@ interface outcome {
   /// A body as a write takes it, and as its journal row keeps it: the text
   /// when sent, its sum in the row, so the store keeps no body. A port method
   /// given a summed body answers `refused` of `invalid` before any request. A
-  /// body never holds our markers: they travel beside it, and its sum is over the
-  /// body alone.
+  /// body never holds our markers: they travel beside it, and its sum is over
+  /// the body alone.
   variant body {
     /// The text, as it is sent.
     text(string),
@@ -299,10 +299,10 @@ interface outcome {
     summed(sum),
   }
 
-  /// The most items a caller takes. More than this is `unread` of `cut`, but for
-  /// the delta read of tickets, blueprints or changes: past the bound a delta
-  /// answers a page of its first changes, oldest first, at most `bound` and never
-  /// none, with `more` and a `next` that resumes after them.
+  /// The most items a caller takes. More than this is `unread` of `cut`, but
+  /// for the delta read of tickets, blueprints or changes: past the bound a
+  /// delta answers a page of its first changes, oldest first, at most `bound`
+  /// and never none, with `more` and a `next` that resumes after them.
   type bound = u32;
 
   /// A branch. Checked when made: git's rules for a ref name.
@@ -646,8 +646,9 @@ interface outcome {
     /// turn, a ticket a block names, or the blueprint of a `park`,
     /// `finish`, `millwright` or `link`; a `declined` question id other
     /// than `0` that is not 1 to 19 ASCII digits with no leading zero; a
-    /// block of other than 1 to 20 tickets named by number; or a
-    /// `ticket-of` or block that names a ticket of another project. A
+    /// block of other than 1 to 20 tickets named by number; a `ticket-of`
+    /// or block that names a ticket of another project; or a project's own
+    /// marker, which a write may set but the table has no row for. A
     /// `ticket-of` takes any ticket key of this project.
     marker(marker),
     /// A mark as the site spells it in a body, in the word the site gives
@@ -1387,9 +1388,9 @@ interface outcome {
   }
 
   /// What the millwright decides. A word outside this set does not read: it
-  /// is the marker `unreadable` of kind `millwright`, a millwright's marker and no
-  /// decision. The set has no unknown case of its own: a new word is a new
-  /// row and a new variant at a tag, and an older copy reads it as
+  /// is the marker `unreadable` of kind `millwright`, a millwright's marker
+  /// and no decision. The set has no unknown case of its own: a new word is a
+  /// new row and a new variant at a tag, and an older copy reads it as
   /// `unreadable`, which holds.
   enum millwright-action {
     /// Start it again, the same way.
@@ -2029,10 +2030,10 @@ interface outcome {
   type stable-id = string;
 
   /// What an account may do on a project, least first, so a caller compares
-  /// levels: `none` < `read` < `triage` < `write` < `maintain` < `admin`. A site
-  /// without the triage or the maintain level folds triage into `read` and
-  /// maintain into `write`, so a level never reads higher than the site grants.
-  /// On the wire each is its name.
+  /// levels: `none` < `read` < `triage` < `write` < `maintain` < `admin`. A
+  /// site without the triage or the maintain level folds triage into `read`
+  /// and maintain into `write`, so a level never reads higher than the site
+  /// grants. On the wire each is its name.
   enum standing {
     /// Nothing.
     none,
@@ -2696,10 +2697,11 @@ interface site {
   /// names, or the blueprint of a `park`, `finish`, `millwright` or
   /// `link`; a `declined` question id other than `0` that is not 1 to 19
   /// ASCII digits with no leading zero; a block of other than 1 to 20
-  /// tickets named by number; or a `ticket-of` or block that names a
-  /// ticket of another project. A `ticket-of` takes any ticket key of
-  /// this project. A component that writes no marker answers an empty
-  /// text for each.
+  /// tickets named by number; a `ticket-of` or block that names a
+  /// ticket of another project; or a project's own marker, which a write
+  /// may set but the table has no row for. A `ticket-of` takes any
+  /// ticket key of this project. A component that writes no marker
+  /// answers an empty text for each.
   marker-text: func(marker: marker) -> string;
 
   /// Identity, for the realm of the site that made the handle.
@@ -3106,9 +3108,9 @@ interface site {
     /// runs of two events, stay apart. A suite the site does not place in a
     /// workflow keeps the fold by App, suite and name, and a read that
     /// cannot learn the workflows fails: `forbidden` where it is refused,
-    /// else `unread`. `overall` adds
-    /// all of them up, so a failed status beside a passing run is `fail`.
-    /// The fold of a status is the checks record's own rule.
+    /// else `unread`. `overall` adds all of them up, so a failed status
+    /// beside a passing run is `fail`. The fold of a status is the checks
+    /// record's own rule.
     checks: func(at: commit-id, name: option<string>) -> result<checks, outcome>;
     /// The commit a branch points at and the checks on it, or those of
     /// this name: what `branch` then `checks` answer, None when there is

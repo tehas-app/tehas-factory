@@ -335,9 +335,9 @@ new!(MillwrightMarker {
 });
 
 /// What the millwright decides. A word outside this set does not read: it
-/// is the marker `unreadable` of kind `millwright`, a millwright's marker and no
-/// decision. The set has no unknown case of its own: a new word is a new
-/// row and a new variant at a tag, and an older copy reads it as
+/// is the marker `unreadable` of kind `millwright`, a millwright's marker
+/// and no decision. The set has no unknown case of its own: a new word is a
+/// new row and a new variant at a tag, and an older copy reads it as
 /// `unreadable`, which holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MillwrightAction {
@@ -453,12 +453,16 @@ impl Marker {
 
     /// True for a marker a write may set: one that keeps the port's limits,
     /// that the vendored table can write, and that is not `Unreadable`,
-    /// `Bare` or `Unknown`. A `Question` of `QuestionKind::Unknown` is not
-    /// written. The table writes a number of at most 9 digits, and a
-    /// `Declined` question id of 1 to 19 ASCII digits with no leading zero.
-    /// A `TicketOf` or `Blocked` names only a ticket of this realm and
-    /// project: a ticket `Elsewhere` is not written as a marker. A
-    /// `Blocked` names ticket numbers alone.
+    /// `Bare` or `Unknown`. Not writable: a `Question` of
+    /// `QuestionKind::Unknown`; a number over 9 digits as a question's
+    /// blueprint or turn, a ticket a block names, or the blueprint of a
+    /// `Park`, `Finish`, `Millwright` or `Link`; a `Declined` question id
+    /// other than `0` that is not 1 to 19 ASCII digits with no leading
+    /// zero; a `Blocked` of other than 1 to 20 tickets named by number; or
+    /// a `TicketOf` or `Blocked` that names a ticket `Elsewhere`. A
+    /// `TicketOf` takes any ticket key of this project. A `Project` marker
+    /// is writable, though the table has no row for it: its text is the
+    /// consumer's, so `marker_text` and a cite name it as `""`.
     pub fn writable(&self) -> bool {
         !matches!(
             self,

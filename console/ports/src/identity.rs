@@ -11,10 +11,10 @@ use crate::{
 };
 
 /// What an account may do on a project, least first, so a caller compares
-/// levels: `none` < `read` < `triage` < `write` < `maintain` < `admin`. A site
-/// without the triage or the maintain level folds triage into `read` and
-/// maintain into `write`, so a level never reads higher than the site grants.
-/// On the wire each is its name.
+/// levels: `none` < `read` < `triage` < `write` < `maintain` < `admin`. A
+/// site without the triage or the maintain level folds triage into `read`
+/// and maintain into `write`, so a level never reads higher than the site
+/// grants. On the wire each is its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Standing {
     /// Nothing.
