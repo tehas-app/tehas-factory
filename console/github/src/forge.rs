@@ -153,8 +153,9 @@ pub struct GitHub {
     /// project-pin`), given by the site that pinned this handle:
     /// `confirm_here` compares the answer of the question of the name
     /// against it before any write, and refuses where it differs, fails
-    /// or does not read. Only a write handle of a pinned site carries it;
-    /// None pins nothing, and every write goes as it did before the pin.
+    /// or does not read. Only a write handle of a pinned site, and a code
+    /// host handle asked for a push remote, carry it; None pins nothing,
+    /// and every write goes as it did before the pin.
     pub(crate) pin: Option<tehas_ports::ProjectId>,
     /// The verdict of the repository's own read, once a 404 has asked for
     /// it: a token that cannot see the repository must not have its

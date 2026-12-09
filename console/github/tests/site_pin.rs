@@ -2,15 +2,19 @@
 //! repository behind its name once, before its write handle's first
 //! write, and refuses the write with nothing sent where GitHub answers
 //! another id, where the read fails, or where its answer holds no id to
-//! compare: the pin fails closed. An unpinned site, and every read
-//! handle of a pinned site, behave as they did before the pin.
+//! compare: the pin fails closed. The push remote of a pinned site's
+//! code host is a write too, and is refused the same way; a fetch remote
+//! asks nothing of the id. An unpinned site, and every other read handle
+//! of a pinned site, behave as they did before the pin.
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use tehas_core::forge::{Failed, GhRunner};
 use tehas_github::{GitHubSite, MakeRunner};
-use tehas_ports::{Actor, Caller, Mark, Outcome, ProjectId, Scope, Site, TicketKey, Unread};
+use tehas_ports::{
+    Access, Actor, Caller, CodeHost, Mark, Outcome, ProjectId, Scope, Site, TicketKey, Unread,
+};
 
 const PROJECT: &str = "acme/widget";
 const BOT: &str = "tehas-bot[bot]";
@@ -197,6 +201,72 @@ fn a_read_handle_of_a_pinned_site_asks_nothing_of_the_id() {
     assert!(
         !calls.iter().any(|c| is_name_of(c)),
         "a read handle asked the pin: {calls:?}"
+    );
+}
+
+/// The code host handle of `pin`, as the site makes it for the factory.
+fn code_host(pin: Option<&str>, id: Option<u64>) -> (Box<dyn CodeHost>, Calls) {
+    let (site, calls) = site(pin, id, false);
+    (site.code_host(&full(), CALLER).unwrap(), calls)
+}
+
+#[test]
+fn a_pinned_site_refuses_a_push_remote_whose_id_differs_and_sends_nothing() {
+    // A push remote is a write of the branch to that repository: the id
+    // that differs from the record is no remote given, and the only call
+    // is the read of the pin.
+    let (mut h, calls) = code_host(Some("999"), Some(HERE));
+    assert!(
+        matches!(
+            h.remote(Access::Push),
+            Err(Outcome::Unread(Unread::Inconsistent))
+        ),
+        "a push remote where the pin says otherwise"
+    );
+    assert_only_the_pin_read(&calls);
+}
+
+#[test]
+fn a_pinned_site_gives_a_push_remote_where_the_id_stands() {
+    let (mut h, calls) = code_host(Some("7001"), Some(HERE));
+    assert!(
+        h.remote(Access::Push).is_ok(),
+        "the remote goes with the id"
+    );
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.iter().any(|c| is_name_of(c)),
+        "the remote confirmed the repository first: {calls:?}"
+    );
+}
+
+#[test]
+fn an_unpinned_site_gives_a_push_remote_as_it_did_before_the_pin() {
+    // No id on record compares against nothing: the confirm of the remote
+    // reads the name as it did before the pin, the repository is its own,
+    // and the remote stands.
+    let (mut h, calls) = code_host(None, Some(HERE));
+    assert!(h.remote(Access::Push).is_ok());
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.iter().any(|c| is_name_of(c)),
+        "the confirm ran as it did before the pin: {calls:?}"
+    );
+}
+
+#[test]
+fn a_fetch_remote_asks_nothing_of_the_id_even_where_it_differs() {
+    // A fetch remote carries nothing out: it confirms no repository and
+    // asks nothing, as every read handle of a pinned site does. The push
+    // alone is held to the id.
+    let (mut h, calls) = code_host(Some("999"), Some(HERE));
+    assert!(
+        h.remote(Access::Fetch).is_ok(),
+        "the fetch remote is unaffected by the pin"
+    );
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "a fetch asked something: {calls:?}"
     );
 }
 

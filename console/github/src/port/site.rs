@@ -46,8 +46,9 @@ pub struct GitHubSite {
     accounts: Option<Arc<Accounts>>,
     /// The project's id on record of setup's record (#3437, `store
     /// project-pin`), if the wiring gave one: every write handle of a
-    /// pinned site is held to it (`GitHub::confirm_here`). None, where
-    /// none is on record, pins nothing.
+    /// pinned site, and every code host handle it is asked a push remote
+    /// for, is held to it (`GitHub::confirm_here`). None, where none is
+    /// on record, pins nothing.
     pin: Option<ProjectId>,
 }
 
@@ -88,9 +89,10 @@ impl GitHubSite {
     /// reads the repository behind its name once, before its first write,
     /// and refuses the write with nothing sent where GitHub answers
     /// another id, or the read fails or answers none
-    /// (`GitHub::confirm_here`). None, where no id is on record, leaves
-    /// the site unpinned, and every read handle of a pinned site behaves
-    /// as it did before the pin.
+    /// (`GitHub::confirm_here`). A code host handle asked for a push
+    /// remote is held to the id too, as a push is a write. None, where no
+    /// id is on record, leaves the site unpinned, and every other handle
+    /// of a pinned site behaves as it did before the pin.
     pub fn with_pin(self, id: Option<ProjectId>) -> GitHubSite {
         GitHubSite { pin: id, ..self }
     }
@@ -216,8 +218,15 @@ impl GitHubSite {
         gh.people = self.people.clone();
         gh.accounts = self.accounts.clone();
         // The pin guards writes alone: a read handle of a pinned site
-        // asks nothing of the id (#3437).
-        gh.pin = self.pin.clone().filter(|_| write);
+        // asks nothing of the id (#3437). The code host handle is the
+        // exception, because the remote it gives for a push is handed to
+        // git to send a branch with: `git_remote` confirms the repository
+        // before a push remote, and the pin rides the handle that check
+        // is made on.
+        gh.pin = self
+            .pin
+            .clone()
+            .filter(|_| write || port == PortName::CodeHost);
         Ok(gh)
     }
 }
