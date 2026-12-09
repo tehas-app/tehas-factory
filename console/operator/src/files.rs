@@ -41,6 +41,15 @@ pub const WRITE_CAP: usize = 256 << 20;
 /// writes that race (see [`Fs::write`]).
 const STATE_TOTAL: usize = 256 << 20;
 
+/// The most nesting the walk of `/state` enters: a tree deeper than
+/// this makes the total unknown, and an unknown total refuses the write.
+const STATE_DEPTH_MAX: usize = 64;
+
+/// The most entries the walk of `/state` counts, files and directories
+/// together: past it the total is unknown, and an unknown total refuses
+/// the write.
+const STATE_ENTRIES_MAX: usize = 10_000;
+
 /// Where the operator keeps one run's roots on its disk. A root with no
 /// directory holds no files for the run: it answers `missing`, its grant
 /// having passed already.
@@ -345,12 +354,26 @@ impl Fs for Files {
             )));
         }
         // The `/state` quota of part 1.4, kept per plugin by the one
-        // directory its runs keep files in. What is there is counted
-        // again on an overwrite, which holds the total to what the disk
-        // could hold even when a run rewrites a file whole.
+        // directory its runs keep files in. The write truncates its
+        // target in place (`fs::write` below), so the old copy of the
+        // target never stands on the disk beside the new bytes: only a
+        // regular file already there is taken off the used total. The
+        // check and the write are not one locked step: writes that
+        // share a state directory can pass against the same figure,
+        // and the overshoot of such a race is held by [`WRITE_CAP`]
+        // per write.
         if matches!(path.root(), Root::State(_)) {
             if let Some(dir) = self.roots.state.as_deref() {
-                let used = dir_bytes(dir);
+                let disk = self.disk(path).expect("a state path has its place");
+                let replaces = fs::symlink_metadata(&disk)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map_or(0, |m| m.len() as usize);
+                let used = dir_bytes(dir)
+                    .map_err(|why| {
+                        Error::TooLarge(format!("{path}: /state could not be counted: {why}"))
+                    })?
+                    .saturating_sub(replaces);
                 if used.saturating_add(data.len()) > self.state_total {
                     return Err(Error::TooLarge(format!(
                         "{path}: /state holds {used} bytes of its {} total",
@@ -413,18 +436,56 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
     }
 }
 
-/// The bytes a directory holds, all the way down. An entry that cannot
-/// be seen counts as nothing: the write's own failure names the disk.
-fn dir_bytes(dir: &Path) -> usize {
-    let Ok(read) = fs::read_dir(dir) else {
-        return 0;
-    };
-    read.flatten()
-        .fold(0, |sum, child| match child.file_type() {
-            Ok(t) if t.is_dir() => sum + dir_bytes(&child.path()),
-            Ok(t) if t.is_file() => sum + child.metadata().map_or(0, |m| m.len() as usize),
-            _ => sum,
-        })
+/// The bytes a directory holds, all the way down. The walk is
+/// iterative: each directory is read whole before any of its children
+/// is entered, so it holds no descriptor while it descends. It fails
+/// closed: an entry it cannot read, a tree deeper than
+/// [`STATE_DEPTH_MAX`] or more than [`STATE_ENTRIES_MAX`] entries make
+/// the total unknown, and the answer then is the error of what could
+/// not be counted, never a smaller number. A state directory not made
+/// yet holds nothing, which is the one reading of nothing that is sure.
+fn dir_bytes(dir: &Path) -> Result<usize, String> {
+    let mut total = 0usize;
+    let mut entries = 0usize;
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((here, depth)) = stack.pop() {
+        if depth > STATE_DEPTH_MAX {
+            return Err(format!(
+                "{} is deeper than the {} levels the walk enters",
+                here.display(),
+                STATE_DEPTH_MAX
+            ));
+        }
+        let read = match fs::read_dir(&here) {
+            Ok(read) => read,
+            Err(e) if depth == 0 && e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(format!("{}: {e}", here.display())),
+        };
+        for child in read {
+            let child = child.map_err(|e| format!("{}: {e}", here.display()))?;
+            entries += 1;
+            if entries > STATE_ENTRIES_MAX {
+                return Err(format!(
+                    "{} holds over {} entries",
+                    dir.display(),
+                    STATE_ENTRIES_MAX
+                ));
+            }
+            let kind = child
+                .file_type()
+                .map_err(|e| format!("{}: {e}", child.path().display()))?;
+            if kind.is_dir() {
+                stack.push((child.path(), depth + 1));
+            } else if kind.is_file() {
+                let len = child
+                    .metadata()
+                    .map_err(|e| format!("{}: {e}", child.path().display()))?
+                    .len();
+                total = total.saturating_add(len as usize);
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// The stem of a `<stem>.json` name.
@@ -847,4 +908,116 @@ mod tests {
         assert_eq!(STATE_TOTAL, 256 << 20);
     }
 
+    #[test]
+    fn a_state_file_over_half_the_total_rewrites_at_its_size_and_smaller() {
+        // The write truncates its target in place, so the old copy of
+        // the target is never on the disk beside the new bytes: only
+        // what else the directory holds counts against the total.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        files
+            .write(&path("/state/big"), b"12345".to_vec())
+            .expect("over half the total, under the whole of it");
+        files
+            .write(&path("/state/big"), b"12345".to_vec())
+            .expect("a rewrite at the same size");
+        files
+            .write(&path("/state/big"), b"12".to_vec())
+            .expect("a rewrite at a smaller size");
+        assert!(matches!(
+            files.write(&path("/state/big"), vec![b'x'; 9]),
+            Err(Error::TooLarge(_))
+        ));
+        assert_eq!(
+            fs::read(state.join("big")).expect("the kept rewrite"),
+            b"12",
+            "the refused rewrite left the file whole"
+        );
+    }
+
+    #[test]
+    fn a_state_tree_with_an_unreadable_directory_refuses_the_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        let hidden = state.join("hidden");
+        fs::create_dir_all(&hidden).expect("the state and a subdirectory");
+        fs::write(hidden.join("bytes"), vec![b'x'; 6]).expect("bytes below it");
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).expect("shut it");
+        let probe = fs::read_dir(&hidden);
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        let answer = files.write(&path("/state/top"), b"12".to_vec());
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).expect("open it again");
+        // A user the mode does not stop (root) sees no error to answer.
+        if probe.is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
+            assert!(
+                matches!(&answer, Err(Error::TooLarge(why)) if why.contains("hidden")),
+                "an unreadable directory counted as nothing: {answer:?}"
+            );
+            assert!(
+                !state.join("top").exists(),
+                "the refused write wrote nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_tree_deeper_than_the_walk_is_refused_not_missed() {
+        // Past the bound the total is unknown, and an unknown total
+        // refuses the write rather than answering from what was counted.
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        let mut deep = state.clone();
+        for _ in 0..=STATE_DEPTH_MAX {
+            deep.push("a");
+        }
+        fs::create_dir_all(&deep).expect("the deep tree");
+        fs::write(deep.join("bottom"), b"12").expect("a file at the bottom");
+        let roots = Roots {
+            state: Some(state),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        assert!(
+            matches!(
+                files.write(&path("/state/top"), b"1".to_vec()),
+                Err(Error::TooLarge(why)) if why.contains("deeper")
+            ),
+            "a tree past the bound went uncounted"
+        );
+    }
+
+    #[test]
+    fn the_deep_bytes_are_counted_to_the_bottom_of_the_bound() {
+        let keep = tempfile::tempdir().expect("a place for the run");
+        let state = keep.path().join("once/state");
+        let mut deep = state.clone();
+        for _ in 0..STATE_DEPTH_MAX {
+            deep.push("a");
+        }
+        fs::create_dir_all(&deep).expect("the deep tree");
+        fs::write(deep.join("bottom"), b"12345678").expect("the whole total at the bottom");
+        let roots = Roots {
+            state: Some(state),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let mut files = port(roots).with_state_total(8);
+        assert!(
+            matches!(
+                files.write(&path("/state/top"), b"1".to_vec()),
+                Err(Error::TooLarge(why)) if why.contains("8 bytes of its 8 total")
+            ),
+            "the bytes at the bottom went uncounted"
+        );
+    }
 }
