@@ -142,14 +142,19 @@ In order, stopping at the first step that fails:
    of `TEHAS_REPO`, never the token). It then records the repository's
    id in the state store: GitHub's list of the app's repositories
    answers the id of `TEHAS_REPO`, and the store keeps the first id it
-   is given. A write checks the repository behind its name against the
-   id on record before anything is sent, so a name that has moved to
-   another repository writes nothing, and a write whose check GitHub
-   cannot answer is refused too; an id not on record pins nothing. An
-   answer whose id differs from the one on record stops the run with 1
-   and names both ids, or says its own read failed where that read
-   failed: the project was made again under its name, or the name
-   moved. It prints the dashboard's address.
+   is given. The adapter's writes are held to that id before anything
+   is sent: the writes of a site's ticket, blueprint and code host
+   handles, the remote the code host gives for a push, and the
+   console's ticket writes. So a name that has moved to another
+   repository writes nothing, and a write whose check GitHub cannot
+   answer is refused too; every write of a pinned site is refused while
+   the state store cannot say what the id on record is, and the run
+   says why on standard error. An id not on record pins nothing. The
+   tidy's own label edits are not held to the id yet. An answer whose
+   id differs from the one on record stops the run with 1 and names
+   both ids, or says its own read failed where that read failed: the
+   project was made again under its name, or the name moved. It prints
+   the dashboard's address.
 
 A second run changes nothing that is right: a value that is there is kept, no
 second app is made and an image that is
