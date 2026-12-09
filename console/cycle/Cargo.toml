@@ -30,6 +30,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 signal-hook = "0.3"
+# The operator's adapter and the caller side of its sockets, which the
+# commands read their ports through when the adapter setting is on
+# (src/main.rs). Its serve::Served answers the caller from the ports' fake
+# in the tests, over the cycle caller's own socket.
+tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core", features = ["mask"] }
 # The relay's write handle, wired in src/main.rs.
 tehas-github = { path = "../github" }
@@ -39,6 +44,3 @@ tehas-ports = { path = "../ports" }
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "../core", features = ["testing"] }
-# The operator's site served from the ports' fake, which a test hands
-# the program's logic through its own caller socket (adapter-api/src/serve.rs).
-tehas-adapter-api = { path = "../adapter-api" }

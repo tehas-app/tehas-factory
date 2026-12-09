@@ -343,14 +343,29 @@ mod tests {
         );
         let r = check(&d, None).unwrap();
         assert!(r.refusals().is_empty(), "{:?}", r.refusals());
+        // #4479: an annex is named, not listed: a name off the grammar is
+        // refused, any name of it reads, and the reserved word says so.
         let d = folder(
             "requires-unknown",
-            &[("tehas-plugin.json", &with(r#"{"yokoten": "1.0"}"#))],
+            &[("tehas-plugin.json", &with(r#"{"Yokoten": "1.0"}"#))],
         );
         assert_eq!(
             check(&d, None).unwrap().refusals(),
-            ["tehas-plugin.json: requires.yokoten: not a part tehas knows: tehas, industry or obeya"]
+            ["tehas-plugin.json: requires.Yokoten: not a part tehas knows: tehas, industry or an annex name"]
         );
+        let d = folder(
+            "requires-reserved",
+            &[("tehas-plugin.json", &with(r#"{"annex": "1.0"}"#))],
+        );
+        assert_eq!(
+            check(&d, None).unwrap().refusals(),
+            ["tehas-plugin.json: requires.annex: not a part tehas knows: the word annex is reserved for an embedded plugin's annex claim"]
+        );
+        let d = folder(
+            "requires-annex",
+            &[("tehas-plugin.json", &with(r#"{"bodyshop": "0.1"}"#))],
+        );
+        assert!(check(&d, None).unwrap().refusals().is_empty());
         let d = folder(
             "requires-range",
             &[("tehas-plugin.json", &with(r#"{"tehas": ">=2.1"}"#))],

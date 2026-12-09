@@ -20,7 +20,7 @@
 
 use crate::time;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(feature = "vetted-list")]
 pub mod verify;
@@ -799,27 +799,145 @@ pub enum HoldReason {
     UnsupportedWorld(String),
 }
 
+/// An immutable repository id, as `api/plugins-blessed` lists them: the
+/// token a code host issues for a repository and never reissues. A
+/// renamed or recreated repository keeps its id, which is why the file
+/// names ids and no owner and name.
+fn is_repository_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// The one answer to "is this plugin's repository blessed" (part 4: the
+/// host takes a vetted entry's blessed mark only for a repository the
+/// release names in `api/plugins-blessed`, by its immutable id). The
+/// source holds the immutable ids named; exactly one feeder fills it
+/// today, the reader of `api/plugins-blessed`. It is a set, so a second
+/// feeder can add ids to the same answer without changing what this
+/// answers. An absent file blesses nobody: `none` is what a host with
+/// no file holds, and no mark of the list is ever enough by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blessing {
+    ids: BTreeSet<String>,
+}
+
+impl Blessing {
+    /// Nobody blessed: the answer of a host whose `api/plugins-blessed`
+    /// is absent. An absent file blesses nobody; an empty file says the
+    /// same and parses.
+    pub fn none() -> Blessing {
+        Blessing {
+            ids: BTreeSet::new(),
+        }
+    }
+
+    /// The reader of `api/plugins-blessed`: one immutable repository id
+    /// per line, `#` comments and blank lines allowed. A line is trimmed
+    /// of ASCII whitespace and must then be an id whole: any other
+    /// whitespace is content, and content that is no id refuses the file
+    /// whole, naming the line. A repeated id is kept as one, so the list
+    /// is append friendly. A byte order mark at the start of the text
+    /// refuses the file, the refusal naming it. A host reads a file it
+    /// cannot read whole as no file at all, blessing nobody. The bytes
+    /// come from the edge; nothing here opens a file.
+    pub fn from_list(text: &str) -> Result<Blessing, String> {
+        if text.starts_with('\u{feff}') {
+            return Err("the blessed list begins with a byte order mark".to_string());
+        }
+        let mut ids = BTreeSet::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim_matches(|c: char| c.is_ascii_whitespace());
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if !is_repository_id(line) {
+                return Err(format!(
+                    "the blessed list's line {} is no repository id: {line}",
+                    n + 1
+                ));
+            }
+            ids.insert(line.to_string());
+        }
+        Ok(Blessing { ids })
+    }
+
+    /// Whether the source names this immutable repository id.
+    pub fn names(&self, repository_id: &str) -> bool {
+        self.ids.contains(repository_id)
+    }
+}
+
 /// Which entry runs (4.1, the one rule, in this function alone): a commit
 /// the host knows as revoked never runs; for a blessed plugin the admin's
 /// pin if set, not revoked and of the vetted repository, else the newest
 /// release default that is not revoked and whose world the host supports;
 /// for others the newest vetted entry of the list that is not revoked,
 /// fits the grants the factory gave and whose world the host supports.
-/// `blessed` is what `api/plugins-blessed` answers for the plugin's
-/// repository, by its immutable id; the caller reads the gate file.
-/// `revoked` is the accepted record's revocation answer. A revoked
-/// adapter falls back to the newest non-revoked entry the host has, the
-/// release's default included, and holds only when there is none.
+/// `blessed` is what a [`Blessing`] answers for the plugin's repository,
+/// by its immutable id; [`WhichCase::with_blessing`] is the type's only
+/// constructor outside this module. `revoked` is the accepted record's
+/// revocation answer. A revoked adapter falls back to the newest
+/// non-revoked entry the host has, the release's default included, and
+/// holds only when there is none.
 pub struct WhichCase<'a> {
     pub list: &'a VettedList,
     pub defaults: &'a Defaults,
     pub plugin: &'a str,
-    /// What `api/plugins-blessed` answers for the plugin's repository,
-    /// by its immutable id. The caller reads the gate file.
-    pub blessed: bool,
+    /// What a [`Blessing`] answers for the plugin's repository, by its
+    /// immutable id. Private on purpose: [`WhichCase::with_blessing`]
+    /// is the only thing that sets it, so the gate path's blessed
+    /// answer has one source.
+    blessed: bool,
     pub pins: &'a BTreeMap<String, Option<Pin>>,
     /// The grants the factory gave (part 4).
     pub grants_given: &'a [String],
+}
+
+impl<'a> WhichCase<'a> {
+    /// The case the plugin gate path builds: the fields as given, and
+    /// `blessed` answered by the source instead of set by hand. The
+    /// mark is taken only for a repository the source names by its
+    /// immutable id: an entry marked blessed whose repository the file
+    /// does not name is not blessed, and with no repository id known
+    /// the plugin is not blessed, so a host that cannot ask the code
+    /// host fails closed. A plugin is blessed only when every entry the
+    /// host holds of it, its vetted entry of the list and its release
+    /// defaults alike, carries the mark: entries that disagree on it
+    /// bless nothing.
+    pub fn with_blessing(
+        list: &'a VettedList,
+        defaults: &'a Defaults,
+        plugin: &'a str,
+        repository_id: Option<&str>,
+        pins: &'a BTreeMap<String, Option<Pin>>,
+        grants_given: &'a [String],
+        blessing: &Blessing,
+    ) -> WhichCase<'a> {
+        let entries: Vec<&Entry> = list
+            .plugins
+            .iter()
+            .filter(|p| p.name == plugin)
+            .filter_map(|p| p.vetted.as_ref())
+            .chain(
+                defaults
+                    .entries
+                    .iter()
+                    .filter(|d| d.plugin == plugin)
+                    .map(|d| &d.entry),
+            )
+            .collect();
+        let marked = !entries.is_empty() && entries.iter().all(|e| e.blessed);
+        WhichCase {
+            list,
+            defaults,
+            plugin,
+            blessed: marked && repository_id.is_some_and(|id| blessing.names(id)),
+            pins,
+            grants_given,
+        }
+    }
 }
 
 pub fn which_entry(
@@ -952,6 +1070,55 @@ pub fn which_entry(
             .cloned()
             .collect(),
     ))
+}
+
+/// Whether the turning-on click never gives `word`, of the narrowing of
+/// decision 28 (operator spec part 4, "Except grants on a person's
+/// path"). The held families are the gate grant `hook:before:<event>`,
+/// whose policy the admin chooses; the phase grant `phase:<id>`, whose
+/// policy is pass or hold; and the answer grant `answer:<kind>`. Each
+/// needs the admin's own grant and is listed apart under "needs your
+/// grant". A `hook:after:` grant is ordinary and not held. The shape of
+/// each family is `grant::check`'s own arms: the word must read as that
+/// family's grant there before its front and, for a hook, its when
+/// decide. So the two read one grammar by that call. A word that
+/// `grant::check` refuses is no grant: this holds nothing for it, and
+/// [`grants_at_turn_on`] refuses it at its own edge, so it is neither
+/// given by the click nor listed under "needs your grant". The load
+/// keeps the entry whatever its grant words are; this edge is what
+/// refuses them.
+pub fn held(word: &str) -> bool {
+    let Some((front, _)) = word.split_once(':') else {
+        return false;
+    };
+    if super::grant::check(word).is_err() {
+        return false;
+    }
+    match front {
+        "phase" | "answer" => true,
+        "hook" => word.starts_with("hook:before:"),
+        _ => false,
+    }
+}
+
+/// The grants the turning-on click gives of `entry`: its grant words
+/// that `grant::check` accepts, except the held ones (part 4, decision
+/// 28 as the plugins lead narrowed it). A word the checker refuses is no
+/// grant, so the click gives it nothing: the admin's own forms of the
+/// held families, `hook:before:<event>=<policy>` and
+/// `phase:<id>=<policy>`, case variants and any other non-grant are
+/// refused here, and `held` holds nothing for them either. This is the one
+/// path by which a vetted entry widens what a plugin may do on the
+/// factory, and it widens nothing past the entry itself: growth beyond
+/// this list keeps holding for the admin, in the shape `which_entry`
+/// already answers with `HoldReason::GrantsBeyond`.
+pub fn grants_at_turn_on(entry: &Entry) -> Vec<String> {
+    entry
+        .grants
+        .iter()
+        .filter(|g| super::grant::check(g).is_ok() && !held(g))
+        .cloned()
+        .collect()
 }
 
 fn running(e: &Entry, source: EntrySource) -> Running {

@@ -278,9 +278,11 @@ const OLD_HOOK: &str = "hook:after:work";
 const MERGE: &str = "merge";
 
 /// Whether a word is a capability of a later tehas. `answer:<kind>` comes in
-/// 2.1: one plugin per kind, and a person's answer wins.
+/// 2.1: one plugin per kind, and a person's answer wins. `phase:<id>` is the
+/// other held grant family of vetted `held`: its policy is pass or hold, and
+/// it is no word of a manifest.
 fn reserved(word: &str) -> bool {
-    ["gate:", "net:", "hook:", "answer:"]
+    ["gate:", "net:", "hook:", "answer:", "phase:"]
         .iter()
         .any(|front| word.starts_with(front))
         || matches!(word, "factory-read" | "factory-sessions" | MERGE)
@@ -892,6 +894,32 @@ mod tests {
         assert_eq!(
             got.reserved,
             [merge, "answer:park is reserved for plugins v2"]
+        );
+        assert!(got.unknown.is_empty());
+        assert!(!got.granted());
+    }
+
+    #[test]
+    fn a_phase_word_is_reserved_like_the_answer_family() {
+        // The other held grant family of vetted `held` reads alike on the
+        // manifest paths, whatever follows the front.
+        for word in ["phase:review", "phase:1"] {
+            assert_eq!(
+                grants(&format!("{C} {word}")).unwrap_err(),
+                format!("{word} is reserved for plugins v2")
+            );
+            assert_eq!(
+                ask(word).unwrap_err(),
+                format!("{word} is reserved for plugins v2")
+            );
+        }
+        let got = compare(&words(&["phase:review", "phase:1"]), None, C);
+        assert_eq!(
+            got.reserved,
+            [
+                "phase:review is reserved for plugins v2",
+                "phase:1 is reserved for plugins v2"
+            ]
         );
         assert!(got.unknown.is_empty());
         assert!(!got.granted());

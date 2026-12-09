@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use tehas_core::models::ModelFile;
 use tehas_core::plugin::manifest::{self, Upstream};
 use tehas_core::plugin::review::{changes, does, grants_line, is_here, url_host, warnings};
+use tehas_core::plugin::vetted;
 use tehas_core::plugin::{ask_v2, dist, Grants, Pin};
 
 /// Where a plugin's model runs: the product model's provider, the one the
@@ -48,6 +49,10 @@ pub struct Review {
     /// What part 3 asks that was not checked, each with the why to say
     /// with it on standard error.
     pub left: Vec<(&'static str, String)>,
+    /// The signed list's vetted entry of this plugin, when the host has
+    /// accepted one: its held grant words are listed apart, under
+    /// "needs your grant".
+    pub vetted: Option<vetted::Entry>,
 }
 
 /// What `tehas plugin review --json` answers
@@ -103,6 +108,10 @@ pub struct Given<'a> {
     /// The operator's program beside the console's, asked the two checks
     /// that run on it; None leaves them unchecked with that named.
     pub operator: Option<&'a Path>,
+    /// The signed list's vetted entry of this plugin, when the host has
+    /// accepted one; None when the host runs no vetted entry of it, as
+    /// today, while no store keeps an accepted list.
+    pub vetted: Option<&'a vetted::Entry>,
 }
 
 impl Review {
@@ -252,6 +261,13 @@ impl Review {
             out.push(format!(
                 "  {u} is granted and not asked for: it gives nothing"
             ));
+        }
+        if let Some(e) = &self.vetted {
+            let held: Vec<&String> = e.grants.iter().filter(|w| vetted::held(w)).collect();
+            if !held.is_empty() {
+                out.push("needs your grant:".to_string());
+                out.extend(held.iter().map(|w| format!("  {w}")));
+            }
         }
         if let Some(sha) = &self.reading.dist_sha256 {
             out.push(format!("dist/: sha256 {sha}"));
@@ -522,13 +538,14 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
         changes,
         model,
         left,
+        vetted: g.vetted.cloned(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::exec::fake::{fails, ok};
-    use super::super::prepare::tests::{commit_files, good, manifest, pin, C};
+    use super::super::prepare::tests::{commit_files, good, manifest, pin, C, URL};
     use super::*;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
@@ -585,6 +602,7 @@ mod tests {
             models: &models,
             names: &names,
             operator: None,
+            vetted: None,
         };
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert!(r.refusals().is_empty(), "{:?}", r.refusals());
@@ -634,6 +652,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert_eq!(
@@ -672,6 +691,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         let r = review(&mut x, &g, &pin(C), D).unwrap();
         assert_eq!(
@@ -711,6 +731,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert_eq!(
@@ -754,6 +775,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         let hash = |text: &str| {
             tehas_core::plugin::dist::sha256(&[(
@@ -846,6 +868,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         x.on("tar -xzOf", ok(pad));
         x.on("registry.npmjs.org", ok("a tarball"));
@@ -885,6 +908,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert_eq!(r.refusals().len(), 1, "{:?}", r.refusals());
@@ -913,6 +937,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         x.on("raw.githubusercontent.com/tehas-app/pad/", ok(pad));
         let r = review(&mut x, &g, &pin(C), C).unwrap();
@@ -937,6 +962,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         x.on("raw.githubusercontent.com/tehas-app/pad/", ok(other));
         let r = review(&mut x, &g, &pin(C), C).unwrap();
@@ -945,6 +971,129 @@ mod tests {
             [format!(
                 "dist/vendor/pad/pad.js: upstream git:github.com/tehas-app/pad@{commit}: its bytes are not the ones the manifest's vendor lists"
             )]
+        );
+    }
+
+    /// One vetted entry, as the signed list holds it, with the given
+    /// grant words.
+    fn vetted_entry(grants: &[&str]) -> vetted::Entry {
+        vetted::Entry {
+            repo: "tehas-app/tehas-plugin-floorplan".to_string(),
+            commit: C.to_string(),
+            dist_sha256: "0".repeat(64),
+            manifest_sha256: "0".repeat(64),
+            routes_sha256: None,
+            vendor: BTreeMap::new(),
+            wasm: BTreeMap::new(),
+            origins: None,
+            grants: grants.iter().map(|w| w.to_string()).collect(),
+            // The world word from `concat`, as the vetted module writes
+            // its own: the state labels keep their one owner.
+            policy: concat!("tehas", ":plugin@2.0.0").to_string(),
+            tests: "passed".to_string(),
+            blessed: false,
+            state: vetted::Word::Vetted,
+            at: "2026-12-01T00:00:00Z".to_string(),
+            by: "vet.yml".to_string(),
+            refusal: None,
+        }
+    }
+
+    /// The held words of the vetted entry are listed apart, under "needs
+    /// your grant": the turning-on never gives them, and the admin's own
+    /// grant does. The ordinary words are not listed there, a hook that
+    /// runs after is not held, and with no vetted entry no block appears.
+    #[test]
+    fn the_review_lists_the_held_words_of_a_vetted_entry_apart() {
+        let m = manifest(r#""product""#);
+        let (home, mut x) = good("review-held", &[("tehas-plugin.json", &m)]);
+        let entry = vetted_entry(&[
+            "view",
+            "hook:after:change.offered",
+            "hook:before:change.offered",
+            "phase:review",
+            "answer:review",
+        ]);
+        let get = vars(&[]);
+        let models = ModelFile { json: Value::Null };
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+            vetted: Some(&entry),
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        let text = r.text();
+        let at = text
+            .iter()
+            .position(|l| l == "needs your grant:")
+            .unwrap_or_else(|| panic!("no needs-your-grant block in {text:#?}"));
+        assert_eq!(
+            &text[at + 1..at + 4],
+            [
+                "  hook:before:change.offered",
+                "  phase:review",
+                "  answer:review"
+            ],
+            "{text:#?}"
+        );
+        assert!(
+            !text[at..]
+                .iter()
+                .any(|l| l.contains("hook:after") || l.contains("  view")),
+            "the ordinary words stay out of the block: {text:#?}"
+        );
+        // No vetted entry: no block, the review as it was.
+        let g = Given {
+            home: &home,
+            vetted: None,
+            ..g
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert!(
+            !r.text().iter().any(|l| l.contains("needs your grant")),
+            "{:?}",
+            r.text()
+        );
+    }
+
+    /// With no vetted entry the review text is the words it always
+    /// wrote, line for line: the held block and the turn-on's refusing
+    /// of non-grants change nothing for a host that runs no entry.
+    #[test]
+    fn the_review_text_of_a_host_with_no_vetted_entry_is_byte_unchanged() {
+        let m = manifest(r#""product""#);
+        let (home, mut x) = good("review-novetted", &[("tehas-plugin.json", &m)]);
+        let get = vars(&[]);
+        let models = ModelFile { json: Value::Null };
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+            vetted: None,
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert_eq!(
+            r.text(),
+            [
+                format!("floorplan {URL}@{C} (the pin)"),
+                "label: Floorplan; license: not given".to_string(),
+                "asks:".to_string(),
+                "  product (not granted): reads all of the product's code, read only, in every run"
+                    .to_string(),
+                format!(
+                    "dist/: sha256 {}",
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                ),
+                "to grant it, write:".to_string(),
+                format!("  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{C} product\""),
+                "not checked here: that the plugin's tests pass, which run in tehas plugin test"
+                    .to_string(),
+            ],
         );
     }
 
@@ -961,6 +1110,7 @@ mod tests {
             models: &models,
             names: &[],
             operator: None,
+            vetted: None,
         };
         let why = review(&mut x, &g, &pin(C), C).unwrap_err();
         assert_eq!(why, format!("the fetch of {C} failed: offline"));
