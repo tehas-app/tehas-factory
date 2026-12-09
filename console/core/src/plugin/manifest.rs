@@ -4500,6 +4500,18 @@ mod tests {
             "valid.json {}",
             v["requires"]
         );
+        // The schema's one line rule for `repo_id`, under the regex the
+        // reader's laws use: the fixture's id fits, a control and a line
+        // separator do not.
+        let line = regex::Regex::new(s["properties"]["repo_id"]["pattern"].as_str().unwrap())
+            .expect("the repo_id pattern compiles");
+        assert!(
+            line.is_match(v["repo_id"].as_str().unwrap()),
+            "valid.json repo_id"
+        );
+        assert!(!line.is_match("R_kg\u{7}DOH3xk7c"), "a control character");
+        assert!(!line.is_match("R_kg\u{2028}DOH3xk7c"), "a line separator");
+        assert!(!line.is_match("R_kg\u{85}DOH3xk7c"), "a C1 control");
         // The counter-fixture: the same manifest with the claim left out.
         let bytes = std::fs::read(format!("{dir}/no-claim.json")).expect("no-claim.json");
         let errs = read_embedded(&bytes, "obeyapanel", "obeya", "1.1").expect_err("no-claim.json");
