@@ -11,11 +11,15 @@
 //! run's commit in every call, never the clone's HEAD, which can move
 //! while the run reads; a revision that names another `HEAD`
 //! (`main-worktree/HEAD`, `ORIG_HEAD`) is refused. git runs
-//! with the settings of `crate::plugin::exec::local_git` (no config of
-//! the host or the system, `safe.directory` the clone alone, no hooks, no
-//! replaced objects), with no external diff and no text conversion, with
-//! literal pathspecs, and with no optional lock, so an answer writes
-//! nothing to the clone. The request's shapes are checked again before
+//! with the settings of `crate::plugin::exec::local_git` (the work tree
+//! the clone itself, no config of the host or the system,
+//! `safe.directory` the clone alone, no hooks, no replaced objects), with
+//! no external diff and no text conversion, with literal pathspecs, and
+//! with no optional lock, so an answer writes nothing to the clone. The
+//! pinned work tree and the argv (`--no-relative`, `--full-tree`) fix the
+//! path lines the sections and listings are read from: each path from
+//! the top of the clone, whatever `core.worktree` or `diff.relative` the
+//! clone's own config sets. The request's shapes are checked again before
 //! anything runs: a request the channel would refuse runs nothing.
 //!
 //! The left-out rules of `crate::plugin::narrow` hold for every answer at
@@ -125,10 +129,14 @@ fn default_branch(clone: &Path) -> Result<Answer, Reply> {
 /// `git.diff`: the diff of two commits, each section held to the left-out
 /// rules: a section that names a left-out path, or a path the rules
 /// cannot read, goes whole. Names are written as they are, not as octal,
-/// so a name that is not ASCII reads as itself. The argv pins every
-/// header line the sections are read from, whatever the clone's own
-/// config sets: the `a/` and `b/` prefixes, and a submodule as a section
-/// of its own.
+/// so a name that is not ASCII reads as itself. The argv and the pinned
+/// work tree fix the header and path lines the sections are read from:
+/// the `a/` and `b/` prefixes, each path from the top of the clone, and
+/// a submodule as a section of its own. The laws cover the clone's own
+/// prefixes, `diff.noprefix`, `diff.submodule`, `diff.relative` with and
+/// without a `core.worktree` that moves the work tree, and a few more
+/// diff and colour settings; a setting such as `diff.context` still
+/// changes the hunks.
 fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Result<Answer, Reply> {
     let (base, head) = (commit(clone, run, base)?, commit(clone, run, head)?);
     let out = ask(
@@ -140,6 +148,7 @@ fn diff(clone: &Path, run: &str, rules: &Rules, base: &str, head: &str) -> Resul
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
+            "--no-relative",
             "--no-renames",
             "--src-prefix=a/",
             "--dst-prefix=b/",
@@ -356,7 +365,7 @@ fn tree(clone: &Path, run: &str, rules: &Rules, rev: &str, path: &str) -> Result
             }
         }
     };
-    let out = ask(clone, &["ls-tree", "-z", &target])?
+    let out = ask(clone, &["ls-tree", "-z", "--full-tree", &target])?
         .ok_or_else(|| unavailable("git.tree: git listed no tree"))?;
     let mut entries = Vec::new();
     for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
@@ -412,6 +421,7 @@ fn blob(clone: &Path, rules: &Rules, sha: &str) -> Result<Answer, Reply> {
             "--all",
             "--raw",
             "-m",
+            "--no-relative",
             "--no-renames",
             "--no-abbrev",
             "--format=",
@@ -563,6 +573,7 @@ fn log(
         "--literal-pathspecs",
         "log",
         "--no-color",
+        "--no-relative",
         "--no-renames",
         "--no-abbrev",
         "--raw",

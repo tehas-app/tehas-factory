@@ -346,8 +346,13 @@ fn core_at(clone: &Clone, run: &str) -> CoreChannel {
 /// A channel whose end is the core's own, over `clone` under the default
 /// left-out rules and `added`, for a run that reads the commit `run`.
 fn core_ruled(clone: &Clone, run: &str, added: &[&str]) -> CoreChannel {
+    core_on(clone.dir.path(), run, added)
+}
+
+/// A channel whose end is the core's own, over the clone at `path`.
+fn core_on(path: &Path, run: &str, added: &[&str]) -> CoreChannel {
     let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
-    let path = clone.dir.path().to_path_buf();
+    let path = path.to_path_buf();
     let run = run.to_string();
     let added: Vec<String> = added.iter().map(|a| a.to_string()).collect();
     thread::spawn(move || {
@@ -1007,6 +1012,144 @@ fn git_diff_answers_the_same_whatever_else_the_clone_sets() {
         assert!(!diff_leaks(&changed), "{setting:?}: {changed}");
         assert_eq!(changed, plain, "{setting:?}");
     }
+}
+
+/// A clone at `<dir>/c` whose own config moves its work tree up to
+/// `<dir>`, so git would start in the directory `c/` of it, and sets
+/// `diff.relative`. Its two commits change the kept `c/kept.txt` and
+/// `top.txt` and the left-out `c/secrets/k`; its work tree changes all
+/// three after the last. `linked` makes the clone a linked work tree
+/// whose `.git` is a file, the settings in its own `config.worktree`.
+struct MovedTree {
+    dir: tempfile::TempDir,
+    before: String,
+    after: String,
+    /// The blob of `c/secrets/k` at the last commit.
+    secret: String,
+}
+
+impl MovedTree {
+    fn clone(&self) -> std::path::PathBuf {
+        self.dir.path().join("c")
+    }
+}
+
+fn moved_tree(linked: bool) -> MovedTree {
+    let dir = tempfile::tempdir().expect("a directory");
+    let repo = dir.path().join(if linked { "main" } else { "c" });
+    std::fs::create_dir(&repo).expect("a directory");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for text in ["one\n".to_string(), format!("{SECRET} two\n")] {
+        write(&repo, "c/secrets/k", &text);
+        write(&repo, "c/kept.txt", &text.replace(SECRET, "kept"));
+        write(&repo, "top.txt", &text.replace(SECRET, "top"));
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "A commit"]);
+    }
+    let before = git(&repo, &["rev-parse", "HEAD~1"]);
+    let after = git(&repo, &["rev-parse", "HEAD"]);
+    let secret = git(&repo, &["rev-parse", "HEAD:c/secrets/k"]);
+    let clone = dir.path().join("c");
+    let scope = if linked {
+        let at = clone.display().to_string();
+        git(&repo, &["worktree", "add", "-q", "--detach", &at, &after]);
+        git(&clone, &["config", "extensions.worktreeConfig", "true"]);
+        "--worktree"
+    } else {
+        "--local"
+    };
+    for path in ["c/secrets/k", "c/kept.txt", "top.txt"] {
+        write(&clone, path, &format!("{SECRET} three\n"));
+    }
+    let up = dir.path().display().to_string();
+    git(&clone, &["config", scope, "core.worktree", &up]);
+    git(&clone, &["config", scope, "diff.relative", "true"]);
+    MovedTree {
+        dir,
+        before,
+        after,
+        secret,
+    }
+}
+
+/// Every row over a [`moved_tree`]: the left-out `c/secrets/k` is absent
+/// from each answer, and the kept paths are named by their full path
+/// from the top of the clone, as a clone with no such settings names
+/// them.
+fn moved_tree_holds(m: &MovedTree) {
+    law(core_on(&m.clone(), &m.after, &["c/secrets/k"]), |e| {
+        let changed = diff(e, &m.before, &m.after).expect("a diff");
+        assert!(!changed.contains(SECRET), "{changed}");
+        assert!(!changed.contains("secrets"), "{changed}");
+        assert!(
+            changed.contains("diff --git a/c/kept.txt b/c/kept.txt\n"),
+            "{changed}"
+        );
+        assert!(changed.contains("diff --git a/top.txt b/top.txt\n"));
+        assert_eq!(
+            files(e, &m.after).expect("the files"),
+            ["c/kept.txt", "top.txt"]
+        );
+        let top: Vec<String> = tree(e, &m.after, "")
+            .expect("a tree")
+            .into_iter()
+            .map(|t| t.path)
+            .collect();
+        assert_eq!(top, ["c", "top.txt"]);
+        let inside: Vec<String> = tree(e, &m.after, "c")
+            .expect("a tree")
+            .into_iter()
+            .map(|t| t.path)
+            .collect();
+        assert!(inside.iter().any(|p| p == "c/kept.txt"), "{inside:?}");
+        assert!(
+            !inside.iter().any(|p| p.ends_with("secrets/k")),
+            "{inside:?}"
+        );
+        let changes: Vec<(String, bool)> = status(e)
+            .expect("the changes")
+            .into_iter()
+            .map(|c| (c.path, matches!(c.kind, ChangeKind::Modified)))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                ("c/kept.txt".to_string(), true),
+                ("top.txt".to_string(), true)
+            ]
+        );
+        let commits = log(e, &m.after, None, 10).expect("a log");
+        assert_eq!(commits.len(), 2);
+        for commit in &commits {
+            assert_eq!(commit.paths, ["c/kept.txt", "top.txt"], "{commit:?}");
+        }
+        assert_eq!(named(&log(e, &m.after, Some("c/secrets/k"), 5)), "refused");
+        assert_eq!(named(&show(e, &m.after, "c/secrets/k")), "refused");
+        assert_eq!(show(e, &m.after, "c/kept.txt"), Ok(b"kept two\n".to_vec()));
+        match blob(e, &m.secret) {
+            Err(Error::Refused(why)) => assert!(!why.contains(SECRET), "{why}"),
+            other => panic!("the left-out blob answered {other:?}"),
+        }
+        Ok(())
+    });
+}
+
+/// Law: a clone whose own `core.worktree` names the directory above it
+/// and whose own `diff.relative` is set moves no path of any row: a
+/// left-out `c/secrets/k` is answered by no `git.diff`, `git.files`,
+/// `git.tree`, `git.status`, `git.log`, `git.show` or `git.blob`, and the
+/// kept paths are named by their full path from the clone's top.
+#[test]
+fn no_row_moves_its_paths_whatever_work_tree_the_clone_names() {
+    moved_tree_holds(&moved_tree(false));
+}
+
+/// Law: the same for a clone that is a linked work tree, its `.git` a
+/// file, with `core.worktree` and `diff.relative` in its own
+/// `config.worktree`.
+#[test]
+fn no_row_moves_its_paths_whatever_work_tree_a_linked_clone_names() {
+    moved_tree_holds(&moved_tree(true));
 }
 
 /// Law: a revision that names a `HEAD` other than the leading `HEAD`

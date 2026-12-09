@@ -126,14 +126,18 @@ impl Exec for Host {
 }
 
 /// git on the clone with its fixed settings, then `args`: no replaced
-/// objects, `safe.directory` the clone alone, no hooks and no file system
-/// monitor, and (by [`Git::Local`]) no config of the host or the system.
+/// objects, the work tree the clone itself, `safe.directory` the clone
+/// alone, no hooks and no file system monitor, and (by [`Git::Local`]) no
+/// config of the host or the system. The work tree is an option, not a
+/// `-c core.worktree`, which the clone's own config overrides, so git
+/// starts at the top of the clone and names every path from there.
 pub fn local_git(clone: &Path, args: &[&str]) -> Cmd {
     let c = clone.display().to_string();
     let mut all = vec![
         "--no-replace-objects".to_string(),
         "-C".to_string(),
         c.clone(),
+        "--work-tree=.".to_string(),
         "-c".to_string(),
         format!("safe.directory={c}"),
         "-c".to_string(),
