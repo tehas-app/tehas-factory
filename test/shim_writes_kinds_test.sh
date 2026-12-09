@@ -73,10 +73,14 @@ shim label create tehas:ready --repo o/r
 t_eq "$(field 2)" "label create"
 t_eq "$(field 3)" "o/r"
 t_eq "$(field 4)" "-"
+shim label create tehas:ready --repo=o/r --color=0e8a16 --description=-x
+t_eq "$(field 2)" "label create"
+t_eq "$(field 3)" "o/r"
+t_eq "$(field 4)" "-"
 shim label edit tehas:ready --repo o/r
 t_eq "$(field 2)" "label edit"
 shim label delete tehas:ready -R o/r
 t_eq "$(field 2)" "label delete"
-t_eq "$(lines | wc -l)" 8
+t_eq "$(lines | wc -l)" 9
 
 t_done
