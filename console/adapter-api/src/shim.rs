@@ -190,6 +190,10 @@ pub const TICK: Duration = Duration::from_millis(500);
 /// The margin the host keeps at each hop of a call's deadline (10.9).
 const MARGIN: i64 = 1;
 
+/// The dispatcher's poll's fixed deadline, in seconds (10.9): the bound of
+/// every call a poll causes.
+const POLL_BOUND: i64 = 30;
+
 /// The cap of one served call, in seconds: the bound of the poll that
 /// caused it (10.9). The units pass the poll's remaining seconds in the
 /// frame's `until`, so a call whose caller gave no deadline is still
@@ -197,7 +201,7 @@ const MARGIN: i64 = 1;
 /// The call runs to the earlier of its own time and this, in the component
 /// as in the gate. One margin is spent on the way in, so the call has the
 /// rest, and a request inside it is left time enough to end before it.
-const SERVED_CALL_CAP: i64 = 30 - MARGIN;
+const SERVED_CALL_CAP: i64 = POLL_BOUND - MARGIN;
 
 /// The wall clock, seconds since the epoch: the component keeps none
 /// (10.2, "time is call input"), so the deadline is read by the host.
@@ -3112,10 +3116,30 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 
 /// The rule that holds a remote's URL to the site's hosts, on its own: the
 /// forms a remote may take, and the forms the gate's origin rule will not
-/// name, judged as the gate judges them.
+/// name, judged as the gate judges them. And the cap of a served call,
+/// held to the poll's bound less one margin.
 #[cfg(test)]
 mod laws {
-    use super::remote_holds;
+    use super::{cap, remote_holds, secs, MARGIN, POLL_BOUND, SERVED_CALL_CAP};
+
+    /// The values are written here, not read from the constants, so the
+    /// law moves only when the ruling does: a cap of the whole poll bound
+    /// leaves no margin for the way in.
+    #[test]
+    fn the_cap_of_a_served_call_is_the_poll_bound_less_one_margin() {
+        assert_eq!(POLL_BOUND, 30, "the poll's fixed deadline (10.9)");
+        assert_eq!(MARGIN, 1, "one margin at each hop (10.9)");
+        assert_eq!(SERVED_CALL_CAP, 29, "the cap keeps one margin of the poll");
+        assert_eq!(SERVED_CALL_CAP, POLL_BOUND - MARGIN);
+        let before = secs();
+        let end = cap(None).secs();
+        let after = secs();
+        assert!(
+            end >= before + 29 && end <= after + 29,
+            "a call with no deadline of its own ends 29 seconds on: {} past now",
+            end - before
+        );
+    }
 
     fn hosts(names: &[&str]) -> Vec<String> {
         names.iter().map(|h| (*h).to_string()).collect()
