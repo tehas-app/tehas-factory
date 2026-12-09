@@ -572,6 +572,17 @@ fn numbers_rule() -> String {
 /// factory holds no list of annexes to check a name against: whether an
 /// annex of a name is on the host is answered where the need runs, in
 /// industry (#4479).
+/// Caller input as a refusal shows it: as it is when it is on its
+/// grammar, else quoted with its controls escaped and cut to 64
+/// characters, so a broken or hostile value cannot shape the reason.
+fn shown(text: &str, plain: bool) -> String {
+    if plain {
+        text.to_string()
+    } else {
+        Value::from(text.chars().take(64).collect::<String>()).to_string()
+    }
+}
+
 fn is_annex_name(word: &str) -> bool {
     word != ANNEX
         && word.len() <= ANNEX_NAME_MAX
@@ -1011,8 +1022,9 @@ fn read_at(
     // fixed part is never one, and a release off the schema's
     // `<major>.<minor>` answers nothing a claim could be compared to.
     if let Some((annex, release)) = under {
+        let named = shown(annex, is_annex_name(annex));
         if !is_annex_name(annex) {
-            out.say(format!("read under {annex}: not an annex name"));
+            out.say(format!("read under {named}: not an annex name"));
         } else if PARTS.contains(&annex) {
             out.say(format!(
                 "read under {annex}: {annex} is a part, not an annex"
@@ -1020,8 +1032,8 @@ fn read_at(
         }
         if numbers(release, 2).is_none() {
             out.say(format!(
-                "read under {annex} at {}: not a release version, <major>.<minor>, {}",
-                Value::from(release.chars().take(64).collect::<String>()),
+                "read under {named} at {}: not a release version, <major>.<minor>, {}",
+                shown(release, false),
                 numbers_rule()
             ));
         }
@@ -1098,12 +1110,14 @@ fn read_at(
                 if let Some(claim) = o.get(ANNEX) {
                     match claim.as_object() {
                         None => out.say(format!(
-                            "requires.{ANNEX}: expected one key, {annex}, to the release version"
+                            "requires.{ANNEX}: expected one key, {}, to the release version",
+                            shown(annex, is_annex_name(annex))
                         )),
                         Some(keys) => {
                             if keys.len() != 1 {
                                 out.say(format!(
-                                    "requires.{ANNEX}: expected exactly one key, {annex}, and there are {}",
+                                    "requires.{ANNEX}: expected exactly one key, {}, and there are {}",
+                                    shown(annex, is_annex_name(annex)),
                                     keys.len()
                                 ));
                             }
@@ -1116,7 +1130,8 @@ fn read_at(
                                     ));
                                 } else if k != annex {
                                     out.say(format!(
-                                        "requires.{ANNEX}.{k}: the plugin is read under the annex {annex}"
+                                        "requires.{ANNEX}.{k}: the plugin is read under the annex {}",
+                                        shown(annex, is_annex_name(annex))
                                     ));
                                 }
                                 match v.as_str() {
@@ -1128,7 +1143,8 @@ fn read_at(
                                         numbers_rule()
                                     )),
                                     Some(s) if s != release => out.say(format!(
-                                        "requires.{ANNEX}.{k} {v}: not the annex release {release}"
+                                        "requires.{ANNEX}.{k} {v}: not the annex release {}",
+                                        shown(release, numbers(release, 2).is_some())
                                     )),
                                     Some(_) => {}
                                 }
@@ -4390,9 +4406,42 @@ mod tests {
             .expect_err("read under a name off the grammar");
         assert!(
             errs.iter()
-                .any(|e| e.contains("read under Obeya: not an annex name")),
+                .any(|e| e.contains("read under \"Obeya\": not an annex name")),
             "{errs:?}"
         );
+    }
+
+    /// Caller input off its grammar is quoted, escaped and cut in every
+    /// refusal that shows it, so a control character, a line feed or a
+    /// long text can never shape the reason.
+    #[test]
+    fn a_refusal_shows_caller_input_quoted_and_cut() {
+        let long = format!("1.1\n\u{1b}[31m{}", "x".repeat(200));
+        let one = set(&bare(), "requires", json!({"annex": {"obeya": "1.1"}}));
+        let none = set(&bare(), "requires", json!({"annex": {}}));
+        let two = set(
+            &bare(),
+            "requires",
+            json!({"annex": {"obeya": "1.1", "b": "1.1"}}),
+        );
+        let text = set(&bare(), "requires", json!({"annex": "obeya"}));
+        for (m, annex, release) in [
+            (&one, "obeya", long.as_str()),
+            (&one, "ob\u{1b}eya\n", "1.1"),
+            (&none, "ob\u{1b}eya\n", "1.1"),
+            (&two, "ob\u{1b}eya\n", "1.1"),
+            (&text, "ob\u{1b}eya\n", "1.1"),
+        ] {
+            let errs = read_embedded(m.as_bytes(), "demo", annex, release)
+                .expect_err("caller input off its grammar");
+            for e in &errs {
+                assert!(
+                    !e.chars().any(|c| c.is_control()),
+                    "a control character in {e:?}"
+                );
+                assert!(e.chars().count() < 400, "an uncut reason {e:?}");
+            }
+        }
     }
 
     /// std4 §11: the release the caller gives is its input, held to the
