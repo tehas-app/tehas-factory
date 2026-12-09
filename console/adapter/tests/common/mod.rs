@@ -8,7 +8,7 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tehas_adapter::config::Config;
@@ -633,6 +633,9 @@ pub struct ShimData {
     pub limits: StoreLimits,
     /// The time the call in flight was armed to end by.
     pub end: Option<At>,
+    /// The same end, shared, so a law reads it while the pass holds the
+    /// store.
+    pub armed: Arc<Mutex<Option<At>>>,
 }
 
 impl ShimData {
@@ -641,6 +644,7 @@ impl ShimData {
             files: Files::default(),
             limits: StoreLimitsBuilder::new().build(),
             end: None,
+            armed: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -676,6 +680,7 @@ impl Given for ShimData {
 
     fn bounded(&mut self, end: At) {
         self.end = Some(end);
+        *self.armed.lock().unwrap_or_else(|p| p.into_inner()) = Some(end);
     }
 
     fn ends_by(&self) -> Option<At> {

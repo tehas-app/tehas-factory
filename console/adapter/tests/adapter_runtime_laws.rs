@@ -314,6 +314,35 @@ fn the_releasing_of_a_handle_is_armed() {
 }
 
 #[test]
+fn the_releasing_of_a_handle_tells_the_store_its_bound() {
+    // The store's data is armed for the release as for any entry: its
+    // gate holds a request the destructor makes to the handle's bound,
+    // not to the late arm before it (the plain site's own call, some 29
+    // seconds), and counts what it sends from nothing.
+    let data = ShimData::new();
+    let armed = data.armed.clone();
+    let (_engine, adapter) = shim(data, Kind::Loop);
+    let view = adapter.until(At::new(secs() + 2));
+    let h = view.tickets(&full(), C).expect("the handle opens");
+    adapter.meter(); // the late arm, after the opening
+    let late = armed
+        .lock()
+        .expect("the record reads")
+        .expect("the late arm");
+    assert!(late.secs() > secs() + 20, "the late arm is the cap's");
+    drop(h);
+    let end = armed
+        .lock()
+        .expect("the record reads")
+        .expect("the release arms");
+    assert!(
+        end.secs() <= secs() + 2,
+        "the release told the store the handle's bound, not the late arm's: {} past now",
+        end.secs() - secs()
+    );
+}
+
+#[test]
 fn a_far_deadline_is_cut_at_the_cap_of_a_served_call() {
     // The poll's bound is the cap of the call it caused (10.9): a view
     // made an hour hence still ends its call at the cap, some 29

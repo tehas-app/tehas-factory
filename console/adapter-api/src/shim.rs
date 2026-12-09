@@ -337,9 +337,18 @@ struct Pass<T: 'static> {
 /// the epoch that cuts the component there. `until` is the handle's or the
 /// site's, the one the ports' deadline laws already hold the call to.
 fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>) {
-    let end = cap(until);
-    pass.store.data_mut().bounded(end);
+    let end = bound_data(pass.store.data_mut(), until);
     pass.store.set_epoch_deadline(ticks_of(end));
+}
+
+/// The store's data told the bound of the call now entering, the end
+/// `bound_pass` arms: its gate holds a request to that end and counts
+/// what the call sends from nothing. A request the host makes itself (a
+/// sink's) is held and counted so too.
+fn bound_data<T: Given>(data: &mut T, until: Option<At>) -> At {
+    let end = cap(until);
+    data.bounded(end);
+    end
 }
 
 /// One pass's instance of an adapter: its `Site`, which makes the
@@ -453,6 +462,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 until: self.until,
                 trapped: Cell::new(0),
                 past: Cell::new(0),
+                arm: bound_pass::<T>,
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
@@ -643,17 +653,19 @@ struct Handle<T: 'static> {
     until: Option<At>,
     trapped: Cell<u32>,
     past: Cell<u32>,
+    /// `bound_pass` of the store's data, kept where the handle is made:
+    /// `Drop` may not name the store's `Given`, and the release is armed
+    /// as every other entry is.
+    arm: fn(&mut Pass<T>, Option<At>),
 }
 
 impl<T> Drop for Handle<T> {
     fn drop(&mut self) {
         let mut pass = lock(&self.pass);
         // The release runs the adapter's destructor: an entry like any
-        // other, so it is armed to the same bound as the calls of its own
-        // view. The bound cannot be passed here: `bound_pass` needs the
-        // store's `Given`, which `Drop` may not name, so the epoch is
-        // armed directly.
-        pass.store.set_epoch_deadline(ticks_of(cap(self.until)));
+        // other, so its store and its epoch are armed to the same bound
+        // as the calls of its own view.
+        (self.arm)(&mut pass, self.until);
         // A trapped instance cannot drop it; the pass ends with the
         // instance either way.
         let _ = self.handle.resource_drop(&mut pass.store);
@@ -716,8 +728,8 @@ impl<T: Given + Send + 'static> Handle<T> {
     }
 
     /// A call of the handle's resource, as it answered, or how it gave
-    /// none. It counts nothing itself: its callers count a fault through
-    /// `failed`. An answer past `ANSWER` leaves the instance as a trap
+    /// none. It counts nothing itself: its callers read a fault through
+    /// `failed_at`. An answer past `ANSWER` leaves the instance as a trap
     /// does: wasmtime enters it no more, and later calls trap.
     fn raw<W>(&self, call: Call<'_, T, W>) -> Result<Result<W, w::Outcome>, Fault> {
         let mut pass = lock(&self.pass);
@@ -774,8 +786,10 @@ impl<T: Given + Send + 'static> Handle<T> {
     }
 
     /// `Cites::cite`: a cite the world does not hold, or a call that gave
-    /// no answer, names nothing; how it gave none, a trap or an answer
-    /// past `ANSWER`, is counted as a counted read counts it.
+    /// no answer, names nothing; how it gave none is read through
+    /// `failed_at`, as a counted read reads it: a cut past the deadline
+    /// is no fault of the adapter's, a trap or an answer past `ANSWER`
+    /// before it is counted.
     fn cite(&self, what: &Cite, call: CiteCall<T, String>) -> String {
         let Some(what) = to::cite(what) else {
             return String::new();
@@ -784,22 +798,22 @@ impl<T: Given + Send + 'static> Handle<T> {
             Ok(Ok(text)) => text,
             Ok(Err(_)) => String::new(),
             Err(fault) => {
-                self.failed(&fault);
+                self.failed_at(&fault);
                 String::new()
             }
         }
     }
 
     /// `Cites::link`: None where the call gave no answer or its link does
-    /// not read; how it gave none, a trap or an answer past `ANSWER`, is
-    /// counted as a counted read counts it.
+    /// not read; how it gave none is read through `failed_at`, as `cite`
+    /// reads it.
     fn link(&self, what: &Cite, call: CiteCall<T, Option<String>>) -> Option<WebLink> {
         let what = to::cite(what)?;
         let link = match self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
             Ok(Ok(link)) => link?,
             Ok(Err(_)) => return None,
             Err(fault) => {
-                self.failed(&fault);
+                self.failed_at(&fault);
                 return None;
             }
         };
@@ -816,12 +830,15 @@ impl<T: Http + Given + Send + 'static> Handle<T> {
     /// `Unread(TooLarge)` and writes nothing, as is one the gate cut at its
     /// cap; a writer that will not take the bytes is `Unread(Malformed)`,
     /// as the ports' fake answers. At or past the handle's deadline it is
-    /// not sent.
+    /// not sent. The store's data is told the handle's bound first, as at
+    /// every entry, so the request is held to it and counted on its own.
     fn sink(&self, req: wh::Outbound, limit: u64, into: &mut dyn std::io::Write) -> Did {
         past(self.until)?;
         let answer = {
             let mut pass = lock(&self.pass);
-            pass.store.data_mut().request(req)
+            let data = pass.store.data_mut();
+            bound_data(data, self.until);
+            data.request(req)
         };
         let answer = answer.map_err(sink_error)?;
         if answer.status != 200 {
@@ -1910,8 +1927,8 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
     }
 
     /// The method has no failure: a call that gave no answer, or an answer
-    /// any of whose items does not read, gives none. How it gave none, a
-    /// trap or an answer past `ANSWER`, is counted as a read counts it.
+    /// any of whose items does not read, gives none. How it gave none is
+    /// read through `failed_at`, as a read reads it.
     fn attachments_in(&self, text: &str) -> Vec<Attachment> {
         let text = text.to_string();
         match self.0.raw(Box::new(move |g, s, h| {
@@ -1920,7 +1937,7 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
             Ok(Ok(found)) => from::list(found, from::attachment).unwrap_or_default(),
             Ok(Err(_)) => Vec::new(),
             Err(fault) => {
-                self.0.failed(&fault);
+                self.0.failed_at(&fault);
                 Vec::new()
             }
         }
