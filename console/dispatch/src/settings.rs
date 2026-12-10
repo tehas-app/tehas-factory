@@ -59,8 +59,9 @@ pub struct Settings {
     /// TEHAS_WORKSPACE_KEEP_DAYS: the days a kept workspace of an open issue
     /// waits after its last use before the sweep takes it.
     pub keep_days: u64,
-    /// TEHAS_DRIVER=lean: a start no driver label chose runs lean, and
-    /// `tehas:classic` is the choice against it.
+    /// The driver of a start no driver label chose: lean, the release's one
+    /// driver and the rules' default. A line of classic is refused by
+    /// [`Settings::refused`] before the poll reads GitHub.
     pub driver_default: Driver,
     /// The `lean` feature is on: since 2.2 it is, unless the settings say
     /// `TEHAS_LEAN=off`, which [`Settings::refused`] stops before the poll
@@ -132,7 +133,7 @@ impl Settings {
             .unwrap_or(false),
             libexec: s("libexec", "/home/tehas/tehas/libexec"),
             keep_days: n("TEHAS_WORKSPACE_KEEP_DAYS", 7).max(1) as u64,
-            driver_default: Driver::default_of(&s("TEHAS_DRIVER", "classic")),
+            driver_default: Driver::default_of(&s("TEHAS_DRIVER", "lean")),
             // Lean is the only driver since 2.2: unset is on, and the rules
             // default exports `1`. `off` is refused before the poll reads this.
             lean: tehas_core::features::on_in("lean", &|k| {
@@ -154,6 +155,15 @@ impl Settings {
         let driver = v.get("TEHAS_DRIVER").and_then(Value::as_str).unwrap_or("");
         if !driver.is_empty() && Driver::named(driver).is_none() {
             return Some("TEHAS_DRIVER is not valid: expected classic or lean".into());
+        }
+        // Classic keeps its name in the rules file as an inert word, and a
+        // line that asks for it is refused the way the core load refuses it,
+        // so a host cannot reach classic through the poll's own settings.
+        if driver == Driver::Classic.word() {
+            return Some(
+                "TEHAS_DRIVER is classic and lean has been the only driver since 2.2: take the line out or set it to lean"
+                    .into(),
+            );
         }
         // Lean is the only driver since 2.2: the switch has no off state, and
         // the load refuses a line of `off`; a run with no load before it must
@@ -292,13 +302,22 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_is_classic_unless_the_setting_says_lean() {
+    fn the_driver_is_lean_and_a_line_of_classic_is_refused() {
         let default = |v: Value| Settings::parse(&v).driver_default;
-        assert_eq!(default(json!({})), Driver::Classic);
-        assert_eq!(default(json!({"TEHAS_DRIVER": "classic"})), Driver::Classic);
+        // Lean is the release's one driver: an unset value, an empty one,
+        // and the word lean all answer lean.
+        assert_eq!(default(json!({})), Driver::Lean);
+        assert_eq!(default(json!({"TEHAS_DRIVER": ""})), Driver::Lean);
         assert_eq!(default(json!({"TEHAS_DRIVER": "lean"})), Driver::Lean);
+        assert_eq!(Settings::refused(&json!({})), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": ""})), None);
         assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "lean"})), None);
-        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "classic"})), None);
+        // The word stays in the rules file as an inert name, and a line that
+        // asks for it is refused with the 2.2 line, as the core load does.
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_DRIVER": "classic"})).as_deref(),
+            Some("TEHAS_DRIVER is classic and lean has been the only driver since 2.2: take the line out or set it to lean")
+        );
         for bad in ["Lean", "work-lean", " lean"] {
             assert_eq!(
                 Settings::refused(&json!({"TEHAS_DRIVER": bad})).as_deref(),

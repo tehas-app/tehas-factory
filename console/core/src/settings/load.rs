@@ -1991,9 +1991,11 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_default_is_classic_and_a_line_of_classic_is_refused() {
-        assert_eq!(loads(&[]).text("TEHAS_DRIVER"), "classic");
-        assert_eq!(loads(&["TEHAS_DRIVER="]).text("TEHAS_DRIVER"), "classic");
+    fn the_driver_default_is_lean_and_a_line_of_classic_is_refused() {
+        // Lean is the release's one driver: an unset value, an empty one,
+        // and the word lean all load as lean.
+        assert_eq!(loads(&[]).text("TEHAS_DRIVER"), "lean");
+        assert_eq!(loads(&["TEHAS_DRIVER="]).text("TEHAS_DRIVER"), "lean");
         assert_eq!(loads(&["TEHAS_DRIVER=lean"]).text("TEHAS_DRIVER"), "lean");
         // The word stays in the rules file as an inert name, and a line that
         // asks for it is refused the way a line of `TEHAS_LEAN=off` is.

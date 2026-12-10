@@ -55,14 +55,13 @@ impl Driver {
         }
     }
 
-    /// The instance's default driver, of the value of `TEHAS_DRIVER`: lean
-    /// only when it says lean. The load refuses any other word.
-    pub fn default_of(setting: &str) -> Driver {
-        if setting == Driver::Lean.word() {
-            Driver::Lean
-        } else {
-            Driver::Classic
-        }
+    /// The instance's default driver, of the value of `TEHAS_DRIVER`: lean,
+    /// whatever it is. An explicit line of classic is refused by both the
+    /// core load and the dispatcher's settings, so this can no longer be
+    /// given one; what reaches it is an unset value, an empty one, and the
+    /// word lean, and all resolve to lean.
+    pub const fn default_of(_setting: &str) -> Driver {
+        Driver::Lean
     }
 
     /// The driver a record binds: since 2.2 a record that names none is
@@ -114,10 +113,11 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_lean_only_when_the_setting_says_lean() {
-        assert_eq!(Driver::default_of("lean"), Driver::Lean);
-        for other in ["", "classic", "Lean"] {
-            assert_eq!(Driver::default_of(other), Driver::Classic, "{other}");
+    fn the_default_resolves_to_lean_for_every_value_the_setting_can_have() {
+        // An explicit line of classic never reaches here: both settings
+        // loads refuse it. Every value left is lean.
+        for value in ["", "lean", "classic", "Lean", "work-lean"] {
+            assert_eq!(Driver::default_of(value), Driver::Lean, "{value}");
         }
     }
 

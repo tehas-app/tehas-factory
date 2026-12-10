@@ -641,8 +641,8 @@ t_contains "$t_out" "tehas: TEHAS_DESIGN is not valid: expected beesknees26 or p
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
-t_case "the default driver is classic, lean loads, and a line of classic is refused"
-for pair in "|classic" "TEHAS_DRIVER=|classic"; do
+t_case "the default driver is lean, lean loads, and a line of classic is refused"
+for pair in "|lean" "TEHAS_DRIVER=|lean"; do
   t_instance "${T_MINIMAL[@]}" "${pair%%|*}"
   t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER]\""
   t_eq "$t_out" "rc=0 [${pair#*|}]"
