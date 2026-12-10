@@ -1745,17 +1745,20 @@ fn lists_laws() {
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("lists", &laws, Some(s));
+    // The held counts are the recordings' own. The list: 5 tickets, in
+    // tests/recorded/five/list.json. The history of ticket 7: 10 events,
+    // in tests/recorded/issue-7/history.json.
     score.law("past_the_bound_is_unread", || {
         let mut h = open!("lists", s.tickets(&full(), C));
-        laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 3)
+        laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 5)
     });
     score.law("last_n_is_never_cut", || {
         let mut h = open!("lists", s.tickets(&full(), C));
-        laws::lists::last_n_is_never_cut(|win| h.history(&k(7), win, None), 5)
+        laws::lists::last_n_is_never_cut(|win| h.history(&k(7), win, None), 10)
     });
     score.law("more_is_exact", || {
         let mut h = open!("lists", s.tickets(&full(), C));
-        laws::lists::more_is_exact(|win| h.history(&k(7), win, None), 5)
+        laws::lists::more_is_exact(|win| h.history(&k(7), win, None), 10)
     });
     score.end();
 }
