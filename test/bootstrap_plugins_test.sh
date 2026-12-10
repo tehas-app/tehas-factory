@@ -19,6 +19,7 @@ t_stub getent 'line=$(grep "^$2:" "$T/db/$1") || exit 2; printf "%s\n" "$line"'
 t_stub groupadd 'n=$(($(wc -l <"$T/db/group") + 900)); echo "${!#}:x:$n:" >>"$T/db/group"'
 t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; do [ "$1" != --comment ] || c=$2; shift; done
 echo "$1:x:$n:$n:$c:/nonexistent:/usr/sbin/nologin" >>"$T/db/passwd"; echo "$1:x:$n:" >>"$T/db/group"'
+t_stub gpasswd '[ -n "$2" ] && awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
 t_stub usermod 'sed -i -e "/^$2:/{s/:\$/:$3/;t" -e "s/\$/,$3/}" "$T/db/group"'
 # runuser runs the command as the user it names: test -O below answers for that
 # user, and timeout runs what it is given.
@@ -66,7 +67,7 @@ getent_db() { grep "^$2:" "$db/$1" | cut -d: -f"$3"; }
 # What the host holds: every account, group, owner and file of the part.
 state() { cat "$db/passwd" "$db/group"; grep -r . "$db/own" "$etc" | sort; }
 # What a run changed; asking about a unit changes nothing.
-changes() { for c in useradd groupadd usermod chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
+changes() { for c in useradd groupadd usermod gpasswd chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
 
 a=$(id_of "$T/srv/a")
 b=$(id_of "$T/srv/a-3p")
@@ -74,8 +75,7 @@ b=$(id_of "$T/srv/a-3p")
 t_case "plugins makes the users, the group, the directories, the units and the rule of an instance"
 fresh
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 0
-t_eq "$(cat "$etc/tehas/instances/$a")" "$T/srv/a"
+t_eq "$t_rc:$(cat "$etc/tehas/instances/$a")" "0:$T/srv/a"
 t_eq "$(getent_db passwd "tehas-ad-$a" 5)" "tehas ad $a"
 t_eq "$(getent_db passwd "tehas-op-$a" 7)" /usr/sbin/nologin
 t_eq "$(getent_db group "tehas-$a" 4)" alice
@@ -123,12 +123,9 @@ t_eq "$(t_calls runuser | cut -d' ' -f1-5)" "-u alice -- timeout 10
 t_contains "$(t_calls runuser)" "test -O $T/srv/a"
 
 t_case "plugins run again changes nothing"
-before=$(state)
-rm -f "$T"/calls/*
+before=$(state) && rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 0
-t_eq "$(changes)" ""
-t_eq "$(state)" "$before"
+t_eq "$t_rc:$(changes):$(state)" "0::$before"
 t_eq "$(t_calls systemctl)" "show tehas-ad-$a.service -p NeedDaemonReload
 show tehas-op-$a.service -p NeedDaemonReload
 show tehas-af-$a.timer -p NeedDaemonReload
@@ -144,14 +141,12 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "could not enable the units of the instance $a"
 rm -f "$T/enable-fails" "$T"/calls/*
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 0
-t_eq "$(changes)" "daemon-reload
+t_eq "$t_rc:$(changes)" "0:daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 sed -i "/^tehas-op-$a.service\$/d" "$db/enabled"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 0
-t_eq "$(changes)" "daemon-reload
+t_eq "$t_rc:$(changes)" "0:daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice"
@@ -164,8 +159,7 @@ echo "# an older line" >>"$etc/systemd/system/tehas-op-$a.service"
 echo "# an older line" >>"$etc/systemd/system/tehas-af-$a.timer"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 0
-t_eq "$(changes)" "daemon-reload
+t_eq "$t_rc:$(changes)" "0:daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer
 try-restart tehas-af-$a.timer tehas-op-$a.service"
 t_lacks "$(cat "$etc/systemd/system/tehas-op-$a.service")" "an older line"
@@ -177,20 +171,21 @@ t_run "$bootstrap plugins alice"
 echo "tehas-op-$a.service" >"$db/stale"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 0
-t_eq "$(changes)" "daemon-reload
+t_eq "$t_rc:$(changes)" "0:daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer
 try-restart tehas-op-$a.service"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice"
 t_eq "$(changes)" ""
 
-t_case "the runner of the instance's units runs only its three verbs"
+t_case "the runner of the instance's units runs only its three verbs, and only on the instance's own units"
 fresh
-t_run '. <(sed -n "/^plugin_units_do()/,/^}/p" "$T_ROOT/bootstrap.sh")
-plugin_units_do try-restart u || exit 1
-for ask in daemon-reload "enable u" "stop u" "is-enabled u" try-restart; do ! plugin_units_do $ask || exit 1; done'
-t_eq "$t_rc:$(t_calls systemctl)" "0:try-restart u"
+t_run '. <(sed -n "/^plugin_unit_names=/p;/^plugin_units_do()/,/^}/p" "$T_ROOT/bootstrap.sh"); plug_id='"$a"' o=tehas-op-'"$a"'.service
+plugin_units_do try-restart tehas-af-'"$a"'.service tehas-af-'"$a"'.timer "$o" tehas-ad-'"$a"'.service && plugin_units_do enable --now "$o" && plugin_units_do is-enabled --quiet "$o" || exit 1
+for ask in daemon-reload "enable $o" "stop $o" "is-enabled $o" try-restart "is-enabled --quiet" "try-restart $o ssh.service" "enable --now tehas-op-'"$b"'.service" "try-restart tehas-op-'"$a"'.socket"; do ! plugin_units_do $ask || exit 1; done; for plug_id in "*" "" "'"$a"'*" "x'"$a"'"; do ! plugin_units_do try-restart "tehas-ad-$plug_id.service" || exit 1; done'
+t_eq "$t_rc:$(t_calls systemctl)" "0:try-restart tehas-af-$a.service tehas-af-$a.timer tehas-op-$a.service tehas-ad-$a.service
+enable --now tehas-op-$a.service
+is-enabled --quiet tehas-op-$a.service"
 
 t_case "two instances in either order, each twice, keep a user, group, unit and owner of their own"
 for order in "alice bob" "bob alice"; do
@@ -243,8 +238,7 @@ for planted in "group:the group tehas-ad-$a is there without its account" \
     unit) sed -i 1d "$etc/systemd/system/tehas-af-$a.timer" ;;
     dir) echo "1002 1002 750" >"$db/own/$(printf %s "$var/tehas/$a/view" | tr / %)" ;;
   esac
-  before=$(state)
-  rm -f "$T"/calls/*
+  before=$(state) && rm -f "$T"/calls/*
   t_run "$bootstrap plugins alice"
   t_eq "$t_rc" 1
   t_contains "$t_out" "${planted#*:}"
@@ -272,16 +266,14 @@ t_run "$bootstrap plugins alice"
 mv "$T/srv/a" "$T/srv/moved"
 instance alice "$T/srv/moved"
 own "$T/srv/moved" "1001 1001 755"
-before=$(state)
-rm -f "$T"/calls/*
+before=$(state) && rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice"
 t_eq "$t_rc" 1
 t_contains "$t_out" "--move $a $T/srv/moved"
 t_eq "$(state)" "$before"
 t_eq "$(changes)" ""
 t_run "$bootstrap plugins alice --move $a $T/srv/moved"
-t_eq "$t_rc" 0
-t_eq "$(cat "$etc/tehas/instances/$a")" "$T/srv/moved"
+t_eq "$t_rc:$(cat "$etc/tehas/instances/$a")" "0:$T/srv/moved"
 t_eq "$(ls "$etc/tehas/instances")" "$a"
 t_contains "$(cat "$etc/systemd/system/tehas-ad-$a.service")" " -$T/srv/moved"
 t_eq "$(t_calls useradd)$(t_calls groupadd)" ""
@@ -325,8 +317,7 @@ t_eq "$([ -e "$etc/tehas/instances/$a" ] && echo there)" ""
 fresh
 t_run "$bootstrap plugins alice"
 instance bob "$T/srv/a"
-before=$(state)
-rm -f "$T"/calls/*
+before=$(state) && rm -f "$T"/calls/*
 t_run "$bootstrap plugins bob"
 t_eq "$t_rc" 1
 t_contains "$t_out" "$T/srv/a is not bob's"
@@ -339,11 +330,10 @@ t_run "$bootstrap plugins alice"
 instance bob "$T/srv/a"
 for gone in "$T/srv/a" "$var/tehas/$a/view"; do
   rm -rf "$gone"
-  before=$(state)
-  rm -f "$T"/calls/*
+  before=$(state) && rm -f "$T"/calls/*
   t_run "$bootstrap plugins bob"
   t_eq "$t_rc" 1
-  t_contains "$t_out" "$T/srv/a is gone, and neither the rule nor the view of the instance $a is bob's"
+  t_contains "$t_out" "$T/srv/a is gone, and neither the rule nor the view of the instance $a is bob's, so it is not the instance of bob. If that instance is gone for good, clear it as host/docs/bootstrap.md gives"
   t_eq "$(changes)" ""
   t_eq "$(state)" "$before"
 done
@@ -355,12 +345,24 @@ for gone in "" "$etc/sudoers.d/tehas-$a" "$var/tehas/$a/view"; do
   rm -f "$etc/sudoers.d/tehas-$a"
 done
 
+t_case "an instance whose directory and view are gone is not taken by a user who makes the directory again"
+fresh
+t_run "$bootstrap plugins alice"
+rm -rf "$T/srv/a" "$var/tehas/$a/view" && mkdir "$T/srv/a" && own "$T/srv/a" "1002 1002 755" && instance bob "$T/srv/a"
+before=$(state) && rm -f "$T"/calls/*
+t_run "$bootstrap plugins bob"
+t_eq "$t_rc:$(changes):$(state)" "1::$before"
+t_contains "$t_out" "remove the rule $etc/sudoers.d/tehas-$a; stop and remove the units tehas-ad-$a.service, tehas-af-$a.service, tehas-af-$a.timer and tehas-op-$a.service; remove $var/tehas/$a; take every member out of the group tehas-$a (gpasswd -M '' tehas-$a); remove the users tehas-ad-$a and tehas-op-$a; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$a, with no members, since a freed group id is handed to the next group made; then remove the record $etc/tehas/instances/$a. With the group kept, $T/srv/a is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$a-gone tehas-$a, which keeps its id taken, then run this again; or make the instance at another path"
+# Root gives bob the directory and a view: the instance moves to bob, and alice, an empty member and a member named * leave its group.
+mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,,*/" "$db/group"
+t_run "cd $T && $bootstrap plugins bob"
+t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its programs that run now keep the group tehas-$a until they end, and with it $var/tehas/$a/fetch and $var/tehas/$a/staged; loginctl terminate-user alice ends its user manager, user@1001.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$a that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$a -perm -2000 -user alice -print); bootstrap ends none of them" <<<"$t_out")" "0:bob:bob:1"
+
 t_case "the pointer is read as the user, trimmed as the settings trim it, and only from a regular file"
 fresh
 printf ' \t%s\t \nsecond line\n' "$T/srv/a" >"$T/alice/.config/tehas/instance-dir"
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 0
-t_eq "$(cat "$etc/tehas/instances/$a")" "$T/srv/a"
+t_eq "$t_rc:$(cat "$etc/tehas/instances/$a")" "0:$T/srv/a"
 fresh
 rm "$T/alice/.config/tehas/instance-dir"
 mkfifo "$T/alice/.config/tehas/instance-dir"
@@ -438,8 +440,7 @@ fresh
 mkdir -p "$T/alice/tehas"
 ln -s /usr/bin "$T/alice/tehas/libexec"
 t_run "$bootstrap plugins alice"
-t_eq "$t_rc" 1
-t_eq "$(changes)" ""
+t_eq "$t_rc:$(changes)" "1:"
 
 t_case "a link among the view root's parents stops the run"
 fresh
@@ -528,8 +529,7 @@ printf 'ID=ubuntu\nVERSION_ID="26.04"\n' >"$T/os-ubuntu"
 T_ENV+=(BOOTSTRAP_OS_RELEASE="$T/os-ubuntu")
 echo "tehas-ad-$a:x:500:500:someone else:/:/bin/sh" >>"$db/passwd"
 t_run "$bootstrap root alice --root-only"
-t_eq "$t_rc" 1
-t_eq "$(t_calls apt-get)" ""
+t_eq "$t_rc:$(t_calls apt-get)" "1:"
 # What changed while the packages went in is checked again before the part is made.
 fresh
 t_stub apt-get "mkdir -p '$var/tehas' && echo '0 0 775' >'$db/own/$(printf %s "$var/tehas" | tr / %)'"
