@@ -11,7 +11,8 @@
 //! `Refused(Invalid)`; a method no port has is `Refused(Unsupported)`.
 //! The token handle a call lends is live on the connection's desk while
 //! the call runs and dropped when it ends (10.4, `lend`); one that does
-//! not read refuses the call.
+//! not read refuses the call. So are the links a board call carries
+//! (10.2): the adapter's `Join` reads them through `Desk::links`.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
@@ -28,7 +29,7 @@ use tehas_ports as p;
 use crate::caller::{end_of, CALL_WAIT};
 use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
-use crate::lend::{handle_of, Desk};
+use crate::lend::{handle_of, links_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -722,15 +723,21 @@ impl Peer<'_> {
         self.desk.stream(call, bytes)
     }
 
-    /// One call with the token it lent, if any, live on the desk while it
-    /// runs and dropped when it ends. A token entry that does not read
-    /// refuses the call before anything runs.
+    /// One call with the token it lent and the links it carried, if any,
+    /// live on the desk while it runs and dropped when it ends. A token or
+    /// links entry that does not read refuses the call before anything
+    /// runs.
     fn lent(&mut self, call: u64, body: &Body) -> Answer {
+        let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
         let lent = match body.get("token") {
             None => None,
-            Some(item) => Some(handle_of(&item).ok_or(p::Outcome::Refused(p::Refusal::Invalid))?),
+            Some(item) => Some(handle_of(&item).ok_or_else(invalid)?),
         };
-        self.desk.open(call, lent, None);
+        let links = match body.get("links") {
+            None => None,
+            Some(item) => Some(links_of(&item).ok_or_else(invalid)?),
+        };
+        self.desk.open(call, lent, links);
         let answer = self.answer(body);
         self.desk.close();
         answer

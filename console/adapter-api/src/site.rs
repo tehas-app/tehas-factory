@@ -28,7 +28,7 @@ use tehas_ports as p;
 
 use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
-use crate::lend::{handle_item, Book};
+use crate::lend::{handle_item, links_item, Book};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -109,6 +109,26 @@ impl SiteView {
     ) -> p::Got<(Wire, Vec<u8>)> {
         let mut link = self.link();
         self.over(&mut link, port, method, args, None)
+    }
+
+    /// The links entry of a call on `port`: a board call's alone, read
+    /// from the book before the call takes the link, so a slow read holds
+    /// no other call and ages no connection. With no book it is
+    /// same-item. A book that cannot be read answers as a server that
+    /// failed, and links past the bound as too large: either way nothing
+    /// is sent, and the connection stays in step.
+    fn links_for(&self, port: Port) -> p::Got<Option<Wire>> {
+        if port != Port::Board {
+            return Ok(None);
+        }
+        let book = match &self.inner.book {
+            None => Book::SameItem,
+            Some(book) => book.book().map_err(|_| p::Outcome::Unavailable {
+                why: p::Passing::Server,
+                sent: p::Sent::No,
+            })?,
+        };
+        links_item(&book).map(Some)
     }
 
     fn link(&self) -> std::sync::MutexGuard<'_, Link> {
@@ -205,16 +225,24 @@ impl SiteView {
         Ok(())
     }
 
-    /// One `open` on the link: the handle's number and the connection it
-    /// belongs to.
-    fn open_on(&self, link: &mut Link, port: Port, by: &Wire, caller: p::Caller) -> p::Got<Opened> {
-        let args = vec![
+    /// One `open` on the link, with the `links` of a board's: the
+    /// handle's number and the connection it belongs to.
+    fn open_on(
+        &self,
+        link: &mut Link,
+        port: Port,
+        by: &Wire,
+        caller: p::Caller,
+        links: Option<Wire>,
+    ) -> p::Got<Opened> {
+        let mut args = vec![
             ("by".to_string(), by.clone()),
             (
                 "caller".to_string(),
                 Wire::Text(caller.as_str().to_string()),
             ),
         ];
+        args.extend(links.map(|l| ("links".to_string(), l)));
         match self.over(link, port, "open", args, None)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
@@ -511,9 +539,10 @@ impl AdapterSite {
             return Err(p::Outcome::Forbidden);
         }
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let links = self.view.links_for(port)?;
         let opened = {
             let mut link = self.view.link();
-            self.view.open_on(&mut link, port, &by, caller)?
+            self.view.open_on(&mut link, port, &by, caller, links)?
         };
         Ok(Box::new(Remote {
             view: self.view.clone(),
@@ -660,6 +689,7 @@ impl Remote {
         mut entries: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
     ) -> p::Got<(Wire, Vec<u8>)> {
+        let links = self.view.links_for(self.port)?;
         let mut link = self.view.link();
         let on = if held { self.confirm(&mut link)? } else { None };
         self.view.ready(&mut link)?;
@@ -674,13 +704,18 @@ impl Remote {
         let number = {
             let mut handle = self.handle.lock().expect("one lock, never across a wait");
             if handle.generation != link.generation {
-                *handle = self
-                    .view
-                    .open_on(&mut link, self.port, &self.by, self.caller)?;
+                *handle = self.view.open_on(
+                    &mut link,
+                    self.port,
+                    &self.by,
+                    self.caller,
+                    links.clone(),
+                )?;
             }
             handle.number
         };
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
+        entries.extend(links.map(|l| ("links".to_string(), l)));
         self.view
             .over(&mut link, self.port, method, entries, max_bytes)
     }
@@ -712,7 +747,7 @@ impl Remote {
             _ => {
                 let ask = self
                     .view
-                    .open_on(link, Port::CodeHost, &self.by, self.caller)?;
+                    .open_on(link, Port::CodeHost, &self.by, self.caller, None)?;
                 let number = ask.number;
                 confirmed.ask = Some(ask);
                 number

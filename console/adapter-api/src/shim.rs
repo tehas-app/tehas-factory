@@ -498,9 +498,11 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// `imports::check` before it makes the pass's instance; that loader
     /// joins with the adapter host (#3339). `linker` answers the world's
     /// imports alone: a component that asks for more than the host gives
-    /// is refused before any of its code runs. `links` are the host's
-    /// (`Links`, which the caller's store answers): the `Join` that answers
-    /// a board the adapter leaves to the host reads them. `pin` is the
+    /// is refused before any of its code runs. `links` are the caller's
+    /// (`Links`, which the caller's store answers), carried with each board
+    /// call and read over the desk for that call alone (`Desk::links`):
+    /// the `Join` that answers a board the adapter leaves to the host reads
+    /// them inside its methods. `pin` is the
     /// project's id on record of setup's record (#3437, `store
     /// project-pin`): the write handles of the site refuse a write whose
     /// project has another id, as `Handle::confirm` tells. None, where none
