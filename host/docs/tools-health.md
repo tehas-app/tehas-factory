@@ -362,7 +362,10 @@ by default: `installed` is whether the adapter host, `libexec/tehas-adapter`,
 is in the home. When it is not, `reason` says why: `tehas-adapter is not
 installed: the adapter is on, but this tree carries no adapter component,
 which only a release carries`. An install from a checkout leaves it out. It
-raises no warning and leaves the status as it was.
+raises no warning and leaves the status as it was. A `checks.adapter` of
+`{on, installed}` says the adapter host is installed and selected, not that
+the callers use it: until the host's units give them its socket directory
+they read GitHub directly.
 
 `checks.backup` is the newest daily copy of the state store, `{time,
 ageSeconds}`, or `null` when there is none (see [Backups and
