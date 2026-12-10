@@ -1021,8 +1021,10 @@ impl Peer<'_> {
                 }),
                 Err(outcome) => {
                     // The upstream path's cause, in the host's own words,
-                    // rides an unavailable end alone (10.7); a timeout
-                    // names none.
+                    // rides an unavailable end alone (10.7). A timeout
+                    // ends unavailable too: it carries the call's last
+                    // upstream cause, if any, and none where no request
+                    // of the call failed on the upstream path.
                     let cause = cause
                         .filter(|_| matches!(outcome, p::Outcome::Unavailable { .. }))
                         .map(|c| c.to_string());

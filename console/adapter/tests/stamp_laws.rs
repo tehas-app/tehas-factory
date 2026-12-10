@@ -799,9 +799,11 @@ fn a_mapped_address_reads_as_its_v4_form() {
     );
 }
 
-/// 10.7: a timeout's end names no cause: the upstream's word `deadline`
-/// is the deadline passing, which the host tells as a timeout and no
-/// more, while an upstream that does not serve the call is told as such.
+/// 10.7: a timeout's end names no cause of its own: the upstream's word
+/// `deadline` is the deadline passing, which the host tells as a timeout
+/// and no more, while an upstream that does not serve the call is told as
+/// such. A call whose earlier request failed on the upstream path ends
+/// with that cause, its last.
 #[test]
 fn a_timeout_end_carries_no_cause() {
     let rig = Rig::start();
