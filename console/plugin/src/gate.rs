@@ -6,7 +6,10 @@
 //!
 //! [`Gate::answer`] makes every answer from a request and the time; the
 //! listener in [`serve`] only reads and writes. Every answer carries the
-//! headers of [`base`], whatever it is.
+//! headers of [`base`], whatever it is. A read of a file under a version's
+//! path ([`path::public`]), or of a file of a view with no version at its
+//! plain path, needs no session, and its answer is shared with any origin,
+//! so a view's opaque frame can load its modules.
 
 pub mod auth;
 pub mod catalog;
@@ -57,8 +60,7 @@ fn kit_map(version: &str) -> String {
 }
 
 /// `Cache-Control` of a file under a version's path: its bytes never
-/// change at that path. Private, as every answer of the gate is a
-/// signed-in person's.
+/// change at that path. Still private: only the person's browser keeps it.
 const IMMUTABLE: &str = "private, max-age=31536000, immutable";
 
 /// The version of the kit whose MANIFEST reads `manifest`: the start of
@@ -135,7 +137,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The headers of every answer, and never an `Access-Control-*` one.
+/// The headers of every answer, and never an `Access-Control-*` one but
+/// those [`shared`] sets.
 /// `Cache-Control` is `private, no-store` but for a file of a version's
 /// path, which its route set to [`IMMUTABLE`].
 pub fn base(r: &mut Response, dashboard: &str) {
@@ -152,6 +155,16 @@ pub fn base(r: &mut Response, dashboard: &str) {
     if r.header("Content-Security-Policy").is_none() {
         r.set("Content-Security-Policy", &csp::file_policy(dashboard));
     }
+}
+
+/// The headers of an answer under a version's path, which needs no
+/// session: any origin may read it, a view's opaque frame among them, and
+/// no credential goes with it. It does not vary by the cookie, which the
+/// gate did not read for it.
+fn shared(r: &mut Response) {
+    r.set("Access-Control-Allow-Origin", "*");
+    r.set("Cross-Origin-Resource-Policy", "cross-origin");
+    r.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Vary"));
 }
 
 /// The content type of a file of a view or the kit, by its name.
@@ -331,7 +344,8 @@ impl Gate {
     /// The answer to `req` at `now`, in seconds.
     pub fn answer(&self, req: &Request, now: u64) -> Response {
         let dashboard = self.dashboard();
-        let mut r = self.route(req, now);
+        let public = self.public(req);
+        let mut r = self.route(req, public, now);
         if r.header("Content-Type")
             .is_some_and(|k| k.starts_with("text/html"))
             && r.header("Content-Security-Policy").is_none()
@@ -342,10 +356,75 @@ impl Gate {
             r = document(r.status, bytes, &csp::policy(&page::blocks(), &dashboard));
         }
         base(&mut r, &dashboard);
+        // What is not served is not shared: an error, an upgrade among them,
+        // keeps the guarded headers.
+        if public && r.status < 400 {
+            shared(&mut r);
+        }
         r
     }
 
-    fn route(&self, req: &Request, now: u64) -> Response {
+    /// Whether `req` reads a file anyone may read: a GET or HEAD, as it
+    /// was sent, of a file under a version's path of a plugin's name, or a
+    /// file of a view with no version at its plain path ([`Gate::own_file`]).
+    fn public(&self, req: &Request) -> bool {
+        let Ok(Some(h)) = req.one("Host") else {
+            return false;
+        };
+        let Some(Site::Plugin(name)) = self.site(&h.to_ascii_lowercase()) else {
+            return false;
+        };
+        if !matches!(req.method.as_str(), "GET" | "HEAD") {
+            return false;
+        }
+        if path::public(&req.target) {
+            return true;
+        }
+        match path::sent(&req.target).map(|p| path::route(&p)) {
+            Some(Route::File(segs)) => self.own_file(&name, &segs),
+            _ => false,
+        }
+    }
+
+    /// Whether `segs` is a file of the view of `name` at its plain path
+    /// that anyone may read: the view has no version, so its page's
+    /// relative files are fetched there from its opaque frame; the view
+    /// covers the path; and it is a file that is not a page, never a
+    /// folder or a link. A page keeps the session.
+    fn own_file(&self, name: &str, segs: &[String]) -> bool {
+        let Some(facts) = self.catalog.facts(name) else {
+            return false;
+        };
+        if !facts.view || facts.version.is_some() || !catalog::covered(&facts.paths, segs) {
+            return false;
+        }
+        let Some(last) = segs.last() else {
+            return false;
+        };
+        !is_html(last) && self.in_view(name, segs).is_some_and(|(_, m)| m.is_file())
+    }
+
+    /// The entry at `segs` in the view of `name`, and what it is, reached
+    /// through no link: None when any segment on the way is a link or is
+    /// not there. The one walk of the view's files, for a read and for
+    /// whether anyone may read it.
+    fn in_view(&self, name: &str, segs: &[String]) -> Option<(PathBuf, std::fs::Metadata)> {
+        let mut at = catalog::dir(&self.settings.home, name).join("view");
+        for s in segs {
+            at.push(s);
+            if std::fs::symlink_metadata(&at)
+                .ok()?
+                .file_type()
+                .is_symlink()
+            {
+                return None;
+            }
+        }
+        let meta = std::fs::symlink_metadata(&at).ok()?;
+        Some((at, meta))
+    }
+
+    fn route(&self, req: &Request, public: bool, now: u64) -> Response {
         let one = |name: &str| req.one(name);
         let (Ok(host), Ok(mode), Ok(site), Ok(origin)) = (
             one("Host"),
@@ -370,7 +449,7 @@ impl Gate {
         }
         let fetch = Fetch { mode, site, origin };
         let own = format!("https://{}", self.host_of(&at));
-        if !fetch.navigation() && fetch.site != Some("same-origin") {
+        if !fetch.navigation() && fetch.site != Some("same-origin") && !public {
             return Response::empty(403);
         }
         if req.method == "POST"
@@ -388,7 +467,7 @@ impl Gate {
         };
         match at {
             Site::SignIn => self.signin(req, &p, now),
-            Site::Plugin(name) => self.plugin(req, &name, &p, &fetch, now),
+            Site::Plugin(name) => self.plugin(req, &name, &p, &fetch, public, now),
         }
     }
 
@@ -648,11 +727,20 @@ impl Gate {
         name: &str,
         p: &path::Path,
         fetch: &Fetch,
+        public: bool,
         now: u64,
     ) -> Response {
         let Some(facts) = self.catalog.facts(name) else {
             return Response::empty(404);
         };
+        if public {
+            return match path::route(p) {
+                Route::File(segs) => self.file(name, &segs, false),
+                route => self
+                    .versioned(req, name, &route, &facts, fetch)
+                    .unwrap_or_else(|| Response::empty(404)),
+            };
+        }
         let site = Site::Plugin(name.to_string());
         let get = matches!(req.method.as_str(), "GET" | "HEAD");
         let route = path::route(p);
@@ -692,6 +780,11 @@ impl Gate {
             }
             return Response::empty(401);
         };
+        if get {
+            if let Some(r) = self.versioned(req, name, &route, &facts, fetch) {
+                return r;
+            }
+        }
         match (route, get) {
             (Route::File(segs), true) if facts.view && catalog::covered(&facts.paths, &segs) => {
                 match (&facts.version, fetch.navigation()) {
@@ -699,36 +792,7 @@ impl Gate {
                     _ => self.file(name, &segs, catalog::spec_2(&facts.paths, &segs)),
                 }
             }
-            (Route::Versioned(v, segs), true)
-                if facts.view && catalog::covered(&facts.paths, &segs) =>
-            {
-                let (raw, query) = split_target(&req.target);
-                if segs.is_empty() && !raw.ends_with('/') {
-                    return see(&format!(
-                        "https://{}/_v/{v}/{query}",
-                        self.plugin_host(name)
-                    ));
-                }
-                if facts.version.as_deref() != Some(v.as_str()) {
-                    return match fetch.navigation() {
-                        true => self.to_version(req, name, facts.version.as_deref()),
-                        false => gone(),
-                    };
-                }
-                let r = self.file(name, &segs, catalog::spec_2(&facts.paths, &segs));
-                // The file is open: a view swapped in since the check is
-                // never served under this version.
-                let now = self.catalog.facts(name).and_then(|f| f.version);
-                if now.as_deref() != Some(v.as_str()) {
-                    return gone();
-                }
-                immutable(r)
-            }
             (Route::Kit(file), true) if catalog::serves_kit(&facts) => self.kit(&file),
-            (Route::KitAt(v, file), true) if catalog::serves_kit(&facts) => self.kit_of(&v, &file),
-            (Route::KitOfView(file), true) if catalog::serves_kit(&facts) => {
-                self.to_kit(name, &file)
-            }
             (Route::Frame(segs), true) if facts.keep => frame::serve(
                 &self.settings.home,
                 name,
@@ -750,6 +814,47 @@ impl Gate {
             | (Route::Actions | Route::Session, false) => Response::empty(405),
             _ => Response::empty(404),
         }
+    }
+
+    /// A read of a path under a version: a file of the view or of the kit,
+    /// or the view's relative address of the kit. None: no such path, or
+    /// one not granted.
+    fn versioned(
+        &self,
+        req: &Request,
+        name: &str,
+        route: &Route,
+        facts: &catalog::Facts,
+        fetch: &Fetch,
+    ) -> Option<Response> {
+        Some(match route {
+            Route::Versioned(v, segs) if facts.view && catalog::covered(&facts.paths, segs) => {
+                let (raw, query) = split_target(&req.target);
+                if segs.is_empty() && !raw.ends_with('/') {
+                    return Some(see(&format!(
+                        "https://{}/_v/{v}/{query}",
+                        self.plugin_host(name)
+                    )));
+                }
+                if facts.version.as_deref() != Some(v.as_str()) {
+                    return Some(match fetch.navigation() {
+                        true => self.to_version(req, name, facts.version.as_deref()),
+                        false => gone(),
+                    });
+                }
+                let r = self.file(name, segs, catalog::spec_2(&facts.paths, segs));
+                // The file is open: a view swapped in since the check is
+                // never served under this version.
+                let now = self.catalog.facts(name).and_then(|f| f.version);
+                if now.as_deref() != Some(v.as_str()) {
+                    return Some(gone());
+                }
+                immutable(r)
+            }
+            Route::KitAt(v, file) if catalog::serves_kit(facts) => self.kit_of(v, file),
+            Route::KitOfView(file) if catalog::serves_kit(facts) => self.to_kit(name, file),
+            _ => return None,
+        })
     }
 
     /// A navigation to a path of the view, plain or of another version,
@@ -884,14 +989,10 @@ impl Gate {
     /// link, never outside `view/`. A page of a 2.x view (`map`) gets the
     /// kit's import map.
     fn file(&self, name: &str, segs: &[String], map: bool) -> Response {
-        let mut at = catalog::dir(&self.settings.home, name).join("view");
-        for s in segs {
-            at.push(s);
-            if std::fs::symlink_metadata(&at).map_or(true, |m| m.file_type().is_symlink()) {
-                return Response::empty(404);
-            }
-        }
-        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
+        let Some((mut at, meta)) = self.in_view(name, segs) else {
+            return Response::empty(404);
+        };
+        if meta.is_dir() {
             at.push("index.html");
         }
         let view = catalog::dir(&self.settings.home, name).join("view");

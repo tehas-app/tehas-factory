@@ -6,12 +6,12 @@
 //! owner and its mode, and its shape is held to the format by the
 //! blessing source, which refuses it whole on any fault.
 //!
-//! The file is judged as the update judges the instance's own files: it
-//! is refused unless it is a regular file this account owns, not writable
-//! by everyone, and writable by its group only when that group is this
-//! account's own. A link in its place is refused, never followed, so the
-//! file cannot be swapped for one another account writes. No file, or
-//! a refused one, leaves nothing vouched: no plugin stands embedded.
+//! The file is refused unless it is a regular file this account owns,
+//! held by one link and writable by neither its group nor others, so no
+//! other account can write it. A link in its place is refused, never
+//! followed, and a hard link to another file of the account is refused,
+//! so the file cannot be swapped for one another account writes. No file,
+//! or a refused one, leaves nothing vouched: no plugin stands embedded.
 
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -26,9 +26,9 @@ const FILE: &str = "vouched.json";
 const READ_MAX: u64 = (1 << 20) + 1;
 
 /// The bytes of `<instance>/vouched.json`, None when there is none, or why
-/// the file is refused. `uid` and `gid` are this account's; with no uid
-/// known no file is ours.
-fn read(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<Option<Vec<u8>>, String> {
+/// the file is refused. `uid` is this account's; with no uid known no
+/// file is ours.
+fn read(instance: &Path, uid: Option<u32>) -> Result<Option<Vec<u8>>, String> {
     let path = instance.join(FILE);
     let shown = path.display();
     // No link is followed, and a pipe in the file's place does not hold
@@ -58,8 +58,14 @@ fn read(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<Option<Ve
     if mode & 0o002 != 0 {
         return Err(format!("{shown} is writable by everyone (chmod o-w)"));
     }
-    if mode & 0o020 != 0 && gid != Some(meta.gid()) {
-        return Err(format!("{shown} is writable by another group (chmod g-w)"));
+    if mode & 0o020 != 0 {
+        return Err(format!("{shown} is writable by its group (chmod g-w)"));
+    }
+    if !super::one_link(meta.nlink()) {
+        return Err(format!(
+            "{shown} is hard linked ({} links), and only a file of one link is read",
+            meta.nlink()
+        ));
     }
     let mut bytes = Vec::new();
     file.take(READ_MAX)
@@ -68,26 +74,27 @@ fn read(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<Option<Ve
     Ok(Some(bytes))
 }
 
-/// The blessing source with industry's vouched set as the instance folder
-/// holds it, and the finding `tehas update` says when the file is refused.
-/// No file vouches for nothing and says nothing; a refused file vouches
-/// for nothing and says why.
+/// The blessing source `named`, the release's named list, with industry's
+/// vouched set as the instance folder holds it, and the finding `tehas
+/// update` says when the file is refused. No file vouches for nothing and
+/// says nothing; a refused file vouches for nothing and says why. The
+/// named list is kept either way.
 pub(super) fn held(
     instance: &Path,
+    named: &Blessing,
     uid: Option<u32>,
-    gid: Option<u32>,
 ) -> (Blessing, Option<String>) {
     let refused = |why: String| {
         (
-            Blessing::none(),
+            named.clone(),
             Some(format!(
                 "plugins: the vouched set is refused, so no plugin stands embedded: {why}"
             )),
         )
     };
-    match read(instance, uid, gid) {
-        Ok(None) => (Blessing::none(), None),
-        Ok(Some(bytes)) => match Blessing::none().with_vouched(&bytes) {
+    match read(instance, uid) {
+        Ok(None) => (named.clone(), None),
+        Ok(Some(bytes)) => match named.with_vouched(&bytes) {
             Ok(b) => (b, None),
             Err(why) => refused(why),
         },
