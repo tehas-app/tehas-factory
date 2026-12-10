@@ -78,18 +78,22 @@ fn beside(t: &TestDir) -> PathBuf {
 }
 
 #[test]
-fn the_runner_of_v100_supports_what_tehas_gives_a_classic_cycle() {
+fn the_runner_of_v100_supports_what_the_build_asks_of_a_lean_turn() {
+    // The verb asked here is the lean one: the build roots ask work-lean, and
+    // the answer of v1.0.0 takes these flags with no restart named.
     let given = format!("{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
-    let flags = "--timeout 360 --json --restart --continue-pr".to_string();
+    let flags = "--timeout 360 --json".to_string();
     assert_eq!(unsupported(&rcaps(), &flags, &given, "").out, "");
 }
 
 #[test]
-fn a_runner_before_workclassic_is_refused_every_classic_flag() {
+fn a_runner_before_worklean_is_refused_every_flag_and_the_lean_checks() {
     let flags = "--timeout 360 --json --restart".to_string();
     assert_eq!(
         unsupported(&scaps(), &flags, "", "").out,
-        "the flag --timeout
+        "the feature workLeanResultSchema 5
+pi-rukas 0.14.0, older than 1.0.0
+the flag --timeout
 the flag --json
 the flag --restart"
     );
@@ -110,14 +114,11 @@ fn a_runner_on_result_schema_3_is_refused_for_that_alone() {
     // These runners came before the suite tier and its bound.
     let old_given = GIVEN.replacen(" PI_ENSEMBLE_VERIFY_SUITE_TIMEOUT_MS", "", 1);
     let names = format!("{old_given} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
-    assert_eq!(
-        unsupported(&caps(), "", &names, "").out,
-        "result schema version 3, not 5"
-    );
-    assert_eq!(
-        unsupported(&ncaps(), "", &names, "").out,
-        "result schema version 3, not 5"
-    );
+    let refused = "result schema version 3, not 5
+the feature workLeanResultSchema 5
+pi-rukas 0.12.80, older than 1.0.0";
+    assert_eq!(unsupported(&caps(), "", &names, "").out, refused);
+    assert_eq!(unsupported(&ncaps(), "", &names, "").out, refused);
 }
 
 #[test]
@@ -156,7 +157,9 @@ fn each_contract_version_is_checked() {
         unsupported(&answer, "", "", "").out,
         "exit codes version 2, not 1
 result schema version 6, not 5
-stable NDJSON version 9, not 1"
+stable NDJSON version 9, not 1
+the feature workLeanResultSchema 5
+pi-rukas 0.14.0, older than 1.0.0"
     );
     let out = unsupported("{}", "", "", "").out;
     assert!(out.contains("exit codes version null"), "{out}");
@@ -175,7 +178,9 @@ fn a_name_in_the_answer_is_a_pattern_only_of_name_characters() {
   "inputs":[{"name":"PI_ENSEMBLE_.*","scope":"cycle"},{"name":"PI_ENSEMBLE_A|PI_ENSEMBLE_B","scope":"cycle"}]}"#;
     assert_eq!(
         unsupported(answer, "", "PI_ENSEMBLE_A", "").out,
-        "the input PI_ENSEMBLE_A"
+        "the feature workLeanResultSchema 5
+a pi-rukas version that cannot be read, not known to be 1.0.0 or later
+the input PI_ENSEMBLE_A"
     );
 }
 
@@ -218,7 +223,9 @@ fn a_member_is_only_of_name_characters() {
     let names = "PI_ENSEMBLE_MODEL_A PI_ENSEMBLE_MODEL_X PI_ENSEMBLE_MODEL_OPS";
     assert_eq!(
         unsupported(answer, "", names, "").out,
-        "the input PI_ENSEMBLE_MODEL_A
+        "the feature workLeanResultSchema 5
+a pi-rukas version that cannot be read, not known to be 1.0.0 or later
+the input PI_ENSEMBLE_MODEL_A
 the input PI_ENSEMBLE_MODEL_X"
     );
 }
@@ -319,12 +326,18 @@ fn the_features_this_command_relies_on_are_checked_and_only_those_asked_for() {
         "the feature handoffChannel
 the feature cycleDeadline"
     );
+    // Without the features map the lean ask names its own check: the answer
+    // no longer sets workLeanResultSchema, which a lean turn needs.
     let none = edit(&s, "/features", None);
-    assert_eq!(unsupported(&none, PIRUKAS_JSON, "", "").out, "");
+    assert_eq!(
+        unsupported(&none, PIRUKAS_JSON, "", "").out,
+        "the feature workLeanResultSchema 5"
+    );
     let list = edit(&s, "/features", Some("[1]"));
     assert_eq!(
         unsupported(&list, PIRUKAS_JSON, "", "handoffChannel").out,
-        "the feature handoffChannel"
+        "the feature workLeanResultSchema 5
+the feature handoffChannel"
     );
 }
 

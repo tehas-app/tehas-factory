@@ -26,15 +26,15 @@
 # layer's toolchain until it builds.
 #
 # Before the tag moves, each image that would take it is smoke-run by
-# tehas-cycle sandbox smoke-run: one offline work turn started in it, with no
-# token, model or network, and a decision on its output; then, as this
+# tehas-cycle sandbox smoke-run: one offline lean work turn started in it, with
+# no token, model or network, and a decision on its output; then, as this
 # account's uid on one CPU of a cpuset, a vipune add and search that must write
-# nothing to stderr. An image that
-# prints no step-started line within 20 s, or prints a result that says its
-# runner crashed, is refused: the build ends 1 and the tag stays where the
-# step before put it (a base that answered --capabilities and
-# died at every work run: pi-rukas v0.14.30 to v0.14.40). What the three
-# answers mean is in console/cycle/src/sandbox.rs, not here.
+# nothing to stderr. An image whose lean turn prints no result
+# document within 20 s, or prints a result that says its runner crashed, is
+# refused: the build ends 1 and the tag stays where the step before put it (a
+# base that answered --capabilities and died at every work run: pi-rukas
+# v0.14.30 to v0.14.40). What the three answers mean is in
+# console/cycle/src/sandbox.rs, not here.
 #
 # The base is tehas's own lean recipe, base.Dockerfile beside this script,
 # built from the host's pi-rukas clone ($TEHAS_HOME/repos/pi-rukas) at the
@@ -76,8 +76,8 @@
 # Exit: 0 built, or nothing to do; 3 the commit or the layer moved (--check);
 #       1 the commit,
 #       the base or the build could not be had, or the base does not
-#       support what tehas work needs, or a smoke run of the new image started
-#       no step or found vipune writing to stderr; 64 usage; 78 the instance's settings
+#       support what tehas work needs, or a smoke run of the new image printed
+#       no result or found vipune writing to stderr; 64 usage; 78 the instance's settings
 #       do not load, or the uid of this account is not a number
 set -euo pipefail
 
@@ -230,7 +230,7 @@ case "$rc" in
     ;;
   *) echo "sandbox: $base gave no --capabilities answer (exit $rc)" >&2; exit 1 ;;
 esac
-if ! unsupported=$("$cycle" caps unsupported "--timeout --json --restart" "" <<<"$caps"); then
+if ! unsupported=$("$cycle" caps unsupported "--timeout --json" "" <<<"$caps"); then
   echo "sandbox: the --capabilities answer of $base is not a JSON object" >&2
   exit 1
 fi
@@ -241,11 +241,12 @@ if [ -n "$unsupported" ]; then
 fi
 reads=$("$cycle" caps reads-images <<<"$caps")
 
-# One offline work turn inside an image that would take the uid tag, and the
-# decision on what it printed, then vipune under a cpuset
-# (console/cycle/src/sandbox.rs: `sandbox smoke-run` ends 0 only on a
-# step-started line and a vipune that wrote nothing to stderr). The run is no row of
-# `sandbox table`: its image is the one this build has just made.
+# One offline lean work turn inside an image that would take the uid tag, and
+# the decision on what it printed, then vipune under a cpuset
+# (console/cycle/src/sandbox.rs: `sandbox smoke-run` ends 0 only on a turn that
+# reached its own end with a result document and a vipune that wrote nothing to
+# stderr). The run is no row of `sandbox table`: its image is the one this
+# build has just made.
 smoke_image() { # <image> <what the uid tag names then>
   local word
   if ! word=$("$cycle" sandbox smoke-run "$1" "$uid"); then

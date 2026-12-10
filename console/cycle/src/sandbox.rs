@@ -3,8 +3,9 @@
 //! tehas_core::sandbox's. Each verb prints its words NUL separated, so a
 //! command reads them with `mapfile -d ''`.
 //!
-//! `smoke-run` is the build's: one offline work-classic turn started inside an image
-//! that would take the uid tag, and the decision on what that turn printed.
+//! `smoke-run` is the build's: one offline work-lean turn started inside an
+//! image that would take the uid tag, and the decision on what that turn
+//! printed.
 
 use crate::loose::Node;
 use crate::runner;
@@ -14,27 +15,28 @@ use tehas_core::driver::Driver;
 use tehas_core::sandbox;
 use tehas_core::slice::{self, Host, Load};
 
-/// What the output of a sandbox smoke run says of the image. `Started` is the
+/// What the output of a sandbox smoke run says of the image. `Answered` is the
 /// one answer that lets the uid tag move; the others refuse it, and are told
 /// apart only for the line the build says.
 #[derive(Debug, PartialEq)]
 enum Smoke {
-    /// A stable `step-started` line: the runner reached its first step.
-    Started,
+    /// A result document of the schema tehas reads, other than a crash: the
+    /// lean turn reached its own end with an answer.
+    Answered,
     /// A result document whose `error.code` is `crash`: the runner died and
     /// said so.
     Crashed,
-    /// Neither. Of an output with no `step-started` line the build cannot tell
+    /// Neither. Of an output with no result document the build cannot tell
     /// a runner that printed nothing from one that died without a document.
     Silent,
-    /// The runner started, but vipune wrote to stderr on one CPU of a cpuset.
+    /// The turn answered, but vipune wrote to stderr on one CPU of a cpuset.
     Noisy,
 }
 
 impl Smoke {
     fn word(&self) -> &'static str {
         match self {
-            Smoke::Started => "started",
+            Smoke::Answered => "answered",
             Smoke::Crashed => "crashed",
             Smoke::Silent => "silent",
             Smoke::Noisy => "noisy",
@@ -42,50 +44,61 @@ impl Smoke {
     }
 }
 
-fn crash_document(v: &runner::RunResult) -> bool {
-    v.schema_version.get().and_then(serde_json::Number::as_u64) == Some(runner::RESULT_SCHEMA)
-        && v.error.object().map(|e| e.code.str()) == Some("crash")
+/// One document read from the output, judged. Only a document of the schema
+/// tehas reads says anything: one that names its `error.code` `crash` is a
+/// runner that died and said so, and any other is the turn reaching its own
+/// end with an answer. A code that cannot be read names no crash.
+fn verdict_of(v: &runner::RunResult) -> Smoke {
+    if !v.schema_5() {
+        return Smoke::Silent;
+    }
+    if v.error.object().map(|e| e.code.str()) == Some("crash") {
+        Smoke::Crashed
+    } else {
+        Smoke::Answered
+    }
 }
 
-/// What the whole output of one offline `work-classic` turn in an image says of it.
+/// What the whole output of one offline `work-lean` turn in an image says of it.
 ///
-/// A `step-started` line counts wherever it stands, read as a cycle's log
-/// reader reads it (`runner::stable`): bare, as pi-rukas 0.16 writes it, or
-/// inside a `log` line, as 1.0 does. A line of other text is a warning a tool
-/// wrote to the same descriptor. A crash is read only from a document that is
-/// the whole output, one line or printed indented, so a crash document after
-/// `docker: command not found` answers nothing.
+/// The turn reached its own end when it printed its result document. The NDJSON
+/// of a lean turn runs ahead of the document, so a line that is one counts
+/// wherever it stands, as a cycle's log reader reads its stream; a line of
+/// other text is a warning a tool wrote to the same descriptor. A document
+/// printed indented as the whole output is read as one document too. Of an
+/// output whose documents are only events the build can tell nothing.
 fn smoke_verdict(text: &str) -> Smoke {
-    let started = runner::stable(text).any(|v| v.is("step-started") && !v.event.hides());
-    if started {
-        return Smoke::Started;
-    }
     let head = text.trim_start();
     let mut de = serde_json::Deserializer::from_str(head).into_iter::<Node<runner::RunResult>>();
-    match de.next() {
-        Some(Ok(Node::Object(v)))
-            if head[de.byte_offset()..].trim().is_empty() && crash_document(&v) =>
-        {
-            Smoke::Crashed
+    if let Some(Ok(Node::Object(v))) = de.next() {
+        if head[de.byte_offset()..].trim().is_empty() {
+            return verdict_of(&v);
         }
-        _ => Smoke::Silent,
     }
+    for line in text.lines() {
+        if let Ok(Node::Object(v)) = serde_json::from_str::<Node<runner::RunResult>>(line) {
+            let found = verdict_of(&v);
+            if found != Smoke::Silent {
+                return found;
+            }
+        }
+    }
+    Smoke::Silent
 }
 
 /// The words of the one offline turn the build runs inside a new image before
 /// the uid tag moves onto it. The container has no network and small bounds of
 /// its own, since it runs outside tehas.slice. The turn makes a commit in
-/// `/tmp`, asks the runner for issue 1 with its NDJSON (stderr) and its result
-/// (stdout) on one stream, and `sed` ends the stream at the first `step-started`
-/// line, bare or with its quotes escaped inside a `log` line, so the turn stops
-/// there rather than reach a step that needs a model.
+/// `/tmp` and asks the lean runner for issue 1 with its NDJSON (stderr) and its
+/// result (stdout) on one stream. A lean turn ends by itself, so nothing cuts
+/// the stream short: `timeout` bounds the turn, and the verdict reads the whole
+/// of what it printed.
 fn smoke_run(image: &str) -> Vec<String> {
     let turn = format!(
         "cd /tmp && git init -q r && cd r \
  && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x \
- && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless {} 1 --json 2>&1 \
- | sed -e '/\"kind\":\"step-started\"/q' -e '/\\\\\"kind\\\\\":\\\\\"step-started/q'",
-        Driver::Classic.verb()
+ && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless {} 1 --json 2>&1",
+        Driver::Lean.verb()
     );
     [
         "run",
@@ -218,9 +231,9 @@ fn merged_head(cmd: &mut Command) -> io::Result<Vec<u8>> {
 
 /// The `tehas-cycle sandbox smoke-run <image> <uid>` verb: the turn of
 /// `smoke_run` in <image>, bounded at 40 s, and the verdict on what it printed;
-/// then, on a started run, the vipune check of `vipune_run` as <uid>, bounded
-/// the same, which must print `quiet` alone. Prints `started`, `crashed`,
-/// `silent` or `noisy` and ends 0 only for `started`. Docker's own status is
+/// then, on an answered run, the vipune check of `vipune_run` as <uid>, bounded
+/// the same, which must print `quiet` alone. Prints `answered`, `crashed`,
+/// `silent` or `noisy` and ends 0 only for `answered`. Docker's own status is
 /// not read: the output decides. It reads no settings.
 fn smoke_run_verb(image: &str, uid: &str) -> i32 {
     if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
@@ -240,7 +253,7 @@ fn smoke_run_verb(image: &str, uid: &str) -> i32 {
         }
     };
     let mut verdict = smoke_verdict(&String::from_utf8_lossy(&bytes));
-    if verdict == Smoke::Started {
+    if verdict == Smoke::Answered {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let Some(cpu) = highest_cpu(&status) else {
             eprintln!("tehas-cycle: no CPU this process may run on is named in /proc/self/status");
@@ -274,7 +287,7 @@ fn smoke_run_verb(image: &str, uid: &str) -> i32 {
         }
     }
     tehas_core::outln!("{}", verdict.word());
-    i32::from(verdict != Smoke::Started)
+    i32::from(verdict != Smoke::Answered)
 }
 
 fn print(words: &[String]) -> i32 {
@@ -377,64 +390,55 @@ mod tests {
 
     const CUT_1_0: &str = include_str!("../../../test/fixtures/smoke-started-1.0.txt");
     const STREAM_1_0: &str = include_str!("../../../test/fixtures/run-1.0-stream.txt");
-
-    fn started(step: &str) -> String {
-        format!("{{\"v\":1,\"kind\":\"step-started\",\"event\":{{\"step\":\"{step}\"}}}}\n")
-    }
+    const LEAN_ANSWER: &str = include_str!("../../../test/fixtures/smoke-lean.json");
 
     fn crash() -> String {
         "{\"schemaVersion\":5,\"issues\":[],\"error\":{\"code\":\"crash\",\"message\":\"the runner process exited 0 without a result\"}}\n".to_string()
     }
 
-    #[test]
-    fn a_step_started_line_is_a_started_run() {
-        assert_eq!(smoke_verdict(&started("explore")), Smoke::Started);
-        // A line of the runner's own text between two documents says nothing
-        // about either, so the line below it counts.
-        assert_eq!(
-            smoke_verdict(&format!(
-                "not json\n{}\n{}",
-                "y".repeat(40),
-                started("develop")
-            )),
-            Smoke::Started
-        );
-        // Whatever came before it, and whatever the line names.
-        assert_eq!(
-            smoke_verdict(&format!("{}{}", crash(), started("x"))),
-            Smoke::Started
-        );
-        assert_eq!(
-            smoke_verdict("{\"v\":1,\"kind\":\"step-started\",\"event\":null}\n"),
-            Smoke::Started
-        );
+    fn event(step: &str) -> String {
+        format!("{{\"v\":1,\"kind\":\"dispatch-started\",\"event\":{{\"step\":\"{step}\"}}}}")
     }
 
     #[test]
-    fn a_line_the_runner_marks_unstable_starts_nothing() {
-        for marked in [
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":true,\"event\":{\"step\":\"x\"}}",
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":\"true\",\"event\":{\"step\":\"x\"}}",
-            "{\"kind\":\"step-started\",\"event\":{\"step\":\"x\"}}",
-            "{\"v\":2,\"kind\":\"step-started\",\"event\":{\"step\":\"x\"}}",
-            "{\"v\":1,\"kind\":\"step-started\",\"event\":7}",
-            "{\"v\":1,\"kind\":\"step-started\",\"event\":\"x\"}",
-            "{\"v\":1,\"kind\":\"step-started\",\"event\":[]}",
-            "{\"v\":1,\"kind\":\"log\",\"message\":\"step-started\"}",
-        ] {
-            assert_eq!(
-                smoke_verdict(&format!("{marked}\n")),
-                Smoke::Silent,
-                "{marked}"
-            );
-        }
-        // A mark of false or null leaves the line stable.
-        for ok in [
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":false,\"event\":{\"step\":\"x\"}}",
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":null,\"event\":{\"step\":\"x\"}}",
-        ] {
-            assert_eq!(smoke_verdict(&format!("{ok}\n")), Smoke::Started, "{ok}");
-        }
+    fn a_result_document_is_an_answered_run() {
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"issues\":[]}\n"),
+            Smoke::Answered
+        );
+        // The whole output of the one offline lean turn: its events, then its
+        // result. A lean turn needs no step-started line to answer.
+        assert_eq!(smoke_verdict(LEAN_ANSWER), Smoke::Answered);
+        // A line of other text is a warning a tool wrote to the same
+        // descriptor, and the document among and below the lines counts.
+        assert_eq!(
+            smoke_verdict(&format!(
+                "not json\n{}\n{}\n{}",
+                "y".repeat(40),
+                event("build"),
+                "{\"schemaVersion\":5,\"issues\":[{\"issue\":1,\"status\":\"handoff\"}]}"
+            )),
+            Smoke::Answered
+        );
+        // Any ending of the schema read is the turn's own end: the smoke run
+        // asks that the runner reaches an end and answers, not which end.
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":{\"code\":\"refused\"}}\n"),
+            Smoke::Answered
+        );
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":{}}\n"),
+            Smoke::Answered
+        );
+        // An error of no shape this reads names no crash.
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":\"crash\"}\n"),
+            Smoke::Answered
+        );
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":{\"code\":7}}\n"),
+            Smoke::Answered
+        );
     }
 
     #[test]
@@ -442,28 +446,29 @@ mod tests {
         assert_eq!(smoke_verdict(&crash()), Smoke::Crashed);
         // The one result document of a turn that died, and the same document
         // printed indented: both are the shape of a runner that died and said
-        // so, and in both the document is the first thing the output said.
+        // so.
         assert_eq!(smoke_verdict(crash().trim_end()), Smoke::Crashed);
         assert_eq!(
             smoke_verdict("{\n  \"schemaVersion\": 5,\n  \"error\": { \"code\": \"crash\" }\n}\n"),
             Smoke::Crashed
         );
+        // The same document among the events of the turn: the runner died and
+        // said so wherever the document stands.
+        assert_eq!(
+            smoke_verdict(&format!("{}\n{}", event("build"), crash().trim_end())),
+            Smoke::Crashed
+        );
     }
 
     #[test]
-    fn no_other_document_is_a_crash() {
+    fn a_document_of_another_schema_answers_nothing() {
         for other in [
-            // Another code, or no code at all.
-            "{\"schemaVersion\":5,\"error\":{\"code\":\"timeout\"}}",
-            "{\"schemaVersion\":5,\"error\":{}}",
-            // An error of the wrong type stops this reader too.
-            "{\"schemaVersion\":5,\"error\":\"crash\"}",
-            "{\"schemaVersion\":5,\"error\":7}",
-            // Not the schema tehas reads.
+            // Not the schema tehas reads, so the crash in it is not read either.
             "{\"schemaVersion\":3,\"error\":{\"code\":\"crash\"}}",
             "{\"error\":{\"code\":\"crash\"}}",
-            // A number, not a string.
-            "{\"schemaVersion\":5,\"error\":{\"code\":7}}",
+            // A number of another shape is no schema either.
+            "{\"schemaVersion\":\"5\",\"error\":{\"code\":\"crash\"}}",
+            "{\"schemaVersion\":5.5,\"issues\":[]}",
         ] {
             assert_eq!(
                 smoke_verdict(&format!("{other}\n")),
@@ -478,15 +483,19 @@ mod tests {
         for nothing in ["", "\n", "   \n\n", "docker: command not found\n"] {
             assert_eq!(smoke_verdict(nothing), Smoke::Silent, "{nothing:?}");
         }
-        // Text before the first document means the document is part of what
-        // something else printed, and is read as no document.
+        // Events alone say nothing: the stream of a turn that died before its
+        // document, and the classic streams, which name steps and answer none.
+        for events in [
+            &format!("{}\n", event("build")),
+            CUT_1_0,
+            STREAM_1_0,
+            include_str!("../../../test/fixtures/smoke-started.json"),
+        ] {
+            assert_eq!(smoke_verdict(events), Smoke::Silent);
+        }
+        // A line that is no JSON, where a result document would have counted.
         assert_eq!(
-            smoke_verdict(&format!("bash: line 1: jq: not found\n{}", crash())),
-            Smoke::Silent
-        );
-        // A line that is no JSON, where a started line would have counted.
-        assert_eq!(
-            smoke_verdict("{\"v\":1,\"kind\":\"step-started\",\"event\":{\"step\":\"x\"}\n"),
+            smoke_verdict("{\"schemaVersion\":5,\"issues\":[]\n"),
             Smoke::Silent
         );
     }
@@ -519,17 +528,15 @@ mod tests {
         assert!(turn.contains("git init"), "{turn}");
         assert!(turn.contains("--allow-empty"), "{turn}");
         assert!(
-            turn.contains(
-                "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 | sed "
-            ),
+            turn.contains("timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-lean 1 --json 2>&1"),
             "{turn}"
         );
-        assert!(
-            turn.ends_with(
-                r#"| sed -e '/"kind":"step-started"/q' -e '/\\"kind\\":\\"step-started/q'"#
-            ),
-            "{turn}"
-        );
+        // The lean turn ends by itself: nothing cuts its stream short, and no
+        // line of the classic ask is in the turn.
+        assert!(!turn.contains("sed"), "{turn}");
+        assert!(!turn.contains("step-started"), "{turn}");
+        assert!(!turn.contains("work-classic"), "{turn}");
+        assert!(!turn.contains("--restart"), "{turn}");
         for secret in ["--model", "api_key", "token", "http"] {
             assert!(
                 !turn.contains(secret),
@@ -675,41 +682,15 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_fixture_is_a_started_run() {
-        let fixture = include_str!("../../../test/fixtures/smoke-started.json");
-        assert_eq!(smoke_verdict(fixture), Smoke::Started);
-    }
-
-    #[test]
-    fn a_1_0_runner_that_wraps_its_events_in_log_lines_is_a_started_run() {
-        assert_eq!(smoke_verdict(CUT_1_0), Smoke::Started);
-        assert_eq!(smoke_verdict(STREAM_1_0), Smoke::Started);
-    }
-
-    #[test]
-    fn the_turns_sed_stops_after_the_first_step_started_in_either_form() {
-        let words = smoke_run("img");
-        let sed = words[14].rsplit("| ").next().unwrap();
-        let old = include_str!("../../../test/fixtures/smoke-started.json");
-        for head in [CUT_1_0, old] {
-            let input = format!("warning\n{STREAM_1_0}{old}");
-            let input = input.replacen(CUT_1_0, head, 1);
-            let mut cmd = Command::new("bash");
-            cmd.args(["-c", sed])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped());
-            let mut child = cmd.spawn().unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
-            let out = child.wait_with_output().unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout),
-                format!("warning\n{head}")
-            );
-        }
+    fn the_answer_fixture_is_a_lean_turn_that_reached_its_own_end() {
+        // The document stands last: the events run ahead of it, as the stream
+        // of a lean turn runs ahead of the result the runner prints on stdout.
+        assert!(LEAN_ANSWER
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("\"schemaVersion\":5"));
+        assert_eq!(smoke_verdict(LEAN_ANSWER), Smoke::Answered);
     }
 }

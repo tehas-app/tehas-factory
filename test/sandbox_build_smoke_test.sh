@@ -30,20 +30,21 @@ t_eq "$t_rc" 0
 # The run is asked of bash in the image this build made, with no network, and
 # it is asked before the tag moves.
 t_contains "$(t_calls docker)" "run --pull=never --rm --init --network none --memory 2g --pids-limit 512 --entrypoint bash tehas/pi-rukas:"
-t_contains "$(t_calls docker)" "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 | sed "
+t_contains "$(t_calls docker)" "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-lean 1 --json 2>&1"
+t_lacks "$(t_calls docker)" "pi-rukas-headless work-classic"
 t_contains "$t_out" "smoke-ran tehas/pi-rukas:"
 smoke_at=$(t_calls docker | grep -n -m1 '^run --pull=never --rm --init --network none ' | cut -d: -f1)
 tag_at=$(t_calls docker | grep -n -m1 '^tag ' | cut -d: -f1)
 t_eq "$([ -n "$smoke_at" ] && [ -n "$tag_at" ] && [ "$smoke_at" -lt "$tag_at" ] && echo before)" before
 
-t_case "a smoke run that prints step-started moves the uid tag"
+t_case "a smoke run whose lean turn prints its result document moves the uid tag"
 reset
-cp "$T_ROOT/test/fixtures/smoke-started.json" "$fx/smoke"
+cp "$T_ROOT/test/fixtures/smoke-lean.json" "$fx/smoke"
 t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$t_out" "smoke-ran tehas/pi-rukas:"
 # The tag names the image the build made, as it did before the check was there:
-# a run that started a step costs the tag nothing.
+# a turn that answered costs the tag nothing.
 t_eq "$(t_calls docker | awk '$1 == "tag" && $3 ~ /^tehas\/pi-rukas:uid/ { print $2 }')" \
   "$(sandbox_builds | sed -n 's/^build .* -t \([^ ]*\) .*/\1/p' | head -n 1)"
 
@@ -85,7 +86,7 @@ vipune_run=$(t_calls docker | grep -m1 -e ' --cpuset-cpus ')
 t_contains "$vipune_run" "--user $uid -e HOME=/home/vscode --entrypoint bash tehas/pi-rukas:"
 t_contains "$vipune_run" "vipune search "
 t_lacks "$vipune_run" "ORT_INTRA_OP_NUM_THREADS"
-work_at=$(t_calls docker | grep -n -m1 'pi-rukas-headless work-classic 1' | cut -d: -f1)
+work_at=$(t_calls docker | grep -n -m1 'pi-rukas-headless work-lean 1' | cut -d: -f1)
 vipune_at=$(t_calls docker | grep -n -m1 -e ' --cpuset-cpus ' | cut -d: -f1)
 t_eq "$([ -n "$work_at" ] && [ -n "$vipune_at" ] && [ "$work_at" -lt "$vipune_at" ] && echo after)" after
 
@@ -134,9 +135,9 @@ t_case "the instance layer is smoke-run too, and a refusal there leaves the tag 
 reset
 printf 'ARG TEHAS_BASE\nFROM $TEHAS_BASE\n' >"$T/instance/sandbox.Dockerfile"
 fx_ids
-# The platform image starts a step and the layer above it prints the crash
-# document: the tag moves once, onto the image the host can run, and the second
-# move is refused. The two runs are answered apart by the image each is in.
+# The platform image answers and the layer above it prints the crash document:
+# the tag moves once, onto the image the host can run, and the second move is
+# refused. The two runs are answered apart by the image each is in.
 printf '%s\n' '{"schemaVersion":5,"error":{"code":"crash"}}' >"$fx/smoke-product"
 t_run "$build"
 t_eq "$t_rc" 1

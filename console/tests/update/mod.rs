@@ -131,13 +131,13 @@ exit "$t_rc"
 
 /// docker of a host whose containers run. A sandbox build's capabilities
 /// question is answered with the image of pi-rukas main, its smoke run (told
-/// apart by --entrypoint) with a step that started, its vipune check (the run
-/// with --cpuset-cpus) quiet.
+/// apart by --entrypoint) with a lean turn that reached its own end with a
+/// result document, its vipune check (the run with --cpuset-cpus) quiet.
 const DOCKER_UP: &str = r#"if [ "$1" = ps ]; then printf "c1\n"; fi
 if [ "$1" = run ]; then
   for a in "$@"; do [ "$a" != --cpuset-cpus ] || { echo quiet; exit 0; }; done
   for a in "$@"; do [ "$a" != --entrypoint ] || {
-    cat "$T_ROOT/test/fixtures/smoke-started.json"; exit 0; }; done
+    cat "$T_ROOT/test/fixtures/smoke-lean.json"; exit 0; }; done
   cat "$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json"; fi"#;
 
 /// cargo as install.sh runs it, from test/lib.sh's t_stub_cargo: a build

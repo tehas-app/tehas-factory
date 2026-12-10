@@ -463,13 +463,15 @@ mod tests {
     #[test]
     fn the_fixture_answer_takes_what_a_cycle_is_given() {
         let caps = fixture();
+        // The build asks the lean verb these flags: a lean answer needs no
+        // restart, and the fixture's work-lean takes these two.
         assert_eq!(
             unsupported(
                 &caps,
-                Driver::Classic.verb(),
-                "--timeout 360 --json --restart --continue-pr",
+                Driver::Lean.verb(),
+                "--timeout 360 --json",
                 "PI_ENSEMBLE_SUBAGENT_MODEL PI_ENSEMBLE_MODEL_DEVELOPER",
-                "handoffChannel"
+                "leanHandoffHost"
             )
             .unwrap(),
             ""

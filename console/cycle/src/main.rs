@@ -124,8 +124,9 @@
 //!                                     standard input, as every caps verb
 //!                                     takes it: what it does not support,
 //!                                     one line each (src/caps.rs). <flags>
-//!                                     are the arguments of the classic
-//!                                     driver's verb, <names> the
+//!                                     are the arguments of the lean driver's
+//!                                     verb, which this verb asks of
+//!                                     the image, <names> the
 //!                                     inputs, <features> the features, each
 //!                                     space separated. Exits 1 on an answer
 //!                                     that cannot be read
@@ -172,13 +173,15 @@
 //!   tehas-cycle sandbox retry <host>  the provider retry a container's Pi runs
 //!                                     with, as one line
 //!   tehas-cycle sandbox smoke-run <image> <uid>
-//!                                     one offline work turn in <image>, at
-//!                                     most 40 s, for `host/sandbox/build.sh`
-//!                                     before it moves the uid tag, then vipune
+//!                                     one offline lean work turn in <image>,
+//!                                     at most 40 s, for
+//!                                     `host/sandbox/build.sh` before it moves
+//!                                     the uid tag, then vipune
 //!                                     as <uid> on one CPU of a cpuset. Prints
-//!                                     `started`, `crashed`, `silent` or
-//!                                     `noisy`. Exit 0 only for a stable
-//!                                     `step-started` line and a vipune that
+//!                                     `answered`, `crashed`, `silent` or
+//!                                     `noisy`. Exit 0 only for a lean turn
+//!                                     that reached its own end with a result
+//!                                     document and a vipune that
 //!                                     wrote nothing to stderr; 64 for a uid
 //!                                     that is not a number
 //!   tehas-cycle sandbox verify <limit words>
@@ -898,7 +901,7 @@ fn caps_verb(rest: &[&str], args: &[String]) {
     match rest {
         ["unsupported", flags, names, features @ ..] if features.len() < 2 => {
             let features = features.first().copied().unwrap_or("");
-            match caps::unsupported(&text, Driver::Classic.verb(), flags, names, features) {
+            match caps::unsupported(&text, Driver::Lean.verb(), flags, names, features) {
                 Some(lines) => tehas_core::out!("{lines}"),
                 None => std::process::exit(1),
             }
