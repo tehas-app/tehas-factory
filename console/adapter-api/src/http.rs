@@ -82,7 +82,10 @@ struct InFlight {
     person: Option<Token>,
     made: u32,
     writes: u32,
-    /// The routes, by index, whose last write came back `Sent::Maybe`.
+    /// The routes, by index, of every write that is not idempotent whose
+    /// request ended after a hop of it left, or may have, by anything but
+    /// its answer: a `Sent::Maybe`, a refusal after the send, a fault or
+    /// a cap (5.4).
     maybe: BTreeSet<usize>,
     /// What core sent with the call beside its token, as the keys gave
     /// it when the call began.
@@ -645,9 +648,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             // The first hop was held to the call's writes before it left;
             // each redirect hop onto a write route is held to them again,
-            // and to the last maybe of every route its path names, and one
-            // past them is not sent.
-            if hops > 0 && hit.held(f) {
+            // to the maybe of the call's earlier requests on every route
+            // its path names, and, a write that is not idempotent, to each
+            // route an earlier hop of this request left on: one so held is
+            // refused and not sent.
+            let repeat = write && !hit.idempotent && hit.routes.iter().any(|r| gone.contains(r));
+            if hops > 0 && (hit.held(f) || repeat) {
                 return Err(self.refusal(req, &path, hops, Rule::Writes, started));
             }
             let now = Instant::now();

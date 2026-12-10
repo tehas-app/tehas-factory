@@ -4,6 +4,7 @@
 //! sent, and nothing else went out.
 
 use std::collections::VecDeque;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -13,7 +14,9 @@ use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::grant::{
     Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var,
 };
-use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Keys, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{
+    Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
+};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_ports::{At, Secret, Sent, Token};
 
@@ -38,6 +41,8 @@ struct FakeWire {
     seen: Vec<Seen>,
     /// How long each request takes on the wire.
     pause: Duration,
+    /// Whether the wire is an upstream's.
+    upstream: bool,
 }
 
 impl Wire for FakeWire {
@@ -54,7 +59,7 @@ impl Wire for FakeWire {
         self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
     }
     fn upstream(&self) -> bool {
-        false
+        self.upstream
     }
 }
 
@@ -77,6 +82,8 @@ struct FakeKeys {
     gone: Arc<AtomicBool>,
     /// Whether the keys watch for the tokens they mint.
     watching: bool,
+    /// What core sent with the call beside its token.
+    stamp: Stamp,
 }
 
 impl FakeKeys {
@@ -91,6 +98,7 @@ impl FakeKeys {
             renew,
             gone: Arc::new(AtomicBool::new(false)),
             watching: true,
+            stamp: Stamp::default(),
         }
     }
 }
@@ -122,6 +130,9 @@ impl Keys for FakeKeys {
         self.secrets
             .iter()
             .any(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
+    }
+    fn stamp(&self) -> Stamp {
+        self.stamp.clone()
     }
 }
 
@@ -277,6 +288,32 @@ fn gate_with(limits: Limits, tokens: Vec<Token>) -> Gate<FakeWire, FakeKeys> {
 
 fn gate() -> Gate<FakeWire, FakeKeys> {
     gate_with(Limits::default(), vec![token(FACTORY, 3600)])
+}
+
+/// A gate with the factory's token, on an upstream's wire with all that
+/// core sends beside the token, or on a direct one.
+fn gate_on(limits: Limits, upstream: bool) -> Gate<FakeWire, FakeKeys> {
+    let mut keys = FakeKeys::new(vec![token(FACTORY, 3600)], limits.renew);
+    if upstream {
+        let at: IpAddr = "192.0.2.7".parse().unwrap();
+        keys.stamp = Stamp {
+            request: Some([7; 16]),
+            bound: Some(vec![(s("issues"), s("write"))]),
+            resolved: vec![(s("api.example.com"), vec![at])],
+        };
+    }
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        grant(),
+        limits,
+        FakeWire {
+            upstream,
+            ..FakeWire::default()
+        },
+        keys,
+    )
 }
 
 fn soon() -> Instant {
@@ -733,6 +770,8 @@ struct Gone {
     pause: Duration,
     writes: u32,
     routes: Vec<Route>,
+    /// Whether the wire is an upstream's, core's stamp full.
+    upstream: bool,
     req: fn() -> Outbound,
     script: Vec<Result<Incoming, Fault>>,
     want: Error,
@@ -741,11 +780,12 @@ struct Gone {
 /// 5.4: a write that is not idempotent, once its request left or may
 /// have, may have been made, whatever ends it but its answer: a redirect
 /// refused, an answer holding a secret, an answer past either cap, a fault
-/// of the wire sent maybe, and every hop of a write redirected on a read
-/// method that is held, timed out or failed past the first. Each holds
-/// the write's routes, so the same write is refused and never made again.
-/// A write refused before it left, or that the wire never sent, is made
-/// again as before, and so is an idempotent write.
+/// of the wire sent maybe, an answer an upstream names its own error in,
+/// and every hop of a write redirected on a read method that is held,
+/// timed out or failed past the first. Each holds the write's routes, so
+/// the same write is refused and never made again. A write refused before
+/// it left, or that the wire never sent, is made again as before, and so
+/// is an idempotent write, even where a hop past it is one that is not.
 #[test]
 fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
     let d = Limits::default();
@@ -766,6 +806,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Ok(answer(
                 303,
@@ -780,6 +821,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Ok(answer(
                 302,
@@ -794,6 +836,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Ok(ok(format!("{{\"t\":\"{FACTORY}\"}}").as_bytes()))],
             want: after(Rule::Secret),
@@ -804,6 +847,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Ok(answer(200, &[("ETag", "the-app-key")], b""))],
             want: after(Rule::Secret),
@@ -814,6 +858,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Err(Fault::TooLarge)],
             want: Error::TooLarge,
@@ -824,6 +869,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Ok(ok(b"past the cap of the gate"))],
             want: Error::TooLarge,
@@ -834,6 +880,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Err(Fault::Timeout(Sent::Maybe))],
             want: Error::Timeout(WSent::Maybe),
@@ -844,8 +891,24 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: vec![label_route()],
+            upstream: false,
             req: marked,
             script: vec![Err(Fault::Upstream(Sent::No, Cause::Supplier))],
+            want: Error::Unavailable(WSent::Maybe),
+        },
+        Gone {
+            name: "a write an upstream answered with its error header",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: true,
+            req: marked,
+            script: vec![Ok(answer(
+                502,
+                &[("Tehas-Upstream-Error", "supplier")],
+                b"",
+            ))],
             want: Error::Unavailable(WSent::Maybe),
         },
         Gone {
@@ -854,16 +917,18 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: both(),
+            upstream: false,
             req: seven,
             script: vec![close(8), close(9)],
             want: after(Rule::Redirect),
         },
         Gone {
-            name: "a write redirected past its writes",
+            name: "a write redirected onto its route, writes to spare",
             limits: d,
             pause: none,
-            writes: 1,
+            writes: 2,
             routes: vec![unlock_route()],
+            upstream: false,
             req: seven,
             script: vec![to(8)],
             want: after(Rule::Writes),
@@ -877,6 +942,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: Duration::from_millis(100),
             writes: 5,
             routes: both(),
+            upstream: false,
             req: seven,
             script: vec![close(8)],
             want: Error::Timeout(WSent::Maybe),
@@ -890,6 +956,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: both(),
+            upstream: false,
             req: seven,
             script: vec![close(8)],
             want: Error::Unavailable(WSent::Maybe),
@@ -900,6 +967,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: both(),
+            upstream: false,
             req: seven,
             script: vec![close(8), Err(Fault::Unavailable(Sent::No))],
             want: Error::Unavailable(WSent::Maybe),
@@ -910,6 +978,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             pause: none,
             writes: 5,
             routes: both(),
+            upstream: false,
             req: seven,
             script: vec![close(8), Err(Fault::Timeout(Sent::No))],
             want: Error::Timeout(WSent::Maybe),
@@ -918,7 +987,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
     let mut again = Vec::new();
     for c in cases {
         let name = c.name;
-        let mut g = gate_with(c.limits, vec![token(FACTORY, 3600)]);
+        let mut g = gate_on(c.limits, c.upstream);
         g.begin(call(Credential::Factory, c.routes, c.writes), soon(), None)
             .unwrap();
         g.wire_mut().pause = c.pause;
@@ -968,6 +1037,31 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
     g.request(lock("7"))
         .unwrap_or_else(|e| panic!("the idempotent write goes again: {e:?}"));
     assert_eq!(g.wire().seen.len(), 2);
+
+    // An idempotent write redirected onto one that is not: the hop that
+    // left holds its route, the first hop's holds nothing.
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![lock_route(), unlock_route()], 5),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/unlock"),
+        Ok(ok(format!("{{\"t\":\"{FACTORY}\"}}").as_bytes())),
+    ]);
+    assert_eq!(after_send(g.request(lock("7"))), Rule::Secret);
+    assert_eq!(g.wire().seen.len(), 2);
+    assert_eq!(refused(g.request(unlock("8"))), Rule::Writes);
+    assert_eq!(
+        g.wire().seen.len(),
+        2,
+        "the write the hop made is not made again"
+    );
+    g.request(lock("7"))
+        .unwrap_or_else(|e| panic!("the idempotent write goes again: {e:?}"));
+    assert_eq!(g.wire().seen.len(), 3);
 }
 
 /// 5.4 within one request: a write that is not idempotent on a read
