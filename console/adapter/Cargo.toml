@@ -40,6 +40,6 @@ wat = "1"
 wit-component = { version = "0.263", default-features = false }
 wit-parser = { version = "0.263", default-features = false, features = ["std"] }
 # The plugin's laws read its recorded exchanges and the ports' samples
-# (tests/plugin_github_laws.rs).
+# (src/host/plugin_laws_tests.rs).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
