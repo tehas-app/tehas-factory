@@ -417,7 +417,9 @@ no blessing of its own. It never stands with plugins off, and it stops
 standing as soon as industry no longer vouches for that release: the
 annex turned off or removed, a new release, or a new release key. The
 release its manifest claims in `requires.annex` is the major and minor
-of the release tag, `2.0` for `v2.0.0-rc.2`. A plugin installed on its
+of the release tag, `2.0` for `v2.0.0-rc.2`. The plugin has no version
+of its own: a `version` whose major and minor are not that release
+refuses the package. A plugin installed on its
 own whose manifest names an annex is refused at the read.
 
 Industry pushes the vouched set as `vouched.json` into the instance

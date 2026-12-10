@@ -422,6 +422,25 @@ fn the_manifest_is_read_under_the_annex_and_its_release() {
 }
 
 #[test]
+fn a_manifest_version_off_the_annex_release_refuses_the_package_whole() {
+    let m = manifest(
+        "board",
+        &["product"],
+        &json!({"version": "9.9.9"}).to_string(),
+    );
+    let board = root_files("board", &[(MANIFEST, &m)]);
+    let files = package_of(&[panel(b"app", b"# Guide\n"), board]);
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &files)
+        .err()
+        .expect("the package is refused");
+    assert!(
+        err.iter()
+            .any(|e| e.contains("version \"9.9.9\": not the annex release 1.1")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn two_roots_of_two_commits_refuse_the_package() {
     let other = "fedcba9876543210fedcba9876543210fedcba98";
     let m = manifest("board", &["product"], &json!({"commit": other}).to_string());
