@@ -2047,16 +2047,26 @@ fn an_encoding_other_than_gzip_or_identity_is_refused() {
 
 /// RFC 9112 6.3: an answer framed both by its length and as chunked is
 /// one the host cannot read, sent maybe, whichever header came first and
-/// after an interim answer too; each framing alone is read.
+/// after an interim answer too; each framing alone is read. Empty lines
+/// before a status line are let go, as the HTTP library lets them go
+/// before each head, an interim head's included.
 #[test]
 fn an_answer_framed_both_ways_is_refused() {
     let interim = format!("HTTP/1.1 {GOING} x\r\ncontent-length: 0\r\n\r\n");
+    let framed =
+        format!("HTTP/1.1 {GOING} x\r\ncontent-length: 0\r\ntransfer-encoding: chunked\r\n\r\n");
     let fin = format!("HTTP/1.1 {FINE} x\r\n");
     let chunks = "\r\n5\r\nhello\r\n0\r\n\r\n";
+    let both_of = |lead: &str| {
+        format!("{lead}{fin}content-length: 3\r\ntransfer-encoding: chunked\r\n{chunks}")
+    };
     for both in [
-        format!("{fin}content-length: 3\r\ntransfer-encoding: chunked\r\n{chunks}"),
+        both_of(""),
         format!("{fin}Transfer-Encoding: chunked\r\nContent-Length: 5\r\n{chunks}"),
-        format!("{interim}{fin}content-length: 3\r\ntransfer-encoding: chunked\r\n{chunks}"),
+        both_of(&interim),
+        both_of(&format!("\r\n{interim}")),
+        both_of(&format!("\n{interim}")),
+        both_of(&format!("{interim}\r\n{interim}")),
     ] {
         let (got, _) = answered_by(
             Act::Answer(both.clone().into_bytes()),
@@ -2072,6 +2082,8 @@ fn an_answer_framed_both_ways_is_refused() {
     for one in [
         format!("{fin}transfer-encoding: chunked\r\n{chunks}"),
         format!("{interim}{fin}transfer-encoding: chunked\r\n{chunks}"),
+        format!("\r\n{interim}{fin}transfer-encoding: chunked\r\n{chunks}"),
+        format!("\r\n{framed}{fin}transfer-encoding: chunked\r\n{chunks}"),
         format!("{fin}content-length: 5\r\n\r\nhello"),
     ] {
         let (got, _) = answered_by(
