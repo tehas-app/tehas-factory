@@ -15,7 +15,7 @@
 
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tehas_core::file::base64;
 use tehas_core::plugin::page::{self, Part};
 use tehas_core::sum::sha256_hex;
@@ -428,21 +428,38 @@ pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
 /// kept is not worked again. A page over `page_most` is passed over; once
 /// the next page would pass `view_most`, it and every page after it of at
 /// most `page_most` are marked [`past`] in `_tehas/past/`, unread.
+///
+/// `view` is a refresh's out, which the plugin wrote: a `_tehas` of any
+/// kind already in it is refused before anything is written. keep makes
+/// `_tehas` and every file in it new, and reads no page through a link.
 pub fn keep_within(
     view: &Path,
     map: &str,
     page_most: u64,
     view_most: u64,
 ) -> std::io::Result<usize> {
-    use std::io::Read;
-    let to = view.join(KEPT);
-    std::fs::create_dir_all(&to)?;
-    let marks = view.join(PAST);
-    let mark = |path: &Path| -> std::io::Result<()> {
-        let rel = path.strip_prefix(view).unwrap_or(path);
-        std::fs::create_dir_all(&marks)?;
-        std::fs::write(marks.join(past_name(rel)), b"")
+    use tehas_core::file::{read_regular, ReadError};
+    let own = view.join("_tehas");
+    if std::fs::symlink_metadata(&own).is_ok() {
+        return Err(std::io::Error::other("_tehas is already in the view"));
+    }
+    let (to, marks) = (view.join(KEPT), view.join(PAST));
+    for dir in [&own, &to, &marks] {
+        std::fs::create_dir(dir)?;
+    }
+    let new = |at: PathBuf, text: &[u8]| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(at)?
+            .write_all(text)
     };
+    let mark = |path: &Path| {
+        let rel = path.strip_prefix(view).unwrap_or(path);
+        new(marks.join(past_name(rel)), b"")
+    };
+    let mut done = std::collections::HashSet::new();
     let mut n = 0;
     let mut read = 0u64;
     let mut over = false;
@@ -473,21 +490,28 @@ pub fn keep_within(
                 mark(&path)?;
                 continue;
             }
-            let mut doc = Vec::new();
-            std::fs::File::open(&path)?
-                .take(page_most + 1)
-                .read_to_end(&mut doc)?;
-            read += doc.len() as u64;
-            if doc.len() as u64 > page_most || read > view_most {
+            let doc = match read_regular(&path, page_most) {
+                Ok((doc, _)) => Some(doc),
+                Err(ReadError::TooLarge) => None,
+                Err(ReadError::Io(e)) => return Err(e),
+                Err(_) => {
+                    return Err(std::io::Error::other(format!(
+                        "{} is not a file",
+                        path.strip_prefix(view).unwrap_or(&path).display()
+                    )))
+                }
+            };
+            read += doc.as_ref().map_or(page_most + 1, |d| d.len() as u64);
+            let Some(doc) = doc.filter(|_| read <= view_most) else {
                 over = true;
                 mark(&path)?;
                 continue;
-            }
-            let file = to.join(sha256_hex(&doc));
-            if std::fs::symlink_metadata(&file).is_ok() {
+            };
+            let sum = sha256_hex(&doc);
+            if !done.insert(sum.clone()) {
                 continue;
             }
-            std::fs::write(&file, record(&doc, map))?;
+            new(to.join(sum), record(&doc, map).as_bytes())?;
             n += 1;
         }
         todo.extend(dirs.into_iter().rev());

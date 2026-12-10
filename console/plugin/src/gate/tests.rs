@@ -257,9 +257,20 @@ fn of(doc: &[u8], dashboard: &str) -> Result<String, csp::Refused> {
 }
 
 /// The policies of the fixture's view kept, as a refresh keeps them when
-/// it swaps the view in.
+/// it swaps the view in: into a `_tehas` made new, the stamps a case wrote
+/// put back after.
 fn swap(f: &Fix) {
-    csp::keep(&f.dir.join("plugins/floorplan/view"), KIT_MAP).unwrap();
+    let view = f.dir.join("plugins/floorplan/view");
+    let own = view.join("_tehas");
+    let stamps: Vec<_> = ["commit", "version"]
+        .into_iter()
+        .filter_map(|s| Some((own.join(s), std::fs::read(own.join(s)).ok()?)))
+        .collect();
+    let _ = std::fs::remove_dir_all(&own);
+    csp::keep(&view, KIT_MAP).unwrap();
+    for (at, bytes) in stamps {
+        std::fs::write(at, bytes).unwrap();
+    }
 }
 
 fn fixture() -> Fix {
@@ -3113,6 +3124,84 @@ fn a_version_stamp_through_a_link_is_no_version() {
     assert_eq!(r.status, 200);
     let r = f.gate.answer(&nav(P, "/_v/fedcba9876543210/map/", &c), T0);
     assert_ne!(r.status, 200);
+}
+
+/// A refresh's out is the plugin's: a policy record it left there is not
+/// kept, the refresh is refused, and the page keeps the policy the last
+/// good refresh worked out.
+#[test]
+fn a_policy_record_in_the_out_is_refused_and_never_served() {
+    let (f, d) = fixture_pinned("gate-v-planted");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let made = f.dir.join("plugins/floorplan/view.made");
+    std::fs::create_dir_all(made.join("map")).unwrap();
+    std::fs::write(made.join("map/index.html"), "<p>map</p>").unwrap();
+    let wide = "script-src 'unsafe-inline' https://wide.example; connect-src https://wide.example";
+    let record = made
+        .join(csp::KEPT)
+        .join(tehas_core::sum::sha256_hex(b"<p>map</p>"));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, format!("at 0\nplain {wide}\nmapped {wide}\n")).unwrap();
+    let kept = csp::keep(&made, KIT_MAP);
+    let put = kept
+        .is_ok()
+        .then(|| tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d));
+    let c = sign_in(&f, P, T0);
+    let r = follow(&f, &nav(P, "/map/", &c));
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap_or_default();
+    assert!(!policy.contains("wide.example"), "{policy}");
+    assert!(policy.contains("connect-src 'self'"), "{policy}");
+    let e = kept.unwrap_err();
+    assert!(e.to_string().contains("_tehas"), "{e}");
+    assert!(put.is_none());
+}
+
+/// keep makes `_tehas` and what is in it itself: an out with a `_tehas` of
+/// any kind is refused, and nothing is written in it or through it.
+#[test]
+fn an_out_with_a_tehas_of_its_own_is_refused_by_keep() {
+    let dir = TestDir::new("gate-keep-own");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    type Plant = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+    let cases: [(&str, Plant); 3] = [
+        ("dir", |at, _| std::fs::create_dir(at)),
+        ("file", |at, _| std::fs::write(at, "")),
+        ("link", |at, to| std::os::unix::fs::symlink(to, at)),
+    ];
+    for (case, plant) in cases {
+        let view = dir.join(case);
+        std::fs::create_dir_all(&view).unwrap();
+        std::fs::write(view.join("index.html"), "<p>map</p>").unwrap();
+        plant(&view.join("_tehas"), &outside).unwrap();
+        let e = csp::keep(&view, KIT_MAP).unwrap_err();
+        assert!(e.to_string().contains("_tehas"), "{case}: {e}");
+        assert!(!view.join(csp::KEPT).exists(), "{case}");
+        let inside = std::fs::read_dir(&outside).unwrap().count();
+        assert_eq!(inside, 0, "{case}");
+    }
+}
+
+/// A mark of a page past the cap that the out already holds as a link to
+/// a file outside it: refused, and the file is as it was.
+#[test]
+fn a_past_mark_in_the_out_as_a_link_writes_nothing_outside() {
+    let dir = TestDir::new("gate-keep-mark");
+    let view = dir.join("v");
+    std::fs::create_dir_all(view.join(csp::PAST)).unwrap();
+    std::fs::write(view.join("a.html"), "<p>aaaaa</p>").unwrap();
+    std::fs::write(view.join("b.html"), "<p>bbbbb</p>").unwrap();
+    let victim = dir.join("victim");
+    std::fs::write(&victim, "precious\n").unwrap();
+    let mark = view
+        .join(csp::PAST)
+        .join(tehas_core::sum::sha256_hex(b"b.html"));
+    std::os::unix::fs::symlink(&victim, mark).unwrap();
+    let kept = csp::keep_within(&view, KIT_MAP, 100, 15);
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
+    let e = kept.unwrap_err();
+    assert!(e.to_string().contains("_tehas"), "{e}");
 }
 
 #[test]
