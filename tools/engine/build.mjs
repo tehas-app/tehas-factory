@@ -93,7 +93,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
-import { check } from "./laws.mjs";
+import { check, CLOCK_STEP_NS } from "./laws.mjs";
 
 const WORLD = "engine";
 const TYPES = /^import \* as (\$import\d+) from "tehas:plugin\/types@[^"]+";$/m;
@@ -2051,6 +2051,15 @@ try {
     for (const name of world) {
       map[name] = `./law-world/${name.replace(/[^A-Za-z0-9]/g, "-")}.js`;
     }
+    // The law face answers `wasi:clocks/monotonic-clock` itself, in place
+    // of jco's shim for that one interface (the stub below): a counter
+    // that starts at 0 on each fresh instance and advances by
+    // CLOCK_STEP_NS on every call, with `resolution` the same. The wall
+    // clock and the random stay jco's real shims.
+    const CLOCK_STUB = "./law-world/wasi-clocks-monotonic-clock.js";
+    for (const name of ["wasi:clocks/monotonic-clock", "wasi:clocks/monotonic-clock@0.2.12"]) {
+      map[name] = CLOCK_STUB;
+    }
     const { files, imports } = await transpileBytes(lawBuilt.component, { name: "engine", map });
     const jsText = Buffer.from(files["engine.js"]).toString("utf8");
     // The laws' reading of the instance's memory: the bytes of every
@@ -2102,12 +2111,50 @@ export function lawMemory() {
       );
       await writeFile(join(smDir, map[name]), `import { hostCalls } from "./calls.js";\n${stubs.join("\n")}\n`);
     }
+    // The monotonic clock's law face (the map above): the stepped counter
+    // the clock laws stand on, answering the names jco's transpiled engine
+    // imports from this interface. `now` and `resolution` come from the
+    // counter; every other name delegates to jco's real shim, as do the
+    // wall clock and the random throughout. The counter is state of this
+    // module, shared by all copies like the call log, which is why
+    // `smCopy` resets it before each fresh instance.
+    const clockAt = new RegExp(`^import \\{([^}]*)\\} from "${CLOCK_STUB.replace(/[.]/g, "\\.")}";$`, "m").exec(jsText);
+    if (clockAt === null) {
+      fail(`the transpiled law engine does not import the monotonic clock from ${CLOCK_STUB}, so the clock laws would have no stepped clock`);
+    }
+    const clockNames = clockAt[1].split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter((n) => n.length > 0);
+    const clockExports = clockNames.map((n) => {
+      if (n === "now") {
+        return "export function now() { const at = counter; counter += stepNs; return at; }";
+      }
+      if (n === "resolution") {
+        return "export function resolution() { return stepNs; }";
+      }
+      if (!/^[A-Za-z_$][\w$]*$/.test(n)) {
+        fail(`the transpiled law engine imports the odd name ${n} from the monotonic clock`);
+      }
+      return `export function ${n}(...args) { return monotonicClock.${n}(...args); }`;
+    });
+    await writeFile(join(smDir, CLOCK_STUB),
+      'import { monotonicClock } from "@bytecodealliance/preview2-shim/clocks";\n' +
+      "// The laws' stepped monotonic clock, in place of jco's shim for this\n" +
+      `// one interface: ${CLOCK_STEP_NS} ns per call (laws.mjs, CLOCK_STEP_NS, says\n` +
+      "// why this step and how the laws hold the face to it).\n" +
+      "let counter = 0n;\n" +
+      `let stepNs = ${CLOCK_STEP_NS}n;\n` +
+      "export function lawClockReset() { counter = 0n; }\n" +
+      "export function lawClockStep(step) { stepNs = BigInt(step); counter = 0n; }\n" +
+      `${clockExports.join("\n")}\n`);
     const { hostCalls } = await import(pathToFileURL(join(smDir, "law-world/calls.js")).href);
     // The transpiled engine imports jco's WASI shims by package name.
     await symlink(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(smDir, "node_modules"), "dir");
+    const clockStub = await import(pathToFileURL(join(smDir, CLOCK_STUB)).href);
     const smUrl = pathToFileURL(join(smDir, "engine.js")).href;
     let instances = 0;
     const smCopy = async () => {
+      // The clock is one module for all copies, as the call log is: each
+      // fresh instance sees its counter from 0.
+      clockStub.lawClockReset();
       const m = await import(`${smUrl}?copy=${(instances += 1)}`);
       const callsFrom = hostCalls.length;
       return {
@@ -2147,6 +2194,7 @@ export function lawMemory() {
           unload: () => m.scriptLoader.unload(),
         },
         lawMemory: () => m.lawMemory(),
+        lawClockStep: (step) => clockStub.lawClockStep(step),
         lawObserve: (request) => {
           try {
             return m.parse.parseFile("law:observe", request, "module")[0];

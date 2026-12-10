@@ -764,6 +764,20 @@ const SOURCE_CAP = 1048576;
 const TOKEN_CAP = 65536;
 const BOUND_MS = { V8: 5000, StarlingMonkey: 60000 };
 
+// The clock step (nanoseconds per call) the StarlingMonkey law face
+// answers `wasi:clocks/monotonic-clock` `now` with: a counter that starts
+// at 0 on each fresh instance and advances by this on every call, with
+// `resolution` the same (build.mjs answers it in place of jco's shim).
+// With a real clock a load's peak depends on how fast the host runs:
+// collections closer than about a second of engine time grow the heap
+// faster. At 10 ms per call, 140 times above the measured knee near 70 us
+// and 10 times below the highest step measured (100 ms), every load of a
+// source gave the same peak (the L34 and L25 sweeps: 93.1, 55.1, 95.1,
+// 59.1, 15.1, 55.1 and 17.1 MiB); at 50 us or less they rise to 187.1.
+// The operator answers the same clock with the same step. L43 and L44
+// hold the face to it.
+const CLOCK_STEP_NS = 10_000_000;
+
 /** A module of about a MiB: 7791 bare import declarations, in double and
  * single quotes, four hundred named ones, a long comment and an export
  * list of the four hundred names, 8192 statements in all, the cap of
@@ -2171,6 +2185,93 @@ function memoryFailure(label, face, c, copy, options) {
   return bytes > c.memory ? `${label}: the ${face} left ${mib(bytes)} MiB of linear memory, past the cap of ${mib(c.memory)} MiB` : null;
 }
 
+/** The L34 and L25 cases whose load loads for this engine (`exports`, no
+ * `refused`): the loading faces the clock laws load again on fresh
+ * instances. */
+function clockLoadCases(engine) {
+  return LAWS.filter((c) => {
+    if ((c.law !== "L34" && c.law !== "L25") || c.load === undefined) {
+      return false;
+    }
+    const expect = c.load.engines === undefined ? c.load : c.load.engines[engine];
+    return expect !== undefined && expect.exports !== undefined && expect.refused === undefined;
+  });
+}
+
+/** Load `c` on a fresh instance and read the instance's memory after the
+ * load and its jobs: linear memory never shrinks, so that is the peak. */
+async function clockPeak(fresh, c) {
+  const copy = await fresh();
+  if (!copy.scriptLoader || typeof copy.scriptLoader.load !== "function") {
+    return { failure: "the copy exports no scriptLoader" };
+  }
+  if (typeof copy.lawMemory !== "function") {
+    return { failure: "the copy answers no lawMemory" };
+  }
+  try {
+    copy.scriptLoader.load(c.name, c.source);
+  } catch (error) {
+    return { failure: `the load refused it: ${error}` };
+  }
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const bytes = copy.lawMemory();
+  if (!Number.isInteger(bytes)) {
+    return { failure: "the copy answered no memory after the load" };
+  }
+  return { bytes, copy };
+}
+
+/** L43 and L44, StarlingMonkey only: the load's peak stands on the
+ * stepped clock. L43 loads each L34 and L25 loading source twice on fresh
+ * instances and demands one number: with the real clock the peak varies
+ * with the host's speed. L44 is the margin law: it loads each again with
+ * the counter at a hundredth of the step and demands the same peak, so a
+ * step no longer past the knee fails the build and the step must be
+ * measured again. */
+async function clockFailures(fresh, options) {
+  const failed = [];
+  const mib = (n) => (n / 1048576).toFixed(1);
+  for (const c of clockLoadCases(options.engine)) {
+    const label = `L43: ${c.name} left the same load peak on two fresh instances at the clock step`;
+    const first = await clockPeak(fresh, c);
+    const second = await clockPeak(fresh, c);
+    if (first.failure !== undefined || second.failure !== undefined) {
+      failed.push(`${label}: ${(first.failure ?? second.failure)}`);
+    } else if (first.bytes !== second.bytes) {
+      failed.push(`${label}: ${mib(first.bytes)} MiB and ${mib(second.bytes)} MiB: the monotonic clock is no longer answered by the stepped counter, so the peak follows the host's speed`);
+    } else {
+      options.note(`${label}: ${mib(first.bytes)} MiB on both`);
+    }
+  }
+  for (const c of clockLoadCases(options.engine)) {
+    const label = `L44: ${c.name} left the same load peak at the clock step and at a hundredth of it (the margin law)`;
+    const full = await clockPeak(fresh, c);
+    if (full.failure !== undefined) {
+      failed.push(`${label}: ${full.failure}`);
+      continue;
+    }
+    if (typeof full.copy.lawClockStep !== "function") {
+      failed.push(`${label}: the copy answers no lawClockStep, so the laws cannot move the clock step`);
+      continue;
+    }
+    full.copy.lawClockStep(Math.round(CLOCK_STEP_NS / 100));
+    let slow;
+    try {
+      slow = await clockPeak(fresh, c);
+    } finally {
+      full.copy.lawClockStep(CLOCK_STEP_NS);
+    }
+    if (slow.failure !== undefined) {
+      failed.push(`${label}: ${slow.failure}`);
+    } else if (full.bytes !== slow.bytes) {
+      failed.push(`${label}: ${mib(full.bytes)} MiB at ${CLOCK_STEP_NS} ns and ${mib(slow.bytes)} MiB at ${CLOCK_STEP_NS / 100} ns: the knee has moved, the step must be measured again`);
+    } else {
+      options.note(`${label}: ${mib(full.bytes)} MiB at both steps`);
+    }
+  }
+  return failed;
+}
+
 /** Load `c` on its own copy and say what it handed the module. A law
  * with a `first` script loads that one first, on the same copy. */
 async function loadFailures(label, c, expect, copy, options) {
@@ -2370,7 +2471,12 @@ async function check(fresh, newFunction, given = {}) {
     }
     failed.push(`${label}: a law of no kind this file checks`);
   }
+  // The clock laws answer only where the copy reads memory, which the
+  // build says for StarlingMonkey.
+  if (options.memory) {
+    failed.push(...(await clockFailures(fresh, options)));
+  }
   return failed;
 }
 
-export { CASES, LAWS, check };
+export { CASES, LAWS, check, CLOCK_STEP_NS };
