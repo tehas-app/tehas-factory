@@ -54,6 +54,7 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
     ("plugin-test", "plugins"),
     ("plugin-verdict", "plugins"),
     ("plugin-view-answer", "plugins"),
+    ("plugin-view-context", "plugins"),
     ("plugin-view-end", "plugins"),
     ("plugin-view-error", "plugins"),
     ("plugin-view-event", "plugins"),

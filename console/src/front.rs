@@ -915,6 +915,7 @@ mod tests {
             "plugin-test",
             "plugin-verdict",
             "plugin-view-answer",
+            "plugin-view-context",
             "plugin-view-end",
             "plugin-view-error",
             "plugin-view-event",

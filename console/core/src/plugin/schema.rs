@@ -473,8 +473,9 @@ fn the_keywords_of_the_manifest_schema_are_checked_both_ways() {
 #[test]
 fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
     let id = |n: &str| format!("https://github.com/tehas-app/tehas-factory/api/{n}.schema.json");
-    let samples: [(&str, &[&str]); 10] = [
+    let samples: [(&str, &[&str]); 11] = [
         ("plugin-view-ready", &["sample"]),
+        ("plugin-view-context", &["sample", "industry"]),
         ("plugin-view-press", &["sample"]),
         ("plugin-view-output", &["sample", "empty"]),
         ("plugin-view-answer", &["result", "refused"]),
@@ -483,7 +484,7 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
         ("plugin-view-subscribe", &["sample"]),
         ("plugin-view-response", &["sample"]),
         ("plugin-view-event", &["sample"]),
-        ("plugin-view-end", &["refused"]),
+        ("plugin-view-end", &["refused", "reload", "no-relay"]),
     ];
     for (name, of) in samples {
         let s = api(&format!("{name}.schema.json"));
@@ -567,6 +568,47 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
     let mut at = api("plugin-view-output.sample.json");
     at["run"]["at"] = json!("yesterday");
     assert!(!fits(&at, &output));
+}
+
+/// The host's context on ready is closed, with exactly its six fields and
+/// nothing of the person: the part is null when industry shows the view, and
+/// the framed version is null when the frame has no versioned path.
+#[test]
+fn the_context_of_a_ready_is_closed_and_names_no_person() {
+    let context = api("plugin-view-context.schema.json");
+    closed(&context);
+    assert_eq!(context["additionalProperties"], json!(false));
+    let required: Vec<&str> = context["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        required,
+        ["type", "v", "part", "view", "theme", "locale", "protocol", "framed"]
+    );
+    let sample = api("plugin-view-context.sample.json");
+    for field in ["person", "token", "session", "user"] {
+        let mut more = sample.clone();
+        more[field] = json!("x");
+        assert!(!fits(&more, &context), "a context with {field}");
+    }
+    for (field, bad) in [
+        ("part", json!("Acme")),
+        ("view", json!("Room")),
+        ("theme", json!("<b>")),
+        ("locale", json!("fi FI")),
+        ("protocol", json!(0)),
+        ("framed", json!("../1")),
+    ] {
+        let mut b = sample.clone();
+        b[field] = bad.clone();
+        assert!(!fits(&b, &context), "{field} {bad}");
+    }
+    let mut none = sample.clone();
+    none.as_object_mut().unwrap().remove("framed");
+    assert!(!fits(&none, &context), "a context without its framed version");
 }
 
 /// A view's annex calls (`request` and `subscribe`) are closed, and a path
