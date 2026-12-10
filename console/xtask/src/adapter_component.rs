@@ -6,13 +6,26 @@
 //!
 //! The world first: `world adapter` as api/adapter under `<dir>` resolves
 //! it, its http from http.wit. Its imports must be the ones the host's
-//! import check allows, `http` among them; else the check and the world
-//! disagree, and no component of it is approved.
+//! import check allows; else the check and the world disagree, and no
+//! component of it is approved.
 //!
-//! Then the imports, by the host's own check (`tehas_adapter_api::imports`),
-//! the one the loader runs before it instantiates a component, so the task
-//! and the host's door never hold two rules. A missing http and an extra
-//! import are both refused. Then the exports: exactly the world's, the site.
+//! Then the names of the imports, by the host's own check
+//! (`tehas_adapter_api::imports`), the one the loader runs before it
+//! instantiates a component, so the task and the host's door never hold two
+//! rules. A missing http and an extra import are both refused. Then the
+//! names of the exports: exactly the world's, the site.
+//!
+//! Then the types, as `wasm-tools component targets` holds them
+//! (tehas-app/tehas-factory#4415 and tehas-app/tehas-factory#4401): each
+//! import and export the component names is resolved and held to the
+//! world's interface of that name. An import is the interface's own shape,
+//! or less of it: each function and type it asks of the host is one the
+//! world's interface has, of the same type, so an http import of another
+//! interface's shape is refused. The site gives every function and type of
+//! the world's site, each of the world's type, its resources the ones its
+//! functions take; it may give more, as a subtype does. A site that misses
+//! a function, or is an empty instance, is refused, and the refusal names
+//! what it misses.
 //!
 //! Exit: 0 held; 1 a file that does not read (the component, the world);
 //! 2 a component or a world it refuses; 64 an argument it does not know.
@@ -21,8 +34,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tehas_adapter_api::imports;
-use wasmtime::component::Component;
+use wasmtime::component::types::{self, ComponentFunc, ComponentItem, Type};
+use wasmtime::component::{Component, ResourceType};
 use wasmtime::Engine;
+use wit_parser::{Function, Interface, Resolve, TypeDefKind, TypeId, WorldId, WorldItem};
 
 /// The folder of the adapter's WIT, under the root.
 const WIT: &str = "api/adapter";
@@ -105,16 +120,16 @@ pub(crate) fn held(root: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Holds the component `bytes` to the world under `root`.
 fn check(root: &Path, bytes: &[u8]) -> Result<(), Refusal> {
-    let (imported, exported) = world_of(&root.join(WIT))?;
+    let (resolve, world) = resolved(&root.join(WIT))?;
+    let (imported, exported) = sides(&resolve, world);
     let mut allowed: Vec<&str> = imports::WORLD.to_vec();
     allowed.sort_unstable();
-    if imported != allowed || !allowed.contains(&imports::NEEDED) {
+    if imported != allowed {
         return Err(Refusal::Refused(format!(
-            "the world imports {}, and the host's import check allows {} and needs {}: \
+            "the world imports {}, and the host's import check allows {}: \
              no component of a world the check does not hold is approved (10.2)",
             imported.join(", "),
-            allowed.join(", "),
-            imports::NEEDED
+            allowed.join(", ")
         )));
     }
     let engine = Engine::default();
@@ -152,6 +167,9 @@ fn check(root: &Path, bytes: &[u8]) -> Result<(), Refusal> {
         ));
     }
     if why.is_empty() {
+        why = shaped(&resolve, world, &engine, &ty);
+    }
+    if why.is_empty() {
         return Ok(());
     }
     Err(Refusal::Refused(format!(
@@ -160,17 +178,275 @@ fn check(root: &Path, bytes: &[u8]) -> Result<(), Refusal> {
     )))
 }
 
-/// The interfaces `world adapter` imports and exports, each side sorted,
-/// as the WIT under `dir` resolves them.
-fn world_of(dir: &Path) -> Result<(Vec<String>, Vec<String>), Refusal> {
+/// The most names a refusal lists of one kind; the rest it counts.
+const LISTED: usize = 8;
+
+/// `names` for a refusal: the first `LISTED`, and how many more.
+fn listed(names: &[&str]) -> String {
+    let shown = names[..names.len().min(LISTED)].join(", ");
+    match names.len().saturating_sub(LISTED) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Why the component of type `ty` is not of the world's types, each item
+/// it imports or exports held to the world's interface of that name. An
+/// import asks only what the interface has, each of its type; an export
+/// gives all of it, each of its type, and may give more, as a subtype does.
+fn shaped(
+    resolve: &Resolve,
+    world: WorldId,
+    engine: &Engine,
+    ty: &types::Component,
+) -> Vec<String> {
+    let w = &resolve.worlds[world];
+    // Each interface of the world the component names: its name, whether
+    // it is imported, and what the component's item resolves to.
+    let mut named = Vec::new();
+    for (side, imported) in [(&w.imports, true), (&w.exports, false)] {
+        for (key, item) in side {
+            let WorldItem::Interface { id, .. } = item else {
+                continue;
+            };
+            let name = resolve.name_world_key(key);
+            let found = if imported {
+                ty.get_import(engine, &name)
+            } else {
+                ty.get_export(engine, &name)
+            };
+            if let Some(found) = found {
+                named.push((*id, name, imported, found.ty));
+            }
+        }
+    }
+    let mut shapes = Shapes {
+        resolve,
+        resources: Vec::new(),
+    };
+    for (id, _, _, item) in &named {
+        if let ComponentItem::ComponentInstance(instance) = item {
+            for (name, found) in instance.exports(engine) {
+                if let (ComponentItem::Resource(r), Some(t)) =
+                    (found.ty, resolve.interfaces[*id].types.get(name))
+                {
+                    let t = shapes.definition(*t);
+                    shapes.resources.push((t, r));
+                }
+            }
+        }
+    }
+    let mut why = Vec::new();
+    for (id, name, imported, item) in &named {
+        let iface = &resolve.interfaces[*id];
+        let side = if *imported { "imports" } else { "exports" };
+        let ComponentItem::ComponentInstance(instance) = item else {
+            why.push(format!("{side} {name} as no instance"));
+            continue;
+        };
+        let mut off = Vec::new();
+        let mut extra = Vec::new();
+        let mut missing = Vec::new();
+        if *imported {
+            for (item, found) in instance.exports(engine) {
+                match shapes.item(iface, item, &found.ty) {
+                    None => extra.push(item),
+                    Some(false) => off.push(item),
+                    Some(true) => {}
+                }
+            }
+        } else {
+            let wanted = iface.functions.keys().chain(iface.types.keys());
+            for item in wanted {
+                match instance.get_export(engine, item) {
+                    None => missing.push(item.as_str()),
+                    Some(found) if shapes.item(iface, item, &found.ty) != Some(true) => {
+                        off.push(item.as_str())
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let of = iface.name.as_deref().unwrap_or_default();
+        if !extra.is_empty() {
+            why.push(format!(
+                "{side} {name} with {}, which the world's {of} does not have",
+                listed(&extra)
+            ));
+        }
+        if !missing.is_empty() {
+            why.push(format!(
+                "{side} {name} without {}, which the world's {of} has",
+                listed(&missing)
+            ));
+        }
+        if !off.is_empty() {
+            why.push(format!(
+                "{side} {name} whose {} is not of the world's type",
+                listed(&off)
+            ));
+        }
+    }
+    why
+}
+
+/// The world's types beside a component's: the resource the component
+/// gives for each of the world's.
+struct Shapes<'a> {
+    resolve: &'a Resolve,
+    resources: Vec<(TypeId, ResourceType)>,
+}
+
+impl Shapes<'_> {
+    /// The type `id` names, through its aliases (a `use` among them).
+    fn definition(&self, mut id: TypeId) -> TypeId {
+        while let TypeDefKind::Type(wit_parser::Type::Id(next)) = self.resolve.types[id].kind {
+            id = next;
+        }
+        id
+    }
+
+    /// Whether `have` is the item `name` of `iface`, or None where `iface`
+    /// has no item of that name.
+    fn item(&self, iface: &Interface, name: &str, have: &ComponentItem) -> Option<bool> {
+        if let Some(want) = iface.functions.get(name) {
+            return Some(matches!(have, ComponentItem::ComponentFunc(f) if self.func(want, f)));
+        }
+        let want = *iface.types.get(name)?;
+        Some(match have {
+            ComponentItem::Type(t) => self.def(want, t),
+            ComponentItem::Resource(r) => self.resource(want) == Some(*r),
+            _ => false,
+        })
+    }
+
+    /// The resource the component gives for the world's resource `id`.
+    fn resource(&self, id: TypeId) -> Option<ResourceType> {
+        let id = self.definition(id);
+        if !matches!(self.resolve.types[id].kind, TypeDefKind::Resource) {
+            return None;
+        }
+        self.resources
+            .iter()
+            .find(|(r, _)| *r == id)
+            .map(|(_, t)| *t)
+    }
+
+    fn func(&self, want: &Function, have: &ComponentFunc) -> bool {
+        have.async_() == want.kind.is_async()
+            && have.params().len() == want.params.len()
+            && have
+                .params()
+                .zip(&want.params)
+                .all(|((name, h), w)| name == w.name && self.ty(&w.ty, &h))
+            && self.maybe(
+                want.result.as_ref(),
+                have.results().next(),
+                have.results().len() <= 1,
+            )
+    }
+
+    /// Whether `have` is `want`, both or neither there, and `fits` besides.
+    fn maybe(&self, want: Option<&wit_parser::Type>, have: Option<Type>, fits: bool) -> bool {
+        fits && match (want, have) {
+            (None, None) => true,
+            (Some(w), Some(h)) => self.ty(w, &h),
+            _ => false,
+        }
+    }
+
+    fn ty(&self, want: &wit_parser::Type, have: &Type) -> bool {
+        use wit_parser::Type as W;
+        match (want, have) {
+            (W::Id(id), _) => self.def(*id, have),
+            (W::Bool, Type::Bool)
+            | (W::U8, Type::U8)
+            | (W::U16, Type::U16)
+            | (W::U32, Type::U32)
+            | (W::U64, Type::U64)
+            | (W::S8, Type::S8)
+            | (W::S16, Type::S16)
+            | (W::S32, Type::S32)
+            | (W::S64, Type::S64)
+            | (W::F32, Type::Float32)
+            | (W::F64, Type::Float64)
+            | (W::Char, Type::Char)
+            | (W::String, Type::String)
+            | (W::ErrorContext, Type::ErrorContext) => true,
+            _ => false,
+        }
+    }
+
+    fn def(&self, id: TypeId, have: &Type) -> bool {
+        use wit_parser::Handle;
+        match (&self.resolve.types[id].kind, have) {
+            (TypeDefKind::Type(t), _) => self.ty(t, have),
+            (TypeDefKind::Record(w), Type::Record(h)) => {
+                h.fields().len() == w.fields.len()
+                    && h.fields()
+                        .zip(&w.fields)
+                        .all(|(h, w)| h.name == w.name && self.ty(&w.ty, &h.ty))
+            }
+            (TypeDefKind::Tuple(w), Type::Tuple(h)) => {
+                h.types().len() == w.types.len()
+                    && h.types().zip(&w.types).all(|(h, w)| self.ty(w, &h))
+            }
+            (TypeDefKind::Variant(w), Type::Variant(h)) => {
+                h.cases().len() == w.cases.len()
+                    && h.cases()
+                        .zip(&w.cases)
+                        .all(|(h, w)| h.name == w.name && self.maybe(w.ty.as_ref(), h.ty, true))
+            }
+            (TypeDefKind::Enum(w), Type::Enum(h)) => w.cases.iter().map(|c| &c.name).eq(h.names()),
+            (TypeDefKind::Flags(w), Type::Flags(h)) => {
+                w.flags.iter().map(|f| &f.name).eq(h.names())
+            }
+            (TypeDefKind::Option(w), Type::Option(h)) => self.ty(w, &h.ty()),
+            (TypeDefKind::Result(w), Type::Result(h)) => {
+                self.maybe(w.ok.as_ref(), h.ok(), true) && self.maybe(w.err.as_ref(), h.err(), true)
+            }
+            (TypeDefKind::List(w), Type::List(h)) => self.ty(w, &h.ty()),
+            (TypeDefKind::Map(k, v), Type::Map(h)) => {
+                self.ty(k, &h.key()) && self.ty(v, &h.value())
+            }
+            (TypeDefKind::FixedLengthList(w, n), Type::FixedLengthList(h)) => {
+                h.len() == *n && self.ty(w, &h.ty())
+            }
+            (TypeDefKind::Future(w), Type::Future(h)) => self.maybe(w.as_ref(), h.ty(), true),
+            (TypeDefKind::Stream(w), Type::Stream(h)) => self.maybe(w.as_ref(), h.ty(), true),
+            (TypeDefKind::Handle(Handle::Own(w)), Type::Own(h))
+            | (TypeDefKind::Handle(Handle::Borrow(w)), Type::Borrow(h)) => {
+                self.resource(*w) == Some(*h)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The world `world adapter` as the WIT under `dir` resolves it.
+fn resolved(dir: &Path) -> Result<(Resolve, WorldId), Refusal> {
     let unread = |e: String| Refusal::Unread(format!("{}: {e}", dir.display()));
-    let mut resolve = wit_parser::Resolve::default();
+    let mut resolve = Resolve::default();
     let (package, _) = resolve
         .push_dir(dir)
         .map_err(|e| unread(format!("{e:#}")))?;
     let world = resolve
         .select_world(&[package], Some(WORLD))
         .map_err(|e| unread(format!("{e:#}")))?;
+    Ok((resolve, world))
+}
+
+/// The interfaces `world adapter` imports and exports, each side sorted,
+/// as the WIT under `dir` resolves them.
+#[cfg(test)]
+fn world_of(dir: &Path) -> Result<(Vec<String>, Vec<String>), Refusal> {
+    let (resolve, world) = resolved(dir)?;
+    Ok(sides(&resolve, world))
+}
+
+/// The names of the interfaces `world` imports and exports, each side
+/// sorted.
+fn sides(resolve: &Resolve, world: WorldId) -> (Vec<String>, Vec<String>) {
     let w = &resolve.worlds[world];
     let side = |keys: Vec<&wit_parser::WorldKey>| -> Vec<String> {
         let mut out: Vec<String> = keys
@@ -185,10 +461,10 @@ fn world_of(dir: &Path) -> Result<(Vec<String>, Vec<String>), Refusal> {
         out.sort_unstable();
         out
     };
-    Ok((
+    (
         side(w.imports.keys().collect()),
         side(w.exports.keys().collect()),
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -210,6 +486,31 @@ mod tests {
     const EXTRA_IMPORT: &str = include_str!("../tests/fixtures/component-extra-import.wat");
     const EXTRA_EXPORT: &str = include_str!("../tests/fixtures/component-extra-export.wat");
     const NO_EXPORT: &str = include_str!("../tests/fixtures/component-no-export.wat");
+    const SITE_EXPORT_EMPTY: &str =
+        include_str!("../tests/fixtures/component-site-export-empty.wat");
+
+    /// The component of the world, its one line that holds `has` left out.
+    fn of_the_world_without(has: &str) -> String {
+        let lines: Vec<&str> = OF_THE_WORLD.lines().filter(|l| !l.contains(has)).collect();
+        assert_eq!(lines.len() + 1, OF_THE_WORLD.lines().count(), "{has}");
+        lines.join("\n")
+    }
+
+    /// http-import-mistyped: the component of the world whose http import
+    /// carries the log's function too, which the world's http does not have.
+    fn http_import_mistyped() -> String {
+        let import = OF_THE_WORLD
+            .find("(import \"tehas:adapter/http@2.0.0\"")
+            .unwrap();
+        let request = OF_THE_WORLD[..import].rfind("\"request\" (func").unwrap();
+        let end = request + OF_THE_WORLD[request..].find('\n').unwrap();
+        format!(
+            "{}\n      (type $line (func (param \"line\" string)))\n      \
+             (export \"log\" (func (type $line))){}",
+            &OF_THE_WORLD[..end],
+            &OF_THE_WORLD[end..]
+        )
+    }
 
     /// What the check says of the WAT `text` against the world under `root`.
     fn checked_in(root: &Path, text: &str) -> Result<(), Refusal> {
@@ -286,6 +587,31 @@ mod tests {
     }
 
     #[test]
+    fn a_component_missing_a_function_of_the_site_is_refused() {
+        // The site's name, as a component of an older world exports it,
+        // without one of the world's functions.
+        let text = of_the_world_without("\"realms\" (func");
+        refused_naming(
+            &text,
+            &["exports", &imports::import_of("site"), "without", "realms"],
+        );
+    }
+
+    #[test]
+    fn a_component_whose_http_import_is_mistyped_is_refused() {
+        let text = http_import_mistyped();
+        refused_naming(&text, &["imports", &imports::import_of("http"), "log"]);
+    }
+
+    #[test]
+    fn a_component_whose_site_export_is_empty_is_refused() {
+        refused_naming(
+            SITE_EXPORT_EMPTY,
+            &["exports", &imports::import_of("site"), "without", "realms"],
+        );
+    }
+
+    #[test]
     fn bytes_that_are_no_component_do_not_read() {
         let why = check(&root(), b"not a component").expect_err("no component");
         assert_eq!(why.code(), 1, "{why:?}");
@@ -343,6 +669,23 @@ mod tests {
         let why = checked_in(&d, OF_THE_WORLD).expect_err("a world that imports more");
         assert_eq!(why.code(), 2, "{why:?}");
         assert!(why.text().contains("ledger"), "{why:?}");
+    }
+
+    #[test]
+    fn a_site_function_of_another_type_is_refused() {
+        // The world's realms bent to answer strings: the component's
+        // realms, of the world before it, answers another type.
+        let d = bent(
+            "realms: func() -> list<realm>;",
+            "realms: func() -> list<string>;",
+        );
+        let why = checked_in(&d, OF_THE_WORLD).expect_err("realms of another type");
+        assert_eq!(why.code(), 2, "{why:?}");
+        assert!(
+            why.text()
+                .contains("whose realms is not of the world's type"),
+            "{why:?}"
+        );
     }
 
     #[test]
