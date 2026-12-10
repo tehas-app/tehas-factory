@@ -127,7 +127,10 @@ pub(super) fn table_file(routes: &[String], methods: &[(&str, &[&str])]) -> Stri
 /// a cursor that may be null, a list of comments by their ids, and the
 /// repository itself, each its own port method.
 pub(super) fn sample() -> (String, String) {
-    let repo = [("owner", "text(100)", "instance"), ("name", "text(100)", "instance")];
+    let repo = [
+        ("owner", "text(100)", "instance"),
+        ("name", "text(100)", "instance"),
+    ];
     let with = |more: &[(&'static str, &'static str, &'static str)]| {
         let mut all = repo.to_vec();
         all.extend_from_slice(more);
@@ -142,7 +145,10 @@ pub(super) fn sample() -> (String, String) {
                 ("files", "text(255)?", "argument"),
             ]),
         ),
-        persisted("CommentEdits", &with(&[("ids", "list(text(64))", "argument")])),
+        persisted(
+            "CommentEdits",
+            &with(&[("ids", "list(text(64))", "argument")]),
+        ),
         persisted("Repository", &repo),
     ];
     let table = table_file(
@@ -154,7 +160,13 @@ pub(super) fn sample() -> (String, String) {
             ("code-host.repository", &["Repository"]),
         ],
     );
-    let ops = ["BoardOnePull", "BoardMoreFiles", "CommentEdits", "Repository"].map(Op::of);
+    let ops = [
+        "BoardOnePull",
+        "BoardMoreFiles",
+        "CommentEdits",
+        "Repository",
+    ]
+    .map(Op::of);
     (table, operations_file(&ops))
 }
 
@@ -219,9 +231,11 @@ fn every_operation_of_the_plugins_list_reaches_a_route_the_gate_begins() {
             .keys()
             .filter_map(|m| t.call(m, &every_value()))
             .filter(|c| {
-                c.routes
-                    .iter()
-                    .any(|r| r.persisted.as_ref().is_some_and(|p| *p == persisted_of(&o.name)))
+                c.routes.iter().any(|r| {
+                    r.persisted
+                        .as_ref()
+                        .is_some_and(|p| *p == persisted_of(&o.name))
+                })
             })
             .collect();
         assert_eq!(calls.len(), 1, "{}: one method sends it", o.name);
@@ -234,7 +248,11 @@ fn every_operation_of_the_plugins_list_reaches_a_route_the_gate_begins() {
             Unasked,
             Desk::new(limits().renew),
         );
-        let begun = gate.begin(calls[0].clone(), Instant::now() + Duration::from_secs(30), None);
+        let begun = gate.begin(
+            calls[0].clone(),
+            Instant::now() + Duration::from_secs(30),
+            None,
+        );
         assert_eq!(begun, Ok(()), "{}: the gate begins its call", o.name);
         gate.end();
     }
@@ -258,7 +276,10 @@ fn a_persisted_route_sends_the_corpus_operation_under_the_persisted_cap() {
     assert_eq!(r.persisted, Some(persisted_of("BoardOnePull")));
     assert_eq!(r.body, Some(PERSISTED_BODY));
     assert_eq!(PERSISTED_BODY, 20480);
-    assert_eq!((r.origin.as_str(), r.method.as_str(), r.path.as_str()), ("api", "POST", ENDPOINT));
+    assert_eq!(
+        (r.origin.as_str(), r.method.as_str(), r.path.as_str()),
+        ("api", "POST", ENDPOINT)
+    );
     assert!(!r.write && r.idempotent && r.query.is_empty());
 }
 
@@ -267,11 +288,22 @@ fn a_persisted_route_sends_the_corpus_operation_under_the_persisted_cap() {
 #[test]
 fn the_plugins_own_sha256_is_never_taken() {
     let (table, _) = sample();
-    let mut ops = ["BoardOnePull", "BoardMoreFiles", "CommentEdits", "Repository"].map(Op::of);
+    let mut ops = [
+        "BoardOnePull",
+        "BoardMoreFiles",
+        "CommentEdits",
+        "Repository",
+    ]
+    .map(Op::of);
     for o in &mut ops {
         o.sha256 = "0".repeat(64);
     }
-    let t = Table::load(table.as_bytes(), Some(operations_file(&ops).as_bytes()), None, Some(REPO));
+    let t = Table::load(
+        table.as_bytes(),
+        Some(operations_file(&ops).as_bytes()),
+        None,
+        Some(REPO),
+    );
     assert!(t.is_ok(), "{:?}", t.err());
 }
 
@@ -281,11 +313,20 @@ fn the_plugins_own_sha256_is_never_taken() {
 #[test]
 fn a_text_whose_sha256_is_not_the_corpus_one_is_refused_at_load() {
     let (table, _) = sample();
-    let mut ops = ["BoardOnePull", "BoardMoreFiles", "CommentEdits", "Repository"].map(Op::of);
+    let mut ops = [
+        "BoardOnePull",
+        "BoardMoreFiles",
+        "CommentEdits",
+        "Repository",
+    ]
+    .map(Op::of);
     ops[0].text = ops[0].text.replace("title", "title body");
     ops[0].sha256 = tehas_core::sum::sha256_hex(ops[0].text.as_bytes());
     let why = refused(&table, &operations_file(&ops));
-    assert!(why.contains("BoardOnePull: the text is not of its sha256"), "{why}");
+    assert!(
+        why.contains("BoardOnePull: the text is not of its sha256"),
+        "{why}"
+    );
 }
 
 /// A table whose operation text differs from the corpus text by one byte
@@ -293,12 +334,24 @@ fn a_text_whose_sha256_is_not_the_corpus_one_is_refused_at_load() {
 #[test]
 fn a_text_one_byte_off_the_corpus_text_is_refused_at_load() {
     let (table, _) = sample();
-    let mut ops = ["BoardOnePull", "BoardMoreFiles", "CommentEdits", "Repository"].map(Op::of);
-    let at = ops[1].text.find("additions").expect("the text names additions");
+    let mut ops = [
+        "BoardOnePull",
+        "BoardMoreFiles",
+        "CommentEdits",
+        "Repository",
+    ]
+    .map(Op::of);
+    let at = ops[1]
+        .text
+        .find("additions")
+        .expect("the text names additions");
     ops[1].text.replace_range(at..at + 1, "A");
     assert_eq!(ops[1].text.len(), Op::of("BoardMoreFiles").text.len());
     let why = refused(&table, &operations_file(&ops));
-    assert!(why.contains("BoardMoreFiles: the text is not of its sha256"), "{why}");
+    assert!(
+        why.contains("BoardMoreFiles: the text is not of its sha256"),
+        "{why}"
+    );
 }
 
 /// A table that names an operation the corpus does not name is refused
@@ -312,7 +365,10 @@ fn an_operation_the_corpus_does_not_name_is_refused_at_load() {
         sha256: tehas_core::sum::sha256_hex(text.as_bytes()),
         text,
     };
-    let repo = [("owner", "text(100)", "instance"), ("name", "text(100)", "instance")];
+    let repo = [
+        ("owner", "text(100)", "instance"),
+        ("name", "text(100)", "instance"),
+    ];
     let table = table_file(
         &[persisted("RepositoryOwn", &repo)],
         &[("code-host.repository", &["RepositoryOwn"])],
@@ -331,15 +387,27 @@ fn an_operation_the_corpus_does_not_name_is_refused_at_load() {
 fn a_variable_of_no_source_or_a_source_of_no_variable_is_refused_at_load() {
     let ops = operations_file(&[Op::of("BoardOnePull")]);
     let method: &[(&str, &[&str])] = &[("board.open_change", &["BoardOnePull"])];
-    let repo = [("owner", "text(100)", "instance"), ("name", "text(100)", "instance")];
+    let repo = [
+        ("owner", "text(100)", "instance"),
+        ("name", "text(100)", "instance"),
+    ];
     let unsourced = table_file(&[persisted("BoardOnePull", &repo)], method);
     let why = refused(&unsourced, &ops);
-    assert!(why.contains("a variable of the operation with no source"), "{why}");
+    assert!(
+        why.contains("a variable of the operation with no source"),
+        "{why}"
+    );
     let mut extra = repo.to_vec();
-    extra.extend([("number", "number", "argument"), ("extra", "number", "argument")]);
+    extra.extend([
+        ("number", "number", "argument"),
+        ("extra", "number", "argument"),
+    ]);
     let unused = table_file(&[persisted("BoardOnePull", &extra)], method);
     let why = refused(&unused, &ops);
-    assert!(why.contains("a source of no variable of the operation"), "{why}");
+    assert!(
+        why.contains("a source of no variable of the operation"),
+        "{why}"
+    );
     let rest = |vars: &str| {
         let route = format!(
             "{{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/items/{{owner}}/{{item}}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
@@ -353,7 +421,8 @@ fn a_variable_of_no_source_or_a_source_of_no_variable_is_refused_at_load() {
     assert!(no_ops(&rest(&format!("{owner}, {item}"))).is_ok());
     let why = no_ops(&rest(owner)).expect_err("the path's item has no source");
     assert!(why.contains("item has no source"), "{why}");
-    let why = no_ops(&rest(&format!("{owner}, {item}, {other}"))).expect_err("other is no variable");
+    let why =
+        no_ops(&rest(&format!("{owner}, {item}, {other}"))).expect_err("other is no variable");
     assert!(why.contains("a source of no variable"), "{why}");
 }
 
@@ -380,7 +449,10 @@ fn the_instance_and_the_calls_arguments_fill_the_variables() {
     };
     assert_eq!(
         vars("board.open_change", &given(&[("number", &["7"])])),
-        with(vec![(s("number"), Var::Argument(Type::Number, Some(s("7"))))])
+        with(vec![(
+            s("number"),
+            Var::Argument(Type::Number, Some(s("7")))
+        )])
     );
     assert_eq!(
         vars("board.more_files", &given(&[("number", &["7"])])),
@@ -390,20 +462,30 @@ fn the_instance_and_the_calls_arguments_fill_the_variables() {
         ])
     );
     assert_eq!(
-        vars("tickets.comment_edits", &given(&[("ids", &["IC_1", "IC_2"])])),
+        vars(
+            "tickets.comment_edits",
+            &given(&[("ids", &["IC_1", "IC_2"])])
+        ),
         with(vec![(
             s("ids"),
             Var::Arguments(Type::Text(64), vec![s("IC_1"), s("IC_2")])
         )])
     );
     assert_eq!(vars("code-host.repository", &given(&[])), with(vec![]));
-    assert_eq!(vars("board.open_change", &given(&[])), None, "no number, no route");
+    assert_eq!(
+        vars("board.open_change", &given(&[])),
+        None,
+        "no number, no route"
+    );
     assert_eq!(
         vars("board.open_change", &given(&[("number", &["7", "8"])])),
         None,
         "two numbers for one"
     );
-    assert!(t.call("tickets.unknown", &given(&[])).is_none(), "no method, no call");
+    assert!(
+        t.call("tickets.unknown", &given(&[])).is_none(),
+        "no method, no call"
+    );
 }
 
 /// A repository's locator from the port call is the gate's refusal, so a
@@ -412,7 +494,10 @@ fn the_instance_and_the_calls_arguments_fill_the_variables() {
 fn a_locator_from_the_call_is_refused_at_load() {
     let route = persisted(
         "Repository",
-        &[("owner", "text(100)", "instance"), ("name", "text(100)", "argument")],
+        &[
+            ("owner", "text(100)", "instance"),
+            ("name", "text(100)", "argument"),
+        ],
     );
     let table = table_file(&[route], &[("code-host.repository", &["Repository"])]);
     let why = refused(&table, &operations_file(&[Op::of("Repository")]));
@@ -424,8 +509,8 @@ fn a_locator_from_the_call_is_refused_at_load() {
 #[test]
 fn an_instance_word_with_no_repository_is_refused_at_load() {
     let (table, ops) = sample();
-    let why = Table::load(table.as_bytes(), Some(ops.as_bytes()), None, None)
-        .expect_err("no repository");
+    let why =
+        Table::load(table.as_bytes(), Some(ops.as_bytes()), None, None).expect_err("no repository");
     assert!(why.contains("the host knows no repository"), "{why}");
 }
 
@@ -438,7 +523,10 @@ fn a_table_not_of_the_vetted_routes_hash_is_refused_at_load() {
     let load = |h: &str| Table::load(table.as_bytes(), Some(ops.as_bytes()), Some(h), Some(REPO));
     assert!(load(&own).is_ok());
     let why = load(&"0".repeat(64)).expect_err("another hash");
-    assert!(why.contains("not the route table of the vetted entry's sha256"), "{why}");
+    assert!(
+        why.contains("not the route table of the vetted entry's sha256"),
+        "{why}"
+    );
 }
 
 /// What core's read refuses, the host refuses with core's reason: the

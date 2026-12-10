@@ -25,6 +25,10 @@ const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
 /// the host sets it.
 const PERSISTED_BODY: u32 = 20480;
 
+/// A port call's typed values by name: one value, or none for a null,
+/// for an argument or a field of the intent; every value for a list.
+type Values<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
+
 /// Where a variable of a route takes its value at a port call's entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Fill {
@@ -174,12 +178,10 @@ impl Table {
     }
 
     /// The call port method `method` begins the gate with, each variable
-    /// filled from `args`, the call's typed values by name: one value, or
-    /// none for a null, for an argument or a field of the intent; every
-    /// value for a list. A route whose value the call does not give is
+    /// filled from `args`, the call's typed values. A route whose value the call does not give is
     /// left out of the call, so its request is refused as one off the
     /// call's routes. None for a method the table routes nothing of.
-    fn call(&self, method: &str, args: &dyn Fn(&str) -> Option<Vec<String>>) -> Option<Call> {
+    fn call(&self, method: &str, args: Values<'_>) -> Option<Call> {
         let m = self.methods.get(method)?;
         let routes = m.routes.iter().filter_map(|p| filled(p, args)).collect();
         Some(Call {
@@ -203,7 +205,7 @@ fn whole(method: &str, m: &Routed) -> Call {
 
 /// Route `p` with each variable filled from `args`, or None where the
 /// call does not give one of them.
-fn filled(p: &Planned, args: &dyn Fn(&str) -> Option<Vec<String>>) -> Option<Route> {
+fn filled(p: &Planned, args: Values<'_>) -> Option<Route> {
     let mut route = p.route.clone();
     for ((name, var), fill) in route.vars.iter_mut().zip(&p.fills) {
         *var = match (fill, &*var) {
