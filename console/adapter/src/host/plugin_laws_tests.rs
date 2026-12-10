@@ -16,8 +16,10 @@
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
 //! named, each test says so and passes, so the gate needs neither. With
 //! one named, each test prints one `score|` line per law or sample (pass,
-//! fail with what the law saw, or not run with why, and the requests the
-//! component asked) and fails if any law or sample it ran failed.
+//! fail with what the law saw, or not run with its reason and issue from
+//! the one table `NOT_RUN`, only where the plugin refuses the call that
+//! reason names; and the requests the component asked) and fails if any
+//! law or sample it ran failed.
 //!
 //! The table the gate begins each call with is the plugin's own route
 //! table as it ships, with the harness's own `methods` map beside it
@@ -596,21 +598,209 @@ impl Laws {
     }
 }
 
+// The laws and samples not run.
+
+/// Why a law or a sample is not run: the reason, and the issue that
+/// brings it to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// The plugin opens no write handle at this release.
+    Writes,
+    /// The plugin serves no facts: no document reads them.
+    Facts,
+    /// The plugin serves no checks: no document reads them.
+    Checks,
+    /// A read of the newest n, a `Last` window, is served nowhere yet.
+    Last,
+    /// The samples' own calls the plugin does not serve at this release.
+    Samples,
+    /// A sample's requests the recordings do not hold.
+    Unrecorded,
+    /// The plugin serves no answer of whether an account may write.
+    MayWrite,
+    /// The plugin serves no blueprint's text, which the markers are read in.
+    MarkerText,
+}
+
+impl Why {
+    /// The reason and its issue, as the score line gives them.
+    fn line(self) -> &'static str {
+        match self {
+            Why::Writes => "the write handles refuse at their opening tehas-app/tehas-plugin-github#56",
+            Why::Facts => "the facts are not served tehas-app/tehas-factory#4601",
+            Why::Checks => "the checks are not served tehas-app/tehas-factory#4602",
+            Why::Last => "a Last window is not served tehas-app/tehas-factory#4540",
+            Why::Samples => "the sample's call is not served tehas-app/tehas-factory#4598",
+            Why::Unrecorded => "the sample's requests are not recorded tehas-app/tehas-factory#4606",
+            Why::MayWrite => "whether an account may write is not served tehas-app/tehas-plugin-github#57",
+            Why::MarkerText => "a blueprint's text, which holds the markers, is not served tehas-app/tehas-plugin-github#58",
+        }
+    }
+}
+
+/// A call the site must refuse for a law to be not run: the call its
+/// reason names, made on the project's host.
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    /// The opening of a tickets write handle.
+    TicketWrites,
+    /// The opening of a blueprints write handle.
+    BlueprintWrites,
+    /// The opening of a code host write handle.
+    CodeHostWrites,
+    /// The project's facts.
+    Facts,
+    /// The checks at the recorded head.
+    Checks,
+    /// The newest two events of ticket 7.
+    Last,
+    /// Whether alice may write.
+    MayWrite,
+    /// Blueprint 7, its text.
+    Text,
+}
+
+impl Probe {
+    /// Whether `s` refuses the call as one it does not do: refused
+    /// unsupported, or a handle whose opening is refused so, which is a
+    /// closed handle. Else what it answered.
+    fn refused(self, s: &dyn Site) -> Result<(), String> {
+        let got: Got<()> = match self {
+            Probe::TicketWrites => s.ticket_writes(&full(), C).map(drop),
+            Probe::BlueprintWrites => s.blueprint_writes(&full(), C).map(drop),
+            Probe::CodeHostWrites => s.code_host_writes(&full(), C).map(drop),
+            Probe::Facts => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.facts())
+                .map(drop),
+            Probe::Checks => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.checks(&head(), None))
+                .map(drop),
+            Probe::Last => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.history(&k(7), Window::Last(n32(2)), None))
+                .map(drop),
+            Probe::MayWrite => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.may_write(&Login::new("alice")))
+                .map(drop),
+            Probe::Text => s
+                .blueprints(&full(), C)
+                .and_then(|mut h| h.blueprint(bp(7), Depth::Cut { notes: 0 }))
+                .map(drop),
+        };
+        match got {
+            Err(Outcome::Refused(Refusal::Unsupported)) => Ok(()),
+            other => Err(format!("{self:?} answered {other:?}")),
+        }
+    }
+}
+
+/// Which laws or samples of a group a row of [`NOT_RUN`] names.
+#[derive(Clone, Copy, Debug)]
+enum Named {
+    /// The laws whose name starts so.
+    Law(&'static str),
+    /// Every sample of the file.
+    Every,
+    /// Every sample of the file asked with a `Last` window.
+    Last,
+    /// Every sample whose call asked only requests the recordings do not
+    /// hold, and was answered unavailable with nothing sent.
+    Unrecorded,
+}
+
+use Named::Law as L;
+use Probe as P;
+
+/// The one table of the laws and samples not run, each with its reason
+/// and issue. A law of a row is not run only where every call of its
+/// row is refused as unsupported (`Probe::refused`), and a sample only
+/// where its own call is, or, for a sample whose requests are not
+/// recorded, where the wire missed each of them: so a line not run never
+/// stands over a read the plugin serves. Every other law and sample runs.
+/// The laws the host's own wiring keeps from a socket stay outside it
+/// (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
+#[rustfmt::skip]
+const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
+    ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("a_renamed_mark_keeps_its_id"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("removing_an_absent_mark_is_done"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("closing_a_closed_ticket_is_done"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("a_part_of_another_parent_is_refused"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("an_account_that_cannot_be_assigned_is_refused"), Why::Writes, &[P::TicketWrites]),
+    ("writes", L("a_write_is_idempotent_by_its_inputs"), Why::Writes, &[P::TicketWrites, P::BlueprintWrites, P::CodeHostWrites]),
+    ("code_host", L("a_release_gives_its_notes"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("the_sites_way_merges_and_an_unknown_one_is_refused"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("checks_hold_the_newest_run_of_each_app_and_name"), Why::Checks, &[P::Checks]),
+    ("code_host", L("two_apps_runs_of_one_name_are_both_held"), Why::Checks, &[P::Checks]),
+    ("code_host", L("two_suites_runs_of_one_name_are_both_held"), Why::Checks, &[P::Checks]),
+    ("code_host", L("a_failed_status_beside_a_passing_run_fails"), Why::Checks, &[P::Checks]),
+    ("code_host", L("branch_checks_are_the_branch_then_its_checks"), Why::Checks, &[P::Checks]),
+    ("code_host", L("may_write_never_guesses_a_name_it_does_not_know"), Why::MayWrite, &[P::MayWrite]),
+    ("code_host", L("merge_at_a_moved_head_is_a_conflict"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("merge_at_the_proposed_head"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("a_closed_proposal_opens_anew"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("takeover_by_shape"), Why::Writes, &[P::CodeHostWrites]),
+    ("lists", L("more_is_exact"), Why::Last, &[P::Last]),
+    ("blueprints", L("only_its_own_comment_is_edited"), Why::Writes, &[P::BlueprintWrites]),
+    ("blueprints", L("an_edit_moves_the_revision"), Why::Writes, &[P::BlueprintWrites]),
+    ("marks", L("prepare_one_makes_the_mark_held"), Why::Writes, &[P::TicketWrites]),
+    ("marks", L("a_cited_mark_reads_back_as_its_name"), Why::Writes, &[P::BlueprintWrites]),
+    ("delta", L("a_change_comment_is_in_the_change_delta"), Why::Writes, &[P::CodeHostWrites]),
+    ("markers", L("a_quoted_marker_is_no_marker"), Why::MarkerText, &[P::Text]),
+    ("markers", L("a_bad_field_is_unreadable"), Why::MarkerText, &[P::Text]),
+    ("markers", L("leading_zeros_are_unreadable"), Why::MarkerText, &[P::Text]),
+    ("markers", L("a_list_over_its_limit_is_unreadable"), Why::MarkerText, &[P::Text]),
+    ("markers", L("a_bare_marker_is_bare"), Why::MarkerText, &[P::Text]),
+    ("markers", L("words_without_a_field_are_prose"), Why::MarkerText, &[P::Text]),
+    ("markers", L("markers_keep_their_order"), Why::MarkerText, &[P::Text]),
+    ("markers", L("another_items_marker_does_not_read"), Why::MarkerText, &[P::Text]),
+    ("markers", L("a_block_without_its_close_is_unreadable"), Why::MarkerText, &[P::Text]),
+    ("markers", L("a_cited_marker_is_no_marker"), Why::Writes, &[P::BlueprintWrites]),
+    ("markers", L("an_unreadable_marker_is_kept"), Why::Writes, &[P::BlueprintWrites]),
+    ("scopes", L("an_agent_makes_no_file_write_and_no_push"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("an_agent_merges_tags_and_releases_nothing"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_merges_tags_and_releases_nothing"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_marks_closes_and_uploads_nothing"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
+    ("pin", L("facts_give_the_projects_id"), Why::Facts, &[P::Facts]),
+    ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
+    ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
+    ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
+    ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
+    ("samples/code-host-activity", Named::Last, Why::Last, &[]),
+    ("samples/tickets-history", Named::Last, Why::Last, &[]),
+    ("samples/tickets-marks", Named::Every, Why::Samples, &[]),
+    ("samples", Named::Unrecorded, Why::Unrecorded, &[]),
+];
+
+/// Whether the row of group `of` names the group `group`: its own, or
+/// every sample file for `samples`.
+fn of_group(of: &str, group: &str) -> bool {
+    of == group || (of == "samples" && group.starts_with("samples/"))
+}
+
 // The score.
 
 /// One law's or sample's line.
 struct Score<'a> {
     group: &'static str,
     log: &'a Log,
+    /// The project's site, where a law's row of [`NOT_RUN`] asks its calls.
+    site: Option<&'a dyn Site>,
     failed: Vec<String>,
 }
 
 impl<'a> Score<'a> {
-    fn new(group: &'static str, laws: &'a Laws) -> Self {
+    fn new(group: &'static str, laws: &'a Laws, site: Option<&'a dyn Site>) -> Self {
         eprintln!("\n{MAP_LINE}");
         Score {
             group,
             log: &laws.log,
+            site,
             failed: Vec::new(),
         }
     }
@@ -630,9 +820,33 @@ impl<'a> Score<'a> {
         }
     }
 
-    /// Run one law and keep its line.
+    /// The rows of [`NOT_RUN`] of this group.
+    fn rows(&self) -> impl Iterator<Item = &'static (&'static str, Named, Why, &'static [Probe])> {
+        let group = self.group;
+        NOT_RUN.iter().filter(move |(of, ..)| of_group(of, group))
+    }
+
+    /// Run one law and keep its line; a law of [`NOT_RUN`] is not run, its
+    /// row's calls asked in its place, each to be refused.
     fn law(&mut self, name: &str, run: impl FnOnce() -> Law) {
         let from = self.log.len();
+        let row = self
+            .rows()
+            .find(|(_, named, ..)| matches!(named, Named::Law(l) if name.starts_with(l)));
+        if let Some((_, _, why, probes)) = row {
+            let site = self.site.expect("a group of a law not run serves a host");
+            let served: Vec<String> = probes
+                .iter()
+                .filter_map(|p| p.refused(site).err())
+                .collect();
+            if served.is_empty() {
+                self.line(name, "not run", why.line(), from);
+            } else {
+                let what = format!("listed not run ({why:?}) but {}", served.join("; "));
+                self.line(name, "fail", &what, from);
+            }
+            return;
+        }
         match run() {
             Ok(()) => self.line(name, "pass", "", from),
             Err(e) => {
@@ -642,27 +856,54 @@ impl<'a> Score<'a> {
         }
     }
 
-    /// A law this harness cannot run, and why.
+    /// A law this harness cannot run, and why: the host's own wiring.
     fn not_run(&mut self, name: &str, why: &str) {
         let from = self.log.len();
         self.line(name, "not run", why, from);
     }
 
-    /// A sample: the answer of its call through the socket against the sample's.
+    /// A sample, asked with `window` where it has one: the answer of its
+    /// call through the socket against the sample's. A sample of a row of
+    /// [`NOT_RUN`] whose call is refused as unsupported is not run, and so
+    /// is one whose every request missed the recordings; any other answer
+    /// fails.
     fn sample<T: PartialEq + std::fmt::Debug>(
         &mut self,
         name: &str,
+        window: Option<Window>,
         run: impl FnOnce() -> Got<T>,
         want: &Got<T>,
     ) {
         let from = self.log.len();
         let got = run();
         if got == *want {
-            self.line(name, "pass", "", from);
-        } else {
-            let got = format!("{got:?}");
-            let got: String = got.chars().take(300).collect();
-            self.line(name, "fail", &format!("got {got}"), from);
+            return self.line(name, "pass", "", from);
+        }
+        let last = matches!(window, Some(Window::Last(_)));
+        let listed = self.rows().find_map(|(_, named, why, _)| match named {
+            Named::Every => Some(*why),
+            Named::Last if last => Some(*why),
+            _ => None,
+        });
+        let refused = matches!(got, Err(Outcome::Refused(Refusal::Unsupported)));
+        let asked = self.log.since(from);
+        let missed = !asked.is_empty() && asked.iter().all(|a| a.starts_with("miss "));
+        let unsent = matches!(got, Err(Outcome::Unavailable { sent: Sent::No, .. }));
+        let unrecorded = self
+            .rows()
+            .any(|(_, named, ..)| matches!(named, Named::Unrecorded));
+        let got = format!("{got:?}");
+        let got: String = got.chars().take(300).collect();
+        match listed {
+            Some(why) if refused => self.line(name, "not run", why.line(), from),
+            Some(why) => {
+                let what = format!("listed not run ({why:?}) but got {got}");
+                self.line(name, "fail", &what, from);
+            }
+            None if unrecorded && missed && unsent => {
+                self.line(name, "not run", Why::Unrecorded.line(), from);
+            }
+            None => self.line(name, "fail", &format!("got {got}"), from),
         }
     }
 
@@ -674,6 +915,37 @@ impl<'a> Score<'a> {
             self.failed.len(),
             self.failed.join("\n")
         );
+    }
+}
+
+/// The table names the reasons and issues of the ruling alone, each row
+/// a group the harness scores, and its samples' rows sample files.
+#[test]
+fn the_not_run_table_names_the_ruled_reasons_alone() {
+    let ruled = [
+        (Why::Writes, "tehas-app/tehas-plugin-github#56"),
+        (Why::Facts, "tehas-app/tehas-factory#4601"),
+        (Why::Checks, "tehas-app/tehas-factory#4602"),
+        (Why::Last, "tehas-app/tehas-factory#4540"),
+        (Why::Samples, "tehas-app/tehas-factory#4598"),
+        (Why::Unrecorded, "tehas-app/tehas-factory#4606"),
+        (Why::MayWrite, "tehas-app/tehas-plugin-github#57"),
+        (Why::MarkerText, "tehas-app/tehas-plugin-github#58"),
+    ];
+    for (_, named, why, probes) in NOT_RUN {
+        let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| *i);
+        assert!(
+            issue.is_some_and(|i| why.line().ends_with(&format!(" {i}"))),
+            "{why:?}"
+        );
+        match named {
+            Named::Law(_) => assert!(!probes.is_empty(), "{named:?}: a law's row asks a call"),
+            _ => assert!(probes.is_empty(), "{named:?}: a sample's own call is asked"),
+        }
+    }
+    for (of, named, ..) in NOT_RUN {
+        let sample = of.starts_with("samples");
+        assert_eq!(sample, !matches!(named, Named::Law(_)), "{of}: {named:?}");
     }
 }
 
@@ -811,7 +1083,7 @@ fn tickets_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("tickets", &laws);
+    let mut score = Score::new("tickets", &laws, Some(s));
     let t = || s.tickets(&full(), C);
     let tw = || s.ticket_writes(&full(), C);
     score.law("recent_is_newest_updated_first", || {
@@ -942,7 +1214,7 @@ fn writes_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("writes", &laws);
+    let mut score = Score::new("writes", &laws, Some(s));
     score.law("a_write_is_idempotent_by_its_inputs", || {
         let mut writer = Writer {
             tickets: open!("writes", s.ticket_writes(&full(), C)),
@@ -967,7 +1239,7 @@ fn code_host_laws() {
     let releases = laws.serve(RELEASES);
     let s = host.site.as_ref();
     let r = releases.site.as_ref();
-    let mut score = Score::new("code_host", &laws);
+    let mut score = Score::new("code_host", &laws, Some(s));
     let c = || s.code_host(&full(), C);
     let cw = || s.code_host_writes(&full(), C);
     let at = head();
@@ -1121,7 +1393,7 @@ fn lists_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("lists", &laws);
+    let mut score = Score::new("lists", &laws, Some(s));
     score.law("past_the_bound_is_unread", || {
         let mut h = open!("lists", s.tickets(&full(), C));
         laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 3)
@@ -1142,7 +1414,7 @@ fn board_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("board", &laws);
+    let mut score = Score::new("board", &laws, Some(s));
     score.law("as_blockers_name_each_number", || {
         let mut h = open!("board", s.board(&full(), C));
         let n = |x| NonZeroU64::new(x).unwrap();
@@ -1182,7 +1454,7 @@ fn history_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("history", &laws);
+    let mut score = Score::new("history", &laws, Some(s));
     score.law("oldest_first", || {
         let mut h = open!("history", s.tickets(&full(), C));
         laws::history::oldest_first(h.as_mut(), &k(7))
@@ -1195,7 +1467,7 @@ fn blueprints_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("blueprints", &laws);
+    let mut score = Score::new("blueprints", &laws, Some(s));
     let bl = || s.blueprints(&full(), C);
     let bw = || s.blueprint_writes(&full(), C);
     score.law("attachments_in_a_text_are_the_blueprints", || {
@@ -1261,7 +1533,7 @@ fn cites_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("cites", &laws);
+    let mut score = Score::new("cites", &laws, Some(s));
     score.law("a_link_is_the_items_own", || {
         let mut t = open!("cites", s.tickets(&full(), C));
         let mut bl = open!("cites", s.blueprints(&full(), C));
@@ -1287,7 +1559,7 @@ fn marks_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("marks", &laws);
+    let mut score = Score::new("marks", &laws, Some(s));
     let ours = [Mark::Project(MarkName::new("bug").unwrap())];
     score.law("prepare_one_makes_the_mark_held", || {
         let mut h = open!("marks", s.ticket_writes(&full(), C));
@@ -1313,7 +1585,7 @@ fn delta_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("delta", &laws);
+    let mut score = Score::new("delta", &laws, Some(s));
     score.law("a_change_comment_is_in_the_change_delta", || {
         let mut h = open!("delta", s.code_host_writes(&full(), C));
         let mut t = open!("delta", s.tickets(&full(), C));
@@ -1345,7 +1617,7 @@ fn search_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("search", &laws);
+    let mut score = Score::new("search", &laws, Some(s));
     score.law("first_n_by_relevance", || {
         let mut h = open!("search", s.blueprints(&full(), C));
         laws::search::first_n_by_relevance(|n| h.search("alpha", Within::Titles, None, n), 3)
@@ -1376,7 +1648,7 @@ fn markers_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("markers", &laws);
+    let mut score = Score::new("markers", &laws, Some(s));
     let kind = MarkerKind::Blocked;
     macro_rules! body {
         ($name:literal, |$at:ident| $law:expr) => {
@@ -1449,7 +1721,7 @@ fn scopes_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("scopes", &laws);
+    let mut score = Score::new("scopes", &laws, Some(s));
     let by = |scope| Actor::Ours(scope);
     let head = head();
     score.law("an_agent_makes_no_file_write_and_no_push", || {
@@ -1547,7 +1819,7 @@ fn anonymous_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(RELEASES);
     let s = host.site.as_ref();
-    let mut score = Score::new("anonymous", &laws);
+    let mut score = Score::new("anonymous", &laws, Some(s));
     score.law("reads_public_releases_and_writes_nothing", || {
         laws::anonymous::reads_public_releases_and_writes_nothing(
             s,
@@ -1566,7 +1838,7 @@ fn pin_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("pin", &laws);
+    let mut score = Score::new("pin", &laws, Some(s));
     score.law("facts_give_the_projects_id", || {
         let mut h = open!("pin", s.code_host(&full(), C));
         laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("R_widget"))
@@ -1591,7 +1863,7 @@ fn identity_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("identity", &laws);
+    let mut score = Score::new("identity", &laws, Some(s));
     score.law("an_accounts_spellings_fold_to_one_login", || {
         let mut h = open!("identity", s.identity(&full(), C));
         laws::identity::an_accounts_spellings_fold_to_one_login(
@@ -1633,7 +1905,7 @@ fn identity_laws() {
 #[test]
 fn health_laws() {
     let Some(laws) = Laws::start() else { return };
-    let mut score = Score::new("health", &laws);
+    let mut score = Score::new("health", &laws, None);
     for name in [
         "held_calls_raise_no_recovered",
         "a_held_read_raises_no_recovered",
@@ -1650,7 +1922,7 @@ fn health_laws() {
 #[test]
 fn ledger_laws() {
     let Some(laws) = Laws::start() else { return };
-    let mut score = Score::new("ledger", &laws);
+    let mut score = Score::new("ledger", &laws, None);
     for name in [
         "a_budget_is_read_back",
         "an_unkept_state_is_healthy",
@@ -1729,7 +2001,7 @@ fn samples_blueprints_search() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<Search>("blueprints-search.json");
     let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/blueprints-search", &laws);
+    let mut score = Score::new("samples/blueprints-search", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(None)];
         let got = || {
@@ -1737,7 +2009,7 @@ fn samples_blueprints_search() {
                 .blueprints(&x.actor, C)
                 .and_then(|mut h| h.search(&x.words, x.within, x.open, n32(x.first)))
         };
-        score.sample(&format!("{i} {}", x.words), got, &x.answer);
+        score.sample(&format!("{i} {}", x.words), None, got, &x.answer);
     }
     score.end();
 }
@@ -1756,7 +2028,7 @@ fn samples_board_open_changes() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<OpenChanges>("board-open-changes.json");
     let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/board-open-changes", &laws);
+    let mut score = Score::new("samples/board-open-changes", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(None)];
         let got = || {
@@ -1764,7 +2036,7 @@ fn samples_board_open_changes() {
                 .board(&x.actor, C)
                 .and_then(|mut h| h.open_changes(&x.ask, b(x.bound)))
         };
-        score.sample(&format!("{i} {}", x.state), got, &x.answer);
+        score.sample(&format!("{i} {}", x.state), None, got, &x.answer);
     }
     score.end();
 }
@@ -1783,7 +2055,7 @@ fn samples_code_host_activity() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<Activity>("code-host-activity.json");
     let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-activity", &laws);
+    let mut score = Score::new("samples/code-host-activity", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(Some(&x.project))];
         let got = || {
@@ -1791,7 +2063,12 @@ fn samples_code_host_activity() {
                 .code_host(&x.actor, C)
                 .and_then(|mut h| h.activity(cn(x.no), x.window))
         };
-        score.sample(&format!("{i} {} {}", x.project, x.no), got, &x.answer);
+        score.sample(
+            &format!("{i} {} {}", x.project, x.no),
+            Some(x.window),
+            got,
+            &x.answer,
+        );
     }
     score.end();
 }
@@ -1809,7 +2086,7 @@ fn samples_code_host_branch() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<BranchSample>("code-host-branch.json");
     let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-branch", &laws);
+    let mut score = Score::new("samples/code-host-branch", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(Some(&x.project))];
         let got = || {
@@ -1817,7 +2094,12 @@ fn samples_code_host_branch() {
                 .code_host(&x.actor, C)
                 .and_then(|mut h| h.branch(&branch(&x.branch)))
         };
-        score.sample(&format!("{i} {} {}", x.project, x.branch), got, &x.answer);
+        score.sample(
+            &format!("{i} {} {}", x.project, x.branch),
+            None,
+            got,
+            &x.answer,
+        );
     }
     score.end();
 }
@@ -1836,7 +2118,7 @@ fn samples_code_host_changes() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<Changes>("code-host-changes.json");
     let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-changes", &laws);
+    let mut score = Score::new("samples/code-host-changes", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(Some(&x.project))];
         let got = || {
@@ -1844,7 +2126,7 @@ fn samples_code_host_changes() {
                 .code_host(&x.actor, C)
                 .and_then(|mut h| h.changes(&x.filter, b(x.bound)))
         };
-        score.sample(&format!("{i} {}", x.project), got, &x.answer);
+        score.sample(&format!("{i} {}", x.project), None, got, &x.answer);
     }
     score.end();
 }
@@ -1863,7 +2145,7 @@ fn samples_code_host_checks() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<ChecksSample>("code-host-checks.json");
     let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-checks", &laws);
+    let mut score = Score::new("samples/code-host-checks", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(Some(&x.project))];
         let got = || {
@@ -1871,7 +2153,7 @@ fn samples_code_host_checks() {
                 .code_host(&x.actor, C)
                 .and_then(|mut h| h.checks(&x.at, x.name.as_deref()))
         };
-        score.sample(&format!("{i} {}", x.project), got, &x.answer);
+        score.sample(&format!("{i} {}", x.project), None, got, &x.answer);
     }
     score.end();
 }
@@ -1888,11 +2170,11 @@ fn samples_code_host_facts() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<FactsSample>("code-host-facts.json");
     let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-facts", &laws);
+    let mut score = Score::new("samples/code-host-facts", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(Some(&x.project))];
         let got = || host.site.code_host(&x.actor, C).and_then(|mut h| h.facts());
-        score.sample(&format!("{i} {}", x.project), got, &x.answer);
+        score.sample(&format!("{i} {}", x.project), None, got, &x.answer);
     }
     score.end();
 }
@@ -1911,7 +2193,7 @@ fn samples_tickets_history() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<History>("tickets-history.json");
     let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/tickets-history", &laws);
+    let mut score = Score::new("samples/tickets-history", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(None)];
         let got = || {
@@ -1919,7 +2201,12 @@ fn samples_tickets_history() {
                 .tickets(&x.actor, C)
                 .and_then(|mut h| h.history(&x.ticket, x.window, x.only.as_deref()))
         };
-        score.sample(&format!("{i} {:?}", x.ticket), got, &x.answer);
+        score.sample(
+            &format!("{i} {:?}", x.ticket),
+            Some(x.window),
+            got,
+            &x.answer,
+        );
     }
     score.end();
 }
@@ -1936,7 +2223,7 @@ fn samples_tickets_labels() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<Labels>("tickets-labels.json");
     let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/tickets-labels", &laws);
+    let mut score = Score::new("samples/tickets-labels", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(None)];
         let got = || {
@@ -1946,7 +2233,7 @@ fn samples_tickets_labels() {
                     .map_or(Err(Outcome::NotFound), |(_, d)| d.map(|d| d.labels))
             })
         };
-        score.sample(&format!("{i} {:?}", x.ticket), got, &x.answer);
+        score.sample(&format!("{i} {:?}", x.ticket), None, got, &x.answer);
     }
     score.end();
 }
@@ -1963,7 +2250,7 @@ fn samples_tickets_marks() {
     let Some(laws) = Laws::start() else { return };
     let all = samples::<Marks>("tickets-marks.json");
     let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/tickets-marks", &laws);
+    let mut score = Score::new("samples/tickets-marks", &laws, None);
     for (i, x) in all.into_iter().enumerate() {
         let host = &hosts[&repository(None)];
         let got = || {
@@ -1972,7 +2259,7 @@ fn samples_tickets_marks() {
                     .map(|t| t.digest.marks)
             })
         };
-        score.sample(&format!("{i} {:?}", x.ticket), got, &x.answer);
+        score.sample(&format!("{i} {:?}", x.ticket), None, got, &x.answer);
     }
     score.end();
 }
