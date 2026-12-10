@@ -211,11 +211,30 @@ pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
 // Nothing here may panic: a LazyLock that panicked is poisoned, and every
 // later mask() call in the process would panic with it. The read of the file
 // and the parse of the text are both infallible, and so is the pattern: see
-// secret_values.
+// secret_values. The environment is read with vars_os, so no variable's
+// bytes panic it: see secret_env_vars.
 static ENV_SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     let models = model_values();
-    secret_values(std::env::vars(), &models)
+    secret_values(secret_env_vars().into_iter(), &models)
 });
+
+// The secret-named variables of the process's environment, as text: the
+// pairs secret_list keeps. Read with vars_os, where vars() would panic on
+// any bytes that are no text. A key that is no text is skipped: no setting
+// has such a name. A value that is no text under a secret name is kept in
+// its lossy form, the form any print of it would show, so the mask hides
+// what a print of the secret would leak.
+fn secret_env_vars() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            if !secret_name(&name) {
+                return None;
+            }
+            Some((name, value.to_string_lossy().into_owned()))
+        })
+        .collect()
+}
 
 // The name of the host's file under a home, as models::host_path writes it:
 // .pi/agent/models.json. The mask keeps that one name, as the loader does.
@@ -352,7 +371,10 @@ fn secret_values(vars: impl Iterator<Item = (String, String)>, models: &[String]
 /// program that is to mask them without holding them: the MCP server. The
 /// salt is the caller's, fresh for each start.
 pub fn sums_line(salt: &[u8; 16]) -> String {
-    sums::line(&secret_list(std::env::vars(), &model_values()), salt)
+    sums::line(
+        &secret_list(secret_env_vars().into_iter(), &model_values()),
+        salt,
+    )
 }
 
 /// The same for values a caller brings, through the same bound.
