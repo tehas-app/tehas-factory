@@ -656,6 +656,9 @@ fn a_views_annex_calls_are_closed_and_relative() {
         "a/..;x",
         "a/\u{FF0E}\u{FF0E}/b",
         "a/%EF%BC%8E/b",
+        "a/\u{2025}/b",
+        "a\u{FE68}b",
+        "a/..%3Bx/b",
     ] {
         assert!(!takes(bad), "{bad}");
     }

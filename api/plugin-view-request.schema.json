@@ -46,11 +46,11 @@
             "pattern": "(^|[/?])\\.\\.?([/?;]|$)"
           },
           {
-            "pattern": "^[^?]*(//|%2[eEfF]|%5[cC]|%25|%[cC][01]|%[eE][fF]%[bB][cC]%(8[eEfF]|[bB][cC])|%[eE]2%80%[aA]4|%[eE]2%88%95|%[eE][fF]%[bB]9%92|%[eE][fF]%[bB][bB]%[bB][fF]|\uff0e|\uff0f|\uff3c|\u2215|\u2024|\ufe52|\ufeff)"
+            "pattern": "^[^?]*(//|%2[eEfF]|%5[cC]|%25|(^|/)\\.\\.?%3[bBfF]|%[cC][01]|%[eE][fF]%[bB][cC]%(8[eEfF]|[bB][cC])|%[eE]2%80%[aA][45]|%[eE]2%88%95|%[eE][fF]%[bB]9%(92|[aA]8)|%[eE][fF]%[bB][bB]%[bB][fF]|\uff0e|\uff0f|\uff3c|\u2215|\u2024|\u2025|\ufe52|\ufe68|\ufeff)"
           }
         ]
       },
-      "description": "The path under the annex's own API root, never an absolute address: a letter or a digit first, no scheme or authority (so no colon), no backslash, no whitespace or control character, no fragment, no dot or dot dot segment (with a `;` parameter too). Before the query, no `//`, no percent-encoded dot, slash, backslash or percent, no fullwidth or look-alike dot, slash or backslash and no byte order mark, raw or encoded, and no overlong byte (%C0, %C1). A query may follow `?`. At most 2048 characters. The element refuses what this pattern refuses, and the host's relay decodes the path once and refuses a dot segment, a backslash, a colon or a control character in it."
+      "description": "The path under the annex's own API root, never an absolute address: a letter or a digit first, no scheme or authority (so no colon), no backslash, no whitespace or control character, no fragment, no dot or dot dot segment (with a `;` parameter too). Before the query, none of these: `//`; `%2E`, `%2F`, `%5C` or `%25`; `%3B` or `%3F` right after a dot or dot dot segment; `%C0` or `%C1`; and U+FF0E, U+FF0F, U+FF3C, U+2215, U+2024, U+2025, U+FE52, U+FE68 or U+FEFF, raw or percent-encoded as UTF-8. Hex in any case. A query may follow `?`. At most 2048 characters. The element refuses what this pattern refuses, and the host's relay decodes the path once and refuses a dot segment, a backslash, a colon or a control character in it."
     },
     "body": {
       "description": "What to send the annex, any JSON value. Absent when nothing is sent."
