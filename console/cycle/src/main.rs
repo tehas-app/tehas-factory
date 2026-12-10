@@ -221,9 +221,10 @@
 //! does the same under $TEHAS_HOME/run/plan-<issue>-<pid>/.
 //!
 //! The work, cycle, report and finish verbs take their ports from the
-//! operator's adapter only when the adapter host is installed: the adapter
-//! is on, and the verb's home holds `tehas-adapter` in its libexec
-//! directory, where install.sh puts it. Then they come over the cycle
+//! operator's adapter only when the adapter host is installed and the
+//! operator names its socket directory: the adapter is on, the verb's home
+//! holds `tehas-adapter` in its libexec directory, where install.sh puts
+//! it, and TEHAS_ADAPTER_SOCK_DIR is set. Then they come over the cycle
 //! caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
@@ -515,19 +516,11 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
     std::process::exit(supervise::run(home, &g, &raised));
 }
 
-/// Whether the verb takes the operator's adapter: only when the adapter
-/// host is installed, which is the adapter on, so that install.sh installs
-/// its program, and that program in `home`'s libexec. A checkout, which
-/// carries no adapter, installs none, so it takes the direct path, the gh of
-/// its PATH. So does a test or lab build that keeps the gh stub. Installed,
-/// the adapter is taken even when it is not ready: the preflight stops then.
+/// Whether the verb takes the operator's adapter host: only where it is
+/// installed and the operator names its socket directory, and otherwise it
+/// reads GitHub directly (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
-    let get = |name: &str| lookup(name).unwrap_or_default();
-    !tehas_core::features::gh_stub_in(&get)
-        && tehas_core::features::installs_in(&get)
-            .0
-            .contains(&"tehas-adapter")
-        && home.join("libexec").join("tehas-adapter").is_file()
+    tehas_core::features::adapter_host_in(lookup, Some(home))
 }
 
 /// The command's 78 where the usage line is no help: the operator's
@@ -584,7 +577,7 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
 }
 
 /// What the verbs start their ports on: the operator's preflight where the
-/// adapter host is installed. It is the same question for the whole
+/// adapter host is installed and its socket directory named. It is the same question for the whole
 /// process, asked before the verb's first write. `home` is the one the
 /// verb's sites are pinned by and the adapter host is looked for in.
 fn ports_start(home: &Path) {
@@ -673,8 +666,9 @@ fn finish_ports(
 /// The GitHub adapter's site on `repo`, knowing the factory's account by the
 /// bot's recorded id, its gh the host's own under `bound` and `grace`. The
 /// host's gh takes the factory's token itself: the site is handed a runner
-/// and holds none. The direct maker, which the wiring uses only where the
-/// adapter host is not installed or a test keeps the gh stub.
+/// and holds none. The direct maker, which the wiring uses where the adapter
+/// host is not installed, its socket directory is not named, or a test
+/// keeps the gh stub.
 fn host_site(
     home: &Path,
     repo: &str,
@@ -1298,31 +1292,45 @@ mod tests {
     #[test]
     fn the_adapter_is_taken_only_where_its_host_is_installed() {
         // The truth table in this (test) build. The adapter is taken only
-        // when it is on, so install.sh installs its program, and the
-        // program is in the home; never under the gh stub. The adapter
-        // is on by default; a checkout installs no program for it, and so
-        // takes the direct path.
+        // when it is on, so install.sh installs its program, the program
+        // is in the home, and the operator names its socket directory;
+        // never under the gh stub. The adapter is on by default; a
+        // checkout installs no program for it, and so takes the direct
+        // path, as does an install whose operator names no directory.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
+        let sock = (SOCK_DIR, "/run/tehas-adapter");
         let (home, bare) = (installed(), temp("bare"));
         let cases: &[Case] = &[
-            // On by default, and its program in the home: installed.
-            (&[], &home, true),
-            (&[("TEHAS_ADAPTER", "")], &home, true),
-            (&[(named, "adapter-upstream")], &home, true),
+            // On by default, its program in the home and its directory
+            // named: installed.
+            (&[sock], &home, true),
+            (&[("TEHAS_ADAPTER", ""), sock], &home, true),
+            (&[(named, "adapter-upstream"), sock], &home, true),
+            // Installed, but the operator names no directory: direct.
+            (&[], &home, false),
+            (&[("TEHAS_ADAPTER", "")], &home, false),
+            (&[(named, "adapter-upstream")], &home, false),
+            (&[NAMED], &home, false),
+            // Named but empty: taken, and the preflight stops on it.
+            (&[(SOCK_DIR, "")], &home, true),
+            (&[NAMED, (SOCK_DIR, "")], &home, true),
             // On by default, but its program is not in the home.
             (&[], &bare, false),
+            (&[sock], &bare, false),
             // On, but its program is not in the home.
             (&[NAMED], &bare, false),
+            (&[NAMED, sock], &bare, false),
             // Installed.
-            (&[NAMED], &home, true),
-            (&[NAMED, ("TEHAS_ADAPTER", "")], &home, true),
-            (&[NAMED, (stub, "")], &home, true),
-            (&[NAMED, (stub, " ")], &home, true),
+            (&[NAMED, sock], &home, true),
+            (&[NAMED, ("TEHAS_ADAPTER", ""), sock], &home, true),
+            (&[NAMED, (stub, ""), sock], &home, true),
+            (&[NAMED, (stub, " "), sock], &home, true),
             // The selector given a value turns it off.
-            (&[NAMED, ("TEHAS_ADAPTER", "1")], &home, false),
+            (&[NAMED, ("TEHAS_ADAPTER", "1"), sock], &home, false),
             // The gh stub keeps the direct path.
-            (&[NAMED, (stub, "1")], &home, false),
+            (&[NAMED, (stub, "1"), sock], &home, false),
+            (&[(stub, "1"), sock], &home, false),
             (&[(stub, "1")], &home, false),
         ];
         for (pairs, at, want) in cases {
@@ -1336,21 +1344,41 @@ mod tests {
     }
 
     #[test]
-    fn an_adapter_not_installed_is_direct_and_one_not_ready_stops() {
+    fn an_adapter_not_installed_or_not_named_is_direct_and_one_not_ready_stops() {
         let _serial = ADAPTER_TEST.lock().unwrap();
         clear();
         let home = installed();
+        // The gh stub: direct, whatever else is named.
+        let stub = (tehas_core::features::GH_STUB_VAR, "1");
+        preflight(&lookup(&[NAMED, stub, (SOCK_DIR, "")]), &home).expect("the gh stub, direct");
         // Not installed: its program not in the home, by default too.
         // The direct path needs no socket directory and keeps no site.
         preflight(&lookup(&[]), &temp("bare")).expect("by default, no program, the direct path");
         preflight(&lookup(&[NAMED]), &temp("bare")).expect("no program, the direct path");
+        // Installed, and the operator names no socket directory: direct,
+        // as in a release that sets it nowhere.
+        preflight(&lookup(&[]), &home).expect("installed, unset, the direct path");
+        preflight(&lookup(&[NAMED]), &home).expect("installed, unset, the direct path");
         assert!(super::OPERATOR.lock().unwrap().is_none());
-        // Installed and not ready: no socket directory, or one where
-        // nothing listens. The verb stops with the reason, never direct.
-        let Err(why) = preflight(&lookup(&[NAMED]), &home) else {
-            panic!("an installed adapter with no socket directory ran direct");
+        // Installed and named empty: a stop with its own reason.
+        let Err(why) = preflight(&lookup(&[NAMED, (SOCK_DIR, "")]), &home) else {
+            panic!("an installed adapter named empty ran direct");
         };
-        assert!(why.contains(SOCK_DIR), "{why}");
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
+        // Installed, named and reachable: the operator's site is kept.
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        preflight(&lookup(&[NAMED, (name, dir.to_str().unwrap())]), &home)
+            .expect("installed, named and reachable");
+        assert!(super::OPERATOR.lock().unwrap().is_some());
+        clear();
+        drop(served);
+        // Installed and not ready: a directory where nothing listens. The
+        // verb stops with the reason, never direct.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let Err(why) = preflight(
@@ -1466,9 +1494,9 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
 
-        // Installed, and the operator gave no directory.
+        // Installed, and the operator named the directory empty.
         let home = installed();
-        assert!(preflight(&lookup(&[NAMED]), &home).is_err());
+        assert!(preflight(&lookup(&[NAMED, (SOCK_DIR, "")]), &home).is_err());
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
