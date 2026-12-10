@@ -116,6 +116,7 @@ pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
                 .gid(),
         },
         group_text: String::new(),
+        repo: None,
     }
 }
 
@@ -128,7 +129,14 @@ pub fn runtime(cfg: &Config) -> Arc<host::Runtime> {
 pub fn runtime_hosts(cfg: &Config, site_hosts: &[&str]) -> Arc<host::Runtime> {
     let hosts: Vec<String> = site_hosts.iter().map(|h| (*h).to_string()).collect();
     Arc::new(
-        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &hosts).expect("the engine starts"),
+        host::Runtime::open(
+            &cfg.component,
+            "adapter",
+            &cfg.id,
+            &hosts,
+            cfg.repo.as_deref(),
+        )
+        .expect("the engine starts"),
     )
 }
 
@@ -181,7 +189,25 @@ pub enum Kind {
     /// The paging kind: `[method]tickets.list` asks the host's `http`
     /// again and again, whatever it answers, until the epoch cuts it.
     Pages,
+    /// The persisted kind: `[method]tickets.what-is` and
+    /// `[method]tickets.count` each ask the host's `http` one request of
+    /// the persisted operation named here, a POST on the origin `api` to
+    /// [`PERSISTED`] of its name and no variable of the adapter's own, and
+    /// answer zeroed memory.
+    Persisted(&'static str),
+    /// The graphql kind: every method of a handle that answers asks the
+    /// host's `http` one request of the persisted operation named here, a
+    /// POST on the origin `api` to [`GRAPHQL`], as the GitHub adapter
+    /// asks it, and answers zeroed memory.
+    Graphql(&'static str),
 }
+
+/// The path the persisted kind's request is a POST to.
+pub const PERSISTED: &str = "/api/query";
+
+/// The path the graphql kind's request is a POST to: the GitHub
+/// adapter's endpoint.
+pub const GRAPHQL: &str = "/graphql";
 
 fn dir(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -306,6 +332,32 @@ fn asked_args(params: usize) -> String {
     args.join(" ")
 }
 
+/// The body of the persisted kind's request of operation `op`: its name
+/// and no variable of the adapter's own.
+pub fn persisted_body(op: &str) -> String {
+    format!("{{\"operation\":\"{op}\",\"variables\":{{}}}}")
+}
+
+/// The flat arguments of the persisted kind's request: the origin `api`,
+/// `POST` and `path`, back to back at [`ASKED_AT`], its lists empty, and
+/// the body of `len` bytes after them; the answer's place in `$a`, last.
+fn persisted_args(params: usize, path: &str, len: usize) -> String {
+    assert_eq!(
+        params, 16,
+        "the outbound lowers flat, as these laws write it"
+    );
+    let mut at = ASKED_AT;
+    let mut args = Vec::new();
+    for text in ["api", "POST", path] {
+        args.push(format!("(i32.const {at}) (i32.const {})", text.len()));
+        at += i32::try_from(text.len()).expect("a short text");
+    }
+    args.extend((0..6).map(|_| "(i32.const 0)".to_string()));
+    args.push(format!("(i32.const 1) (i32.const {at}) (i32.const {len})"));
+    args.push("(local.get $a)".to_string());
+    args.join(" ")
+}
+
 /// The core module of the fixture: one export per function the site
 /// interface holds, its types the world's own, and a bump allocator for
 /// the answers. `realms` and the site's plain answers are zeroed memory,
@@ -328,24 +380,30 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
     let mut imports = String::new();
     let mut data = String::new();
     // The asking kind calls the host's `http` once before it runs on.
-    let http = matches!(kind, Kind::Ask | Kind::Sink | Kind::Pages)
-        .then(|| http_request(resolve, &sizes))
-        .map(|(name, params, anssize)| {
-            let flat = vec!["i32"; params].join(" ");
-            writeln!(
-                imports,
-                "(import \"{name}\" \"request\"\n\
-                 \x20 (func $http (param {flat})))"
-            )
-            .unwrap();
-            let (origin, method, path) = ASKED;
-            writeln!(
-                data,
-                "(data (i32.const {ASKED_AT}) \"{origin}{method}{path}\")"
-            )
-            .unwrap();
-            (params, anssize)
-        });
+    let http = matches!(
+        kind,
+        Kind::Ask | Kind::Sink | Kind::Pages | Kind::Persisted(_) | Kind::Graphql(_)
+    )
+    .then(|| http_request(resolve, &sizes))
+    .map(|(name, params, anssize)| {
+        let flat = vec!["i32"; params].join(" ");
+        writeln!(
+            imports,
+            "(import \"{name}\" \"request\"\n\
+             \x20 (func $http (param {flat})))"
+        )
+        .unwrap();
+        let asked = match kind {
+            Kind::Persisted(op) => wat_quote(&format!("apiPOST{PERSISTED}{}", persisted_body(op))),
+            Kind::Graphql(op) => wat_quote(&format!("apiPOST{GRAPHQL}{}", persisted_body(op))),
+            _ => {
+                let (origin, method, path) = ASKED;
+                format!("\"{origin}{method}{path}\"")
+            }
+        };
+        writeln!(data, "(data (i32.const {ASKED_AT}) {asked})").unwrap();
+        (params, anssize)
+    });
     for (_, resource) in iface.types.iter() {
         let name = resolve.types[*resource].name.clone().expect("a named type");
         if !matches!(resolve.types[*resource].kind, TypeDefKind::Resource) {
@@ -548,6 +606,39 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             .unwrap();
             continue;
         }
+        let persisted = match (kind, f.name.as_str()) {
+            (Kind::Persisted(op), "[method]tickets.what-is" | "[method]tickets.count") => {
+                Some((*op, PERSISTED))
+            }
+            (Kind::Graphql(op), name) if name.starts_with("[method]") && f.result.is_some() => {
+                Some((*op, GRAPHQL))
+            }
+            _ => None,
+        };
+        if let Some((op, path)) = persisted {
+            // The persisted export: it asks the host's `http` the one
+            // request of the operation, then answers zeroed memory.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the persisted kind asks")
+            };
+            let size = sizes
+                .size(f.result.as_ref().expect("an answer"))
+                .size_wasm32();
+            let args = persisted_args(*http_params, path, persisted_body(op).len());
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
+                 \x20 (local $a i32) (local $r i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (call $http {args})\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
         if f.name == "[method]blueprints.fetch" && matches!(kind, Kind::Sink) {
             // The sink's request: it asks the host's `http` one request of
             // its own, then answers the ok tag and an outbound of empty
@@ -703,7 +794,17 @@ pub struct ShimData {
     pub made: bool,
     /// Every arm and request, shared as `armed` is.
     pub seen: Arc<Mutex<Vec<Seen>>>,
+    /// What the shim named as each entry armed, shared as `armed` is.
+    pub named: Arc<Mutex<Vec<Named>>>,
 }
+
+/// What the shim names as an entry arms: the port method, by its name in
+/// the route table, and the call's typed values by name (`Given::bounded`).
+pub type Entered<'a> = Option<(&'a str, &'a dyn Fn(&str) -> Option<Vec<String>>)>;
+
+/// What the shim named at an entry: the port method, and the values of
+/// its argument `number`; None for an entry of no port method.
+pub type Named = Option<(String, Option<Vec<String>>)>;
 
 impl ShimData {
     pub fn new() -> Self {
@@ -714,6 +815,7 @@ impl ShimData {
             armed: Arc::new(Mutex::new(None)),
             made: false,
             seen: Arc::new(Mutex::new(Vec::new())),
+            named: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -755,7 +857,11 @@ impl Given for ShimData {
         &mut self.files
     }
 
-    fn bounded(&mut self, end: At) {
+    fn bounded(&mut self, end: At, call: Entered<'_>) {
+        self.named
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call.map(|(method, values)| (method.to_string(), values("number"))));
         self.end = Some(end);
         self.made = false;
         *self.armed.lock().unwrap_or_else(|p| p.into_inner()) = Some(end);

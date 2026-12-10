@@ -1,0 +1,1 @@
+{"operation": "@OP@", "kind": "graphql", "method": "POST", "path": "@PATH@", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [@VARS@]}
