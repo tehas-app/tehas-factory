@@ -467,9 +467,9 @@ fn every_answer_carries_the_gates_headers_errors_included() {
             403,
         ),
         ("sign-in page", nav(P, "/", ""), 200),
-        ("no session", fetch(P, "/app.js", ""), 401),
+        ("no session", fetch(P, "/_actions", ""), 401),
         ("page", nav(P, "/", &c), 200),
-        ("file", fetch(P, "/app.js", &c), 200),
+        ("file", fetch(P, "/_kit/vendor/solid.js", &c), 200),
         ("refused page", nav(P, "/bad.html", &c), 500),
         ("missing", fetch(P, "/nope.js", &c), 404),
         ("reserved", fetch(P, "/_frame/x", &c), 404),
@@ -626,7 +626,7 @@ fn a_request_from_another_site_is_refused_unless_it_is_a_navigation() {
     for site in ["same-site", "cross-site", "none"] {
         let r = Request::new(
             "GET",
-            "/app.js",
+            "/_actions",
             &[
                 ("Host", P),
                 ("Sec-Fetch-Mode", "no-cors"),
@@ -636,7 +636,7 @@ fn a_request_from_another_site_is_refused_unless_it_is_a_navigation() {
         );
         assert_eq!(f.gate.answer(&r, T0).status, 403, "{site}");
     }
-    let bare = Request::new("GET", "/app.js", &[("Host", P), ("Cookie", &c)]);
+    let bare = Request::new("GET", "/_actions", &[("Host", P), ("Cookie", &c)]);
     assert_eq!(f.gate.answer(&bare, T0).status, 403);
     // A navigation from another site gets the page.
     assert_eq!(f.gate.answer(&nav(P, "/", &c), T0).status, 200);
@@ -854,7 +854,7 @@ fn a_request_with_no_session_gets_the_sign_in_page_or_401() {
     let policy = page.header("Content-Security-Policy").unwrap();
     assert!(policy.contains("script-src 'self' 'sha256-"), "{policy}");
     for req in [
-        fetch(P, "/app.js", ""),
+        fetch(P, "/sub/index.html", ""),
         fetch(P, "/_kit/press.js", ""),
         fetch(P, "/_actions", ""),
         fetch(P, "/_session", ""),
@@ -862,7 +862,7 @@ fn a_request_with_no_session_gets_the_sign_in_page_or_401() {
         post(P, "/_signout", ""),
         fetch(
             P,
-            "/app.js",
+            "/_actions",
             &format!("{}={}", auth::SESSION, "0".repeat(64)),
         ),
     ] {
@@ -875,7 +875,7 @@ fn a_request_with_no_session_gets_the_sign_in_page_or_401() {
 #[test]
 fn a_session_ends_after_two_hours_unused_or_twelve_in_all() {
     let f = fixture();
-    let ok = |c: &str, t| f.gate.answer(&fetch(P, "/app.js", c), t).status;
+    let ok = |c: &str, t| f.gate.answer(&fetch(P, "/_actions", c), t).status;
     let c = sign_in(&f, P, T0);
     assert_eq!(ok(&c, T0 + auth::IDLE), 200);
     assert_eq!(ok(&c, T0 + 2 * auth::IDLE + 1), 401);
@@ -953,7 +953,7 @@ fn access_is_checked_again_every_ten_minutes_by_user_id() {
     let f = fixture();
     let c = sign_in(&f, P, T0);
     let calls = f.hub.calls().1;
-    let ok = |t| f.gate.answer(&fetch(P, "/app.js", &c), t).status;
+    let ok = |t| f.gate.answer(&fetch(P, "/_actions", &c), t).status;
     assert_eq!(ok(T0 + auth::CHECK - 1), 200);
     assert_eq!(f.hub.calls().1, calls);
     assert_eq!(ok(T0 + auth::CHECK), 200);
@@ -981,13 +981,13 @@ fn only_the_same_account_id_keeps_a_session() {
         f.hub.set(|h| h.other_id = Some(other));
         let at = T0 + auth::CHECK;
         assert_eq!(
-            f.gate.answer(&fetch(P, "/app.js", &c), at).status,
+            f.gate.answer(&fetch(P, "/_actions", &c), at).status,
             401,
             "{other:?}"
         );
         f.hub.set(|h| h.other_id = None);
         assert_eq!(
-            f.gate.answer(&fetch(P, "/app.js", &c), at + 1).status,
+            f.gate.answer(&fetch(P, "/_actions", &c), at + 1).status,
             401,
             "{other:?}"
         );
@@ -1037,7 +1037,7 @@ fn losing_access_signs_out_every_session_of_the_person() {
     f.hub.set(|h| h.level = Some(Ok(None)));
     assert_eq!(
         f.gate
-            .answer(&fetch(P, "/app.js", &c), T0 + auth::CHECK)
+            .answer(&fetch(P, "/_actions", &c), T0 + auth::CHECK)
             .status,
         401
     );
@@ -2844,7 +2844,9 @@ fn a_file_at_the_installed_version_is_served_for_good() {
         r.header("Cache-Control"),
         Some("private, max-age=31536000, immutable")
     );
-    assert_eq!(r.header("Vary"), Some("Cookie"));
+    // Served to anyone, the cookie unread: it does not vary by it (#4619).
+    assert_eq!(r.header("Vary"), None);
+    assert_eq!(r.header("Access-Control-Allow-Origin"), Some("*"));
 }
 
 #[test]
@@ -2913,11 +2915,15 @@ fn a_navigation_to_a_plain_path_goes_to_the_installed_version() {
     // The page at the version's path: its relative URLs are of the version.
     let r = f.gate.answer(&nav(P, &format!("/_v/{V}/sub/"), &c), T0);
     assert_eq!(r.status, 200);
-    // No session: the sign-in page, and its way back is the plain path, so
-    // a stale version's link signs in to the installed one.
+    // No session: a version's path needs none (#4619), so a stale
+    // version's link goes on to the installed one all the same.
     let r = f.gate.answer(&nav(P, "/_v/fedcba9876543210/sub/", ""), T0);
+    assert_eq!(r.status, 303);
+    assert_eq!(location(&r), format!("https://{P}/_v/{V}/sub/"));
+    // A sign-in's way back from a version's path is the plain path, so it
+    // lands on the version installed then.
+    let mut r = f.gate.answer(&nav(P, "/sub/", ""), T0);
     assert_eq!(r.status, 200);
-    let mut r = r;
     let page = String::from_utf8(r.bytes()).unwrap();
     assert!(page.contains("back=%2Fsub%2F\""), "{page}");
     assert_eq!(
@@ -3163,7 +3169,7 @@ fn a_policy_record_in_the_out_is_refused_and_never_served() {
     assert_eq!(r.status, 200);
     let policy = r.header("Content-Security-Policy").unwrap_or_default();
     assert!(!policy.contains("wide.example"), "{policy}");
-    assert!(policy.contains("connect-src 'self'"), "{policy}");
+    assert!(policy.contains("connect-src 'none'"), "{policy}");
     let e = kept.unwrap_err();
     assert!(e.to_string().contains("_tehas"), "{e}");
     assert!(put.is_none());
@@ -3243,7 +3249,7 @@ fn served_as_before(f: &Fix) {
     assert_eq!(r.status, 200);
     let policy = r.header("Content-Security-Policy").unwrap_or_default();
     assert!(!policy.contains("wide.example"), "{policy}");
-    assert!(policy.contains("connect-src 'self'"), "{policy}");
+    assert!(policy.contains("connect-src 'none'"), "{policy}");
     let body = String::from_utf8(r.bytes()).unwrap();
     assert!(!body.contains("<p>3</p>"), "{body}");
 }
@@ -3293,7 +3299,8 @@ fn a_refresh_serves_the_policy_keep_kept() {
     assert_eq!(r.status, 200);
     let policy = r.header("Content-Security-Policy").unwrap_or_default();
     assert!(policy.contains(&csp::hash(b"go()")), "{policy}");
-    assert!(!policy.contains("sandbox"), "{policy}");
+    // The kept policy, not the strictest: its sandbox allows scripts.
+    assert!(policy.ends_with("; sandbox allow-scripts"), "{policy}");
 }
 
 #[test]
@@ -3480,5 +3487,387 @@ fn a_navigation_to_a_path_with_a_doubled_slash_goes_to_the_installed_version() {
         let r = f.gate.answer(&nav(P, t, &c), T0);
         assert_eq!(r.status, 303, "{t}");
         assert_eq!(location(&r), format!("https://{P}{to}"), "{t}");
+    }
+}
+
+// --- Versioned paths need no session (#4619) --------------------------------
+
+/// A module script's fetch from a view's opaque frame: its origin is
+/// `null`, so it is of another site and carries no cookie.
+fn opaque(host: &str, target: &str) -> Request {
+    Request::new(
+        "GET",
+        target,
+        &[
+            ("Host", host),
+            ("Sec-Fetch-Mode", "cors"),
+            ("Sec-Fetch-Site", "cross-site"),
+            ("Sec-Fetch-Dest", "script"),
+            ("Origin", "null"),
+        ],
+    )
+}
+
+/// The headers of an answer under a version's path, served to anyone: any
+/// origin may read it and no credential goes with it.
+fn assert_shared(r: &Response, what: &str) {
+    assert_eq!(r.header("Access-Control-Allow-Origin"), Some("*"), "{what}");
+    assert!(
+        r.header("Access-Control-Allow-Credentials").is_none(),
+        "{what}"
+    );
+    assert_eq!(
+        r.header("Cross-Origin-Resource-Policy"),
+        Some("cross-origin"),
+        "{what}"
+    );
+    assert_ne!(r.header("Vary"), Some("Cookie"), "{what}");
+    for (k, v) in &BASE[3..] {
+        assert_eq!(r.header(k), Some(*v), "{k} on {what}");
+    }
+    assert_eq!(r.header("Permissions-Policy"), Some(PERMISSIONS), "{what}");
+}
+
+/// The headers of an answer that a session guards, as [`assert_base`] has
+/// them, without asking for `private, no-store`.
+fn assert_guarded(r: &Response, what: &str) {
+    assert!(
+        !r.headers
+            .iter()
+            .any(|(k, _)| k.to_ascii_lowercase().starts_with("access-control-")),
+        "{what}"
+    );
+    assert_eq!(
+        r.header("Cross-Origin-Resource-Policy"),
+        Some("same-origin"),
+        "{what}"
+    );
+    assert_eq!(r.header("Vary"), Some("Cookie"), "{what}");
+}
+
+#[test]
+fn a_view_s_file_under_its_version_loads_with_no_session_and_cors() {
+    let f = fixture_v();
+    let t = format!("/_v/{V}/app.js");
+    for (what, req) in [("opaque", opaque(P, &t)), ("same origin", fetch(P, &t, ""))] {
+        let mut r = f.gate.answer(&req, T0);
+        assert_eq!(r.status, 200, "{what}");
+        assert_eq!(r.bytes(), b"console.log(1)".to_vec(), "{what}");
+        assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE), "{what}");
+        assert_shared(&r, what);
+    }
+    // The page itself, navigated to in the dock's frame with no cookie.
+    let mut r = f.gate.answer(&nav(P, &format!("/_v/{V}/"), ""), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.bytes(), b"<!doctype html><p>map</p>".to_vec());
+    assert_eq!(r.header("Cache-Control"), Some("private, no-store"));
+    assert_shared(&r, "page");
+    // Another version's path: gone, and not shared (#4619 round 3).
+    let r = f.gate.answer(&opaque(P, "/_v/fedcba9876543210/app.js"), T0);
+    assert_eq!(r.status, 404);
+    assert_guarded(&r, "gone");
+}
+
+#[test]
+fn a_kit_file_under_its_version_loads_with_no_session_and_cors() {
+    let f = fixture_v();
+    let kv = kit_now(&f);
+    let t = format!("/_kit/_v/{kv}/vendor/solid.js");
+    let mut r = f.gate.answer(&opaque(P, &t), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.bytes(), b"s()".to_vec());
+    assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE));
+    assert_shared(&r, "kit");
+    // The view's relative address of the kit: its redirect is read by the
+    // same CORS fetch, so it carries the header too.
+    let r = f
+        .gate
+        .answer(&opaque(P, &format!("/_v/{V}/_kit/vendor/solid.js")), T0);
+    assert_eq!(r.status, 303);
+    assert_eq!(location(&r), format!("https://{P}{t}"));
+    assert_shared(&r, "kit redirect");
+}
+
+#[test]
+fn a_route_outside_the_versioned_paths_still_needs_a_session() {
+    let f = fixture_v();
+    for t in [
+        "/app.js",
+        "/_kit/press.js",
+        "/_kit/vendor/solid.js",
+        "/_actions",
+        "/_session",
+        "/_frame/p-1/v2.html",
+        "/_hooks/12",
+    ] {
+        let r = f.gate.answer(&fetch(P, t, ""), T0);
+        assert_eq!(r.status, 401, "{t}");
+        assert_base(&r, t);
+        let r = f.gate.answer(&opaque(P, t), T0);
+        assert_eq!(r.status, 403, "opaque {t}");
+        assert_base(&r, t);
+    }
+    // A press under a version's path is no read of a file.
+    let r = f.gate.answer(&post(P, &format!("/_v/{V}/app.js"), ""), T0);
+    assert_eq!(r.status, 401);
+    assert_base(&r, "post");
+}
+
+#[test]
+fn only_a_versioned_path_as_sent_is_public() {
+    let kv = "fedcba9876543210";
+    for t in [
+        format!("/_v/{V}/app.js"),
+        format!("/_v/{V}/"),
+        format!("/_v/{V}"),
+        format!("/_v/{V}/sub/index.html?x=/../.."),
+        format!("/_v/{V}/a%20b.html"),
+        format!("/_v/{V}/_kit/island.js"),
+        format!("/_kit/_v/{kv}/vendor/solid.js"),
+    ] {
+        assert!(path::public(&t), "{t}");
+    }
+    for t in [
+        "/app.js".to_string(),
+        "/_kit/vendor/solid.js".to_string(),
+        "/_v/../_actions".to_string(),
+        format!("/_v/{V}/../app.js"),
+        format!("/%5Fv/{V}/app.js"),
+        format!("/_v%2F{V}/app.js"),
+        format!("/_v/{V}/%2e%2e/app.js"),
+        format!("/_v/{V}/%2E/app.js"),
+        format!("//_v/{V}/app.js"),
+        format!("/_v/{V}//app.js"),
+        format!("/_v/{V}\\app.js"),
+        format!("/_v/{V}/%5Fkit/island.js"),
+        format!("/_v/{V}/_session"),
+        format!("/_v/{}/app.js", V.to_uppercase()),
+        format!("/_kit/%5Fv/{kv}/vendor/solid.js"),
+        format!("/_kit/_v/{kv}"),
+        format!("_v/{V}/app.js"),
+    ] {
+        assert!(!path::public(&t), "{t}");
+    }
+}
+
+#[test]
+fn a_path_that_only_normalises_to_a_versioned_one_is_not_exempt() {
+    let f = fixture_v();
+    let kv = kit_now(&f);
+    let looks = [
+        format!("/_v/{V}/../app.js"),
+        format!("/_v/{V}/sub/../app.js"),
+        format!("/_v/../_v/{V}/app.js"),
+        "/_v/../_actions".to_string(),
+        format!("/%5Fv/{V}/app.js"),
+        format!("/%5fv/{V}/app.js"),
+        format!("/_v%2F{V}/app.js"),
+        format!("/_v/%2e%2e/_v/{V}/app.js"),
+        format!("/_v/{V}/%2e/app.js"),
+        format!("/_v/{V}/./app.js"),
+        format!("//_v/{V}/app.js"),
+        format!("/_v//{V}/app.js"),
+        format!("/_v/{V}//app.js"),
+        format!("/_v\\{V}/app.js"),
+        format!("/_v/{V}\\app.js"),
+        format!("/_v/{V}/%5Fkit/vendor/solid.js"),
+        format!("/%5Fkit/_v/{kv}/vendor/solid.js"),
+        format!("/_kit/%5Fv/{kv}/vendor/solid.js"),
+        format!("/_kit//_v/{kv}/vendor/solid.js"),
+        format!("/_kit/_v/{kv}/vendor/../vendor/solid.js"),
+    ];
+    for t in &looks {
+        let r = f.gate.answer(&fetch(P, t, ""), T0);
+        assert!(matches!(r.status, 401 | 404), "{t}: {}", r.status);
+        assert_guarded(&r, t);
+        let r = f.gate.answer(&opaque(P, t), T0);
+        assert_eq!(r.status, 403, "opaque {t}");
+        assert_guarded(&r, t);
+    }
+    // With a session each is what it was: the gate still reads it.
+    let c = sign_in(&f, P, T0);
+    let r = f
+        .gate
+        .answer(&fetch(P, &format!("/%5Fv/{V}/app.js"), &c), T0);
+    assert_eq!(r.status, 200);
+    assert_guarded(&r, "signed in");
+}
+
+/// The requests a browser makes for a 2.x view the dashboard frames
+/// opaque, as headless Chromium made them (#4619): the frame's navigation,
+/// same-site and with no cookie, then the page's module and the kit's Solid
+/// its import map names, each a CORS fetch of origin `null`.
+#[test]
+fn an_opaque_frame_gets_its_view_s_page_its_module_and_the_kit_s_solid() {
+    let f = fixture_v();
+    std::fs::write(
+        f.dir.join("plugins/floorplan/view/sub/index.html"),
+        "<p>sub</p><script type=\"module\" src=\"./app.js\"></script>",
+    )
+    .unwrap();
+    std::fs::write(
+        f.dir.join("plugins/floorplan/view/sub/app.js"),
+        "import 'solid-js';",
+    )
+    .unwrap();
+    swap(&f);
+    let frame = Request::new(
+        "GET",
+        &format!("/_v/{V}/sub/"),
+        &[
+            ("Host", P),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Site", "same-site"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+    );
+    let mut page = f.gate.answer(&frame, T0);
+    assert_eq!(page.status, 200);
+    let policy = page.header("Content-Security-Policy").unwrap().to_string();
+    assert!(
+        policy.contains("frame-ancestors 'self' https://example.org;"),
+        "{policy}"
+    );
+    assert!(policy.contains("connect-src 'none'"), "{policy}");
+    assert!(policy.ends_with("; sandbox allow-scripts"), "{policy}");
+    let solid = format!("/_kit/_v/{}/vendor/solid.js", kit_now(&f));
+    let text = String::from_utf8(page.bytes()).unwrap();
+    assert!(
+        text.contains(&format!("\"solid-js\":\"{solid}\"")),
+        "{text}"
+    );
+    for t in [format!("/_v/{V}/sub/app.js"), solid] {
+        let r = f.gate.answer(&opaque(P, &t), T0);
+        assert_eq!(r.status, 200, "{t}");
+        assert_shared(&r, &t);
+    }
+}
+
+// --- An unversioned view's own files need no session -------------------------
+
+/// A view with no version is served at its plain paths, so its page's
+/// relative files are fetched there from the opaque frame.
+#[test]
+fn a_file_of_an_unversioned_view_loads_at_its_plain_path_with_no_session_and_cors() {
+    let f = fixture();
+    let c = sign_in(&f, P, T0);
+    for (what, req) in [
+        ("opaque", opaque(P, "/app.js")),
+        ("same origin", fetch(P, "/app.js", "")),
+        ("signed in", fetch(P, "/app.js", &c)),
+    ] {
+        let mut r = f.gate.answer(&req, T0);
+        assert_eq!(r.status, 200, "{what}");
+        assert_eq!(r.bytes(), b"console.log(1)".to_vec(), "{what}");
+        assert_eq!(
+            r.header("Cache-Control"),
+            Some("private, no-store"),
+            "{what}"
+        );
+        assert_shared(&r, what);
+    }
+}
+
+#[test]
+fn a_page_a_path_not_covered_and_the_gate_s_own_paths_still_need_a_session() {
+    let f = fixture();
+    for t in [
+        "/",
+        "/sub/",
+        "/sub",
+        "/sub/index.html",
+        "/nope.js",
+        "/api",
+        "/_session",
+        "/_actions",
+        "/_kit/press.js",
+        "/_frame/p-1/v2.html",
+        "/_hooks/12",
+    ] {
+        let r = f.gate.answer(&fetch(P, t, ""), T0);
+        assert!(matches!(r.status, 401 | 404), "{t}: {}", r.status);
+        assert_guarded(&r, t);
+        let r = f.gate.answer(&opaque(P, t), T0);
+        assert_eq!(r.status, 403, "opaque {t}");
+        assert_guarded(&r, t);
+    }
+    // A view that covers only `/sub/`: a file outside it is not its own.
+    let g = fixture_2(true);
+    std::fs::write(g.dir.join("plugins/floorplan/view/sub/x.js"), "x()").unwrap();
+    let r = g.gate.answer(&opaque(P, "/sub/x.js"), T0);
+    assert_eq!(r.status, 200);
+    assert_shared(&r, "covered");
+    for t in ["/app.js", "/_kit/x.js"] {
+        let r = g.gate.answer(&opaque(P, t), T0);
+        assert_eq!(r.status, 403, "{t}");
+        assert_guarded(&r, t);
+    }
+    // A view with a version keeps its plain paths behind the session.
+    let v = fixture_v();
+    let r = v.gate.answer(&opaque(P, "/app.js"), T0);
+    assert_eq!(r.status, 403);
+    assert_guarded(&r, "versioned");
+}
+
+#[test]
+fn a_plain_path_that_is_a_view_s_file_only_once_normalised_is_not_public() {
+    let f = fixture();
+    for t in [
+        "/./app.js",
+        "//app.js",
+        "/sub/../app.js",
+        "/%61pp.js",
+        "/app%2ejs",
+        "/sub/%2e%2e/app.js",
+        "/sub%2F../app.js",
+        "/sub\\..\\app.js",
+        "/x/%2e%2e/app.js",
+    ] {
+        let r = f.gate.answer(&opaque(P, t), T0);
+        assert_eq!(r.status, 403, "{t}");
+        assert_guarded(&r, t);
+    }
+}
+
+/// A folder of the view that is a link to one outside it: a file through it
+/// is no file of the view, and is answered as a missing one is, guarded.
+#[test]
+fn a_path_through_a_linked_folder_of_the_view_is_not_public() {
+    let f = fixture();
+    let outside = f.dir.join("plugins/floorplan/outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("x.js"), "secret()").unwrap();
+    std::os::unix::fs::symlink(&outside, f.dir.join("plugins/floorplan/view/ld")).unwrap();
+    let mut seen = Vec::new();
+    for t in ["/ld/x.js", "/ld/missing.js"] {
+        for req in [opaque(P, t), fetch(P, t, "")] {
+            let r = f.gate.answer(&req, T0);
+            assert_guarded(&r, t);
+            seen.push(r.status);
+        }
+    }
+    assert_eq!(seen[..2], seen[2..], "{seen:?}");
+}
+
+/// What is not served is not shared: a 404 under a version's path, and an
+/// upgrade, carry no CORS header.
+#[test]
+fn a_public_path_that_serves_nothing_carries_no_cors_header() {
+    let f = fixture_v();
+    let mut up = opaque(P, &format!("/_v/{V}/app.js"));
+    up.headers.push(("Upgrade".into(), "websocket".into()));
+    for (what, req) in [
+        ("missing", opaque(P, &format!("/_v/{V}/nope.js"))),
+        ("gone", opaque(P, "/_v/fedcba9876543210/app.js")),
+        ("upgrade", up),
+    ] {
+        let r = f.gate.answer(&req, T0);
+        assert_eq!(r.status, 404, "{what}");
+        assert!(r.header("Access-Control-Allow-Origin").is_none(), "{what}");
+        assert_eq!(
+            r.header("Cross-Origin-Resource-Policy"),
+            Some("same-origin"),
+            "{what}"
+        );
     }
 }
