@@ -58,10 +58,11 @@ fn serve() -> ! {
             exit(78);
         }
     };
-    // The site serves no named host yet: the selector brings the
-    // adapter's site, its upstream and its hosts with each call (#3338),
-    // and until then a remote crosses to no host at all.
-    let rt = match host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[]) {
+    // The site serves no named host yet: the adapter's site, its upstream
+    // and its hosts are to come with each call once the selector brings
+    // them, and until then a remote crosses to no host at all.
+    let rt = match host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
+    {
         Ok(rt) => rt,
         Err(why) => {
             eprintln!("tehas-adapter: {why}");

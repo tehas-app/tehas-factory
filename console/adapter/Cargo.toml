@@ -17,8 +17,10 @@ name = "tehas-adapter"
 path = "src/main.rs"
 
 [dependencies]
-# The printing that ends quietly when stdout's reader has gone.
-tehas-core = { path = "../core" }
+# The printing that ends quietly when stdout's reader has gone, and
+# vetting's read of the installed adapter's route table and operations,
+# which core keeps behind its `mask` feature.
+tehas-core = { path = "../core", features = ["mask"] }
 # The wire profile, the socket table, the shim over the adapter's instance,
 # the served side of a caller socket, and the operator's seam.
 tehas-adapter-api = { path = "../adapter-api" }

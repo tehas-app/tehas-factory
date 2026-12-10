@@ -198,8 +198,8 @@ fn json_the_version_the_release_the_repository_and_the_features() {
             format!("{gone} null")
         );
     }
-    assert_eq!(raw(".features | last", o), "config-set");
-    assert_eq!(raw(".features | length", o), "34");
+    assert_eq!(raw(".features | last", o), "adapter");
+    assert_eq!(raw(".features | length", o), "36");
     assert_eq!(raw(r#".features | index("host-bridge-tokens")"#, o), "null");
     // Every word of features is in the manual's example and has its own
     // entry, with what it is, in the manual's row of features.
@@ -346,9 +346,15 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":false,"plugins":false,"adapter":false,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":false,"plugins":false,"adapter":true,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
+    // Both shipped words close the list, in the registry's order; a release
+    // holds plugins off.
+    assert_eq!(
+        raw(r#".features[-2:] | join(" ")"#, &r.out),
+        "plugins adapter"
+    );
     assert_eq!(
         raw(r#"keys_unsorted | join(" ")"#, &r.out),
         "api tehas commit repo features flags millwright poll store"
@@ -356,7 +362,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     let r = api(&w, &[]);
     has(
         &r.out,
-        "flags       lean=off plugins=off adapter=off adapter-upstream=off work-orders=off remote-runner=off",
+        "flags       lean=off plugins=off adapter=on adapter-upstream=off work-orders=off remote-runner=off",
     );
 }
 
@@ -370,7 +376,7 @@ fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":true,"plugins":false,"adapter":false,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":true,"plugins":false,"adapter":true,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
 }
@@ -651,7 +657,7 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
         )),
         [
             ".zz: not in the schema",
-            r#".features[34]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
+            r#".features[36]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
             ".flags.lean: string, not boolean",
         ]
         .join("\n")
@@ -672,7 +678,24 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
 #[test]
 fn schema_a_building_features_key_is_not_required_in_flags() {
     let sample = read(&api_file("api.sample.json"));
-    assert_eq!(fits(&jq("del(.flags.plugins, .flags.lean)", &sample)), "");
+    assert_eq!(
+        fits(&jq(r#"del(.flags.lean, .flags["work-orders"])"#, &sample)),
+        ""
+    );
+}
+
+#[test]
+fn schema_requires_the_keys_of_plugins_and_adapter_in_flags() {
+    let schema = read(&api_file("api.schema.json"));
+    assert_eq!(
+        jq(".properties.flags.required", &schema),
+        r#"["plugins","adapter"]"#
+    );
+    let sample = read(&api_file("api.sample.json"));
+    assert_eq!(
+        fits(&jq("del(.flags.plugins, .flags.adapter)", &sample)),
+        ".flags: plugins is missing\n.flags: adapter is missing"
+    );
 }
 
 #[test]
@@ -682,11 +705,13 @@ fn json_features_is_api_features_txt_word_for_word_and_in_its_order() {
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(jq(".features", &r.out), pinned_features());
-    // A building feature is a key of flags and never a word of the list.
+    // A building feature is a key of flags and never a word of the list; a
+    // shipped one is both, once.
     let list = read(&api_file("features.txt"));
     for name in raw(".flags | keys[]", &r.out).lines() {
         let n = list.lines().filter(|l| *l == name).count();
-        assert_eq!(format!("{name} {n}"), format!("{name} 0"));
+        let want = usize::from(tehas_core::features::shipped().contains(&name));
+        assert_eq!(format!("{name} {n}"), format!("{name} {want}"));
     }
 }
 

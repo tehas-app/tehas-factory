@@ -105,6 +105,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
                 .gid(),
         },
         group_text: String::new(),
+        repo: None,
     }
 }
 
@@ -267,6 +268,25 @@ fn the_load_takes_the_layout_the_bootstrap_makes() {
     );
 }
 
+/// The instance's repository is the existing setting `TEHAS_REPO`, as
+/// the host's environment gives it, trimmed: none where it is not given.
+#[test]
+fn the_load_takes_the_instances_repository_from_tehas_repo() {
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let run = temp();
+    let cfg =
+        config::load(&happy(&run, "0a1b2c3d"), own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo, None);
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| match name {
+        "TEHAS_REPO" => Some(" acme/widgets ".to_string()),
+        _ => inner(name),
+    };
+    let cfg = config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo.as_deref(), Some("acme/widgets"));
+}
+
 #[test]
 fn the_load_never_reads_the_login_users_home() {
     let run = temp();
@@ -278,7 +298,16 @@ fn the_load_never_reads_the_login_users_home() {
     };
     let passwd = system("tehas-ad-0a1b2c3d");
     config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
-    let allowed = [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT, LOGIN_UID];
+    // `TEHAS_REPO` is the instance's repository, the one setting the
+    // host reads, from the environment its unit gives it.
+    let allowed = [
+        SOCK_DIR,
+        INSTANCE_RECORD,
+        RUN,
+        COMPONENT,
+        LOGIN_UID,
+        "TEHAS_REPO",
+    ];
     let asked = asked.borrow();
     for name in asked.iter() {
         assert!(
@@ -733,7 +762,8 @@ fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
 
 fn runtime(cfg: &Config) -> Arc<host::Runtime> {
     Arc::new(
-        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[]).expect("the engine starts"),
+        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
+            .expect("the engine starts"),
     )
 }
 
@@ -805,7 +835,7 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
-        move || fake.clone() as Arc<dyn p::Site>
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
     let caller = operator::site_at(&sock, Socket::Dispatch, Ok(None));
@@ -842,7 +872,7 @@ fn past_its_bound_the_host_closes_a_further_connection_unread() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
-        move || fake.clone() as Arc<dyn p::Site>
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
     let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
@@ -879,6 +909,7 @@ fn run_config(run: &Path) -> Config {
         run: run.to_path_buf(),
         peer: want(),
         group_text: String::new(),
+        repo: None,
     }
 }
 
