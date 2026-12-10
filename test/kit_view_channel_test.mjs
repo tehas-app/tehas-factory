@@ -1314,7 +1314,7 @@ test("the element makes no network call: it relays through the page alone", asyn
   }
 });
 
-// The review's findings on the relay (d6597848).
+// The stops, the reload, the call cap, sizes, the part, the reload press and paths.
 
 test("a stream its relay ends out of shape before subscribe returns is stopped at once, and a stop that throws never throws into the relay", async () => {
   let stopped = 0;
@@ -1507,7 +1507,7 @@ test("the element refuses a path the page's relay could read as another: //, a p
   }
 });
 
-// The second review of the relay (6b9039c0).
+// A confirm beside the reload note, the call budget, the part scope, the reload hand-over and the path rule.
 
 test("a confirm and the reload note each take a person's click after a quiet half second while the other shows", async () => {
   mock.timers.enable({ apis: ["Date"], now: 7_000_000 });
@@ -1675,5 +1675,173 @@ test("the schemas' path rule and the element's agree, path by path", () => {
       const element = decode({ type: "subscribe", v: 1, id: "s", path }).type === "subscribe";
       assert.equal(fits(path), element, `${name} ${path}`);
     }
+  }
+});
+
+test("a part changed while the element is away is another factory when it comes back: no relay, no output, and the old relay gets no call", async () => {
+  const acme = relayOf();
+  const v = annexView(acme, { part: "acme" });
+  v.el.output({ run: { id: "a-1", at: "2026-12-07T10:15:04Z" }, files: { "acme.txt": "acme only" } });
+  await ready(v);
+  v.el.disconnect();
+  v.port.close();
+  v.el.setAttribute("part", "other");
+  v.el.attributeChangedCallback("part", "acme", "other");
+  v.el.connect();
+  assert.equal(v.el.relay, null);
+  const back = next(v.el);
+  await ready(back);
+  assert.equal(back.got.at(-2).part, "other");
+  assert.deepEqual(back.got.at(-1).files, {});
+  back.port.postMessage(api("plugin-view-request.sample.json"));
+  await settle();
+  assert.deepEqual(back.got.at(-1), { type: "end", v: 1, id: "c1", why: "no-relay" });
+  assert.equal(acme.calls.length, 0);
+  v.el.disconnect();
+  back.port.close();
+});
+
+test("a part set where there was none, while connected, still drops the relay", async () => {
+  const v = annexView(relayOf());
+  await ready(v);
+  v.el.setAttribute("part", "acme");
+  v.el.attributeChangedCallback("part", null, "acme");
+  assert.equal(v.el.relay, null);
+  done(v);
+});
+
+test("the path rule refuses the two dot leader, the small reverse solidus and an encoded ; or ? after a dot segment, and the schemas hold the same", () => {
+  const bad = ["a/‥/b", "a/%E2%80%A5/b", "a/%e2%80%a5/b", "a﹨b", "a/%EF%B9%A8b", "a/%ef%b9%a8b", "a/..%3Bx/b", "a/..%3bx/b", "a/.%3Fx", "a/..%3f", "..%3Bx"];
+  for (const path of bad) {
+    assert.deepEqual(decode({ type: "request", v: 1, id: "c", method: "GET", path }), { type: "refused", code: "malformed" }, path);
+  }
+  for (const path of ["a/b%3Bc", "a/x.%3Bc", "a?q=..%3B"]) {
+    assert.equal(decode({ type: "request", v: 1, id: "c", method: "GET", path }).type, "request", path);
+  }
+  for (const name of ["plugin-view-request.schema.json", "plugin-view-subscribe.schema.json"]) {
+    const rule = api(name).properties.path;
+    const fits = (p) => new RegExp(rule.pattern, "u").test(p) && !rule.not.anyOf.some((n) => new RegExp(n.pattern, "u").test(p));
+    for (const path of bad) assert.equal(fits(path), false, `${name} ${path}`);
+    for (const path of ["a/b%3Bc", "a/x.%3Bc", "a?q=..%3B"]) assert.equal(fits(path), true, `${name} ${path}`);
+  }
+});
+
+test("a page that took the reload over and sets the same src ends the hand-over and rebuilds the frame", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 10_000_000 });
+  try {
+    const relay = relayOf(async () => ({ why: "reload" }));
+    const v = annexView(relay);
+    await ready(v);
+    v.el.dispatchEvent = (e) => {
+      v.el.fired.push(e);
+      return e.type !== "tehas-plugin-view:reload";
+    };
+    v.port.postMessage(api("plugin-view-request.sample.json"));
+    await settle();
+    const old = frames(v.el)[0];
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(v.el.kids.find((k) => k.className === "tehas-plugin-view-reload"))[0]);
+    assert.equal(frames(v.el)[0], old);
+    v.el.attributeChangedCallback("src", ANNEX, ANNEX);
+    assert.notEqual(frames(v.el)[0], old, "the same src builds the frame again");
+    assert.equal(v.el.relay, relay);
+    // The hand-over is over: a later src is another plugin's.
+    v.el.setAttribute("src", "https://annex-obeya.example.org/_v/1.6.0/room/");
+    v.el.attributeChangedCallback("src", ANNEX, "https://annex-obeya.example.org/_v/1.6.0/room/");
+    assert.equal(v.el.relay, null);
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("every scope path: another part or name, while on the page or away, drops relay, driver and output; leaving and coming back as the same plugin keeps them", async () => {
+  // A part to another, while connected.
+  const a = annexView(relayOf(), { part: "acme" });
+  a.el.driver = driver();
+  await ready(a);
+  a.el.setAttribute("part", "other");
+  a.el.attributeChangedCallback("part", "acme", "other");
+  assert.equal(a.el.relay, null);
+  assert.equal(a.el.driver, null);
+  done(a);
+  // A name changed while away.
+  const b = annexView(relayOf());
+  b.el.driver = driver();
+  await ready(b);
+  b.el.disconnect();
+  b.port.close();
+  b.el.setAttribute("name", "other");
+  b.el.attributeChangedCallback("name", "obeya", "other");
+  b.el.connect();
+  assert.equal(b.el.relay, null);
+  assert.equal(b.el.driver, null);
+  b.el.disconnect();
+  // The same plugin, away and back: its relay, driver and output stay.
+  const relay = relayOf();
+  const d = driver();
+  const c = annexView(relay, { part: "acme" });
+  c.el.driver = d;
+  c.el.output({ run: { id: "a-1", at: "2026-12-07T10:15:04Z" }, files: { "acme.txt": "acme" } });
+  await ready(c);
+  c.el.disconnect();
+  c.port.close();
+  c.el.connect();
+  assert.equal(c.el.relay, relay);
+  assert.equal(c.el.driver, d);
+  const back = next(c.el);
+  await ready(back);
+  assert.deepEqual(back.got.at(-1).files, { "acme.txt": "acme" });
+  back.port.postMessage(api("plugin-view-request.sample.json"));
+  await settle();
+  assert.equal(back.got.at(-1).type, "response");
+  c.el.disconnect();
+  back.port.close();
+});
+
+test("a pending reload hand-over ends with another name, with leaving the page, and keeps no relay across another origin", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 11_000_000 });
+  try {
+    const NEWER = "https://annex-obeya.example.org/_v/1.5.0/room/";
+    // Press Reload on a view whose page takes the reload over.
+    const pending = async () => {
+      const relay = relayOf(async () => ({ why: "reload" }));
+      const v = annexView(relay);
+      await ready(v);
+      v.el.dispatchEvent = (e) => {
+        v.el.fired.push(e);
+        return e.type !== "tehas-plugin-view:reload";
+      };
+      v.port.postMessage(api("plugin-view-request.sample.json"));
+      await settle();
+      mock.timers.tick(CONFIRM_MS);
+      click(buttons(v.el.kids.find((k) => k.className === "tehas-plugin-view-reload"))[0]);
+      return { v, relay };
+    };
+    // Another name first: the later src is not the old plugin's.
+    const one = await pending();
+    one.v.el.setAttribute("name", "other");
+    one.v.el.attributeChangedCallback("name", "obeya", "other");
+    one.v.el.relay = one.relay;
+    one.v.el.setAttribute("src", NEWER);
+    one.v.el.attributeChangedCallback("src", ANNEX, NEWER);
+    assert.equal(one.v.el.relay, null, "a name change ends the hand-over");
+    done(one.v);
+    // Leaving the page ends it too.
+    const two = await pending();
+    two.v.el.disconnect();
+    two.v.el.connect();
+    two.v.el.setAttribute("src", NEWER);
+    two.v.el.attributeChangedCallback("src", ANNEX, NEWER);
+    assert.equal(two.v.el.relay, null, "leaving the page ends the hand-over");
+    done(two.v);
+    // A later src on another origin is another plugin's.
+    const three = await pending();
+    three.v.el.setAttribute("src", "https://plugin-other.example.org/_v/1.5.0/room/");
+    three.v.el.attributeChangedCallback("src", ANNEX, "https://plugin-other.example.org/_v/1.5.0/room/");
+    assert.equal(three.v.el.relay, null, "another origin is another plugin");
+    done(three.v);
+  } finally {
+    mock.timers.reset();
   }
 });
