@@ -1259,10 +1259,10 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
 #[test]
 fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
     let invalid: Got<()> = Err(Outcome::Refused(Refusal::Invalid));
-    let gate = "refused Rule::Route POST api /graphql SearchIssues".to_string();
-    let hit = "hit POST api /graphql IssueList".to_string();
-    let miss = "miss POST api /graphql {}".to_string();
-    let held = "held POST api /graphql IssueList".to_string();
+    let gate = "refused Rule::Route POST api /q SearchIssues".to_string();
+    let hit = "hit POST api /q IssueList".to_string();
+    let miss = "miss POST api /q {}".to_string();
+    let held = "held POST api /q IssueList".to_string();
     assert!(host_refused(&invalid, std::slice::from_ref(&gate)));
     assert!(host_refused(&invalid, &[gate.clone(), gate.clone()]));
     assert!(!host_refused(&invalid, &[]));
