@@ -75,7 +75,11 @@ pub fn rules(schema: &Value) -> Vec<String> {
 }
 
 fn walk(s: &Value, at: &str, depth: usize, out: &mut Vec<String>) {
-    let here = if at.is_empty() { "the top level" } else { at };
+    let here = if at.is_empty() {
+        "the top level".to_string()
+    } else {
+        super::told(at)
+    };
     if depth > DEPTH_MAX {
         out.push(format!("{here}: nested deeper than {DEPTH_MAX}"));
         return;
@@ -85,7 +89,7 @@ fn walk(s: &Value, at: &str, depth: usize, out: &mut Vec<String>) {
         return;
     };
     for k in m.keys().filter(|k| !KEYWORDS.contains(&k.as_str())) {
-        out.push(format!("{here}: {k} is not allowed"));
+        out.push(format!("{here}: {} is not allowed", super::told(k)));
     }
     let Ok(admits) = types(m) else {
         out.push(format!(
@@ -374,7 +378,8 @@ mod tests {
         assert_eq!(rules(&nest(DEPTH_MAX)), Vec::<String>::new());
         assert_eq!(
             rules(&nest(DEPTH_MAX + 1)),
-            ["properties.a.properties.a.properties.a.properties.a.properties.a.properties.a: nested deeper than 6"]
+            // Over 64 characters, the path is shown quoted and cut.
+            ["\"properties.a.properties.a.properties.a.propertie\": nested deeper than 6"]
         );
         let mut items = json!({"type": "object"});
         for _ in 0..DEPTH_MAX {

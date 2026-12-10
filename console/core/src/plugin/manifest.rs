@@ -5446,4 +5446,40 @@ mod tests {
         let got = faults(&cases);
         assert!(got.is_empty(), "{got:?}");
     }
+
+    /// What the schema rules say of an action's `args` is shown cut, quoted
+    /// and escaped where it copies a key or a property's path.
+    #[test]
+    fn a_long_key_in_an_actions_args_is_shown_cut_and_quoted() {
+        let args = |a: Value| plain_errs(&with(&full(), |m| m["actions"]["refresh"]["args"] = a));
+        // The schema is at most 4096 bytes.
+        let cut = |t: &str| t[..t.len().min(4000)].to_string();
+        let cases: Vec<Case> = vec![
+            (
+                "is not allowed",
+                true,
+                Box::new(move |t| args(json!({"type": "object", cut(t): 1}))),
+            ),
+            (
+                "needs maxLength",
+                true,
+                Box::new(move |t| {
+                    args(json!({"type": "object", "properties": {cut(t): {"type": "string"}}}))
+                }),
+            ),
+            (
+                "nested deeper",
+                false,
+                Box::new(move |t| {
+                    let mut s = json!({"type": "string"});
+                    for _ in 0..6 {
+                        s = json!({"type": "object", "properties": {&t[..600]: s}});
+                    }
+                    args(s)
+                }),
+            ),
+        ];
+        let got = faults(&cases);
+        assert!(got.is_empty(), "{got:?}");
+    }
 }
