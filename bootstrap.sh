@@ -778,10 +778,19 @@ plugin_plan() { # <user>
   done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
 }
 
-# Runs the system manager on units of the instance, for three asks only:
-# is-enabled --quiet, enable --now and try-restart.
+# Runs the system manager on units of the instance plug_id, for three asks
+# only: is-enabled --quiet, enable --now and try-restart, each on one or more
+# of the instance's own units and nothing else.
 plugin_units_do() {
-  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "try-restart "?*) ;; *) return 2 ;; esac
+  local words=1 unit name
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  [ -n "$plug_id" ] && [ "$#" -gt "$words" ] || return 2
+  for unit in "${@:words+1}"; do
+    for name in "${plugin_unit_names[@]}"; do
+      [ "$unit" != "tehas-${name%%.*}-$plug_id.${name#*.}" ] || continue 2
+    done
+    return 2
+  done
   systemctl "$@" >/dev/null 2>&1
 }
 
