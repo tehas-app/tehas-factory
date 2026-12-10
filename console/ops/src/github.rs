@@ -610,9 +610,10 @@ pub enum Caller {
     /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
     /// contents read and nothing written.
     Release,
-    /// The adapter's reads for the plugin gate and the MCP server, lent to
-    /// the adapter host with each port call (spec 10.4): TEHAS_REPO's
-    /// contents, issues and pull requests read, nothing written.
+    /// The adapter's reads for the plugin gate alone, lent to the adapter
+    /// host with each port call (spec 10.4): TEHAS_REPO's contents, issues
+    /// and pull requests read, nothing written. The MCP server and the
+    /// other callers lend none.
     AdapterRead,
 }
 
@@ -2499,9 +2500,10 @@ mod tests {
         }
     }
 
-    /// The adapter's reads, for the plugin gate's and the MCP socket's
-    /// lenders (10.4): contents, issues and pull requests read, nothing
-    /// written, whatever the instance's read-only setting.
+    /// The adapter's reads, for the plugin gate's lender alone (10.4); the
+    /// MCP server and the other callers lend none. Contents, issues and
+    /// pull requests read, nothing written, whatever the instance's
+    /// read-only setting.
     #[test]
     fn the_adapter_read_caller_reads_contents_issues_and_pull_requests_alone() {
         for read_only in [false, true] {
