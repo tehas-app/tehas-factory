@@ -35,16 +35,25 @@ use tehas_ports::events::{Name, When};
 /// Text from a file or a caller as a refusal shows it: as it is when it is
 /// on its grammar, else cut to 64 characters and quoted with every
 /// character that does not print escaped (controls, C1 controls, line and
-/// paragraph separators, format characters such as bidi overrides), so a
+/// paragraph separators, format characters such as bidi overrides, and the
+/// zero width space and joiners [`crate::text::hidden`] lets through), so a
 /// broken or hostile value cannot shape the reason. The manifest reader,
 /// the vouched set and the annex package reader all show text with it.
 fn shown(text: &str, plain: bool) -> String {
     if plain {
-        text.to_string()
-    } else {
-        let cut: String = text.chars().take(64).collect();
-        format!("\"{}\"", cut.escape_debug())
+        return text.to_string();
     }
+    let cut: String = text.chars().take(64).collect();
+    let mut out = String::from("\"");
+    for c in cut.escape_debug().to_string().chars() {
+        if crate::text::hidden(c) || matches!(c, '\u{200b}'..='\u{200d}') {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The front of the grants settings, one per plugin:

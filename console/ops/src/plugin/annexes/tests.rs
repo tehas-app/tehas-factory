@@ -898,3 +898,16 @@ fn a_long_name_on_disk_is_shown_cut_and_quoted() {
     let faults = not_cut(&cases);
     assert!(faults.is_empty(), "{faults:?}");
 }
+
+#[test]
+fn a_zero_width_character_in_a_name_is_shown_escaped() {
+    let instance = world("annexes-zero-width");
+    file(&at(&instance, "obeya/plugin/panel/a\u{200b}b"), b"more\n");
+    let d = delivered(&instance);
+    refused(&d, OBEYA, r#"holds "a\u{200b}b""#);
+    assert!(
+        d.lines.iter().all(|l| !l.contains('\u{200b}')),
+        "{:?}",
+        d.lines
+    );
+}

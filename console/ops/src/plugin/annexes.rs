@@ -407,11 +407,21 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
 
 /// A path or name read from the folder as a reason shows it, the way the
 /// package reader shows the paths it copies: cut to 64 characters and
-/// quoted, every character that does not print escaped. A name on disk is
+/// quoted, every character that does not print escaped, the zero width
+/// space and joiners [`hidden`] lets through among them. A name on disk is
 /// up to 255 bytes and a path 16 folders deep.
 fn quoted(text: &str) -> String {
     let cut: String = text.chars().take(64).collect();
-    format!("\"{}\"", cut.escape_debug())
+    let mut out = String::from("\"");
+    for c in cut.escape_debug().to_string().chars() {
+        if hidden(c) || matches!(c, '\u{200b}'..='\u{200d}') {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// One vouched annex's folder read, its package read under the tag's

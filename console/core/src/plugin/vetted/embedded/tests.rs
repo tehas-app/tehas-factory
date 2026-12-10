@@ -1157,3 +1157,23 @@ fn a_skill_the_root_lacks_is_shown_quoted() {
         "{why:?}"
     );
 }
+
+#[test]
+fn a_zero_width_character_in_a_path_is_shown_escaped() {
+    for (c, escaped) in [
+        ('\u{200b}', r"\u{200b}"),
+        ('\u{200c}', r"\u{200c}"),
+        ('\u{200d}', r"\u{200d}"),
+    ] {
+        let index = format!("{}  dist/a{c}b.js\n{}", sha256_hex(b"x"), manifest_line());
+        let why = refusals(&indexed(&index, &[]));
+        let reason = why
+            .iter()
+            .find(|e| e.contains("the root lacks"))
+            .expect("the path is said");
+        assert!(
+            reason.contains(&format!("\"dist/a{escaped}b.js\"")) && !reason.contains(c),
+            "{reason:?}"
+        );
+    }
+}
