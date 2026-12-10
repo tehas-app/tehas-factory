@@ -414,6 +414,12 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   component whose hash is not the pin's or that is not of the adapter's
   world. `install.sh` installs both only while the adapter feature is on,
   which a release still refuses.
+- The sandbox build reads the smoke run of an image built from pi-rukas
+  1.0. Its `work-classic` writes each event inside a `log` line, so the
+  build stopped with `failed its smoke run (silent)`. The smoke run now
+  stops at the first `step-started` line in either form, and a cycle's
+  log reads the steps, the branch and the progress a 1.0 runner writes
+  inside log lines.
 
 ### Adopter action
 
@@ -464,6 +470,8 @@ recorded, writes are not pinned.
 None for a plugin that names no `tehas` need. A plugin that names one runs only on a home whose `docs/version.txt` names a release, as `install.sh` writes it.
 
 An instance whose `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line before 0.17 (for example `release:0.16`) must move it to `release:1.0`, or remove it to follow the line of `versions.env`. A pi-rukas before 0.17 has no `work-classic`, so every classic cycle on it is refused with 78. Run `tehas update` so the sandbox image is rebuilt on pi-rukas 1.0.
+
+None needed.
 
 ## v2.0.1 (2026-12-03)
 
