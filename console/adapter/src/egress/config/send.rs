@@ -197,9 +197,12 @@ async fn exchange(
     if tls.get_ref().1.alpn_protocol() != Some(ALPN) {
         return Err(Fault::Upstream(Sent::No, Cause::Down));
     }
+    let both = Arc::new(AtomicBool::new(false));
     let io = TokioIo::new(Counted {
         io: tls,
         wrote: wrote.clone(),
+        framing: Framing::default(),
+        both: both.clone(),
     });
     let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(HEAD_MAX)
@@ -220,6 +223,7 @@ async fn exchange(
     if parts.status.is_informational()
         || parts.version != Version::HTTP_11
         || parts.headers.contains_key(hyper::header::UPGRADE)
+        || both.load(Ordering::SeqCst)
     {
         return Err(other);
     }
@@ -511,10 +515,72 @@ fn adapter_header(name: &str) -> Option<HeaderName> {
 /// The TLS stream of a request, marking the first byte of the request
 /// that reached it. The handshake came before it, so no handshake byte
 /// counts. rustls may hold a byte it took, so the mark errs toward
-/// `Sent::Maybe`, never toward `Sent::No`.
+/// `Sent::Maybe`, never toward `Sent::No`. It reads the answer's heads as
+/// they come, and marks a final head that names both framings.
 struct Counted<S> {
     io: S,
     wrote: Arc<AtomicBool>,
+    framing: Framing,
+    both: Arc<AtomicBool>,
+}
+
+/// What the heads of an answer say of its framing, read as their bytes
+/// come: the HTTP library drops a `Content-Length` that came beside a
+/// `Transfer-Encoding` before the wire sees the head, and RFC 9112 6.3
+/// makes an answer with both one the host cannot read. An interim head
+/// is read and let go; the final head is the answer's.
+#[derive(Default)]
+struct Framing {
+    /// The line being read, cut at `HEAD_MAX`.
+    line: Vec<u8>,
+    /// Whether the head being read had its status line.
+    status: bool,
+    /// Whether the head being read is an interim answer's.
+    interim: bool,
+    /// Whether the head being read named a length.
+    length: bool,
+    /// Whether the head being read named a transfer coding.
+    coding: bool,
+    /// Whether the final head ended: what follows is the body.
+    done: bool,
+}
+
+impl Framing {
+    /// Reads `bytes`: true where they end a final head that named both a
+    /// length and a transfer coding.
+    fn read(&mut self, bytes: &[u8]) -> bool {
+        for &b in bytes {
+            if self.done {
+                break;
+            }
+            if b != b'\n' {
+                if self.line.len() < HEAD_MAX {
+                    self.line.push(b);
+                }
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            let line = line.strip_suffix(b"\r").unwrap_or(&line);
+            if !self.status {
+                // `HTTP/1.1 1xx`: an interim answer, another head after it.
+                self.status = true;
+                self.interim = line
+                    .split(|c| *c == b' ')
+                    .nth(1)
+                    .is_some_and(|code| code.first() == Some(&b'1'));
+            } else if line.is_empty() && self.interim {
+                *self = Framing::default();
+            } else if line.is_empty() {
+                self.done = true;
+                return self.length && self.coding;
+            } else {
+                let name = line.split(|c| *c == b':').next().unwrap_or_default();
+                self.length |= name.eq_ignore_ascii_case(b"content-length");
+                self.coding |= name.eq_ignore_ascii_case(b"transfer-encoding");
+            }
+        }
+        false
+    }
 }
 
 impl<S> Counted<S> {
@@ -531,7 +597,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.io).poll_read(cx, buf);
+        if matches!(polled, Poll::Ready(Ok(()))) && self.framing.read(&buf.filled()[before..]) {
+            self.both.store(true, Ordering::SeqCst);
+        }
+        polled
     }
 }
 
