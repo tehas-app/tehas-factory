@@ -283,23 +283,33 @@ fn usable_in(feature: &Feature, get: &dyn Fn(&str) -> String, tested: bool) -> b
 }
 
 /// Whether the feature's setting, as `get` gives it, turns it on: a switch
-/// set to on, or a selector unset or empty.
+/// set to on, or a selector that names nothing.
 fn turned_on(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
     let value = get(feature.setting);
     match feature.shape {
         Shape::Switch => switch(&value) == Some(true),
-        Shape::Selector => value.is_empty(),
+        Shape::Selector => names_nothing(feature, &value),
     }
 }
 
 /// Whether the line `value` of a feature's setting asks for it while it is
-/// still being built or held: a switch set to on, or a selector given any
-/// value.
+/// still being built or held: a switch set to on, or a selector that names
+/// something.
 fn asks(feature: &Feature, value: &str) -> bool {
     match feature.shape {
         Shape::Switch => switch(value) == Some(true),
-        Shape::Selector => !value.is_empty(),
+        Shape::Selector => !names_nothing(feature, value),
     }
+}
+
+/// Whether a selector's `value` names nothing: unset, empty, or the word
+/// its setting's rule holds for none, as `direct` of the upstream.
+fn names_nothing(feature: &Feature, value: &str) -> bool {
+    value.is_empty()
+        || crate::settings::rules::TABLE.iter().any(|s| {
+            s.name == feature.setting
+                && matches!(s.rule, crate::settings::rules::Rule::Upstream(none) if none == value)
+        })
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -1070,6 +1080,33 @@ mod tests {
         }
         // It installs nothing beside what is installed without it.
         assert_eq!(installs_in(&tested), installs_in(&vars(&[])));
+    }
+
+    /// `direct` names no upstream, as unset and empty do: no reader of the
+    /// registry takes it as a value of the selector.
+    #[test]
+    fn direct_is_no_upstream_to_every_reader_of_the_registry() {
+        let name = "adapter-upstream";
+        let tested = |value: &str| {
+            let pairs = [("TEHAS_ADAPTER_UPSTREAM", value), (TEST_VAR, name)];
+            on_in(name, &vars(&pairs))
+        };
+        for none in ["", "direct"] {
+            let set = vars(&[("TEHAS_ADAPTER_UPSTREAM", none)]);
+            assert_eq!(refuse_building(&set), Ok(()), "{none:?}");
+            assert!(tested(none), "{none:?}");
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={none}\n");
+            assert!(
+                found_in_with(line.as_bytes(), "f", &vars(&[])).is_empty(),
+                "{none:?}"
+            );
+        }
+        assert!(tested("") && !tested("https://adapter.example.org"));
+        let upstream = vars(&[("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")]);
+        assert!(refuse_building(&upstream).is_err());
+        // The adapter's own selector takes no word: `direct` is refused there.
+        let adapter = vars(&[("TEHAS_ADAPTER", "direct")]);
+        assert!(!on_in("adapter", &adapter));
     }
 
     #[test]

@@ -1782,6 +1782,20 @@ mod tests {
         }
     }
 
+    /// `direct` loads in a release as unset and empty do: no building
+    /// refusal, no pair rule, and the line stays as the instance gave it.
+    #[test]
+    fn a_release_loads_direct_as_no_upstream() {
+        for line in ["TEHAS_ADAPTER_UPSTREAM=direct", "TEHAS_ADAPTER_UPSTREAM="] {
+            let vars = loads(&[line]);
+            assert!(!crate::features::on_in("adapter-upstream", &|n| vars.text(n)));
+        }
+        let vars = loads(&["TEHAS_ADAPTER_UPSTREAM=direct"]);
+        assert_eq!(vars.text("TEHAS_ADAPTER_UPSTREAM"), "direct");
+        // The adapter's selector is another setting: it takes no word.
+        assert!(refused(&["TEHAS_ADAPTER=direct"]).starts_with("TEHAS_ADAPTER is not valid: "));
+    }
+
     /// A load where a test turns adapter-upstream on, so the rules of its
     /// settings are reached past the building refusal.
     fn upstream_load(lines: &[&str]) -> Result<(), String> {
