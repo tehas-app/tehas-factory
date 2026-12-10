@@ -214,6 +214,9 @@ impl Wire for Unasked {
     fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
         panic!("a law that begins a call sent a request")
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// Every operation of the plugin's `dist/operations.json` is sent by a

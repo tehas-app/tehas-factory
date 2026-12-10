@@ -118,6 +118,9 @@ impl Wire for NoWire {
     fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
         Err(Fault::Unavailable(Sent::No))
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The gate's way out, whichever wire it is: [`NoWire`] in the host
@@ -128,6 +131,9 @@ struct Way(Box<dyn Wire + Send>);
 impl Wire for Way {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.0.send(out)
+    }
+    fn upstream(&self) -> bool {
+        self.0.upstream()
     }
 }
 
@@ -308,14 +314,14 @@ impl Data {
 /// (10.10). A request the gate refused, held or cut asked nothing of the
 /// wire, and keeps a late call's answer at `sent no`.
 fn left_host(decision: &Decision) -> bool {
-    matches!(
-        decision,
-        Decision::Answered
-            | Decision::RefusedAfterSend(_)
-            | Decision::Failed(
-                Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe) | Fault::TooLarge
-            )
-    )
+    match decision {
+        Decision::Answered | Decision::RefusedAfterSend(_) => true,
+        Decision::Failed(fault) => match fault {
+            Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => *s == Sent::Maybe,
+            Fault::TooLarge => true,
+        },
+        Decision::Refused(_) | Decision::Held => false,
+    }
 }
 
 impl wh::Host for Data {

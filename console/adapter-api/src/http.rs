@@ -45,7 +45,7 @@ use url::Url;
 use crate::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use crate::bindings::tehas::adapter::outcome as w;
 use grant::{Body, Call, Credential, Grant, Limits, Route, Type, Var};
-use wire::{Decision, Fault, Keys, Outgoing, Record, Wire};
+use wire::{Decision, Fault, Keys, Outgoing, Record, Stamp, Wire};
 
 /// The request gate of one adapter instance, for one pass.
 pub struct Gate<W, K> {
@@ -75,6 +75,9 @@ struct InFlight {
     writes: u32,
     /// The routes, by index, whose last write came back `Sent::Maybe`.
     maybe: BTreeSet<usize>,
+    /// What core sent with the call beside its token, as the keys gave
+    /// it when the call began.
+    stamp: Stamp,
 }
 
 /// Every route of the call in flight that names one request's filled
@@ -402,6 +405,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             return Err(Begin::Spent);
         }
         self.left -= call.writes;
+        let stamp = self.keys.stamp();
         self.call = Some(InFlight {
             call,
             deadline,
@@ -409,6 +413,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             made: 0,
             writes: 0,
             maybe: BTreeSet::new(),
+            stamp,
         });
         Ok(())
     }
@@ -559,6 +564,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             path: path.to_string(),
             peer: None,
             decision,
+            request: None,
             status: None,
             sent: 0,
             got: 0,
@@ -662,6 +668,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 body: body.as_deref(),
                 deadline: end,
                 answer: self.limits.answer,
+                class: kind,
+                call: &f.call.method,
+                until: SystemTime::now() + end.saturating_duration_since(Instant::now()),
+                request: None,
+                bound: None,
+                resolved: &[],
             };
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);
             if let Some(t) = credential.filter(|_| kind == Credential::Factory) {
@@ -676,10 +688,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             let incoming = match got {
                 Err(fault) => {
-                    let maybe = matches!(
-                        fault,
-                        Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe)
-                    );
+                    let maybe = match fault {
+                        Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => {
+                            s == Sent::Maybe
+                        }
+                        Fault::TooLarge => false,
+                    };
                     if maybe && write && !hit.idempotent {
                         f.maybe.extend(hit.routes.iter().copied());
                     }
@@ -688,6 +702,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         Fault::Timeout(s) => Error::Timeout(after(s, hops)),
                         Fault::Unavailable(s) => Error::Unavailable(after(s, hops)),
                         Fault::TooLarge => Error::TooLarge,
+                        Fault::Upstream(s, _) => Error::Unavailable(after(s, hops)),
                     });
                 }
                 Ok(i) => i,
@@ -910,6 +925,9 @@ mod tests {
         fn send(&mut self, _: &Outgoing<'_>) -> Result<wire::Incoming, Fault> {
             Err(Fault::Unavailable(Sent::No))
         }
+        fn upstream(&self) -> bool {
+            false
+        }
     }
 
     struct NoKeys;
@@ -936,6 +954,7 @@ mod tests {
             made,
             writes: made,
             maybe: BTreeSet::new(),
+            stamp: Stamp::default(),
         }
     }
 

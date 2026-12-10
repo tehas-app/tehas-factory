@@ -16,6 +16,7 @@
 //! site hold theirs.
 
 use std::io::Read as _;
+use std::net::IpAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -346,14 +347,25 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     Some(rows)
 }
 
-/// Where a caller takes the token it lends the host with each port call,
-/// and the fresh one the host's renewal asks for (10.4). A program that
-/// connects with none lends nothing, and the host then sends nothing that
-/// needs the factory's token.
+/// What a caller sends the host with each port call: the token it lends,
+/// and the fresh one the host's renewal asks for (10.4), the calling
+/// socket's permission bound and the addresses core resolved (10.3,
+/// 10.4). A program that connects with none lends nothing, and the host
+/// then sends nothing that needs the factory's token.
 pub trait Lender: Send + Sync {
     /// A token for one port call, with its expiry; None when core has none
     /// to give, and the call carries none.
     fn lend(&self) -> Option<p::Token>;
+    /// The calling socket's permission bound, as pairs of permission and
+    /// level, carried with each port call; None carries none.
+    fn bound(&self) -> Option<Vec<(String, String)>> {
+        None
+    }
+    /// The addresses core resolved, by name, carried with every call;
+    /// none carries none.
+    fn resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
+        Vec::new()
+    }
 }
 
 /// One caller's site over the adapter host's socket: what the programs

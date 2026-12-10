@@ -54,6 +54,9 @@ impl Wire for Answering {
             Case::Refused => panic!("the gate asked the wire of a request it refuses"),
         }
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The host's data over a gate granted the fixture's origin, sending
