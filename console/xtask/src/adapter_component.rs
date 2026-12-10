@@ -500,7 +500,7 @@ mod tests {
     /// carries the log's function too, which the world's http does not have.
     fn http_import_mistyped() -> String {
         let import = OF_THE_WORLD
-            .find("(import \"tehas:adapter/http@2.0.0\"")
+            .find(&format!("(import \"{}\"", imports::import_of("http")))
             .unwrap();
         let request = OF_THE_WORLD[..import].rfind("\"request\" (func").unwrap();
         let end = request + OF_THE_WORLD[request..].find('\n').unwrap();
