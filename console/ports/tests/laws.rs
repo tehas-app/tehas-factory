@@ -1194,8 +1194,9 @@ fn tickets_a_count_it_cannot_express_is_refused() {
             b(50),
         ));
     }
-    // Unavailable passes for a refusal until tehas-app/tehas-factory#4539
-    // lands the host's persisted operation gate.
+    // Unavailable with nothing sent passes for a refusal until
+    // tehas-app/tehas-factory#4539 lands the host's persisted operation
+    // gate.
     for w in both() {
         let w = w
             .ticket(1, |t| t.title("a").mark(Mark::Epic))
@@ -1217,6 +1218,39 @@ fn tickets_a_count_it_cannot_express_is_refused() {
                 sent: Sent::No,
             })
         );
+    }
+    // Unavailable after the request may have gone out is no refusal: a
+    // count that may have been sent breaks the law.
+    for w in both() {
+        let w = w
+            .ticket(1, |t| t.title("a").mark(Mark::Epic))
+            .count_without_carrying_any();
+        for fault in [
+            Fault::TimeoutMaybe { applied: false },
+            Fault::Server { applied: false },
+            Fault::Broken,
+        ] {
+            assert!(
+                matches!(
+                    fault.outcome(),
+                    Outcome::Unavailable {
+                        sent: Sent::Maybe,
+                        ..
+                    }
+                ),
+                "{fault:?}"
+            );
+            let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Count), fault);
+            let mut h = site.tickets(&full(), C).unwrap();
+            let any = Filter {
+                carrying_any: vec![Mark::Epic],
+                ..Filter::default()
+            };
+            assert!(
+                laws::tickets::a_count_it_cannot_express_is_refused(h.as_mut(), &any).is_err(),
+                "{fault:?}"
+            );
+        }
     }
     // A site that counts it breaks the law.
     for w in both() {

@@ -73,7 +73,8 @@ pub mod tickets {
 
     use crate::{
         AccountId, At, Bound, CloseReason, Depth, Filter, Mark, MarkHeld, Outcome, Ref, Refusal,
-        TicketDigest, TicketKey, TicketState, TicketWrites, Tickets, Took, WithCloser, Within,
+        Sent, TicketDigest, TicketKey, TicketState, TicketWrites, Tickets, Took, WithCloser,
+        Within,
     };
 
     /// A newest-first page against the whole list it is cut from: each
@@ -195,16 +196,18 @@ pub mod tickets {
     /// A filter the site's count cannot express is refused: never a
     /// guess, and never `Unread(Inconsistent)`, which is for an answer
     /// that does not add up. The fixture's site cannot count `filter`.
-    /// A refusal is `Refused(Unsupported)`; `Unavailable` passes for one
-    /// until tehas-app/tehas-factory#4539 lands the host's persisted
-    /// operation gate, the issue that makes this law require the
-    /// plugin's own refusal again.
+    /// A refusal is `Refused(Unsupported)`; `Unavailable` with nothing
+    /// sent passes for one until tehas-app/tehas-factory#4539 lands the
+    /// host's persisted operation gate, the issue that makes this law
+    /// require the plugin's own refusal again. `Unavailable` after the
+    /// request may have gone out is no refusal.
     pub fn a_count_it_cannot_express_is_refused(h: &mut dyn Tickets, filter: &Filter) -> Law {
         const LAW: &str = "tickets::a_count_it_cannot_express_is_refused";
         let answer = h.count(filter);
         let refused = matches!(
             answer,
-            Err(Outcome::Refused(Refusal::Unsupported)) | Err(Outcome::Unavailable { .. })
+            Err(Outcome::Refused(Refusal::Unsupported))
+                | Err(Outcome::Unavailable { sent: Sent::No, .. })
         );
         hold(refused, LAW, || {
             format!(
