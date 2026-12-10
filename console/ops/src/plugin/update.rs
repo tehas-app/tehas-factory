@@ -634,7 +634,7 @@ mod tests {
             ("TEHAS_DOMAIN", "demo.example.org".to_string()),
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(menu_file(&home), None);
     }
@@ -768,7 +768,7 @@ mod tests {
             ("TEHAS_DOMAIN", "demo.example.org".to_string()),
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(menu_file(&home), None);
     }
@@ -789,7 +789,7 @@ mod tests {
             ("TEHAS_DOMAIN", "demo.example.org".to_string()),
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(menu_file(&home), None);
     }
