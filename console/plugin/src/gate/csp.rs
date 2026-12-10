@@ -15,7 +15,8 @@
 
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::Path;
 use tehas_core::file::base64;
 use tehas_core::plugin::page::{self, Part};
 use tehas_core::sum::sha256_hex;
@@ -416,8 +417,10 @@ pub fn past(view: &Path, rel: &Path) -> bool {
 /// Works out the policy of the pages of the view at `view` and keeps
 /// each in `_tehas/policy/`, as [`record`] gives it, the pages read with
 /// the import map `map` and without, to [`PAGE_KEPT`] a page and
-/// [`VIEW_KEPT`] in all. Returns how many pages it kept.
-pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
+/// [`VIEW_KEPT`] in all. Returns what it wrote under `_tehas`, which
+/// put_view takes: each path, `/` between segments, `None` for a
+/// directory and the sha256 hex of a file's bytes.
+pub fn keep(view: &Path, map: &str) -> std::io::Result<BTreeMap<String, Option<String>>> {
     keep_within(view, map, PAGE_KEPT, VIEW_KEPT)
 }
 
@@ -437,30 +440,33 @@ pub fn keep_within(
     map: &str,
     page_most: u64,
     view_most: u64,
-) -> std::io::Result<usize> {
+) -> std::io::Result<BTreeMap<String, Option<String>>> {
     use tehas_core::file::{read_regular, ReadError};
     let own = view.join("_tehas");
     if std::fs::symlink_metadata(&own).is_ok() {
         return Err(std::io::Error::other("_tehas is already in the view"));
     }
     let (to, marks) = (view.join(KEPT), view.join(PAST));
+    let mut wrote = BTreeMap::new();
     for dir in [&own, &to, &marks] {
         std::fs::create_dir(dir)?;
     }
-    let new = |at: PathBuf, text: &[u8]| {
+    let under = |dir: &str| dir.trim_start_matches("_tehas/").to_string();
+    for dir in [KEPT, PAST] {
+        wrote.insert(under(dir), None);
+    }
+    let mut new = |dir: &str, name: String, text: &[u8]| {
         use std::io::Write;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(at)?
-            .write_all(text)
-    };
-    let mark = |path: &Path| {
-        let rel = path.strip_prefix(view).unwrap_or(path);
-        new(marks.join(past_name(rel)), b"")
+            .open(view.join(dir).join(&name))?
+            .write_all(text)?;
+        let at = format!("{}/{name}", under(dir));
+        wrote.insert(at, Some(sha256_hex(text)));
+        std::io::Result::Ok(())
     };
     let mut done = std::collections::HashSet::new();
-    let mut n = 0;
     let mut read = 0u64;
     let mut over = false;
     let mut todo = vec![view.to_path_buf()];
@@ -485,9 +491,10 @@ pub fn keep_within(
             if len > page_most {
                 continue;
             }
+            let rel = path.strip_prefix(view).unwrap_or(&path);
             over = over || read + len > view_most;
             if over {
-                mark(&path)?;
+                new(PAST, past_name(rel), b"")?;
                 continue;
             }
             let doc = match read_regular(&path, page_most) {
@@ -497,26 +504,25 @@ pub fn keep_within(
                 Err(_) => {
                     return Err(std::io::Error::other(format!(
                         "{} is not a file",
-                        path.strip_prefix(view).unwrap_or(&path).display()
+                        rel.display()
                     )))
                 }
             };
             read += doc.as_ref().map_or(page_most + 1, |d| d.len() as u64);
             let Some(doc) = doc.filter(|_| read <= view_most) else {
                 over = true;
-                mark(&path)?;
+                new(PAST, past_name(rel), b"")?;
                 continue;
             };
             let sum = sha256_hex(&doc);
             if !done.insert(sum.clone()) {
                 continue;
             }
-            new(to.join(sum), record(&doc, map).as_bytes())?;
-            n += 1;
+            new(KEPT, sum, record(&doc, map).as_bytes())?;
         }
         todo.extend(dirs.into_iter().rev());
     }
-    Ok(n)
+    Ok(wrote)
 }
 
 /// The policy of what is not a page: nothing runs, nothing loads.

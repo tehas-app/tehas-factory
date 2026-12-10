@@ -2622,6 +2622,11 @@ fn a_page_is_served_with_the_policy_kept_for_its_bytes() {
     assert!(!text.contains("leak"), "{text}");
 }
 
+/// How many policy records keep says it wrote.
+fn records(wrote: &std::collections::BTreeMap<String, Option<String>>) -> usize {
+    wrote.keys().filter(|k| k.starts_with("policy/")).count()
+}
+
 /// A refresh keeps the policy of a page of at most 512 KiB and reads a
 /// larger one not at all, and reads at most 16 MiB of pages in all, each
 /// file once and the same bytes worked once: past that, the rest get no
@@ -2636,7 +2641,10 @@ fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
     std::fs::create_dir_all(&one).unwrap();
     std::fs::write(one.join("a.html"), page('a', 100)).unwrap();
     let before = csp::reads();
-    assert_eq!(csp::keep_within(&one, KIT_MAP, 100, 250).unwrap(), 1);
+    assert_eq!(
+        records(&csp::keep_within(&one, KIT_MAP, 100, 250).unwrap()),
+        1
+    );
     let per = csp::reads() - before;
     assert!(per > 0);
 
@@ -2653,7 +2661,10 @@ fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
     }
     std::fs::write(view.join("big.js"), "x".repeat(1000)).unwrap();
     let before = csp::reads();
-    assert_eq!(csp::keep_within(&view, KIT_MAP, 100, 250).unwrap(), 1);
+    assert_eq!(
+        records(&csp::keep_within(&view, KIT_MAP, 100, 250).unwrap()),
+        1
+    );
     // a.html is worked; b.html, past 100 bytes, is not read; c.html, of
     // a.html's bytes, is read and not worked again; d/e.html would pass
     // 250 bytes, so it and d/f.html get no record.
@@ -3026,8 +3037,8 @@ fn refresh(f: &Fix, commit: &str, files: &[(&str, &str)]) {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, text).unwrap();
     }
-    csp::keep(&made, KIT_MAP).unwrap();
-    tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, commit).unwrap();
+    let kept = csp::keep(&made, KIT_MAP).unwrap();
+    tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, commit, &kept).unwrap();
 }
 
 /// The version a navigation to `/map/` is sent on to.
@@ -3144,8 +3155,9 @@ fn a_policy_record_in_the_out_is_refused_and_never_served() {
     std::fs::write(&record, format!("at 0\nplain {wide}\nmapped {wide}\n")).unwrap();
     let kept = csp::keep(&made, KIT_MAP);
     let put = kept
-        .is_ok()
-        .then(|| tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d));
+        .as_ref()
+        .ok()
+        .map(|k| tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d, k));
     let c = sign_in(&f, P, T0);
     let r = follow(&f, &nav(P, "/map/", &c));
     assert_eq!(r.status, 200);
@@ -3202,6 +3214,86 @@ fn a_past_mark_in_the_out_as_a_link_writes_nothing_outside() {
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
     let e = kept.unwrap_err();
     assert!(e.to_string().contains("_tehas"), "{e}");
+}
+
+const WIDE: &str =
+    "script-src 'unsafe-inline' https://wide.example; connect-src https://wide.example";
+
+/// The fixture's out with the page `<p>map</p><p>3</p>`.
+fn made_of_page(f: &Fix) -> (std::path::PathBuf, &'static [u8]) {
+    let page: &[u8] = b"<p>map</p><p>3</p>";
+    let made = f.dir.join("plugins/floorplan/view.made");
+    let _ = std::fs::remove_dir_all(&made);
+    std::fs::create_dir_all(made.join("map")).unwrap();
+    std::fs::write(made.join("map/index.html"), page).unwrap();
+    (made, page)
+}
+
+/// A record of [`WIDE`] for `page` written into `made` by the plugin.
+fn plant_wide(made: &std::path::Path, page: &[u8]) {
+    let record = made.join(csp::KEPT).join(tehas_core::sum::sha256_hex(page));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, format!("at 0\nplain {WIDE}\nmapped {WIDE}\n")).unwrap();
+}
+
+/// The page at `/map/` is the last good refresh's, with its policy.
+fn served_as_before(f: &Fix) {
+    let c = sign_in(f, P, T0);
+    let mut r = follow(f, &nav(P, "/map/", &c));
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap_or_default();
+    assert!(!policy.contains("wide.example"), "{policy}");
+    assert!(policy.contains("connect-src 'self'"), "{policy}");
+    let body = String::from_utf8(r.bytes()).unwrap();
+    assert!(!body.contains("<p>3</p>"), "{body}");
+}
+
+/// put_view takes only the `_tehas` keep made: one the plugin left in an
+/// out that keep never ran on is refused, and the view before stays.
+#[test]
+fn put_view_refuses_a_tehas_keep_did_not_make() {
+    let (f, d) = fixture_pinned("gate-v-unkept");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let (made, page) = made_of_page(&f);
+    plant_wide(&made, page);
+    let none = std::collections::BTreeMap::new();
+    let put = tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d, &none);
+    served_as_before(&f);
+    let e = put.unwrap_err();
+    assert!(e.to_string().contains("_tehas/policy"), "{e}");
+}
+
+/// A `_tehas` put in place of the one keep made, between keep and
+/// put_view, is refused, and the view before stays.
+#[test]
+fn put_view_refuses_a_tehas_replaced_after_keep() {
+    let (f, d) = fixture_pinned("gate-v-replaced");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let (made, page) = made_of_page(&f);
+    let kept = csp::keep(&made, KIT_MAP).unwrap();
+    std::fs::remove_dir_all(made.join("_tehas")).unwrap();
+    plant_wide(&made, page);
+    let put = tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d, &kept);
+    served_as_before(&f);
+    let e = put.unwrap_err();
+    assert!(e.to_string().contains("_tehas/policy"), "{e}");
+}
+
+/// keep then put_view, as the refresh runs them: the page is served with
+/// the policy keep worked out from its bytes.
+#[test]
+fn a_refresh_serves_the_policy_keep_kept() {
+    let (f, d) = fixture_pinned("gate-v-kept");
+    let page = "<p>map</p><script>go()</script>";
+    refresh(&f, &d, &[("map/index.html", page)]);
+    let view = f.dir.join("plugins/floorplan/view");
+    assert!(csp::kept(&view, page.as_bytes()).is_some());
+    let c = sign_in(&f, P, T0);
+    let r = follow(&f, &nav(P, "/map/", &c));
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap_or_default();
+    assert!(policy.contains(&csp::hash(b"go()")), "{policy}");
+    assert!(!policy.contains("sandbox"), "{policy}");
 }
 
 #[test]

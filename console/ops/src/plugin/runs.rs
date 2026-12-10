@@ -9,6 +9,7 @@
 
 use super::prepare;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use tehas_core::grammar::commit_id;
 
@@ -37,18 +38,45 @@ const VERSION_LEN: usize = 16;
 const MADE_ENTRIES: usize = 5000;
 const MADE_BYTES: u64 = 256 << 20;
 
+/// The sha256 of the regular file at `at`, `shown` in errors, its bytes
+/// taken from `left`: a file of another name too, whose bytes could change
+/// after, or of another kind is an error. Opens no link and waits on none.
+fn file_sum(at: &Path, shown: &str, left: &mut u64) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let refused = |why: &str| std::io::Error::other(format!("{shown} {why}"));
+    let too_big =
+        || std::io::Error::other(format!("the view has more than {} MiB", MADE_BYTES >> 20));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(at)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(refused("is not a file"));
+    }
+    if meta.nlink() > 1 {
+        return Err(refused("has another name"));
+    }
+    if meta.len() > *left {
+        return Err(too_big());
+    }
+    let mut sum = Sha256::new();
+    let read = std::io::copy(&mut file.take(*left + 1), &mut sum)?;
+    *left = left.checked_sub(read).ok_or_else(too_big)?;
+    Ok(sum.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// The version of the files of the view at `view` the gate serves, every
 /// regular file whose first segment does not start with `_`: the sha256 of
 /// one line `<path> NUL <sha256 of its bytes> LF` for each, sorted by the
 /// bytes of its path, `/` between segments, its first [`VERSION_LEN`]
 /// lower-case hex digits. A link is not served, so not counted. More than
-/// [`MADE_ENTRIES`] entries or [`MADE_BYTES`] bytes is an error, and so is
-/// a file of another name too, whose bytes could change after, or any
-/// other kind of entry. No file is opened through a link or left waiting.
+/// [`MADE_ENTRIES`] entries or [`MADE_BYTES`] bytes is an error, and so is,
+/// among the files the gate serves, one as [`file_sum`] refuses or an
+/// entry of another kind.
 fn digest(view: &Path) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let (mut entries, mut left) = (0, MADE_BYTES);
     let mut files = Vec::new();
     let mut todo = vec![(view.to_path_buf(), Vec::new())];
@@ -79,30 +107,8 @@ fn digest(view: &Path) -> std::io::Result<String> {
             if kind.is_dir() {
                 todo.push((entry.path(), path));
             } else if kind.is_file() {
-                let too_big = || {
-                    std::io::Error::other(format!(
-                        "the view has more than {} MiB",
-                        MADE_BYTES >> 20
-                    ))
-                };
-                let file = std::fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(entry.path())?;
-                let meta = file.metadata()?;
-                if !meta.is_file() {
-                    return Err(refused("is not a file"));
-                }
-                if meta.nlink() > 1 {
-                    return Err(refused("has another name"));
-                }
-                if meta.len() > left {
-                    return Err(too_big());
-                }
-                let mut sum = Sha256::new();
-                let read = std::io::copy(&mut file.take(left + 1), &mut sum)?;
-                left = left.checked_sub(read).ok_or_else(too_big)?;
-                let hex = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                let shown = String::from_utf8_lossy(&path).into_owned();
+                let hex = file_sum(&entry.path(), &shown, &mut left)?;
                 files.push((path, hex));
             } else if !kind.is_symlink() {
                 return Err(refused("is not a file or a directory"));
@@ -127,27 +133,79 @@ fn digest_of(mut files: Vec<(Vec<u8>, String)>) -> String {
     hex[..VERSION_LEN].to_string()
 }
 
+/// Whether the `_tehas` directory at `own` holds what `kept` says and
+/// nothing else: each path under it, `/` between segments, a directory
+/// where `kept` has none and a regular file of one name with the sha256
+/// hex where it has one. The first difference is the error.
+fn as_kept(own: &Path, kept: &BTreeMap<String, Option<String>>) -> std::io::Result<()> {
+    let mut left = MADE_BYTES;
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![(own.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = todo.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let path = format!("{rel}{}", name.to_string_lossy());
+            let shown = format!("_tehas/{path}");
+            let refused = |why: &str| std::io::Error::other(format!("{shown} {why}"));
+            let Some(want) = name.to_str().and(kept.get(&path)) else {
+                return Err(refused("is not what keep wrote"));
+            };
+            let kind = entry.file_type()?;
+            match want {
+                None if kind.is_dir() => todo.push((entry.path(), format!("{path}/"))),
+                Some(sum) if kind.is_file() => {
+                    if file_sum(&entry.path(), &shown, &mut left)? != *sum {
+                        return Err(refused("is not what keep wrote"));
+                    }
+                }
+                _ => return Err(refused("is not of the kind keep wrote")),
+            }
+            seen.insert(path);
+        }
+    }
+    match kept.keys().find(|k| !seen.contains(*k)) {
+        Some(gone) => Err(std::io::Error::other(format!(
+            "_tehas/{gone} that keep wrote is not in the view"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The refresh's last step: writes `_tehas/commit` and `_tehas/version`
 /// into `made`, the new view, and renames it to `view/` in place of the
 /// one before. `made` is beside `view/`, on the same file system. Returns
-/// the version. `made` is the plugin's out: a `_tehas` that is not a
-/// directory, a stamp already in it, a made over the tar reader's limits,
-/// a file of more than one name or an entry of another kind is refused
-/// before anything is written.
-pub fn put_view(home: &Path, name: &str, made: &Path, commit: &str) -> std::io::Result<String> {
+/// the version.
+///
+/// `made` is the plugin's out, and `kept` what the gate's keep returned
+/// for it: each path it wrote under `_tehas`, `None` for a directory and
+/// the sha256 hex of a file's bytes. put_view takes only that `_tehas`. It
+/// refuses a `_tehas` that differs from `kept` by a name, a kind or a
+/// byte, or holds a link or a file of two names, and a made with no
+/// `_tehas` when `kept` is not empty; with an empty `kept`, a made with no
+/// `_tehas` is taken. It also refuses a made over the tar reader's limits
+/// and, among the files the gate serves, a file of two names or an entry
+/// of another kind. A refusal names the first difference and comes before
+/// anything is written.
+pub fn put_view(
+    home: &Path,
+    name: &str,
+    made: &Path,
+    commit: &str,
+    kept: &BTreeMap<String, Option<String>>,
+) -> std::io::Result<String> {
     let own = made.join("_tehas");
     let there = match std::fs::symlink_metadata(&own) {
         Ok(m) if !m.is_dir() => return Err(std::io::Error::other("_tehas is not a directory")),
         Ok(_) => true,
         Err(_) => false,
     };
-    for stamp in [view_commit(made), view_version_file(made)] {
-        if there && std::fs::symlink_metadata(&stamp).is_ok() {
-            return Err(std::io::Error::other(format!(
-                "{} is already in the view",
-                stamp.strip_prefix(made).unwrap_or(&stamp).display()
-            )));
-        }
+    if there {
+        as_kept(&own, kept)?;
+    } else if let Some(gone) = kept.keys().next() {
+        return Err(std::io::Error::other(format!(
+            "_tehas/{gone} that keep wrote is not in the view"
+        )));
     }
     let version = digest(made)?;
     if !there {
@@ -277,6 +335,10 @@ mod tests {
         assert_eq!(last_and_today(&[], 0), (None, 0));
     }
 
+    fn none() -> BTreeMap<String, Option<String>> {
+        BTreeMap::new()
+    }
+
     fn write(dir: &Path, files: &[(&str, &[u8])]) {
         for (path, bytes) in files {
             let at = dir.join(path);
@@ -337,7 +399,7 @@ mod tests {
         let home = tehas_core::testdir::TestDir::new("runs-put");
         let made = prepare::dir(&home, "floorplan").join("view.made");
         write(&made, &[("index.html", b"<p>1</p>")]);
-        let v1 = put_view(&home, "floorplan", &made, "c1").unwrap();
+        let v1 = put_view(&home, "floorplan", &made, "c1", &none()).unwrap();
         assert!(!made.exists());
         assert_eq!(
             view_version(&home, "floorplan").as_deref(),
@@ -347,7 +409,7 @@ mod tests {
         let commit = std::fs::read_to_string(view_commit(&view(&home, "floorplan"))).unwrap();
         assert_eq!(commit, "c1\n");
         write(&made, &[("index.html", b"<p>2</p>")]);
-        let v2 = put_view(&home, "floorplan", &made, "c1").unwrap();
+        let v2 = put_view(&home, "floorplan", &made, "c1", &none()).unwrap();
         assert_ne!(v1, v2);
         assert_eq!(
             view_version(&home, "floorplan").as_deref(),
@@ -367,7 +429,7 @@ mod tests {
         let home = tehas_core::testdir::TestDir::new(name);
         let made = prepare::dir(&home, "floorplan").join("view.made");
         write(&made, &[("index.html", b"<p>1</p>")]);
-        let v1 = put_view(&home, "floorplan", &made, "c1").unwrap();
+        let v1 = put_view(&home, "floorplan", &made, "c1", &none()).unwrap();
         let outside = home.join("victim.txt");
         std::fs::write(&outside, "precious\n").unwrap();
         write(&made, &[("index.html", b"<p>2</p>")]);
@@ -386,14 +448,14 @@ mod tests {
             let (home, made, outside, v1) = home_with_view(&format!("runs-link-{leaf}"));
             std::fs::create_dir_all(made.join("_tehas")).unwrap();
             std::os::unix::fs::symlink(&outside, made.join("_tehas").join(leaf)).unwrap();
-            let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+            let e = put_view(&home, "floorplan", &made, "c2", &none()).unwrap_err();
             assert!(e.to_string().contains(leaf), "{e}");
             assert_eq!(std::fs::read_to_string(&outside).unwrap(), "precious\n");
             view_unchanged(&home, &v1);
         }
         let (home, made, _, v1) = home_with_view("runs-plain-version");
         write(&made, &[("_tehas/version", b"0123456789abcdef\n")]);
-        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        let e = put_view(&home, "floorplan", &made, "c2", &none()).unwrap_err();
         assert!(e.to_string().contains("version"), "{e}");
         view_unchanged(&home, &v1);
     }
@@ -406,14 +468,14 @@ mod tests {
         }
         assert_eq!(digest(&made).map(|v| v.len()).ok(), Some(VERSION_LEN));
         std::fs::write(made.join("one-more"), "").unwrap();
-        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        let e = put_view(&home, "floorplan", &made, "c2", &none()).unwrap_err();
         assert!(e.to_string().contains("entries"), "{e}");
         assert!(!made.join("_tehas").exists());
         view_unchanged(&home, &v1);
         let (home, made, _, v1) = home_with_view("runs-cap-bytes");
         let big = std::fs::File::create(made.join("big.bin")).unwrap();
         big.set_len(MADE_BYTES).unwrap();
-        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        let e = put_view(&home, "floorplan", &made, "c2", &none()).unwrap_err();
         assert!(e.to_string().contains("MiB"), "{e}");
         assert!(!made.join("_tehas").exists());
         view_unchanged(&home, &v1);
@@ -424,7 +486,7 @@ mod tests {
         let (home, made, outside, v1) = home_with_view("runs-hard-link");
         std::fs::create_dir_all(made.join("map")).unwrap();
         std::fs::hard_link(&outside, made.join("map/app.js")).unwrap();
-        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        let e = put_view(&home, "floorplan", &made, "c2", &none()).unwrap_err();
         assert!(e.to_string().contains("map/app.js"), "{e}");
         assert!(!made.join("_tehas").exists());
         view_unchanged(&home, &v1);
@@ -443,12 +505,74 @@ mod tests {
         let at = home.to_path_buf();
         let from = made.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(put_view(&at, "floorplan", &from, "c2").map_err(|e| e.to_string()));
+            let _ = tx
+                .send(put_view(&at, "floorplan", &from, "c2", &none()).map_err(|e| e.to_string()));
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(10));
         let e = got.expect("put_view waited on a fifo").unwrap_err();
         assert!(e.contains("pipe"), "{e}");
         view_unchanged(&home, &v1);
+    }
+
+    /// A `_tehas` as keep leaves one, and what keep returns for it.
+    fn kept_tehas(made: &Path) -> BTreeMap<String, Option<String>> {
+        let sum = |b: &[u8]| Some(tehas_core::sum::sha256_hex(b));
+        write(
+            made,
+            &[("_tehas/policy/aa", b"at 0\n"), ("_tehas/past/bb", b"")],
+        );
+        BTreeMap::from([
+            ("policy".to_string(), None),
+            ("past".to_string(), None),
+            ("policy/aa".to_string(), sum(b"at 0\n")),
+            ("past/bb".to_string(), sum(b"")),
+        ])
+    }
+
+    #[test]
+    fn put_view_takes_only_the_tehas_keep_said_it_wrote() {
+        let (home, made, _, _) = home_with_view("runs-kept-same");
+        let kept = kept_tehas(&made);
+        put_view(&home, "floorplan", &made, "c2", &kept).unwrap();
+        let read = std::fs::read(view(&home, "floorplan").join("_tehas/policy/aa")).unwrap();
+        assert_eq!(read, b"at 0\n");
+        type Change = fn(&Path, &Path);
+        let changes: [(&str, &str, Change); 7] = [
+            ("a byte", "_tehas/policy/aa", |m, _| {
+                write(m, &[("_tehas/policy/aa", b"at 1\n")])
+            }),
+            ("one more", "_tehas/policy/cc", |m, _| {
+                write(m, &[("_tehas/policy/cc", b"at 0\n")])
+            }),
+            ("one less", "_tehas/past/bb", |m, _| {
+                std::fs::remove_file(m.join("_tehas/past/bb")).unwrap()
+            }),
+            ("a link", "_tehas/policy/aa", |m, o| {
+                std::fs::remove_file(m.join("_tehas/policy/aa")).unwrap();
+                std::fs::write(o, "at 0\n").unwrap();
+                std::os::unix::fs::symlink(o, m.join("_tehas/policy/aa")).unwrap();
+            }),
+            ("two names", "_tehas/policy/aa", |m, o| {
+                std::fs::remove_file(o).unwrap();
+                std::fs::hard_link(m.join("_tehas/policy/aa"), o).unwrap();
+            }),
+            ("a directory", "_tehas/past/bb", |m, _| {
+                std::fs::remove_file(m.join("_tehas/past/bb")).unwrap();
+                std::fs::create_dir(m.join("_tehas/past/bb")).unwrap();
+            }),
+            ("no _tehas", "_tehas/", |m, _| {
+                std::fs::remove_dir_all(m.join("_tehas")).unwrap()
+            }),
+        ];
+        for (case, named, change) in changes {
+            let (home, made, outside, v1) = home_with_view(&format!("runs-kept-{case}"));
+            let kept = kept_tehas(&made);
+            change(&made, &outside);
+            let e = put_view(&home, "floorplan", &made, "c2", &kept).unwrap_err();
+            assert!(e.to_string().contains(named), "{case}: {e}");
+            assert!(!made.join("_tehas/commit").exists(), "{case}");
+            view_unchanged(&home, &v1);
+        }
     }
 
     #[test]
