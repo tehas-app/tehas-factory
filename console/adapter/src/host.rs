@@ -759,6 +759,9 @@ mod loaded_tests;
 mod replay_tests;
 
 #[cfg(test)]
+mod plugin_laws_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

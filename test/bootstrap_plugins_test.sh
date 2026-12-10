@@ -19,7 +19,7 @@ t_stub getent 'line=$(grep "^$2:" "$T/db/$1") || exit 2; printf "%s\n" "$line"'
 t_stub groupadd 'n=$(($(wc -l <"$T/db/group") + 900)); echo "${!#}:x:$n:" >>"$T/db/group"'
 t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; do [ "$1" != --comment ] || c=$2; shift; done
 echo "$1:x:$n:$n:$c:/nonexistent:/usr/sbin/nologin" >>"$T/db/passwd"; echo "$1:x:$n:" >>"$T/db/group"'
-t_stub gpasswd 'awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
+t_stub gpasswd '[ -n "$2" ] && awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
 t_stub usermod 'sed -i -e "/^$2:/{s/:\$/:$3/;t" -e "s/\$/,$3/}" "$T/db/group"'
 # runuser runs the command as the user it names: test -O below answers for that
 # user, and timeout runs what it is given.
@@ -184,7 +184,7 @@ t_case "the runner of the instance's units runs only its three verbs, and only o
 fresh
 t_run '. <(sed -n "/^plugin_unit_names=/p;/^plugin_units_do()/,/^}/p" "$T_ROOT/bootstrap.sh"); plug_id='"$a"' o=tehas-op-'"$a"'.service
 plugin_units_do try-restart tehas-af-'"$a"'.service tehas-af-'"$a"'.timer "$o" tehas-ad-'"$a"'.service && plugin_units_do enable --now "$o" && plugin_units_do is-enabled --quiet "$o" || exit 1
-for ask in daemon-reload "enable $o" "stop $o" "is-enabled $o" try-restart "is-enabled --quiet" "try-restart $o ssh.service" "enable --now tehas-op-'"$b"'.service" "try-restart tehas-op-'"$a"'.socket"; do ! plugin_units_do $ask || exit 1; done; for plug_id in "*" ""; do ! plugin_units_do try-restart "tehas-ad-$plug_id.service" || exit 1; done'
+for ask in daemon-reload "enable $o" "stop $o" "is-enabled $o" try-restart "is-enabled --quiet" "try-restart $o ssh.service" "enable --now tehas-op-'"$b"'.service" "try-restart tehas-op-'"$a"'.socket"; do ! plugin_units_do $ask || exit 1; done; for plug_id in "*" "" "'"$a"'*" "x'"$a"'"; do ! plugin_units_do try-restart "tehas-ad-$plug_id.service" || exit 1; done'
 t_eq "$t_rc:$(t_calls systemctl)" "0:try-restart tehas-af-$a.service tehas-af-$a.timer tehas-op-$a.service tehas-ad-$a.service
 enable --now tehas-op-$a.service
 is-enabled --quiet tehas-op-$a.service"
@@ -307,7 +307,7 @@ t_run "$bootstrap plugins alice --repo acme/widget"
 instance bob "$T/srv/a"
 for gone in "$T/srv/a" "$var/tehas/$a/view"; do
   rm -rf "$gone"
-  refused "$bootstrap plugins bob --repo acme/widget" "$T/srv/a is gone, and neither the rule nor the view of the instance $a is bob's"
+  refused "$bootstrap plugins bob --repo acme/widget" "$T/srv/a is gone, and neither the rule nor the view of the instance $a is bob's, so it is not the instance of bob. If that instance is gone for good, clear it as host/docs/bootstrap.md gives"
 done
 # alice keeps it by her rule, then by her view once the rule is gone, and by neither once both are.
 for gone in "" "$etc/sudoers.d/tehas-$a" "$var/tehas/$a/view"; do
@@ -321,11 +321,11 @@ t_case "an instance whose directory and view are gone is not taken by a user who
 fresh
 t_run "$bootstrap plugins alice --repo acme/widget"
 rm -rf "$T/srv/a" "$var/tehas/$a/view" && mkdir "$T/srv/a" && own "$T/srv/a" "1002 1002 755" && instance bob "$T/srv/a"
-refused "$bootstrap plugins bob --repo acme/widget" "the users tehas-ad-$a and tehas-op-$a, the group tehas-$a, $var/tehas/$a and the record $etc/tehas/instances/$a"
-# Root gives bob the directory and a view: the instance moves to bob, and alice, and a member named *, leave its group.
-mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,*/" "$db/group"
+refused "$bootstrap plugins bob --repo acme/widget" "remove the rule $etc/sudoers.d/tehas-$a; stop and remove the units tehas-ad-$a.service, tehas-af-$a.service, tehas-af-$a.timer and tehas-op-$a.service; remove $var/tehas/$a; take every member out of the group tehas-$a (gpasswd -M '' tehas-$a); remove the users tehas-ad-$a and tehas-op-$a; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$a, with no members, since a freed group id is handed to the next group made; then remove the record $etc/tehas/instances/$a. With the group kept, $T/srv/a is refused as a new instance: to use it again, remove the set group ID files of the group, reboot, then remove the group tehas-$a, then run this again; or make the instance at another path"
+# Root gives bob the directory and a view: the instance moves to bob, and alice, an empty member and a member named * leave its group.
+mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,,*/" "$db/group"
 t_run "cd $T && $bootstrap plugins bob --repo acme/widget"
-t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its running programs keep it until its user manager, user@1001.service, stops (a reboot does it)" <<<"$t_out")" "0:bob:bob:1"
+t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its programs that run now keep the group tehas-$a until they end, and with it $var/tehas/$a/fetch and $var/tehas/$a/staged; loginctl terminate-user alice ends its user manager, user@1001.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$a that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$a -perm -2000 -user alice -print); bootstrap ends none of them" <<<"$t_out")" "0:bob:bob:1"
 
 t_case "the pointer is read as the user, trimmed as the settings trim it, and only from a regular file"
 fresh

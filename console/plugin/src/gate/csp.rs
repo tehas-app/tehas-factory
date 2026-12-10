@@ -15,6 +15,7 @@
 
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::Path;
 use tehas_core::file::base64;
 use tehas_core::plugin::page::{self, Part};
@@ -416,8 +417,10 @@ pub fn past(view: &Path, rel: &Path) -> bool {
 /// Works out the policy of the pages of the view at `view` and keeps
 /// each in `_tehas/policy/`, as [`record`] gives it, the pages read with
 /// the import map `map` and without, to [`PAGE_KEPT`] a page and
-/// [`VIEW_KEPT`] in all. Returns how many pages it kept.
-pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
+/// [`VIEW_KEPT`] in all. Returns what it wrote under `_tehas`, which
+/// put_view takes: each path, `/` between segments, `None` for a
+/// directory and the sha256 hex of a file's bytes.
+pub fn keep(view: &Path, map: &str) -> std::io::Result<BTreeMap<String, Option<String>>> {
     keep_within(view, map, PAGE_KEPT, VIEW_KEPT)
 }
 
@@ -428,22 +431,45 @@ pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
 /// kept is not worked again. A page over `page_most` is passed over; once
 /// the next page would pass `view_most`, it and every page after it of at
 /// most `page_most` are marked [`past`] in `_tehas/past/`, unread.
+///
+/// `view` is a refresh's out, which the plugin wrote: a `_tehas` of any
+/// kind already in it is refused before anything is written. keep makes
+/// `_tehas` and every file in it new, and reads no page through a link.
+/// A keep refused part way can leave a part of `_tehas` in `view`, which
+/// a keep after refuses: a refresh builds a fresh out each time and never
+/// runs keep again on an out a failed run left.
 pub fn keep_within(
     view: &Path,
     map: &str,
     page_most: u64,
     view_most: u64,
-) -> std::io::Result<usize> {
-    use std::io::Read;
-    let to = view.join(KEPT);
-    std::fs::create_dir_all(&to)?;
-    let marks = view.join(PAST);
-    let mark = |path: &Path| -> std::io::Result<()> {
-        let rel = path.strip_prefix(view).unwrap_or(path);
-        std::fs::create_dir_all(&marks)?;
-        std::fs::write(marks.join(past_name(rel)), b"")
+) -> std::io::Result<BTreeMap<String, Option<String>>> {
+    use tehas_core::file::{read_regular, ReadError};
+    let own = view.join("_tehas");
+    if std::fs::symlink_metadata(&own).is_ok() {
+        return Err(std::io::Error::other("_tehas is already in the view"));
+    }
+    let (to, marks) = (view.join(KEPT), view.join(PAST));
+    let mut wrote = BTreeMap::new();
+    for dir in [&own, &to, &marks] {
+        std::fs::create_dir(dir)?;
+    }
+    let under = |dir: &str| dir.trim_start_matches("_tehas/").to_string();
+    for dir in [KEPT, PAST] {
+        wrote.insert(under(dir), None);
+    }
+    let mut new = |dir: &str, name: String, text: &[u8]| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(view.join(dir).join(&name))?
+            .write_all(text)?;
+        let at = format!("{}/{name}", under(dir));
+        wrote.insert(at, Some(sha256_hex(text)));
+        std::io::Result::Ok(())
     };
-    let mut n = 0;
+    let mut done = std::collections::HashSet::new();
     let mut read = 0u64;
     let mut over = false;
     let mut todo = vec![view.to_path_buf()];
@@ -468,31 +494,38 @@ pub fn keep_within(
             if len > page_most {
                 continue;
             }
+            let rel = path.strip_prefix(view).unwrap_or(&path);
             over = over || read + len > view_most;
             if over {
-                mark(&path)?;
+                new(PAST, past_name(rel), b"")?;
                 continue;
             }
-            let mut doc = Vec::new();
-            std::fs::File::open(&path)?
-                .take(page_most + 1)
-                .read_to_end(&mut doc)?;
-            read += doc.len() as u64;
-            if doc.len() as u64 > page_most || read > view_most {
+            let doc = match read_regular(&path, page_most) {
+                Ok((doc, _)) => Some(doc),
+                Err(ReadError::TooLarge) => None,
+                Err(ReadError::Io(e)) => return Err(e),
+                Err(_) => {
+                    return Err(std::io::Error::other(format!(
+                        "{} is not a file",
+                        rel.display()
+                    )))
+                }
+            };
+            read += doc.as_ref().map_or(page_most + 1, |d| d.len() as u64);
+            let Some(doc) = doc.filter(|_| read <= view_most) else {
                 over = true;
-                mark(&path)?;
+                new(PAST, past_name(rel), b"")?;
+                continue;
+            };
+            let sum = sha256_hex(&doc);
+            if !done.insert(sum.clone()) {
                 continue;
             }
-            let file = to.join(sha256_hex(&doc));
-            if std::fs::symlink_metadata(&file).is_ok() {
-                continue;
-            }
-            std::fs::write(&file, record(&doc, map))?;
-            n += 1;
+            new(KEPT, sum, record(&doc, map).as_bytes())?;
         }
         todo.extend(dirs.into_iter().rev());
     }
-    Ok(n)
+    Ok(wrote)
 }
 
 /// The policy of what is not a page: nothing runs, nothing loads.
