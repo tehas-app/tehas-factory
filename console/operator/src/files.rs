@@ -222,8 +222,7 @@ impl Files {
     /// deadline answers `timeout` too. A lock of a `/state` another run
     /// took away while this one waited is let go and taken again. A
     /// `/state` that is a link answers `unavailable`. An empty `/state`
-    /// this call made and could not lock goes again, if it is still the
-    /// one it made.
+    /// this call made and could not lock stays: another run may hold it.
     fn lock_state(&self, path: &RunPath, make: bool) -> Result<Option<(Held, bool)>, Error> {
         let Some(state) = self.roots.state.as_deref() else {
             return Ok(None);
@@ -232,8 +231,7 @@ impl Files {
         let wait = deadline::until().map_or(self.lock_wait, |until| {
             self.lock_wait.min(until.saturating_duration_since(start))
         });
-        let mut mine = None;
-        let mut take = || loop {
+        let take = || loop {
             let mut made = false;
             if make {
                 if let Some(up) = state.parent() {
@@ -242,10 +240,7 @@ impl Files {
                 }
                 in_time(path)?;
                 match fs::create_dir(state) {
-                    Ok(()) => {
-                        made = true;
-                        mine = fs::symlink_metadata(state).ok().map(|m| (m.dev(), m.ino()));
-                    }
+                    Ok(()) => made = true,
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(unavailable(path)(e)),
                 }
@@ -288,16 +283,10 @@ impl Files {
                 )));
             }
         };
-        let taken = take().and_then(|taken| match taken {
+        take().and_then(|taken| match taken {
             Some(_) => in_time(path).map(|()| taken),
             None => Ok(None),
-        });
-        if let (Err(_), Some(id)) = (&taken, mine) {
-            if fs::symlink_metadata(state).is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == id) {
-                let _ = fs::remove_dir(state);
-            }
-        }
-        taken
+        })
     }
 
     /// The file or directory `path` names on the operator's disk, under
@@ -2020,6 +2009,69 @@ mod tests {
             "a write that answered timeout landed: {:?}",
             names(&out)
         );
+    }
+
+    #[test]
+    fn a_state_another_run_holds_stays_held_after_the_call_that_made_it_times_out() {
+        // Run A makes /state for its write; run B takes the lock of that
+        // new /state before A does, so A answers timeout. /state must stay
+        // the one B holds, and run C must wait for B.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut held = 0;
+        for trial in 0..200 {
+            let (keep, _top, state) = plugin_state();
+            let roots = |run: &str| Roots {
+                state: Some(state.clone()),
+                ..Roots::new(keep.path().join(format!("{run}{trial}/out")))
+            };
+            let spin = std::sync::Arc::new(AtomicBool::new(true));
+            let other = {
+                let (state, spin) = (state.clone(), spin.clone());
+                std::thread::spawn(move || {
+                    while spin.load(Ordering::Acquire) {
+                        if let Ok(open) = fs::File::open(&state) {
+                            return open.try_lock().is_ok().then_some(open);
+                        }
+                    }
+                    None
+                })
+            };
+            let slots = crate::slots::Slots::new(2);
+            let slot = std::sync::Arc::new(slots.take().expect("a slot"));
+            let mut files = port(roots("a"));
+            let a = crate::deadline::call(Duration::from_millis(50), &slot, move || {
+                files.write(&path("/state/a"), b"a".to_vec())
+            });
+            spin.store(false, Ordering::Release);
+            let Some(b) = other.join().expect("run B") else {
+                continue;
+            };
+            assert!(matches!(&a, Err(Error::Timeout(_))), "{a:?}");
+            held += 1;
+            // A's thread ends its call before C starts.
+            std::thread::sleep(Duration::from_millis(100));
+            let ours = b.metadata().expect("the /state B holds");
+            let later = std::sync::Arc::new(slots.take().expect("a second slot"));
+            let mut files = port(roots("c"));
+            let c = crate::deadline::call(Duration::from_millis(300), &later, move || {
+                files.write(&path("/state/c"), b"c".to_vec())
+            });
+            assert!(
+                matches!(&c, Err(Error::Timeout(_))),
+                "run C wrote while run B held /state: {c:?}"
+            );
+            let now = fs::symlink_metadata(&state).expect("/state stays");
+            assert_eq!(
+                (now.dev(), now.ino()),
+                (ours.dev(), ours.ino()),
+                "/state is no longer the one B holds"
+            );
+            drop(b);
+            if held == 5 {
+                break;
+            }
+        }
+        assert!(held > 0, "run B never took the lock first");
     }
 
     #[test]
