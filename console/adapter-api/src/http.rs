@@ -588,7 +588,31 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// a redirect never changes that class. Once a hop went out, no exit
     /// says that nothing was sent. The answer is refused where it carries
     /// the factory's token of any hop of the request.
+    ///
+    /// A write that is not idempotent may have been made once a hop of it
+    /// left, or may have: every end of it but its answer, a refusal after
+    /// the send or a fault, holds the routes of each such hop, so the same
+    /// write is never made again in the call (5.4).
     fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
+        let mut gone = Vec::new();
+        let got = self.hops(req, b, started, &mut gone);
+        if got.is_err() {
+            if let Some(f) = self.call.as_mut() {
+                f.maybe.extend(gone);
+            }
+        }
+        got
+    }
+
+    /// The hops of `send`, each route of a write that is not idempotent
+    /// and left, or may have, put in `gone` as its hop is sent.
+    fn hops(
+        &mut self,
+        req: &Outbound,
+        b: Built,
+        started: Instant,
+        gone: &mut Vec<usize>,
+    ) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
         let mut method = req.method.clone();
@@ -730,6 +754,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 }
                 got => got,
             };
+            // The hop left, or may have, unless the wire says it did not:
+            // an answer past its cap came after it left.
+            let left = !matches!(
+                got,
+                Err(Fault::Timeout(Sent::No)
+                    | Fault::Unavailable(Sent::No)
+                    | Fault::Upstream(Sent::No, _))
+            );
+            if left && write && !hit.idempotent {
+                gone.extend(hit.routes.iter().copied());
+            }
             f.made += 1;
             if write {
                 f.writes += 1;
@@ -738,17 +773,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             let incoming = match got {
                 Err(fault) => {
-                    // An answer past its cap came after the request left:
-                    // a write may have been made (5.4).
-                    let maybe = match fault {
-                        Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => {
-                            s == Sent::Maybe
-                        }
-                        Fault::TooLarge => true,
-                    };
-                    if maybe && write && !hit.idempotent {
-                        f.maybe.extend(hit.routes.iter().copied());
-                    }
                     if let Fault::Upstream(_, c) = fault {
                         self.keys.failed(c);
                     }
@@ -769,9 +793,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let told = upstream
                 .then(|| upstream_fault(&incoming.headers))
                 .flatten();
-            if told.is_some() && write && !hit.idempotent {
-                f.maybe.extend(hit.routes.iter().copied());
-            }
             let decision = told.map_or(Decision::Answered, Decision::Failed);
             self.note(req, &path, decision, started);
             if let Some(r) = self.records.last_mut() {
@@ -811,11 +832,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 continue;
             }
             if incoming.body.len() > self.limits.answer as usize {
-                // The write was answered: it may have been made, and is
-                // never made again (5.4).
-                if let Some(f) = self.call.as_mut().filter(|_| write && !hit.idempotent) {
-                    f.maybe.extend(hit.routes.iter().copied());
-                }
                 return Err(Error::TooLarge);
             }
             if self.holds_secret(&incoming, &carried) {
