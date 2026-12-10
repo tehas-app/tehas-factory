@@ -6,7 +6,7 @@
 //! no path. Empty and `.` segments go, `..` takes the one before it, and a
 //! `..` past the root leaves `view/`: no path. Paths starting `/_` are the
 //! gate's, whatever the view holds, and so are those under a version,
-//! `/_v/<version>/_...`.
+//! `/_v/<version>/_...`, of which `/_v/<version>/_kit/` names the kit.
 
 /// A normalised path: its segments, none empty, `.` or `..`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +136,8 @@ pub enum Route {
     Kit(String),
     /// `/_kit/_v/<version>/<file>`: the kit's file at the kit's version.
     KitAt(String, String),
+    /// `/_v/<version>/_kit/<file>`: a view's relative address of the kit.
+    KitOfView(String),
     /// `GET /_actions`.
     Actions,
     /// `POST /_actions/<id>`.
@@ -161,12 +163,12 @@ pub enum Route {
 
 /// Whether `s` reads as a version of a path: [`VERSION_LEN`] lower-case
 /// hex digits.
-pub fn is_version(s: &str) -> bool {
+pub(super) fn is_version(s: &str) -> bool {
     s.len() == VERSION_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The hex digits of a version in a path.
-pub const VERSION_LEN: usize = 16;
+pub(super) const VERSION_LEN: usize = 16;
 
 /// A file's path, its segments, as a path of the view: none starting `_`.
 fn of_view(rest: &[&str]) -> Option<Vec<String>> {
@@ -182,6 +184,9 @@ pub fn route(path: &Path) -> Route {
     match s.as_slice() {
         [first, ..] if !first.starts_with('_') => Route::File(path.0.clone()),
         [] => Route::File(Vec::new()),
+        ["_v", v, "_kit", rest @ ..] if is_version(v) && !rest.is_empty() => {
+            Route::KitOfView(rest.join("/"))
+        }
         ["_v", v, rest @ ..] if is_version(v) => match of_view(rest) {
             Some(segs) => Route::Versioned(v.to_string(), segs),
             None => Route::Reserved,

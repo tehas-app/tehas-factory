@@ -52,29 +52,19 @@ pub const KIT_MAP: &str =
 
 /// The import map of a 2.x view's pages with the kit at `version`, so a
 /// factory's update that changes the kit changes its paths too.
-pub fn kit_map(version: &str) -> String {
+fn kit_map(version: &str) -> String {
     KIT_MAP.replace("/_kit/", &format!("/_kit/_v/{version}/"))
 }
 
 /// `Cache-Control` of a file under a version's path: its bytes never
 /// change at that path. Private, as every answer of the gate is a
 /// signed-in person's.
-pub const IMMUTABLE: &str = "private, max-age=31536000, immutable";
-
-/// The version of a path of a plugin installed at `commit`: the start of
-/// the pinned commit, which names the view's files whole. None for a
-/// commit that is not hex.
-pub fn version_of(commit: &str) -> Option<String> {
-    commit
-        .get(..path::VERSION_LEN)
-        .map(str::to_ascii_lowercase)
-        .filter(|v| path::is_version(v))
-}
+const IMMUTABLE: &str = "private, max-age=31536000, immutable";
 
 /// The version of the kit whose MANIFEST reads `manifest`: the start of
 /// its sha256. The MANIFEST names each file's sha256, so it changes when
 /// any file of the kit does.
-pub fn kit_version(manifest: &[u8]) -> String {
+fn kit_version(manifest: &[u8]) -> String {
     tehas_core::sum::sha256_hex(manifest)[..path::VERSION_LEN].to_string()
 }
 /// The edge name of the sign-in.
@@ -238,6 +228,14 @@ fn immutable(mut r: Response) -> Response {
         r.set("Cache-Control", IMMUTABLE);
     }
     r
+}
+
+/// A request's target as its path and its query, `?` and all.
+fn split_target(target: &str) -> (&str, String) {
+    match target.split_once('?') {
+        Some((p, q)) => (p, format!("?{q}")),
+        None => (target, String::new()),
+    }
 }
 
 fn see(location: &str) -> Response {
@@ -697,24 +695,39 @@ impl Gate {
         match (route, get) {
             (Route::File(segs), true) if facts.view && catalog::covered(&facts.paths, &segs) => {
                 match (&facts.version, fetch.navigation()) {
-                    (Some(v), true) => self.to_version(req, name, v),
+                    (Some(v), true) => self.to_version(req, name, Some(v)),
                     _ => self.file(name, &segs, catalog::spec_2(&facts.paths, &segs)),
                 }
             }
             (Route::Versioned(v, segs), true)
                 if facts.view && catalog::covered(&facts.paths, &segs) =>
             {
+                let (raw, query) = split_target(&req.target);
+                if segs.is_empty() && !raw.ends_with('/') {
+                    return see(&format!(
+                        "https://{}/_v/{v}/{query}",
+                        self.plugin_host(name)
+                    ));
+                }
                 if facts.version.as_deref() != Some(v.as_str()) {
+                    return match fetch.navigation() {
+                        true => self.to_version(req, name, facts.version.as_deref()),
+                        false => gone(),
+                    };
+                }
+                let r = self.file(name, &segs, catalog::spec_2(&facts.paths, &segs));
+                // The file is open: a view swapped in since the check is
+                // never served under this version.
+                let now = self.catalog.facts(name).and_then(|f| f.version);
+                if now.as_deref() != Some(v.as_str()) {
                     return gone();
                 }
-                immutable(self.file(name, &segs, catalog::spec_2(&facts.paths, &segs)))
+                immutable(r)
             }
             (Route::Kit(file), true) if catalog::serves_kit(&facts) => self.kit(&file),
-            (Route::KitAt(v, file), true) if catalog::serves_kit(&facts) => {
-                if self.kit_at().as_deref() != Some(v.as_str()) {
-                    return gone();
-                }
-                immutable(self.kit(&file))
+            (Route::KitAt(v, file), true) if catalog::serves_kit(&facts) => self.kit_of(&v, &file),
+            (Route::KitOfView(file), true) if catalog::serves_kit(&facts) => {
+                self.to_kit(name, &file)
             }
             (Route::Frame(segs), true) if facts.keep => frame::serve(
                 &self.settings.home,
@@ -739,20 +752,40 @@ impl Gate {
         }
     }
 
-    /// A navigation to a path of the view goes to the same path at the
-    /// installed version, so the page's relative URLs are of that version
-    /// too.
-    fn to_version(&self, req: &Request, name: &str, version: &str) -> Response {
-        let (raw, query) = match req.target.split_once('?') {
-            Some((p, q)) => (p, format!("?{q}")),
-            None => (req.target.as_str(), String::new()),
-        };
-        let Some(back) = path::back(raw) else {
+    /// A navigation to a path of the view, plain or of another version,
+    /// goes to the same path at the installed version, so the page's
+    /// relative URLs are of that version too; with none installed, to the
+    /// plain path.
+    fn to_version(&self, req: &Request, name: &str, version: Option<&str>) -> Response {
+        let (raw, query) = split_target(&req.target);
+        let Some(back) = path::back(&format!("/{}", raw.trim_start_matches('/'))) else {
             return Response::empty(404);
         };
+        let at = version.map_or(String::new(), |v| format!("/_v/{v}"));
         see(&format!(
-            "https://{}/_v/{version}{back}{query}",
+            "https://{}{at}{back}{query}",
             self.plugin_host(name)
+        ))
+    }
+
+    /// `/_v/<version>/_kit/<file>`, a view's relative address of a file of
+    /// the kit: sent on to the file at the kit's version.
+    fn to_kit(&self, name: &str, file: &str) -> Response {
+        let Some(m) = self.manifest() else {
+            return Response::empty(404);
+        };
+        let listed = std::str::from_utf8(&m)
+            .ok()
+            .and_then(catalog::kit_files)
+            .is_some_and(|files| files.iter().any(|f| f == file));
+        if !listed {
+            return Response::empty(404);
+        }
+        see(&format!(
+            "https://{}/_kit/_v/{}/{}",
+            self.plugin_host(name),
+            kit_version(&m),
+            path::encode(file)
         ))
     }
 
@@ -959,36 +992,78 @@ impl Gate {
         }
     }
 
-    /// The version of the installed kit, read from its MANIFEST on each
-    /// ask, so a kit swapped in place is never served under the version of
-    /// the one before. None: no MANIFEST.
-    fn kit_at(&self) -> Option<String> {
+    /// The installed kit's MANIFEST, read once for each use. None: none.
+    fn manifest(&self) -> Option<Vec<u8>> {
         let at = self.settings.home.join("fun/kit/MANIFEST");
         let meta = std::fs::symlink_metadata(&at).ok()?;
         if !meta.is_file() || meta.len() > PAGE_MAX {
             return None;
         }
-        std::fs::read(at).ok().map(|m| kit_version(&m))
+        std::fs::read(at).ok()
+    }
+
+    /// The version of the installed kit, read from its MANIFEST on each
+    /// ask, so a kit swapped in place is never served under the version of
+    /// the one before. None: no MANIFEST.
+    fn kit_at(&self) -> Option<String> {
+        self.manifest().map(|m| kit_version(&m))
+    }
+
+    /// The path of `file` in the kit, through no link.
+    fn kit_path(&self, file: &str) -> Option<PathBuf> {
+        let mut at = self.settings.home.join("fun/kit");
+        for s in file.split('/') {
+            at.push(s);
+            if std::fs::symlink_metadata(&at).map_or(true, |m| m.file_type().is_symlink()) {
+                return None;
+            }
+        }
+        Some(at)
     }
 
     /// A file of the installed kit's MANIFEST.
     fn kit(&self, file: &str) -> Response {
-        let dir = self.settings.home.join("fun/kit");
-        let listed = std::fs::read_to_string(dir.join("MANIFEST"))
-            .ok()
+        let listed = self
+            .manifest()
+            .and_then(|m| String::from_utf8(m).ok())
             .and_then(|m| catalog::kit_files(&m))
             .is_some_and(|files| files.iter().any(|f| f == file));
-        if !listed {
+        match self.kit_path(file) {
+            Some(at) if listed => self.serve_file(&at, false, None),
+            _ => Response::empty(404),
+        }
+    }
+
+    /// `/_kit/_v/<version>/<file>`: a file of the kit at `version`, from one
+    /// read of the MANIFEST. Kept for good only when its bytes are the
+    /// sha256 and size that read lists, so a kit part way through an update
+    /// is never kept under a version.
+    fn kit_of(&self, version: &str, file: &str) -> Response {
+        let Some(m) = self.manifest() else {
+            return gone();
+        };
+        if kit_version(&m) != version {
+            return gone();
+        }
+        let listed = std::str::from_utf8(&m)
+            .ok()
+            .and_then(|m| catalog::kit_file(m, file));
+        let (Some((sum, size)), Some(at)) = (listed, self.kit_path(file)) else {
             return Response::empty(404);
+        };
+        let fits = std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file() && m.len() == size);
+        if is_html(file) || !fits || size > PAGE_MAX {
+            return self.serve_file(&at, false, None);
         }
-        let mut at = dir;
-        for s in file.split('/') {
-            at.push(s);
-            if std::fs::symlink_metadata(&at).map_or(true, |m| m.file_type().is_symlink()) {
-                return Response::empty(404);
-            }
+        let Ok(bytes) = std::fs::read(&at) else {
+            return Response::empty(404);
+        };
+        let kept = bytes.len() as u64 == size && tehas_core::sum::sha256_hex(&bytes) == sum;
+        let mut r = Response::with(200, kind(file), bytes);
+        if kept {
+            r.set("Cache-Control", IMMUTABLE);
         }
-        self.serve_file(&at, false, None)
+        r
     }
 
     /// The findings of the plugin's last hook on `pr`, in a page the gate
