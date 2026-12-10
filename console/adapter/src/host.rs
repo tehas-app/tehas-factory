@@ -345,19 +345,7 @@ impl wh::Host for Data {
         {
             self.asked = true;
         }
-        // The operator is told the upstream path's cause as it changes,
-        // in the host's own words: the port method and the origin's id,
-        // never a query, a header value or a word the upstream wrote.
-        let mut lines = Vec::new();
-        for r in &self.gate.records()[before..] {
-            if let Decision::Failed(Fault::Upstream(_, cause)) = r.decision {
-                if self.told != Some(cause) {
-                    self.told = Some(cause);
-                    lines.push(format!("{} {}: {cause}", r.call, r.origin));
-                }
-            }
-        }
-        for line in lines {
+        for line in self.told(before) {
             eprintln!("adapter[{}]: {line}", self.instance);
         }
         out
@@ -366,10 +354,20 @@ impl wh::Host for Data {
 
 impl Data {
     /// The operator's lines of the upstream path's causes among the
-    /// gate's records from `from` on: one per change of cause.
+    /// gate's records from `from` on, one per change of cause, in the
+    /// host's own words: the port method and the origin's id, never a
+    /// query, a header value or a word the upstream wrote.
     fn told(&mut self, from: usize) -> Vec<String> {
-        let _ = from;
-        Vec::new()
+        let mut lines = Vec::new();
+        for r in self.gate.records().get(from..).unwrap_or_default() {
+            if let Decision::Failed(Fault::Upstream(_, cause)) = r.decision {
+                if self.told != Some(cause) {
+                    self.told = Some(cause);
+                    lines.push(format!("{} {}: {cause}", r.call, r.origin));
+                }
+            }
+        }
+        lines
     }
 }
 

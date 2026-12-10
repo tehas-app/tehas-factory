@@ -63,13 +63,24 @@ pub struct Stamp {
 
 /// Whether `name` is a host name as the upstream path takes one: the
 /// name core resolves an address under, and the name of the upstream the
-/// host is set to, so the two can never disagree. 1 to 253 bytes of lower
-/// case letters, digits, dots and hyphens.
+/// host is set to, so the two can never disagree. 1 to 253 bytes of
+/// labels split by dots, each 1 to 63 lower case letters, digits and
+/// hyphens, none beginning or ending with a hyphen; the last label is not
+/// all digits, so an address of four is no name. A single label is one.
 pub fn dns_name(name: &str) -> bool {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
     (1..=253).contains(&name.len())
+        && name.split('.').all(label)
         && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What came back on the wire.

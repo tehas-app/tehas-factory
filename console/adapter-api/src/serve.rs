@@ -144,7 +144,9 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
         }
         let mut addresses = Vec::new();
         for a in list {
-            let a: IpAddr = a.text()?.parse().ok()?;
+            // Judged and kept in its canonical form: an address of four
+            // written in six is the address of four.
+            let a: IpAddr = a.text()?.parse::<IpAddr>().ok()?.to_canonical();
             let broadcast = matches!(a, IpAddr::V4(v4) if v4.is_broadcast());
             if a.is_unspecified() || a.is_multicast() || broadcast {
                 return None;
@@ -1019,7 +1021,8 @@ impl Peer<'_> {
                 }),
                 Err(outcome) => {
                     // The upstream path's cause, in the host's own words,
-                    // rides an unavailable end alone (10.7).
+                    // rides an unavailable end alone (10.7); a timeout
+                    // names none.
                     let cause = cause
                         .filter(|_| matches!(outcome, p::Outcome::Unavailable { .. }))
                         .map(|c| c.to_string());

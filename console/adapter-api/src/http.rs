@@ -690,10 +690,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 None
             };
             if let Some(c) = missing {
-                self.keys.failed(c);
                 let e = Error::Unavailable(after(Sent::No, hops));
                 let decision = Decision::Failed(Fault::Upstream(Sent::No, c));
-                return Err(self.held(req, &path, hops, started, decision, e));
+                let e = self.held(req, &path, hops, started, decision, e);
+                // Core is told the cause only where the record says it:
+                // past the unsent count the request is cut and held.
+                if !matches!(e, Error::Cut) {
+                    self.keys.failed(c);
+                }
+                return Err(e);
             }
             let out = Outgoing {
                 origin: &origin_id,
