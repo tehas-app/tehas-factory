@@ -116,11 +116,11 @@ pub const FEATURES: &[Feature] = &[
     // The adapter's upstream, its pinning and its egress refusals, and each
     // plugin's origin: still being built when the adapter ships, and
     // reserved under `adapter` since 2.0 (hence its since). Its selector
-    // names the upstream: unset or empty, the adapter speaks to GitHub
-    // directly. Nothing reads them yet: the feature only reserves the
-    // settings, so a line of one stops every command with 78 before any
-    // call to GitHub, Docker or git. It has no program of its own: the
-    // adapter host is the adapter's.
+    // names the upstream: unset, empty or `direct`, the adapter speaks to
+    // GitHub directly. Nothing reads them yet: the feature only reserves the
+    // settings, so a line that names an upstream or sets one of the others
+    // stops every command with 78 before any call to GitHub, Docker or git.
+    // It has no program of its own: the adapter host is the adapter's.
     Feature {
         name: "adapter-upstream",
         stage: Stage::Building,
