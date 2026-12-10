@@ -10,6 +10,12 @@
 //! connection every fault is `Sent::Maybe`. The wire reads no status for
 //! meaning and follows nothing: the gate folds the upstream's error
 //! header and decides redirects.
+//!
+//! Headers keep their order by name, as the header map holds them: each
+//! name where it first came, and the values of a name that came more than
+//! once together, in the order they came. An answer's headers come back
+//! so, and a request's go out so: a name the adapter repeats around
+//! another goes out grouped.
 
 use std::error::Error as StdError;
 use std::io::{self, Read as _};

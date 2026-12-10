@@ -1847,14 +1847,15 @@ fn answered_by(act: Act, answer: u32, wait: Duration) -> (Result<Incoming, Fault
 }
 
 /// The answer returns as it came: its status, whatever it is, and its
-/// headers in order, names in lower case, a value that is no text read
-/// as near as it can be; the wire reads none of it for meaning.
+/// headers in order by name, a name that came again grouped with its
+/// first, names in lower case, a value that is no text read as near as
+/// it can be; the wire reads none of it for meaning.
 #[test]
 fn an_answer_returns_with_its_headers_as_it_came() {
     let mut bytes = format!("HTTP/1.1 {UNSERVED} x\r\n").into_bytes();
     bytes.extend_from_slice(b"X-First: 1\r\nTehas-Upstream-Error: zzz-word\r\nX-Word: caf");
     bytes.push(0xe9);
-    bytes.extend_from_slice(b"\r\ncontent-length: 4\r\n\r\nbody");
+    bytes.extend_from_slice(b"\r\nx-first: 2\r\ncontent-length: 4\r\n\r\nbody");
     let (got, _) = answered_by(Act::Answer(bytes), 1 << 20, Duration::from_secs(10));
     let got = got.expect("the answer returns");
     assert_eq!(got.status, UNSERVED);
@@ -1862,6 +1863,7 @@ fn an_answer_returns_with_its_headers_as_it_came() {
         got.headers,
         vec![
             ("x-first".to_string(), "1".to_string()),
+            ("x-first".to_string(), "2".to_string()),
             ("tehas-upstream-error".to_string(), "zzz-word".to_string()),
             ("x-word".to_string(), "caf\u{fffd}".to_string()),
             ("content-length".to_string(), "4".to_string()),
