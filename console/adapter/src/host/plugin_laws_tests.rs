@@ -18,16 +18,19 @@
 //! one named, each test prints one `score|` line per law or sample (pass,
 //! fail with what the law saw, or not run with its reason and issue from
 //! the one table `NOT_RUN`, only where the call that reason names is
-//! refused; and the requests the component asked) and fails if any law
-//! or sample it ran failed. The table holds the plugin's refusals, the
-//! host's missing words (the routes whose variables the host does not
-//! fill yet, each call refused by the gate with nothing sent, and the
-//! cursor word, each sample answered exactly from its first page alone)
-//! and the reads the plugin does not serve at this release (each under
-//! the issue of its row of the plugin's own list), each asserted to
-//! refuse; and the laws and samples whose requests the recordings do not
-//! hold, each asserted to miss exactly its own requests with nothing
-//! sent: a law its one request, a sample the requests `MISSED` names.
+//! refused; and the requests the component asked) and fails if any law or
+//! sample it ran failed. The replay's check of the recordings themselves
+//! prints one `check|replay|` line per exchange, apart from the score: no
+//! count of laws and samples takes it. The table holds the plugin's
+//! refusals, the host's missing words (the routes whose variables the
+//! host does not fill yet, each call refused by the gate with nothing
+//! sent, and the cursor word, each sample answered exactly from its first
+//! page alone) and the reads the plugin does not serve at this release
+//! (each under the issue of its row of the plugin's own list), each
+//! asserted to refuse; and the laws and samples whose requests the
+//! recordings do not hold, each asserted to miss exactly its own requests
+//! with nothing sent: a law its one request, a sample the requests
+//! `MISSED` names.
 //!
 //! The table the gate begins each call with is the plugin's own route
 //! table as it ships, with the harness's own `methods` map beside it
@@ -3049,6 +3052,22 @@ fn the_replay_answers_every_recorded_exchange() {
             "{file}: answers {}",
             answer.status
         );
-        eprintln!("score|replay|{file}|pass||asked 0");
+        eprintln!("{}", replay_line(file));
     }
+}
+
+/// The line of one exchange the replay answers: a check of the
+/// recordings themselves, printed apart from the laws' and samples'
+/// scores, under a label of its own.
+fn replay_line(file: &str) -> String {
+    format!("check|replay|{file}|pass")
+}
+
+/// A replay check is no score: its line is not a law's or a sample's, so
+/// no count of the score takes it.
+#[test]
+fn a_replay_check_is_printed_apart_from_the_score() {
+    let line = replay_line("five/list.json");
+    assert_eq!(line, "check|replay|five/list.json|pass");
+    assert!(!line.starts_with("score|"));
 }
