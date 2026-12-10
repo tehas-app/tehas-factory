@@ -15,6 +15,17 @@ fn fresh(
     files: &[(&str, &[u8])],
     options: &[&str],
 ) -> (tempfile::TempDir, PathBuf, String) {
+    fresh_on("", attributes, files, options)
+}
+
+/// [`fresh`], cloned under a host config of `host`, as a host's own
+/// `~/.gitconfig` is read when the clone is made.
+fn fresh_on(
+    host: &str,
+    attributes: Option<&str>,
+    files: &[(&str, &[u8])],
+    options: &[&str],
+) -> (tempfile::TempDir, PathBuf, String) {
     let dir = tempfile::tempdir().expect("a directory");
     let src = dir.path().join("src");
     std::fs::create_dir(&src).expect("a directory");
@@ -32,7 +43,17 @@ fn fresh(
         args.extend(["-c", option]);
     }
     args.extend(["src", "c"]);
-    git(dir.path(), &args);
+    let config = dir.path().join("host.gitconfig");
+    std::fs::write(&config, host).expect("a config");
+    let made = Command::new(GIT_BIN)
+        .arg("-C")
+        .arg(dir.path())
+        .args(&args)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git runs");
+    assert!(made.status.success(), "{made:?}");
     let clone = dir.path().join("c");
     let run = git(&clone, &["rev-parse", "HEAD"]);
     (dir, clone, run)
@@ -196,4 +217,140 @@ fn the_index_marks_and_each_kind_of_entry_are_read_as_git_reads_them() {
     std::fs::remove_file(c.join("link")).expect("removed");
     std::os::unix::fs::symlink("held.txt", c.join("link")).expect("a link");
     assert_eq!(changes(&c, &run), want("modified"));
+}
+
+/// A filter as git-lfs installs one in a host's config: the blob holds
+/// a pointer, the work tree the data.
+const FAKE_FILTER: &str =
+    "[filter \"fake\"]\n\tsmudge = sed s/POINTER/REALDATA/\n\tclean = sed s/REALDATA/POINTER/\n";
+
+/// Sets the mtime of the clone's index to that of the file at `path`,
+/// `later` after it: the index written after the file, or, with no
+/// time between, in the same tick.
+fn stamp_index(clone: &Path, path: &str, later: std::time::Duration) {
+    let at = std::fs::metadata(clone.join(path)).expect("the file");
+    let index = std::fs::File::options()
+        .write(true)
+        .open(clone.join(".git/index"))
+        .expect("the index");
+    let mtime = at.modified().expect("an mtime") + later;
+    index.set_modified(mtime).expect("the mtime set");
+}
+
+/// Law: a file checked out through a filter the host's config names
+/// reads unchanged on a fresh clone, as git reads it, though its bytes
+/// are not its blob's; an edit to it reads modified. The index is
+/// stamped a second after the file, as when it is written in a later
+/// tick: written in the same tick, the entry is racy and its file is
+/// hashed.
+#[test]
+fn a_file_checked_out_through_a_filter_reads_unchanged_until_edited() {
+    let pointer: &[u8] = b"POINTER oid 123\n";
+    let attributes = Some("*.bin filter=fake\n");
+    let (_dir, c, run) = fresh_on(FAKE_FILTER, attributes, &[("a.bin", pointer)], &[]);
+    assert_eq!(read(&c, "a.bin"), b"REALDATA oid 123\n");
+    stamp_index(&c, "a.bin", std::time::Duration::from_secs(1));
+    clean_then_modified(&c, &run, "a.bin");
+}
+
+/// Law: a binary blob, its NUL at byte 4000, reads modified when its
+/// file gains a CR before each LF or one long expanded `$Id$`, though
+/// either pushes the NUL out of the file's first 8000 bytes.
+#[test]
+fn a_binary_blob_whose_file_gains_crs_or_a_long_id_reads_modified() {
+    let crs = [b"\n".repeat(4000), b"\0tail\n".to_vec()].concat();
+    let id = [b"$Id$".to_vec(), b"a".repeat(3996), b"\0x".to_vec()].concat();
+    let (_dir, c, run) = fresh(None, &[("a.bin", &crs), ("b.bin", &id)], &[]);
+    assert_eq!(changes(&c, &run), []);
+    let crs = [b"\r\n".repeat(4000), b"\0tail\n".to_vec()].concat();
+    std::fs::write(c.join("a.bin"), crs).expect("a file");
+    let long = [b"$Id: ".to_vec(), b"A".repeat(8000), b" $".to_vec()].concat();
+    let id = [long, b"a".repeat(3996), b"\0x".to_vec()].concat();
+    std::fs::write(c.join("b.bin"), id).expect("a file");
+    let both = [("a.bin", "modified"), ("b.bin", "modified")];
+    assert_eq!(changes(&c, &run), both.map(|(p, k)| (p.to_string(), k)));
+}
+
+/// Law: a blob with CRLF line ends whose file is rewritten with LF, and
+/// a blob with an expanded `$Id$` whose file holds `$Id$`, read
+/// unchanged: line ends and `$Id$` are read the same way on both sides.
+#[test]
+fn a_crlf_blob_rewritten_with_lf_reads_unchanged() {
+    let files: &[(&str, &[u8])] = &[("a.txt", b"one\r\ntwo\r\n"), ("b.txt", b"$Id: 12 $\n")];
+    let (_dir, c, run) = fresh(None, files, &[]);
+    std::fs::write(c.join("a.txt"), LINES).expect("a file");
+    std::fs::write(c.join("b.txt"), "$Id$\n").expect("a file");
+    assert_eq!(changes(&c, &run), []);
+}
+
+/// Law: a file `*.bat text eol=crlf ident` checks out with CRLF and its
+/// `$Id$` expanded, both at once, and reads unchanged on a fresh clone;
+/// a real change of it reads modified.
+#[test]
+fn a_file_checked_out_with_crlf_and_its_id_expanded_reads_unchanged() {
+    let attributes = Some("*.bat text eol=crlf ident\n");
+    let (_dir, c, run) = fresh(attributes, &[("a.bat", b"$Id$\nline\n")], &[]);
+    let bytes = read(&c, "a.bat");
+    assert!(bytes.starts_with(b"$Id: ") && bytes.ends_with(b"\r\nline\r\n"));
+    clean_then_modified(&c, &run, "a.bat");
+}
+
+/// Law: an initialised submodule of a fresh clone does not read
+/// deleted: a submodule is not read.
+#[test]
+fn an_initialised_submodule_does_not_read_deleted() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (sub, src) = (dir.path().join("sub"), dir.path().join("src"));
+    for repo in [&sub, &src] {
+        std::fs::create_dir(repo).expect("a directory");
+        git(repo, &["init", "-q", "-b", "main"]);
+        write(repo, "a.txt", "a\n");
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", "The one"]);
+    }
+    let url = sub.display().to_string();
+    let file = ["-c", "protocol.file.allow=always"];
+    git(
+        &src,
+        &[&file[..], &["submodule", "add", "-q", &url, "m"]].concat(),
+    );
+    git(&src, &["commit", "-q", "-m", "The two"]);
+    let clone = ["clone", "-q", "--recurse-submodules", "src", "c"];
+    git(dir.path(), &[&file[..], &clone[..]].concat());
+    let c = dir.path().join("c");
+    assert!(c.join("m/a.txt").is_file());
+    let run = git(&c, &["rev-parse", "HEAD"]);
+    assert_eq!(changes(&c, &run), []);
+}
+
+/// The 20 bytes of a hash written in hex.
+fn raw_id(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// Law: an entry is trusted by its stat data, as git's stat cache is,
+/// unless it is racy: its file's mtime is at or after the index's own.
+/// The index here holds the old id with the stat data of the file
+/// rewritten at the same size, as when the file is rewritten in the same
+/// tick the index is written. Trusted, it reads as the index holds it;
+/// racy, its file is hashed and reads modified.
+#[test]
+fn a_racy_entry_is_hashed_not_trusted() {
+    let (_dir, c, run) = fresh(None, &[("a.txt", b"aaaa\n")], &[]);
+    let old = raw_id(&git(&c, &["rev-parse", "HEAD:a.txt"]));
+    write(&c, "a.txt", "bbbb\n");
+    git(&c, &["-c", "index.skipHash=true", "add", "a.txt"]);
+    let new = raw_id(&git(&c, &["rev-parse", ":a.txt"]));
+    let index = c.join(".git/index");
+    let mut bytes = std::fs::read(&index).expect("the index");
+    let at = bytes.windows(20).position(|w| w == new).expect("the id");
+    bytes[at..at + 20].copy_from_slice(&old);
+    std::fs::write(&index, bytes).expect("the index");
+    stamp_index(&c, "a.txt", std::time::Duration::from_secs(1));
+    assert_eq!(changes(&c, &run), []);
+    stamp_index(&c, "a.txt", std::time::Duration::ZERO);
+    assert_eq!(changes(&c, &run), [("a.txt".to_string(), "modified")]);
 }

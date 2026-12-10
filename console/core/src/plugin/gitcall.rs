@@ -20,10 +20,11 @@
 //! config names, external diff or transport, and no lazy fetch), with no
 //! external diff and no text conversion, with literal pathspecs, and
 //! with no optional lock, so an answer writes nothing to the clone.
-//! `git.status`, the one row that reads the work tree, hashes each file
-//! with no filter and reads line ends and `$Id$` itself, so no filter
-//! runs whatever a config or attributes name, a config that changes
-//! while it runs among them. The laws hold that no program the clone's
+//! `git.status`, the one row that reads the work tree, trusts the stat
+//! data the index holds, hashes any other file itself with no filter
+//! and reads line ends and `$Id$` itself, so no filter runs whatever a
+//! config or attributes name, a config that changes while it runs among
+//! them. The laws hold that no program the clone's
 //! own config names runs for any row, for each setting they name.
 //! The pinned work tree and the argv (`--no-relative`, `--full-tree`) fix the
 //! path lines the sections and listings are read from: each path from
@@ -39,7 +40,7 @@
 //! that are not UTF-8) is not listed either. git's own output is read up to `READ_MAX` bytes and no
 //! further.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -502,17 +503,20 @@ fn is_ancestor(clone: &Path, run: &str, ancestor: &str, rev: &str) -> Result<Ans
 /// as one.
 ///
 /// No filter runs and no config or attributes choose how a file is
-/// read: each regular file is hashed as its bytes are on disk
-/// (`hash-object --no-filters`) and compared with the index's id, a
-/// symbolic link's target read here and compared with its blob. A text
-/// file whose hash differs is compared with its blob again here, after
-/// its CRLF line ends are made LF, after each expanded `$Id: ...$` is
-/// made `$Id$`, and after both: it is unchanged when any matches. A file
-/// with a NUL in its first [`BINARY_PEEK`] bytes is binary, as git
-/// decides, and compared as it is. An entry the index marks
-/// skip-worktree or assume-unchanged reads as the index holds it, an
-/// unmerged one is other, and a submodule is not read.
+/// read. A regular file whose stat data are those the index holds of it
+/// (`ls-files --debug`), and whose entry is not racy, takes the index's
+/// id. Any other is opened once, never through a symbolic link, read up
+/// to [`READ_MAX`] and hashed here; one that is no regular file at the
+/// open, or is over the cap, is changed and nothing of it is read. A
+/// file whose hash is not the index's id is the index's blob when its
+/// bytes are, or, when neither has a NUL in its first [`BINARY_PEEK`]
+/// bytes, when the two read the same with each CRLF made LF and each
+/// expanded `$Id: ...$` made `$Id$` on both sides. A symbolic link's
+/// target is read here and compared with its blob. An entry the index
+/// marks skip-worktree or assume-unchanged reads as the index holds it,
+/// an unmerged one is other, and a submodule is not read.
 fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
+    use std::os::unix::fs::MetadataExt;
     if !carried_sha(run) {
         return Err(unavailable("git.status: the run's commit is not a hash"));
     }
@@ -535,8 +539,16 @@ fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
     }
     let no_status = || unavailable("git.status: git wrote no status");
     let tree = ask(clone, &["ls-tree", "-r", "-z", "--full-tree", &run])?.ok_or_else(no_status)?;
-    let index =
-        ask(clone, &["ls-files", "--stage", "-v", "-z", "--full-name"])?.ok_or_else(no_status)?;
+    // Read before the listing: an index written after it only makes
+    // more entries racy.
+    let since = std::fs::metadata(Path::new(&git_dir).join("index"))
+        .ok()
+        .map(|meta| (meta.mtime() as u32, meta.mtime_nsec() as u32));
+    let index = ask(
+        clone,
+        &["ls-files", "--stage", "-v", "--debug", "-z", "--full-name"],
+    )?
+    .ok_or_else(no_status)?;
     let mut at_run = std::collections::BTreeMap::new();
     for (words, path) in listed(&tree, rules)? {
         if let [mode, _, id] = words[..] {
@@ -545,9 +557,11 @@ fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
             }
         }
     }
+    let mut walk = Walk::open(clone)
+        .map_err(|e| unavailable(format!("git.status: the work tree cannot be read: {e}")))?;
+    let mut blobs = None;
     let mut work = std::collections::BTreeMap::new();
-    let mut hashed = Vec::new();
-    for (words, path) in listed(&index, rules)? {
+    for (words, path, stamp) in staged(&index, rules)? {
         let [tag, mode, id, stage] = words[..] else {
             return Err(no_status());
         };
@@ -557,54 +571,47 @@ fn status(clone: &Path, run: &str, rules: &Rules) -> Result<Answer, Reply> {
         let seen = if stage != "0" {
             Seen::Unmerged
         } else if tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase()) {
-            Seen::As(mode.to_string(), id.to_string())
+            Seen::Now(mode.to_string(), id.to_string())
         } else {
-            match look(clone, path) {
+            match walk.look(path) {
                 Look::Missing => Seen::Missing,
-                Look::File(exec) if mode != LINK => {
-                    hashed.push(path);
-                    Seen::Hashed(if exec { EXEC } else { FILE }, id)
+                Look::File(stat) if mode != LINK => {
+                    let vouched = stamp.is_some_and(|stamp| {
+                        stamp == Stamp::of(&stat) && since.is_some_and(|since| stamp.mtime < since)
+                    });
+                    let now = match vouched {
+                        true => id.to_string(),
+                        false => compared(clone, &mut blobs, walk.read(path), id)?,
+                    };
+                    let exec = stat.st_mode & 0o100 != 0;
+                    Seen::Now(if exec { EXEC } else { FILE }.to_string(), now)
                 }
-                Look::Link(target) if mode == LINK => Seen::Link(target, id),
-                _ => Seen::Changed,
+                Look::Link(target) if mode == LINK => {
+                    let same = stored(clone, &mut blobs, id)?.is_some_and(|b| b == target);
+                    let now = if same { id.to_string() } else { String::new() };
+                    Seen::Now(LINK.to_string(), now)
+                }
+                _ => Seen::Now(String::new(), String::new()),
             }
         };
         work.insert(path, seen);
     }
-    let ids = hash_raw(clone, &hashed)?;
-    let mut blobs = None;
     let mut changes = Vec::new();
     let paths: std::collections::BTreeSet<&str> =
         at_run.keys().chain(work.keys()).copied().collect();
     for path in paths {
         let now = match work.get(path) {
-            None => None,
-            Some(Seen::Missing) => None,
+            None | Some(Seen::Missing) => None,
             Some(Seen::Unmerged) => {
                 changes.push(change(path, ChangeKind::Other));
                 continue;
             }
-            Some(Seen::As(mode, id)) => Some((mode.clone(), id.clone())),
-            Some(Seen::Changed) => Some((String::new(), String::new())),
-            Some(Seen::Link(target, id)) => {
-                let same = stored(clone, &mut blobs, id)?.is_some_and(|b| b == *target);
-                Some((
-                    LINK.to_string(),
-                    if same { id.to_string() } else { String::new() },
-                ))
-            }
-            Some(Seen::Hashed(mode, id)) => {
-                let raw = ids.get(path).cloned().unwrap_or_default();
-                let same = raw == *id || same_text(clone, &mut blobs, path, id)?;
-                Some((mode.to_string(), if same { id.to_string() } else { raw }))
-            }
+            Some(Seen::Now(mode, id)) => Some((mode.as_str(), id.as_str())),
         };
         let kind = match (at_run.get(path), now) {
             (Some(_), None) => ChangeKind::Deleted,
             (None, Some(_)) => ChangeKind::Added,
-            (Some((mode, id)), Some((m, i))) if (*mode, *id) != (m.as_str(), i.as_str()) => {
-                ChangeKind::Modified
-            }
+            (Some(&was), Some(now)) if was != now => ChangeKind::Modified,
             _ => continue,
         };
         changes.push(change(path, kind));
@@ -624,53 +631,57 @@ const FILE: &str = "100644";
 const BINARY_PEEK: usize = 8000;
 
 /// One path of the index, as `git.status` sees it in the work tree.
-enum Seen<'a> {
+enum Seen {
     /// Not in the work tree.
     Missing,
     /// Unmerged.
     Unmerged,
-    /// As the index holds it: this mode and id.
-    As(String, String),
-    /// Of another kind than the index holds.
-    Changed,
-    /// A symbolic link to this target; the index's id.
-    Link(Vec<u8>, &'a str),
-    /// A regular file of this mode, hashed; the index's id.
-    Hashed(&'static str, &'a str),
+    /// In the work tree with this mode and id; both empty when it is of
+    /// another kind than the index holds.
+    Now(String, String),
 }
 
-/// What is at a path of the work tree, never read through a symbolic
-/// link on the way to it.
-enum Look {
-    Missing,
-    /// A regular file, and whether its owner may run it.
-    File(bool),
-    Link(Vec<u8>),
-    /// A FIFO, a socket or a device.
-    Other,
+/// The stat data the index holds of an entry, or a file's own, each
+/// field cut to the 32 bits git keeps.
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp {
+    ctime: (u32, u32),
+    mtime: (u32, u32),
+    dev: u32,
+    ino: u32,
+    size: u32,
 }
 
-fn look(clone: &Path, path: &str) -> Look {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-    let mut at = clone.to_path_buf();
-    let parts: Vec<&str> = path.split('/').collect();
-    for part in &parts[..parts.len() - 1] {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.is_dir() => {}
-            _ => return Look::Missing,
-        }
+impl Stamp {
+    /// The stat data of one entry's block of `ls-files --debug`.
+    fn read(debug: &[u8]) -> Option<Stamp> {
+        let words: Vec<&str> = text(debug)?.split_whitespace().collect();
+        let field = |key: &str| {
+            let at = words.iter().position(|word| *word == key)?;
+            words.get(at + 1).copied()
+        };
+        let number = |key: &str| field(key)?.parse().ok();
+        let time = |key: &str| {
+            let (secs, nanos) = field(key)?.split_once(':')?;
+            Some((secs.parse().ok()?, nanos.parse().ok()?))
+        };
+        Some(Stamp {
+            ctime: time("ctime:")?,
+            mtime: time("mtime:")?,
+            dev: number("dev:")?,
+            ino: number("ino:")?,
+            size: number("size:")?,
+        })
     }
-    at.push(parts[parts.len() - 1]);
-    match std::fs::symlink_metadata(&at) {
-        Ok(meta) if meta.is_file() => Look::File(meta.permissions().mode() & 0o100 != 0),
-        Ok(meta) if meta.is_symlink() => match std::fs::read_link(&at) {
-            Ok(target) => Look::Link(target.as_os_str().as_bytes().to_vec()),
-            Err(_) => Look::Missing,
-        },
-        Ok(meta) if !meta.is_dir() => Look::Other,
-        _ => Look::Missing,
+
+    fn of(stat: &rustix::fs::Stat) -> Stamp {
+        Stamp {
+            ctime: (stat.st_ctime as u32, stat.st_ctime_nsec as u32),
+            mtime: (stat.st_mtime as u32, stat.st_mtime_nsec as u32),
+            dev: stat.st_dev as u32,
+            ino: stat.st_ino as u32,
+            size: stat.st_size as u32,
+        }
     }
 }
 
@@ -693,45 +704,188 @@ fn listed<'a>(out: &'a [u8], rules: &Rules) -> Result<Vec<(Vec<&'a str>, &'a str
     Ok(records)
 }
 
-/// The id of each regular file at `paths`, hashed from its bytes as they
-/// are, by one `hash-object --no-filters --stdin-paths`, each path C
-/// quoted so git reads it whole.
-fn hash_raw<'a>(
-    clone: &Path,
-    paths: &[&'a str],
-) -> Result<std::collections::BTreeMap<&'a str, String>, Reply> {
-    if paths.is_empty() {
-        return Ok(std::collections::BTreeMap::new());
-    }
-    let mut input = String::new();
-    for path in paths {
-        input.push('"');
-        for c in path.chars() {
-            match c {
-                '"' | '\\' => {
-                    input.push('\\');
-                    input.push(c);
-                }
-                c if c.is_ascii_control() => input.push_str(&format!("\\{:03o}", c as u32)),
-                c => input.push(c),
+/// The entries of `ls-files --stage -v --debug -z` whose paths
+/// `git.status` reads: each one's words before the tab, its path, and
+/// the stat data the index holds of it. Each entry's block of five stat
+/// lines follows the NUL after its path.
+type Staged<'a> = (Vec<&'a str>, &'a str, Option<Stamp>);
+
+fn staged<'a>(out: &'a [u8], rules: &Rules) -> Result<Vec<Staged<'a>>, Reply> {
+    let bad = || unavailable("git.status: git listed an entry of no shape");
+    let mut chunks = out.split(|b| *b == 0);
+    let mut head = chunks.next().unwrap_or_default();
+    let mut entries = Vec::new();
+    for chunk in chunks {
+        let mut end = 0;
+        for _ in 0..5 {
+            end += chunk[end..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .ok_or_else(bad)?
+                + 1;
+        }
+        let (debug, next) = chunk.split_at(end);
+        let tab = head.iter().position(|b| *b == b'\t').ok_or_else(bad)?;
+        if let (Some(words), Some(path)) = (text(&head[..tab]), text(&head[tab + 1..])) {
+            if shown(rules, path) {
+                entries.push((words.split(' ').collect(), path, Stamp::read(debug)));
             }
         }
-        input.push_str("\"\n");
+        head = next;
     }
-    let out = ask_fed(
-        clone,
-        &["hash-object", "--no-filters", "--stdin-paths"],
-        Some(input.as_bytes()),
-    )?
-    .ok_or_else(|| unavailable("git.status: git could not hash the work tree"))?;
-    let ids: Vec<String> = String::from_utf8_lossy(&out)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    if ids.len() != paths.len() || !ids.iter().all(|id| carried_sha(id)) {
-        return Err(unavailable("git.status: git could not hash the work tree"));
+    if !head.is_empty() {
+        return Err(bad());
     }
-    Ok(paths.iter().copied().zip(ids).collect())
+    Ok(entries)
+}
+
+/// What is at a path of the work tree, never read through a symbolic
+/// link on the way to it.
+enum Look {
+    Missing,
+    /// A regular file, and its stat data.
+    File(rustix::fs::Stat),
+    Link(Vec<u8>),
+    /// A FIFO, a socket or a device.
+    Other,
+}
+
+/// What the one open of a work tree file found.
+#[derive(Debug, PartialEq)]
+enum Opened {
+    Bytes(Vec<u8>),
+    /// A regular file over [`READ_MAX`].
+    Over,
+    /// No regular file at the open: nothing of it was read.
+    Unread,
+}
+
+/// The work tree, walked from its top one part at a time, each opened
+/// with no symbolic link followed. The directories of the last path stay
+/// open for the next.
+struct Walk {
+    top: std::os::fd::OwnedFd,
+    dirs: Vec<(String, std::os::fd::OwnedFd)>,
+}
+
+impl Walk {
+    fn open(clone: &Path) -> std::io::Result<Walk> {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        Ok(Walk {
+            top: rustix::fs::open(clone, flags, Mode::empty())?,
+            dirs: Vec::new(),
+        })
+    }
+
+    /// The directory that holds `path`, and its name there. None when a
+    /// part on the way is not a directory.
+    fn parent<'p>(&mut self, path: &'p str) -> Option<(&std::os::fd::OwnedFd, &'p str)> {
+        use rustix::fs::{Mode, OFlags};
+        let (parts, name) = match path.rsplit_once('/') {
+            Some((dirs, name)) => (dirs.split('/').collect(), name),
+            None => (Vec::new(), path),
+        };
+        let kept = self
+            .dirs
+            .iter()
+            .zip(&parts)
+            .take_while(|((open, _), part)| open == *part)
+            .count();
+        self.dirs.truncate(kept);
+        for part in &parts[kept..] {
+            let at = self.dirs.last().map_or(&self.top, |(_, fd)| fd);
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let fd = rustix::fs::openat(at, *part, flags, Mode::empty()).ok()?;
+            self.dirs.push((part.to_string(), fd));
+        }
+        Some((self.dirs.last().map_or(&self.top, |(_, fd)| fd), name))
+    }
+
+    fn look(&mut self, path: &str) -> Look {
+        use rustix::fs::{AtFlags, FileType};
+        let Some((dir, name)) = self.parent(path) else {
+            return Look::Missing;
+        };
+        let Ok(stat) = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+            return Look::Missing;
+        };
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => Look::File(stat),
+            FileType::Symlink => match rustix::fs::readlinkat(dir, name, Vec::new()) {
+                Ok(target) => Look::Link(target.into_bytes()),
+                Err(_) => Look::Missing,
+            },
+            FileType::Directory => Look::Missing,
+            _ => Look::Other,
+        }
+    }
+
+    /// The bytes of the file at `path`, from one open of it that follows
+    /// no symbolic link and waits on no FIFO, read only when that open is
+    /// of a regular file.
+    fn read(&mut self, path: &str) -> Opened {
+        use rustix::fs::{FileType, Mode, OFlags};
+        let Some((dir, name)) = self.parent(path) else {
+            return Opened::Unread;
+        };
+        let flags =
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+        let Ok(fd) = rustix::fs::openat(dir, name, flags, Mode::empty()) else {
+            return Opened::Unread;
+        };
+        match rustix::fs::fstat(&fd) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {}
+            _ => return Opened::Unread,
+        }
+        let mut bytes = Vec::new();
+        match std::fs::File::from(fd)
+            .take(READ_MAX as u64 + 1)
+            .read_to_end(&mut bytes)
+        {
+            Ok(_) if bytes.len() > READ_MAX => Opened::Over,
+            Ok(_) => Opened::Bytes(bytes),
+            Err(_) => Opened::Unread,
+        }
+    }
+}
+
+/// The id a work tree file reads as, against the index's `id`: that id
+/// when its bytes are the blob's, or are the same text ([`same_text`]);
+/// else the hash of its bytes; empty when nothing of it was read or it
+/// is over the cap.
+fn compared(
+    clone: &Path,
+    blobs: &mut Option<Blobs>,
+    opened: Opened,
+    id: &str,
+) -> Result<String, Reply> {
+    let Opened::Bytes(bytes) = opened else {
+        return Ok(String::new());
+    };
+    let raw = blob_id(&bytes);
+    if raw == id {
+        return Ok(raw);
+    }
+    let Some(blob) = stored(clone, blobs, id)? else {
+        return Ok(raw);
+    };
+    Ok(match blob == bytes || same_text(&bytes, &blob) {
+        true => id.to_string(),
+        false => raw,
+    })
+}
+
+/// git's id of a blob of `bytes`: the SHA-1 of `blob <len>\0` and the
+/// bytes. Empty for bytes that collide, which git refuses.
+fn blob_id(bytes: &[u8]) -> String {
+    let mut hasher = sha1dc::Hasher::default();
+    hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .map(|digest| format!("{digest:x}"))
+        .unwrap_or_default()
 }
 
 /// The bytes of the blob `id`, through one blob reader for the call.
@@ -749,20 +903,16 @@ fn stored(clone: &Path, blobs: &mut Option<Blobs>, id: &str) -> Result<Option<Ve
     }
 }
 
-/// Whether the text file at `path` is the blob `id` but for its CRLF
-/// line ends or its expanded `$Id$`s. A binary file never is.
-fn same_text(clone: &Path, blobs: &mut Option<Blobs>, path: &str, id: &str) -> Result<bool, Reply> {
-    let mut bytes = Vec::new();
-    let read = std::fs::File::open(clone.join(path))
-        .and_then(|file| file.take(READ_MAX as u64 + 1).read_to_end(&mut bytes));
-    if read.is_err() || bytes.len() > READ_MAX || binary(&bytes) {
-        return Ok(false);
-    }
-    let Some(blob) = stored(clone, blobs, id)? else {
-        return Ok(false);
-    };
-    let lf = crlf_to_lf(&bytes);
-    Ok([ids_collapsed(&bytes), ids_collapsed(&lf), lf].contains(&blob))
+/// Whether a file and a blob are the same text but for CRLF line ends
+/// and expanded `$Id$`s, on either side. Never when either is binary.
+fn same_text(file: &[u8], blob: &[u8]) -> bool {
+    !binary(file) && !binary(blob) && text_form(file) == text_form(blob)
+}
+
+/// The bytes with each CRLF made LF, then each expanded `$Id$`
+/// collapsed.
+fn text_form(bytes: &[u8]) -> Vec<u8> {
+    ids_collapsed(&crlf_to_lf(bytes))
 }
 
 /// Whether git calls the bytes binary: a NUL in the first
@@ -1022,46 +1172,32 @@ fn carried_sha(text: &str) -> bool {
 /// One fixed git run: Ok(Some(output)) when it said yes, Ok(None) when
 /// its exit said no, Err when it did not run or wrote past [`READ_MAX`].
 fn ask(clone: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, Reply> {
-    ask_fed(clone, args, None)
-}
-
-/// [`ask`], with `input` written to git's standard input while its
-/// output is read.
-fn ask_fed(clone: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Option<Vec<u8>>, Reply> {
     let mut child = command(&local_git(clone, args))
-        .stdin(match input {
-            Some(_) => Stdio::piped(),
-            None => Stdio::null(),
-        })
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
-    std::thread::scope(|scope| {
-        if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), input) {
-            scope.spawn(move || pipe.write_all(bytes));
-        }
-        let mut out = Vec::new();
-        let read = match child.stdout.take() {
-            Some(stdout) => stdout
-                .take(READ_MAX as u64 + 1)
-                .read_to_end(&mut out)
-                .map(drop),
-            None => Ok(()),
-        };
-        if read.is_err() || out.len() > READ_MAX {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(match read {
-                Err(e) => unavailable(format!("git did not answer: {e}")),
-                Ok(()) => too_large("git's answer"),
-            });
-        }
-        let status = child
-            .wait()
-            .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
-        Ok(status.success().then_some(out))
-    })
+    let mut out = Vec::new();
+    let read = match child.stdout.take() {
+        Some(stdout) => stdout
+            .take(READ_MAX as u64 + 1)
+            .read_to_end(&mut out)
+            .map(drop),
+        None => Ok(()),
+    };
+    if read.is_err() || out.len() > READ_MAX {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(match read {
+            Err(e) => unavailable(format!("git did not answer: {e}")),
+            Ok(()) => too_large("git's answer"),
+        });
+    }
+    let status = child
+        .wait()
+        .map_err(|e| unavailable(format!("git did not answer: {e}")))?;
+    Ok(status.success().then_some(out))
 }
 
 /// `text` cut to [`TEXT_MAX`] bytes, on a character's edge.
@@ -1292,6 +1428,45 @@ mod tests {
         assert_eq!(ids_collapsed(b"$$Id: z $$"), b"$$Id$$");
         assert!(binary(b"a\0b"));
         assert!(!binary(&[&[b'a'; BINARY_PEEK][..], b"\0"].concat()));
+    }
+
+    #[test]
+    fn a_blob_id_is_the_one_git_gives() {
+        assert_eq!(blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        assert_eq!(
+            blob_id(b"hello\n"),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+    }
+
+    /// A file swapped after the look for a FIFO, a symbolic link to
+    /// `/dev/zero` or one to a left-out file is not read, and the read
+    /// does not wait: the look runs and its answer is held, then the swap,
+    /// then the open, in the order status runs them.
+    #[test]
+    fn a_file_swapped_after_the_look_is_never_read() {
+        for swap in ["fifo", "zero", "left-out"] {
+            let dir = crate::testdir::TestDir::new("swap");
+            std::fs::write(dir.join(".env"), "same\n").expect("a file");
+            std::fs::create_dir(dir.join("d")).expect("a directory");
+            let file = dir.join("d/f");
+            std::fs::write(&file, "same\n").expect("a file");
+            let mut walk = Walk::open(&dir).expect("the work tree");
+            assert!(matches!(walk.look("d/f"), Look::File(_)));
+            std::fs::remove_file(&file).expect("removed");
+            match swap {
+                "fifo" => {
+                    let made = std::process::Command::new("mkfifo").arg(&file).status();
+                    assert!(made.expect("mkfifo runs").success());
+                }
+                "zero" => std::os::unix::fs::symlink("/dev/zero", &file).expect("a link"),
+                _ => std::os::unix::fs::symlink("../.env", &file).expect("a link"),
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(walk.read("d/f")));
+            let read = rx.recv_timeout(std::time::Duration::from_secs(10));
+            assert_eq!(read.ok(), Some(Opened::Unread), "{swap}");
+        }
     }
 
     #[test]
