@@ -64,7 +64,7 @@ root=$(cd "$(dirname "$0")" && pwd)
 
 os_release=${BOOTSTRAP_OS_RELEASE:-/etc/os-release}
 packages=(docker.io docker-compose-v2 docker-buildx git jq curl openssl rsync util-linux
-  minisign shellcheck unzip xz-utils build-essential pkg-config libssl-dev)
+  minisign shellcheck unzip xz-utils build-essential pkg-config libssl-dev musl-tools)
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
