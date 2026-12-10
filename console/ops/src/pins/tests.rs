@@ -407,6 +407,44 @@ fn an_answer_over_the_bound_fails_closed_with_the_bound_words() {
     );
 }
 
+/// The pins' words for a read of cli/cli that the anonymous handle
+/// answers with `fault`.
+fn said_of(fault: fake::Fault) -> String {
+    let faulty = fake::Faulty::new(fake::FakeSite::new(&gh_releases(&["v2.1.0"])))
+        .on(fake::Op::CodeHost(fake::CodeHostOp::Releases), fault);
+    let anon = move |_: &str| faulty.code_host(&Actor::Anonymous, Caller::new("pins"));
+    let world = super::Curl {
+        anon: &anon,
+        curl: "curl",
+    };
+    world.gh_releases("cli/cli").unwrap_err()
+}
+
+#[test]
+fn a_spent_anonymous_budget_is_named_with_when_it_resets() {
+    // GitHub's reset of the address's budget, as the handle reads it from
+    // the answer's rate headers: the pins name it, never a timeout.
+    let until = tehas_ports::At::new(1_796_917_347);
+    let spent = fake::Fault::Spent {
+        pool: tehas_ports::Pool::Calls,
+        until,
+    };
+    assert_eq!(
+        said_of(spent),
+        "cannot read cli/cli: the anonymous budget of this address is spent; \
+         it resets at 2026-12-10T15:42:27Z"
+    );
+}
+
+#[test]
+fn a_read_that_timed_out_is_said_as_a_timeout() {
+    let late = fake::Fault::TimeoutMaybe { applied: false };
+    assert_eq!(
+        said_of(late),
+        "cannot read cli/cli: timed out; it may have been sent"
+    );
+}
+
 fn npm(versions: &[&str]) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for v in versions {

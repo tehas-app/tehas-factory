@@ -307,9 +307,19 @@ struct Curl<'a> {
     curl: &'a str,
 }
 
-/// One code host read that did not answer, in our words.
+/// One code host read that did not answer, in our words. The handle reads
+/// without a credential, so a spent budget is the anonymous budget of
+/// this address, named with when it resets, as the answer's rate headers
+/// gave it.
 fn cannot(repo: &str, o: &Outcome) -> String {
-    format!("cannot read {repo}: {}", o.line())
+    let why = match o {
+        Outcome::Spent { until, .. } => format!(
+            "the anonymous budget of this address is spent; it resets at {}",
+            tehas_core::time::iso(until.secs())
+        ),
+        _ => o.line().to_string(),
+    };
+    format!("cannot read {repo}: {why}")
 }
 
 impl World for Curl<'_> {
