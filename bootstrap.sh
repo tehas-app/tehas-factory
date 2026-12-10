@@ -19,8 +19,10 @@
 #                                     sudo rule that run plugins for the
 #                                     instance of <user>; --repo is the
 #                                     instance's TEHAS_REPO, which the adapter
-#                                     host's unit carries, and an instance
-#                                     needs it; --move first records that the
+#                                     host's unit carries; without it, the
+#                                     one the installed unit carries is
+#                                     kept, and an instance with none stops
+#                                     the run; --move first records that the
 #                                     instance <id> moved to <path>
 #   sudo ./bootstrap.sh slice         the systemd slice the sandbox containers
 #                                     run in, its unit and the udev rule that
@@ -495,8 +497,8 @@ plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
 plugin_roles=(ad op)
 plug_id=""
 # The instance's repository, as --repo gives it: what the adapter host's unit
-# carries as TEHAS_REPO. Empty when no --repo was given.
-plug_repo=""
+# carries as TEHAS_REPO. Without --repo, the one the installed unit carries.
+plug_repo="" plug_repo_why=""
 # The move --move asks for, made only once the whole plan holds.
 plug_move_id="" plug_move_path=""
 
@@ -527,6 +529,28 @@ plugin_repo() { # <owner/name>
   repo_shaped "$1" ||
     die "--repo takes owner/name, of ASCII letters, digits, dots, dashes and underscores, not $(printf %q "$1"); nothing was changed"
   plug_repo=$1
+}
+
+# The repository the installed adapter host unit of <id> carries, into
+# plug_repo, for a run that names none. It is read only from a regular file of
+# root's that no other account can write, from its one TEHAS_REPO line as
+# plugin_unit_text renders it, and held to owner/name as --repo is. Otherwise
+# plug_repo stays empty, and plug_repo_why says why.
+plugin_unit_repo() { # <id>
+  local f ou om line
+  f=$(plugin_unit_path ad.service "$1")
+  plug_repo_why="there is no adapter host unit $f to take it from"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  read -r ou _ om <<<"$(owner_of "$f")"
+  plug_repo_why="$f is not root's"
+  [ "$ou" = 0 ] || return 0
+  plug_repo_why="$f is writable by its group or others"
+  (((8#$om & 8#022) == 0)) || return 0
+  plug_repo_why="$f does not carry one Environment=TEHAS_REPO= line"
+  line=$(grep '^Environment=TEHAS_REPO=' -- "$f") && [ "$(wc -l <<<"$line")" = 1 ] || return 0
+  plug_repo_why="the TEHAS_REPO of $f is not owner/name"
+  repo_shaped "${line#Environment=TEHAS_REPO=}" || return 0
+  plug_repo=${line#Environment=TEHAS_REPO=}
 }
 
 plugin_id_of() { printf '%s' "$1" | sha256sum | cut -c1-8; }
@@ -812,9 +836,11 @@ plugin_plan() { # <user>
   done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
   # The adapter host of a host with a route table holds the adapter without
   # the instance's repository, and root cannot read the login user's settings,
-  # so an instance's units are not written without it.
+  # so an instance's units are not written without it. Without --repo, the
+  # one its installed unit carries is kept.
+  [ -n "$plug_repo" ] || plugin_unit_repo "$plug_id"
   [ -n "$plug_repo" ] ||
-    die "the adapter host of the instance $plug_id needs the instance's repository: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
+    die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
 }
 
 # Runs the system manager on units of the instance plug_id, for three asks
