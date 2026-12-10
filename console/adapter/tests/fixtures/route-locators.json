@@ -328,6 +328,26 @@
       "case": "a query key that starts account under the instance's own repository",
       "loads": false,
       "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/issues", "keys": [["account_id", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a graphql route as a POST to a repository's path, not the endpoint",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "POST", "path": "/repos/victim/secret/forks", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a graphql route as a GET to the endpoint",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "GET", "path": "/graphql", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a graphql route as a POST to the endpoint under another first segment",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "POST", "path": "/api/graphql", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a graphql route as a POST to the endpoint in another case",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "POST", "path": "/Graphql", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
     }
   ]
 }

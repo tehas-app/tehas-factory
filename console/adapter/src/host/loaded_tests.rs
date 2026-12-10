@@ -267,7 +267,7 @@ fn a_call_through_the_shim_sends_its_methods_persisted_read() {
     let seen = Seen::default();
     let (_engine, site) = shim(
         data(Some(what_is_table()), &seen),
-        Kind::Persisted("BoardOnePull"),
+        Kind::Graphql("BoardOnePull"),
     );
     let mut h = site.tickets(&full(), C).expect("the handle opens");
     for n in [7, 8] {
@@ -302,7 +302,7 @@ fn a_method_with_no_route_is_refused_through_the_shim() {
     let seen = Seen::default();
     let (_engine, site) = shim(
         data(Some(what_is_table()), &seen),
-        Kind::Persisted("BoardOnePull"),
+        Kind::Graphql("BoardOnePull"),
     );
     let mut h = site.tickets(&full(), C).expect("the handle opens");
     let _ = h.count(&Filter::default());

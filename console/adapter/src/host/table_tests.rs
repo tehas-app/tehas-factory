@@ -19,7 +19,7 @@ use super::{limits, Table, CORPUS, PERSISTED_BODY};
 pub(super) const REPO: &str = "acme/widgets";
 
 /// The path the laws' persisted routes send to.
-pub(super) const ENDPOINT: &str = "/api/query";
+pub(super) const ENDPOINT: &str = super::sent_tests::common::GRAPHQL;
 
 /// A persisted read route of the table's schema, its operation, path and
 /// variables to fill.
@@ -560,7 +560,7 @@ fn locators(law: Option<&str>) -> usize {
 /// keys and a sink's object name load.
 #[test]
 fn a_rest_locator_from_the_adapter_is_refused_at_load() {
-    assert_eq!(locators(None), 61);
+    assert_eq!(locators(None), 65);
 }
 
 /// Under `/repos/` the owner's place takes the instance's owner alone and
