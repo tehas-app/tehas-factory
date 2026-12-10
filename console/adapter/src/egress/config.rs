@@ -124,13 +124,15 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The upstream `lookup` names, or None on the direct path: the setting
-/// unset, empty or `direct`, when nothing else is read. Otherwise the
-/// setting, its pinned keys and both credentials must read, or the host
-/// stops: each refusal names the setting or the credential, never its
-/// value. A client certificate outside its dates is told and served.
+/// unset, empty or exactly `direct`, when nothing else is read. The
+/// setting is read as it is, never trimmed: a space anywhere refuses it.
+/// Otherwise the setting, its pinned keys and both credentials must read,
+/// or the host stops: each refusal names the setting or the credential,
+/// never its value. A client certificate outside its dates is told and
+/// served.
 pub fn load(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<Upstream>, String> {
     let url = lookup(UPSTREAM).unwrap_or_default();
-    let url = url.trim();
+    let url = url.as_str();
     if url.is_empty() || url == DIRECT {
         return Ok(None);
     }
