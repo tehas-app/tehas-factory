@@ -1509,6 +1509,9 @@ mod tests {
     /// argument of a real gh or store call contains, named once so that neither
     /// the body of a stub nor the reader of the record spells an escape.
     const RECORD_SEP: &str = "»tehas-record«";
+    /// The one `pi-spec v1` block the release's one driver reads to choose
+    /// lean: an issue whose cycle may start carries it in its text.
+    const SPEC: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
     /// Separates the verb `batch` from the request it was given on standard
     /// input, inside one record of the store's calls.
     const REQUEST_SEP: &str = "«tehas-request»";
@@ -1656,7 +1659,7 @@ mod tests {
             let n = *n;
             w.ticket(n, |t| {
                 t.title(&format!("issue {n}"))
-                    .text("a body")
+                    .text(&format!("a body\n\n{SPEC}"))
                     .author("alice")
                     .act(Act::Block, "alice")
             })
@@ -2792,7 +2795,7 @@ esac"#,
             assert_eq!(one["plan_start"]["by"], "alice");
             assert_eq!(one["request"]["at"], "x");
             assert!(one["comments"].is_object() && one.get("park").is_some());
-            assert_eq!(issues["22"]["edit"]["body"], "a body");
+            assert_eq!(issues["22"]["edit"]["body"], format!("a body\n\n{SPEC}"));
         }
     }
 

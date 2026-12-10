@@ -59,7 +59,7 @@ fn offline(w: &World) {
 /// An issue whose text links an attachment in GitHub's storage: the answer
 /// of the list the poll reads and the text it approves.
 fn pictured(w: &World, n: u64) {
-    let body = format!("It looks like this:\n\n![shot]({A}/0f3e-41)");
+    let body = common::with_spec(&format!("It looks like this:\n\n![shot]({A}/0f3e-41)"));
     w.fx_json(
         &format!("work-{n}.json"),
         &json!({"number": n, "state": "open", "body": body}),

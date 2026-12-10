@@ -61,7 +61,9 @@ fn park_comments(w: &World, notes: Value) {
 /// for "-") on "Words.", parked on `reason`. #7 carries tehas:ready again,
 /// with `body`.
 fn parked_again(w: &World, body: &str, reason: &str, by: &str) {
-    w.parked(reason, by);
+    // The last cycle ran on "Words." and its block: the park rests on that
+    // text, and the hold compares `body` against it.
+    w.parked_on(reason, by, &common::with_spec("Words."));
     // The repository's marks, as a running host has them: the marks read
     // answers with the ready mark's node id, so its applications keep
     // counting once the pins of state/labels are kept.
@@ -87,7 +89,7 @@ fn parked_again(w: &World, body: &str, reason: &str, by: &str) {
 }
 
 fn parked_words(w: &World) {
-    parked_again(w, "Words.", "intent-park", "alice");
+    parked_again(w, &common::with_spec("Words."), "intent-park", "alice");
 }
 
 /// One poll on an issue whose park holds: labels, park and boxes stay.
@@ -206,7 +208,12 @@ fn an_issue_first_in_the_start_order_parked_on_its_own_body_is_held_too() {
 #[test]
 fn a_changed_body_starts_and_the_park_of_the_held_go_is_not_current_after_the_start() {
     let w = World::new("hold-changed");
-    parked_again(&w, "Words, and more.", "intent-park", "alice");
+    parked_again(
+        &w,
+        &common::with_spec("Words, and more."),
+        "intent-park",
+        "alice",
+    );
     w.clear_calls();
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -232,7 +239,7 @@ fn a_ticked_retry_on_the_body_its_last_cycle_parked_on_starts_all_the_same() {
 /// #7's last cycle, started by `by` (or by hand for "-"), parked by a
 /// provider outage on "Words.". No label of a person's queues it.
 fn outage_parked(w: &World, by: &str) {
-    parked_again(w, "Words.", "provider-outage", by);
+    parked_again(w, &common::with_spec("Words."), "provider-outage", by);
     w.fx("ready.json", "[]");
     w.fx(
         "issue-7.json",
@@ -426,7 +433,7 @@ fn a_busy_store_keeps_the_retry_after_an_outage_for_the_next_poll_nothing_starts
 fn a_park_of_a_cycle_started_by_hand_names_no_body_and_starts_as_today() {
     // Nothing bound a body for a run by hand: no reason to hold.
     let w = World::new("hold-by-hand");
-    parked_again(&w, "Words.", "intent-park", "-");
+    parked_again(&w, &common::with_spec("Words."), "intent-park", "-");
     assert_eq!(park_of(&w, ".body_sha256"), "null");
     w.clear_calls();
     let r = w.poll();
@@ -493,7 +500,12 @@ fn a_park_whose_question_is_no_longer_on_record_does_not_hold_a_new_tehas_ready(
 #[test]
 fn a_park_that_offered_no_retry_holds_a_new_tehas_ready_until_the_body_changes() {
     let w = World::new("hold-no-retry");
-    parked_again(&w, "Words.", "child-timeout:develop", "alice");
+    parked_again(
+        &w,
+        &common::with_spec("Words."),
+        "child-timeout:develop",
+        "alice",
+    );
     w.store_ok(&["question-answered", "7", "--id", "4001", "--withdraw"]);
     w.clear_calls();
     let r = w.poll();
@@ -517,12 +529,12 @@ fn a_park_that_offered_no_retry_holds_a_new_tehas_ready_until_the_body_changes()
 
 /// The same park once the body changed: the label starts the cycle.
 fn parked_body_changed(w: &World) {
-    issue_body(w, "Smaller words.");
-    let work = fs::read_to_string(w.fx.join("work-7.json")).unwrap();
-    w.fx(
-        "work-7.json",
-        &work.replace("\"Words.\"", "\"Smaller words.\""),
-    );
+    let changed = common::with_spec("Smaller words.");
+    issue_body(w, &changed);
+    let mut work: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(w.fx.join("work-7.json")).unwrap()).unwrap();
+    work["body"] = json!(changed);
+    w.fx_json("work-7.json", &work);
     w.clear_calls();
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);

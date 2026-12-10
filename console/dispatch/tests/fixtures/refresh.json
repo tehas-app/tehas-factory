@@ -3718,112 +3718,112 @@
     ]
    }
   },
-  {
-   "case": "a handed-off issue's pull request is refreshed: the issue is marked running, with no label to take off",
-   "settings": {
-    "TEHAS_MAX_CYCLES": 2
-   },
-   "snapshot": {
-    "ready": [],
-    "awaiting": [],
-    "refresh_requests": [
-     7
-    ],
-    "continues": true,
-    "pulls": {
-     "50": {
-      "state": "OPEN",
-      "number": 50,
-      "url": "https://github.com/acme/widget/pull/50",
-      "isDraft": false,
-      "isCrossRepository": false,
-      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "baseRefName": "main",
-      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
-      "mergeable": "CONFLICTING",
-      "author": {
-       "login": "tehas-bot"
-      },
-      "headRepository": {
-       "nameWithOwner": "acme/widget"
-      },
-      "labels": {
-       "nodes": []
-      },
-      "closingIssuesReferences": {
-       "totalCount": 1,
-       "nodes": [
-        {
-         "number": 7,
-         "state": "OPEN",
-         "labels": {
-          "nodes": [
-           {
-            "name": "needs-human-attention"
-           }
-          ]
-         },
-         "closedByPullRequestsReferences": {
-          "nodes": [
-           {
-            "number": 50,
-            "state": "OPEN"
-           }
-          ]
-         }
-        }
-       ]
-      }
-     }
-    },
-    "issues": {
-     "7": {
-      "events": [],
-      "request": {
-       "at": "2026-10-17T09:00:00Z",
-       "pr": 50,
-       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
-      },
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
-      },
-      "history": [],
-      "work": {
-       "number": 7,
-       "state": "open",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        }
-       ]
-      },
-      "edit": {
-       "lastEditedAt": null,
-       "editor": null,
-       "body": "Words."
-      }
-     }
-    },
-    "refreshing": []
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "refresh",
-      "remove": []
-     }
-    ]
-   }
+      {
+  "case": "a handed-off issue's pull request is refreshed: the issue is marked running, with no label to take off",
+  "settings": {
+   "TEHAS_MAX_CYCLES": 2
   },
+  "snapshot": {
+   "ready": ["needs-human-attention"],
+   "awaiting": [],
+   "refresh_requests": [
+    7
+   ],
+   "continues": true,
+   "pulls": {
+    "50": {
+     "state": "OPEN",
+     "number": 50,
+     "url": "https://github.com/acme/widget/pull/50",
+     "isDraft": false,
+     "isCrossRepository": false,
+     "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "baseRefName": "main",
+     "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+     "mergeable": "CONFLICTING",
+     "author": {
+      "login": "tehas-bot"
+     },
+     "headRepository": {
+      "nameWithOwner": "acme/widget"
+     },
+     "labels": {
+      "nodes": []
+     },
+     "closingIssuesReferences": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "number": 7,
+        "state": "OPEN",
+        "labels": {
+         "nodes": [
+          {
+           "name": "needs-human-attention"
+          }
+         ]
+        },
+        "closedByPullRequestsReferences": {
+         "nodes": [
+          {
+           "number": 50,
+           "state": "OPEN"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   },
+   "issues": {
+    "7": {
+     "events": [],
+     "request": {
+      "at": "2026-10-17T09:00:00Z",
+      "pr": 50,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+     },
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "68a4d922128ed44ad7c7103b2763ea9832c18cd1dad0ed0bc180d81533bdc4d1"
+     },
+     "history": [],
+     "work": {
+      "number": 7,
+      "state": "open",
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       }
+      ]
+     },
+     "edit": {
+      "lastEditedAt": null,
+      "editor": null,
+      "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+     }
+    }
+   },
+   "refreshing": []
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "given": "refresh",
+     "remove": ["needs-human-attention"]
+    }
+   ]
+  }
+ },
   {
    "case": "a pull request with no draft state drops the refresh",
    "settings": {
@@ -4060,234 +4060,235 @@
     ]
    }
   },
-  {
-   "case": "a handed-off issue that carries tehas:question is refreshed, and the start takes it off",
-   "settings": {
-    "TEHAS_MAX_CYCLES": 2
-   },
-   "snapshot": {
-    "ready": [],
-    "awaiting": [],
-    "refresh_requests": [
-     7
-    ],
-    "continues": true,
-    "pulls": {
-     "50": {
-      "state": "OPEN",
-      "number": 50,
-      "url": "https://github.com/acme/widget/pull/50",
-      "isDraft": true,
-      "isCrossRepository": false,
-      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "baseRefName": "main",
-      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
-      "mergeable": "CONFLICTING",
-      "author": {
-       "login": "tehas-bot"
-      },
-      "headRepository": {
-       "nameWithOwner": "acme/widget"
-      },
-      "labels": {
-       "nodes": []
-      },
-      "closingIssuesReferences": {
-       "totalCount": 1,
-       "nodes": [
-        {
-         "number": 7,
-         "state": "OPEN",
-         "labels": {
-          "nodes": [
-           {
-            "name": "needs-human-attention"
-           },
-           {
-            "name": "tehas:question"
-           }
-          ]
-         },
-         "closedByPullRequestsReferences": {
-          "nodes": [
-           {
-            "number": 50,
-            "state": "OPEN"
-           }
-          ]
-         }
-        }
-       ]
-      }
-     }
-    },
-    "issues": {
-     "7": {
-      "events": [],
-      "request": {
-       "at": "2026-10-17T09:00:00Z",
-       "pr": 50,
-       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
-      },
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
-      },
-      "history": [],
-      "work": {
-       "number": 7,
-       "state": "open",
-       "labels": [
-        {
-         "name": "needs-human-attention"
+      {
+  "case": "a handed-off issue that carries tehas:question is refreshed, and the start takes it off",
+  "settings": {
+   "TEHAS_MAX_CYCLES": 2
+  },
+  "snapshot": {
+   "ready": [],
+   "awaiting": [],
+   "refresh_requests": [
+    7
+   ],
+   "continues": true,
+   "pulls": {
+    "50": {
+     "state": "OPEN",
+     "number": 50,
+     "url": "https://github.com/acme/widget/pull/50",
+     "isDraft": true,
+     "isCrossRepository": false,
+     "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "baseRefName": "main",
+     "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+     "mergeable": "CONFLICTING",
+     "author": {
+      "login": "tehas-bot"
+     },
+     "headRepository": {
+      "nameWithOwner": "acme/widget"
+     },
+     "labels": {
+      "nodes": []
+     },
+     "closingIssuesReferences": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "number": 7,
+        "state": "OPEN",
+        "labels": {
+         "nodes": [
+          {
+           "name": "needs-human-attention"
+          },
+          {
+           "name": "tehas:question"
+          }
+         ]
         },
-        {
-         "name": "tehas:question"
+        "closedByPullRequestsReferences": {
+         "nodes": [
+          {
+           "number": 50,
+           "state": "OPEN"
+          }
+         ]
         }
-       ]
-      },
-      "edit": {
-       "lastEditedAt": null,
-       "editor": null,
-       "body": "Words."
-      }
-     }
-    },
-    "refreshing": []
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "refresh",
-      "refresh_pr": 50,
-      "remove": [
-       "tehas:question"
+       }
       ]
      }
-    ],
-    "log_lacks": [
-     "drop the refresh"
-    ]
-   }
-  },
-  {
-   "case": "a handed-off issue's draft pull request is refreshed",
-   "settings": {
-    "TEHAS_MAX_CYCLES": 2
+    }
    },
-   "snapshot": {
-    "ready": [],
-    "awaiting": [],
-    "refresh_requests": [
-     7
-    ],
-    "continues": true,
-    "pulls": {
-     "50": {
-      "state": "OPEN",
-      "number": 50,
-      "url": "https://github.com/acme/widget/pull/50",
-      "isDraft": true,
-      "isCrossRepository": false,
-      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "baseRefName": "main",
-      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
-      "mergeable": "CONFLICTING",
-      "author": {
-       "login": "tehas-bot"
-      },
-      "headRepository": {
-       "nameWithOwner": "acme/widget"
-      },
-      "labels": {
-       "nodes": []
-      },
-      "closingIssuesReferences": {
-       "totalCount": 1,
-       "nodes": [
-        {
-         "number": 7,
-         "state": "OPEN",
-         "labels": {
-          "nodes": [
-           {
-            "name": "needs-human-attention"
-           }
-          ]
-         },
-         "closedByPullRequestsReferences": {
-          "nodes": [
-           {
-            "number": 50,
-            "state": "OPEN"
-           }
-          ]
-         }
-        }
-       ]
-      }
+   "issues": {
+    "7": {
+     "events": [],
+     "request": {
+      "at": "2026-10-17T09:00:00Z",
+      "pr": 50,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+     },
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "68a4d922128ed44ad7c7103b2763ea9832c18cd1dad0ed0bc180d81533bdc4d1"
+     },
+     "history": [],
+     "work": {
+      "number": 7,
+      "state": "open",
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       }
+      ]
+     },
+     "edit": {
+      "lastEditedAt": null,
+      "editor": null,
+      "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
      }
-    },
-    "issues": {
-     "7": {
-      "events": [],
-      "request": {
-       "at": "2026-10-17T09:00:00Z",
-       "pr": 50,
-       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
-      },
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
-      },
-      "history": [],
-      "work": {
-       "number": 7,
-       "state": "open",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        }
-       ]
-      },
-      "edit": {
-       "lastEditedAt": null,
-       "editor": null,
-       "body": "Words."
-      }
-     }
-    },
-    "refreshing": []
+    }
    },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "refresh",
-      "refresh_pr": 50,
-      "remove": []
-     }
-    ],
-    "log_lacks": [
-     "drop the refresh"
-    ]
-   }
+   "refreshing": []
   },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "given": "refresh",
+     "refresh_pr": 50,
+     "remove": [
+      "tehas:question",
+      "needs-human-attention"
+     ]
+    }
+   ],
+   "log_lacks": [
+    "drop the refresh"
+   ]
+  }
+ },
+      {
+  "case": "a handed-off issue's draft pull request is refreshed",
+  "settings": {
+   "TEHAS_MAX_CYCLES": 2
+  },
+  "snapshot": {
+   "ready": ["needs-human-attention"],
+   "awaiting": [],
+   "refresh_requests": [
+    7
+   ],
+   "continues": true,
+   "pulls": {
+    "50": {
+     "state": "OPEN",
+     "number": 50,
+     "url": "https://github.com/acme/widget/pull/50",
+     "isDraft": true,
+     "isCrossRepository": false,
+     "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "baseRefName": "main",
+     "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+     "mergeable": "CONFLICTING",
+     "author": {
+      "login": "tehas-bot"
+     },
+     "headRepository": {
+      "nameWithOwner": "acme/widget"
+     },
+     "labels": {
+      "nodes": []
+     },
+     "closingIssuesReferences": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "number": 7,
+        "state": "OPEN",
+        "labels": {
+         "nodes": [
+          {
+           "name": "needs-human-attention"
+          }
+         ]
+        },
+        "closedByPullRequestsReferences": {
+         "nodes": [
+          {
+           "number": 50,
+           "state": "OPEN"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   },
+   "issues": {
+    "7": {
+     "events": [],
+     "request": {
+      "at": "2026-10-17T09:00:00Z",
+      "pr": 50,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+     },
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "68a4d922128ed44ad7c7103b2763ea9832c18cd1dad0ed0bc180d81533bdc4d1"
+     },
+     "history": [],
+     "work": {
+      "number": 7,
+      "state": "open",
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       }
+      ]
+     },
+     "edit": {
+      "lastEditedAt": null,
+      "editor": null,
+      "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+     }
+    }
+   },
+   "refreshing": []
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "given": "refresh",
+     "refresh_pr": 50,
+     "remove": ["needs-human-attention"]
+    }
+   ],
+   "log_lacks": [
+    "drop the refresh"
+   ]
+  }
+ },
   {
    "case": "a handed-off issue that carries tehas:ready drops the refresh: the fresh cycle is the person's",
    "settings": {

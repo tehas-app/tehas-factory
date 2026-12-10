@@ -44,6 +44,10 @@ fn expected(decision: &Value) -> Vec<String> {
 const GIB: u64 = 1_073_741_824;
 /// The poll's clock: 2026-10-31T00:00:00Z.
 const NOW: u64 = 1_793_404_800;
+/// The text of a ready issue no case names: the block the lean driver reads.
+const SPEC_BODY: &str = "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
+/// The plan text of the `planned` shorthand: a plan the one driver can read.
+const PLAN_BODY: &str = "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 
 /// The world of reset(): one issue, #7, labelled tehas:ready by alice; one
 /// slot; a slice of 20 GiB with nothing in it; 40 GB of disk.
@@ -234,7 +238,7 @@ fn expand(c: &Value, snap: &mut Value) {
         let mut is = issues(snap);
         for (n, x) in m {
             let by = x["by"].as_str().unwrap();
-            let text = json!({"title": "feat: the plan", "body": "## Plan"});
+            let text = json!({"title": "feat: the plan", "body": PLAN_BODY});
             let i = is.entry(n.clone()).or_insert_with(|| json!({}));
             i["events"] = json!([
                 {"event": "labeled", "label": {"name": "tehas:plan"}, "actor": {"login": by},
@@ -497,7 +501,7 @@ fn expand(c: &Value, snap: &mut Value) {
                 nodes[0]["author"] = a.clone();
             }
             nodes.extend(later);
-            let i = is.entry(n).or_insert_with(|| json!({}));
+            let i = is.entry(&n).or_insert_with(|| json!({}));
             i["comments"] =
                 json!({"data": {"repository": {"issue": {"comments": {"nodes": nodes}}}}});
         }
@@ -560,8 +564,20 @@ fn expand(c: &Value, snap: &mut Value) {
         }
     }
     for (n, i) in is.iter_mut() {
+        // A case that means an issue with no text at all, as the loader's
+        // "nobody" worlds test, says so with `nobody`: the site then holds
+        // no body, and the record reads as missing.
+        let nobody = c.get("nobody") == Some(&json!(true));
+        let body = if nobody {
+            json!({"lastEditedAt": null, "editor": null})
+        } else {
+            json!({"body": SPEC_BODY, "lastEditedAt": null, "editor": null})
+        };
         let defaults = json!({
-            "edit": {"lastEditedAt": null, "editor": null},
+            // The text of a queued issue no case names: the site holds the
+            // one `pi-spec v1` block the release's one driver needs. A case
+            // that means another text names it with `body`, `spec` or `work`.
+            "edit": body,
             "work": {"number": n.parse::<u64>().unwrap(), "state": "open"},
             "prs": [],
             "comments": {"failed": true},

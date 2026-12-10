@@ -123,7 +123,11 @@ jq -n --argjson lists "$lists" --argjson items "$items" \
                        "actor": {"login": "tehas-bot"}, "label": {"name": .value}};
                       1000 + .key; $i.n)))) as $events |
         {number: .n, title: (.e.title // .i.title // .w.title // ""),
-          body: (.e.body // .i.body // .w.body // ""),
+          # The text of an issue no case writes: the one `pi-spec v1` block
+          # the one driver of the release reads, so a case that means an
+          # ordinary ready issue stays a start on that driver. A case that
+          # means another text names it in its own records.
+          body: (.e.body // .i.body // .w.body // "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"),
           state: "OPEN", stateReason: null,
           url: ("https://github.com/acme/widget/issues/" + (.n | tostring)),
           createdAt: (.w.created_at // "2026-01-01T00:00:00Z"),

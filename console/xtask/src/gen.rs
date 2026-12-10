@@ -17,8 +17,9 @@ use std::process::ExitCode;
 
 /// The case keys the harness reads, in the order the renderer writes
 /// them. A case may use any subset; `case` comes first.
-const CASE_KEYS: [&str; 21] = [
+const CASE_KEYS: [&str; 22] = [
     "case",
+    "nobody",
     "note",
     "settings",
     "snapshot",

@@ -105,14 +105,15 @@ fn a_retry_tick_on_the_park_of_a_refused_lean_start_waits_while_tehas_lean_is_on
     assert_eq!(w.started(), "");
     has(
         &r.out,
-        &format!("wait #7: a retry was answered on the park of a lean start this tehas cannot run; take {} off first", lean()),
+        "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it",
     );
     lacks(&w.gh(), "api -X PATCH");
     assert_eq!(w.notes(7), 0);
 }
 
 #[test]
-fn the_same_tick_starts_the_cycle_on_classic_once_tehas_lean_is_off() {
+fn the_same_tick_stays_after_the_tehas_lean_label_comes_off() {
+    // Since 2.2 the label opens no door back: there is no classic to start.
     let w = World::new("lean");
     // The world the case above leaves: the tick waited.
     lean_parked(&w, r#"{"links":[],"driver":"lean"}"#, "lean-refused");
@@ -132,8 +133,13 @@ fn the_same_tick_starts_the_cycle_on_classic_once_tehas_lean_is_off() {
     w.clear_calls();
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ");
-    assert_eq!(w.approval(".driver", 7), "classic");
+    assert_eq!(w.started(), "");
+    has(
+        &r.out,
+        "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it",
+    );
+    lacks(&w.gh(), "api -X PATCH");
+    assert_eq!(w.notes(7), 0);
 }
 
 #[test]

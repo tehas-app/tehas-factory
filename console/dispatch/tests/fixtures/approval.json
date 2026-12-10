@@ -918,43 +918,44 @@
     ]
    }
   },
-  {
-   "case": "the approver's own edit in the second of the approval is the text it approved",
-   "snapshot": {
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-01-01T00:00:00Z"
-       }
-      ],
-      "edit": {
-       "lastEditedAt": "2026-01-01T00:00:00Z",
-       "editor": {
+      {
+  "case": "the approver's own edit in the second of the approval is the text it approved",
+  "snapshot": {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
         "login": "alice"
-       }
+       },
+       "created_at": "2026-01-01T00:00:00Z"
+      }
+     ],
+     "edit": {
+"body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```",
+            "lastEditedAt": "2026-01-01T00:00:00Z",
+      "editor": {
+       "login": "alice"
       }
      }
     }
-   },
-   "dry": true,
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "log": [
-     "would run a cycle for #7 (labelled by alice)"
-    ]
    }
   },
+  "dry": true,
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "log": [
+    "would run a cycle for #7 (labelled by alice)"
+   ]
+  }
+ },
   {
    "case": "an outside edit after the approval holds though an allowed account edited after it",
    "snapshot": {
@@ -1008,66 +1009,67 @@
     "nothing": true
    }
   },
-  {
-   "case": "edits after the approval by allowed accounts alone start the issue",
-   "snapshot": {
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-01-01T00:00:00Z"
-       }
-      ],
-      "edit": {
-       "lastEditedAt": "2026-01-02T00:00:00Z",
-       "editor": {
+      {
+  "case": "edits after the approval by allowed accounts alone start the issue",
+  "snapshot": {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
         "login": "alice"
        },
-       "userContentEdits": {
-        "totalCount": 3,
-        "nodes": [
-         {
-          "editedAt": "2025-12-31T00:00:00Z",
-          "editor": {
-           "login": "mallory"
-          }
-         },
-         {
-          "editedAt": "2026-01-01T12:00:00Z",
-          "editor": {
-           "login": "alice"
-          }
-         },
-         {
-          "editedAt": "2026-01-02T00:00:00Z",
-          "editor": {
-           "login": "alice"
-          }
+       "created_at": "2026-01-01T00:00:00Z"
+      }
+     ],
+     "edit": {
+"body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```",
+            "lastEditedAt": "2026-01-02T00:00:00Z",
+      "editor": {
+       "login": "alice"
+      },
+      "userContentEdits": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "editedAt": "2025-12-31T00:00:00Z",
+         "editor": {
+          "login": "mallory"
          }
-        ]
-       }
+        },
+        {
+         "editedAt": "2026-01-01T12:00:00Z",
+         "editor": {
+          "login": "alice"
+         }
+        },
+        {
+         "editedAt": "2026-01-02T00:00:00Z",
+         "editor": {
+          "login": "alice"
+         }
+        }
+       ]
       }
      }
     }
-   },
-   "dry": true,
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "log": [
-     "would run a cycle for #7 (labelled by alice)"
-    ]
    }
   },
+  "dry": true,
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "log": [
+    "would run a cycle for #7 (labelled by alice)"
+   ]
+  }
+ },
   {
    "case": "an edit history GitHub cut short holds the start",
    "snapshot": {
@@ -1478,94 +1480,96 @@
     ]
    }
   },
-  {
-   "case": "an edit before the label was applied is what the label approved",
-   "snapshot": {
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-01-02T10:00:00Z"
-       }
-      ],
-      "edit": {
-       "lastEditedAt": "2026-01-02T09:59:59Z",
-       "editor": {
-        "login": "mallory"
+      {
+  "case": "an edit before the label was applied is what the label approved",
+  "snapshot": {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
        },
-       "userContentEdits": {
-        "totalCount": 1,
-        "nodes": [
-         {
-          "editedAt": "2026-01-02T09:59:59Z",
-          "editor": {
-           "login": "mallory"
-          }
-         }
-        ]
-       }
-      }
-     }
-    }
-   },
-   "dry": true,
-   "expect": {
-    "log": [
-     "would run a cycle for #7"
-    ]
-   }
-  },
-  {
-   "case": "an edit after the label by an allowed account keeps the approval",
-   "snapshot": {
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-01-02T10:00:00Z"
-       }
-      ],
-      "edit": {
-       "lastEditedAt": "2026-01-02T10:05:00Z",
-       "editor": {
+       "actor": {
         "login": "alice"
        },
-       "userContentEdits": {
-        "totalCount": 1,
-        "nodes": [
-         {
-          "editedAt": "2026-01-02T10:05:00Z",
-          "editor": {
-           "login": "alice"
-          }
+       "created_at": "2026-01-02T10:00:00Z"
+      }
+     ],
+     "edit": {
+"body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```",
+            "lastEditedAt": "2026-01-02T09:59:59Z",
+      "editor": {
+       "login": "mallory"
+      },
+      "userContentEdits": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "editedAt": "2026-01-02T09:59:59Z",
+         "editor": {
+          "login": "mallory"
          }
-        ]
-       }
+        }
+       ]
       }
      }
     }
-   },
-   "dry": true,
-   "expect": {
-    "log": [
-     "would run a cycle for #7"
-    ]
    }
   },
+  "dry": true,
+  "expect": {
+   "log": [
+    "would run a cycle for #7"
+   ]
+  }
+ },
+      {
+  "case": "an edit after the label by an allowed account keeps the approval",
+  "snapshot": {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-01-02T10:00:00Z"
+      }
+     ],
+     "edit": {
+"body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```",
+            "lastEditedAt": "2026-01-02T10:05:00Z",
+      "editor": {
+       "login": "alice"
+      },
+      "userContentEdits": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "editedAt": "2026-01-02T10:05:00Z",
+         "editor": {
+          "login": "alice"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  "dry": true,
+  "expect": {
+   "log": [
+    "would run a cycle for #7"
+   ]
+  }
+ },
   {
    "case": "an edit after the label by nobody known is not approved",
    "snapshot": {

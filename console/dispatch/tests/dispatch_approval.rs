@@ -229,9 +229,9 @@ fn record_world(w: &World) -> Run {
     );
     edit_of(
         w,
-        &format!(
+        &common::with_spec(&format!(
             "See ![a]({A}/1111)\r\nand ![b]({A}/2222) and again {A}/1111, not https://example.com/c.png"
-        ),
+        )),
         Some("Faster search"),
     );
     w.poll()
@@ -244,9 +244,9 @@ fn a_start_writes_the_approval_record_before_the_label_changes_who_when_how_the_
     let r = record_world(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "7 ");
-    let sum = sha(&format!(
+    let sum = sha(&common::with_spec(&format!(
         "See ![a]({A}/1111)\nand ![b]({A}/2222) and again {A}/1111, not https://example.com/c.png"
-    ));
+    )));
     let filter = "{at, by, how, body_sha256, links, title_sha256}";
     assert_eq!(
         val(&w.at_mark(filter)),
@@ -260,7 +260,7 @@ fn a_start_writes_the_approval_record_before_the_label_changes_who_when_how_the_
 
 /// Words. under a title with a line end in it, and a poll.
 fn title_world(w: &World) {
-    edit_of(w, "Words.", Some("Faster\r\nsearch"));
+    edit_of(w, &common::with_spec("Words."), Some("Faster\r\nsearch"));
     w.poll();
 }
 
@@ -291,7 +291,7 @@ fn comments_world(w: &World) -> Run {
         "events-7.json",
         r#"[{"event":"labeled","label":{"name":"tehas:ready"},"actor":{"login":"alice"},"created_at":"2026-01-01T00:00:00Z"}]"#,
     );
-    edit_of(w, &format!("![a]({A}/1111)"), None);
+    edit_of(w, &common::with_spec(&format!("![a]({A}/1111)")), None);
     issue_comments(
         w,
         7,
@@ -705,13 +705,27 @@ fn comments_that_cannot_be_read_start_nothing_and_change_no_label_exit_1() {
 }
 
 #[test]
-fn an_issue_with_no_body_is_approved_with_the_hash_of_nothing_and_no_links() {
+fn an_issue_with_no_body_holds_no_block_and_is_approved_by_nothing() {
     let w = World::new("ap-no-body");
-    w.poll();
-    assert_eq!(
-        w.approval("[.body_sha256, .links]", 7),
-        format!(r#"["{}",[]]"#, sha(""))
+    // The premise: an issue whose record holds no body at all. The one
+    // driver reads its `pi-spec v1` block from the text before a start, so
+    // an empty text is refused, its label comes off, and no approval rests
+    // on the hash of nothing. The board falls back to the text of an
+    // ordinary issue when a record holds no body, so the premise says the
+    // body is empty in the one record the board reads last.
+    w.fx_json(
+        "edit-7.json",
+        &json!({"data": {"repository": {"issue": {"lastEditedAt": null, "editor": null}}}}),
     );
+    w.fx_json("work-7.json", &json!({"number": 7, "body": ""}));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    has(
+        &r.out,
+        "skip #7: its text holds no `pi-spec v1` block for the lean driver to read",
+    );
+    assert_eq!(w.approval("[.body_sha256, .links]", 7), "none");
 }
 
 #[test]
@@ -1088,9 +1102,9 @@ fn comment_world(w: &World, who: &str, on: bool) {
     w.slots(1, &more);
     w.fx("events-7.json", "[]");
     let title = "Ship the gate";
-    let body = "The gate runs on every pull.";
-    edit_of(w, body, Some(title));
-    let sum = tehas_dispatch::text::plan_sum_of(title, body);
+    let body = common::with_spec("The gate runs on every pull.");
+    edit_of(w, &body, Some(title));
+    let sum = tehas_dispatch::text::plan_sum_of(title, &body);
     w.fx_json(
         "icomments-7.json",
         &json!([{"id": 52, "user": {"login": who, "id": uid(who)},
@@ -1164,7 +1178,10 @@ fn an_approval_comment_starts_a_cycle_once_posts_its_used_mark_and_starts_nothin
         .any(|s| s.contains("Tehas started a cycle on this issue's approval comment already")));
     // The reply gives the one line a new comment must hold, the issue and
     // the sum filled in, as the manual says.
-    let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", "The gate runs on every pull.");
+    let sum = tehas_dispatch::text::plan_sum_of(
+        "Ship the gate",
+        &common::with_spec("The gate runs on every pull."),
+    );
     assert!(w.said(7).iter().any(|s| s.ends_with(&format!(
         "write a new comment that holds only this line and nothing else: Start #7 on {sum}"
     ))));
@@ -1184,7 +1201,10 @@ fn a_refused_approval_comment_gets_a_reply_with_the_line_to_copy() {
         &r.out,
         "skip #7: the account that wrote its approval comment may not approve",
     );
-    let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", "The gate runs on every pull.");
+    let sum = tehas_dispatch::text::plan_sum_of(
+        "Ship the gate",
+        &common::with_spec("The gate runs on every pull."),
+    );
     let line = format!("Start #7 on {sum}");
     let said = w.said(7);
     let reply = said
@@ -1239,7 +1259,10 @@ fn a_dry_poll_with_a_refused_approval_comment_posts_no_reply() {
     );
     // The log says the reply in place of posting it, the line to copy
     // and all.
-    let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", "The gate runs on every pull.");
+    let sum = tehas_dispatch::text::plan_sum_of(
+        "Ship the gate",
+        &common::with_spec("The gate runs on every pull."),
+    );
     has(
         &r.out,
         "would say on #7: Tehas will not start this issue on that approval comment",
@@ -1315,7 +1338,10 @@ fn a_changed_refusal_says_its_reply_and_repeats_it_no_more() {
     assert_eq!(copies(&w, "the account that wrote it may not approve"), 1);
     // The comment is now one of an allowed account that was edited
     // after it was written: another refusal, another reply.
-    let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", "The gate runs on every pull.");
+    let sum = tehas_dispatch::text::plan_sum_of(
+        "Ship the gate",
+        &common::with_spec("The gate runs on every pull."),
+    );
     w.fx_json(
         "icomments-7.json",
         &json!([{"id": 52, "user": {"login": "alice", "id": uid("alice")},
@@ -1519,7 +1545,7 @@ fn a_marker_block_appended_after_the_approval_comment_starts_nothing() {
 fn a_comment_naming_the_sum_of_the_text_with_its_markers_starts_the_cycle() {
     let w = World::new("ap-comment-marker-sum");
     comment_world(&w, "alice", true);
-    let body = with_hidden_block("The gate runs on every pull.");
+    let body = with_hidden_block(&common::with_spec("The gate runs on every pull."));
     edit_of(&w, &body, Some("Ship the gate"));
     let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", &body);
     w.fx_json(
@@ -1541,7 +1567,7 @@ fn a_comment_naming_the_sum_of_the_text_with_its_markers_starts_the_cycle() {
 fn the_refusal_reply_gives_the_sum_of_the_text_with_its_markers() {
     let w = World::new("ap-comment-marker-reply");
     comment_world(&w, "mallory", true);
-    let body = with_hidden_block("The gate runs on every pull.");
+    let body = with_hidden_block(&common::with_spec("The gate runs on every pull."));
     edit_of(&w, &body, Some("Ship the gate"));
     let sum = tehas_dispatch::text::plan_sum_of("Ship the gate", &body);
     w.fx_json(

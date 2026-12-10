@@ -75,40 +75,41 @@
     ]
    }
   },
-  {
-   "case": "tehas:ready on a parked issue starts a cycle and leaves needs-human-attention to the cycle's restart",
-   "snapshot": {
-    "ready": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "tehas:ready"
-       },
-       {
-        "name": "needs-human-attention"
-       }
-      ]
-     }
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "by": "alice",
-      "given": "approved",
-      "remove": [
-       "tehas:ready"
-      ]
-     }
-    ]
-   }
+      {
+  "case": "tehas:ready on a parked issue starts a cycle, and the lean start takes needs-human-attention off with the rest",
+  "snapshot": {
+   "ready": [
+    {
+     "number": 7,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      },
+      {
+       "name": "needs-human-attention"
+      }
+     ]
+    }
+   ]
   },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "by": "alice",
+     "given": "approved",
+     "remove": [
+      "tehas:ready",
+      "needs-human-attention"
+     ]
+    }
+   ]
+  }
+ },
   {
    "case": "tehas:ready on an issue that awaits a merge starts a cycle and takes that label off",
    "snapshot": {
@@ -143,44 +144,45 @@
     ]
    }
   },
-  {
-   "case": "every label of tehas's of an earlier outcome goes with the start",
-   "snapshot": {
-    "ready": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "tehas:ready"
-       },
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
-        "name": "tehas:awaiting-merge"
-       }
-      ]
-     }
-    ]
-   },
-   "expect": {
-    "actions": [
-     {
-      "start": 7,
-      "by": "alice",
-      "given": "approved",
-      "remove": [
-       "tehas:ready",
-       "tehas:awaiting-merge",
-       "tehas:question"
-      ]
-     }
-    ]
-   }
+      {
+  "case": "every label of tehas's of an earlier outcome goes with the start",
+  "snapshot": {
+   "ready": [
+    {
+     "number": 7,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      },
+      {
+       "name": "needs-human-attention"
+      },
+      {
+       "name": "tehas:question"
+      },
+      {
+       "name": "tehas:awaiting-merge"
+      }
+     ]
+    }
+   ]
   },
+  "expect": {
+   "actions": [
+    {
+     "start": 7,
+     "by": "alice",
+     "given": "approved",
+     "remove": [
+      "tehas:ready",
+      "tehas:awaiting-merge",
+      "tehas:question",
+      "needs-human-attention"
+     ]
+    }
+   ]
+  }
+ },
   {
    "case": "an issue left marked as running with no cycle is started on tehas:ready",
    "snapshot": {
@@ -345,49 +347,50 @@
     ]
    }
   },
-  {
-   "case": "a retry tick takes a tehas:ready that was left on the issue with it",
-   "world": "parked",
-   "park_q": [
-    "x",
-    " ",
-    " ",
-    "alice"
-   ],
-   "snapshot": {
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
-        "name": "tehas:ready"
-       }
-      ]
-     }
-    ]
-   },
-   "expect": {
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "reply",
-      "remove": [
-       "tehas:question",
-       "tehas:ready"
-      ]
-     }
-    ]
-   }
+      {
+  "case": "a retry tick takes a tehas:ready that was left on the issue with it",
+  "world": "parked",
+  "park_q": [
+   "x",
+   " ",
+   " ",
+   "alice"
+  ],
+  "snapshot": {
+   "asking": [
+    {
+     "number": 7,
+     "labels": [
+      {
+       "name": "needs-human-attention"
+      },
+      {
+       "name": "tehas:question"
+      },
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    }
+   ]
   },
+  "expect": {
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "given": "reply",
+     "remove": [
+      "tehas:question",
+      "tehas:ready",
+      "needs-human-attention"
+     ]
+    }
+   ]
+  }
+ },
   {
    "case": "an answer on a question the session is not waiting on runs no turn",
    "snapshot": {

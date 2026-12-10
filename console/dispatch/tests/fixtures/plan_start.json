@@ -3,67 +3,174 @@
   "later": [],
   "not_ported": [],
   "cases": [
+        {
+  "case": "the bot's tehas:ready starts the issue on the record of its plan, credited to who applied tehas:plan",
+  "planned": {
+   "7": {
+    "by": "alice"
+   }
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "log": [
+    "start #7 (planned by alice)"
+   ],
+   "actions": [
     {
-      "case": "the bot's tehas:ready starts the issue on the record of its plan, credited to who applied tehas:plan",
-      "planned": {"7": {"by": "alice"}},
-      "expect": {
-        "exit": 0,
-        "picked": [7],
-        "log": ["start #7 (planned by alice)"],
-        "actions": [
-          {
-            "start": 7, "by": "alice", "given": "approved", "at": "2026-10-01T00:20:01Z",
-            "approved_label": "tehas:plan", "remove": ["tehas:ready"],
-            "how": "`tehas:plan` label, on a plan with no open points"
-          }
-        ],
-        "no_actions": [{"plan_start_drop": 7}]
-      }
-    },
+     "start": 7,
+     "by": "alice",
+     "given": "approved",
+     "at": "2026-10-01T00:20:01Z",
+     "approved_label": "tehas:plan",
+     "remove": [
+      "tehas:ready"
+     ],
+     "how": "`tehas:plan` label, on a plan with no open points"
+    }
+   ],
+   "no_actions": [
     {
-      "case": "the bot's own write of the plan in the second of its label still starts it",
-      "planned": {"7": {"by": "alice"}},
-      "after": {
-        "issues": {
-          "7": {
-            "events": [
-              {"event": "labeled", "label": {"name": "tehas:plan"}, "actor": {"login": "alice"}, "created_at": "2026-10-01T00:00:00Z"},
-              {"event": "renamed", "actor": {"login": "tehas-bot"}, "created_at": "2026-10-01T00:20:01Z"},
-              {"event": "labeled", "label": {"name": "tehas:ready"}, "actor": {"login": "tehas-bot"}, "created_at": "2026-10-01T00:20:01Z"}
-            ],
-            "edit": {"title": "feat: the plan", "body": "## Plan", "lastEditedAt": "2026-10-01T00:20:01Z", "editor": {"login": "tehas-bot"}}
-          }
-        }
+     "plan_start_drop": 7
+    }
+   ]
+  }
+ },
+        {
+  "case": "the bot's own write of the plan in the second of its label still starts it",
+  "planned": {
+   "7": {
+    "by": "alice"
+   }
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:plan"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:00:00Z"
       },
-      "expect": {
-        "picked": [7],
-        "log": ["start #7 (planned by alice)"],
-        "no_actions": [{"plan_start_drop": 7}]
-      }
-    },
-    {
-      "case": "a dry run says so and writes nothing",
-      "dry": true,
-      "planned": {"7": {"by": "alice"}},
-      "expect": {"log": ["would run a cycle for #7 (planned by alice)"], "nothing": true}
-    },
-    {
-      "case": "an App's login reads as one account in the page's form and the REST form",
-      "settings": {"TEHAS_BOT_LOGIN": "tehas-bot[bot]"},
-      "planned": {"7": {"by": "alice"}},
-      "after": {
-        "issues": {
-          "7": {
-            "events": [
-              {"event": "labeled", "label": {"name": "tehas:plan"}, "actor": {"login": "alice"}, "created_at": "2026-10-01T00:00:00Z"},
-              {"event": "renamed", "actor": {"login": "tehas-bot[bot]"}, "created_at": "2026-10-01T00:20:00Z"},
-              {"event": "labeled", "label": {"name": "tehas:ready"}, "actor": {"login": "tehas-bot"}, "created_at": "2026-10-01T00:20:01Z"}
-            ]
-          }
-        }
+      {
+       "event": "renamed",
+       "actor": {
+        "login": "tehas-bot"
+       },
+       "created_at": "2026-10-01T00:20:01Z"
       },
-      "expect": {"picked": [7], "log": ["start #7 (planned by alice)"]}
-    },
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "tehas-bot"
+       },
+       "created_at": "2026-10-01T00:20:01Z"
+      }
+     ],
+     "edit": {
+      "title": "feat: the plan",
+      "body": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```",
+      "lastEditedAt": "2026-10-01T00:20:01Z",
+      "editor": {
+       "login": "tehas-bot"
+      }
+     }
+    }
+   }
+  },
+  "expect": {
+   "picked": [
+    7
+   ],
+   "log": [
+    "start #7 (planned by alice)"
+   ],
+   "no_actions": [
+    {
+     "plan_start_drop": 7
+    }
+   ]
+  }
+ },
+        {
+  "case": "a dry run says so and writes nothing",
+  "dry": true,
+  "planned": {
+   "7": {
+    "by": "alice"
+   }
+  },
+  "expect": {
+   "log": [
+    "would run a cycle for #7 (planned by alice)"
+   ],
+   "nothing": true
+  }
+ },
+        {
+  "case": "an App's login reads as one account in the page's form and the REST form",
+  "settings": {
+   "TEHAS_BOT_LOGIN": "tehas-bot[bot]"
+  },
+  "planned": {
+   "7": {
+    "by": "alice"
+   }
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:plan"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:00:00Z"
+      },
+      {
+       "event": "renamed",
+       "actor": {
+        "login": "tehas-bot[bot]"
+       },
+       "created_at": "2026-10-01T00:20:00Z"
+      },
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "tehas-bot"
+       },
+       "created_at": "2026-10-01T00:20:01Z"
+      }
+     ]
+    }
+   }
+  },
+  "expect": {
+   "picked": [
+    7
+   ],
+   "log": [
+    "start #7 (planned by alice)"
+   ]
+  }
+ },
     {
       "case": "the bot's tehas:ready with no record is still taken off",
       "ready_at": {"7": ["tehas-bot", "2026-10-01T00:20:01Z"]},
@@ -106,26 +213,64 @@
         "actions": [{"issue": 7, "remove": ["tehas:ready"], "log": "clear #7: tehas:ready off, applied by 'mallory' who may not authorise work here"}]
       }
     },
-    {
-      "case": "an allowed account's own tehas:ready on the plan is an ordinary start",
-      "planned": {"7": {"by": "alice"}},
-      "after": {
-        "issues": {
-          "7": {
-            "events": [
-              {"event": "labeled", "label": {"name": "tehas:plan"}, "actor": {"login": "alice"}, "created_at": "2026-10-01T00:00:00Z"},
-              {"event": "renamed", "actor": {"login": "tehas-bot"}, "created_at": "2026-10-01T00:20:00Z"},
-              {"event": "labeled", "label": {"name": "tehas:ready"}, "actor": {"login": "alice"}, "created_at": "2026-10-01T00:21:00Z"}
-            ]
-          }
-        }
+        {
+  "case": "an allowed account's own tehas:ready on the plan is an ordinary start",
+  "planned": {
+   "7": {
+    "by": "alice"
+   }
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:plan"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:00:00Z"
       },
-      "expect": {
-        "picked": [7],
-        "log": ["start #7 (labelled by alice)"],
-        "actions": [{"start": 7, "by": "alice", "how": "`tehas:ready` label"}]
+      {
+       "event": "renamed",
+       "actor": {
+        "login": "tehas-bot"
+       },
+       "created_at": "2026-10-01T00:20:00Z"
+      },
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:21:00Z"
       }
-    },
+     ]
+    }
+   }
+  },
+  "expect": {
+   "picked": [
+    7
+   ],
+   "log": [
+    "start #7 (labelled by alice)"
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "by": "alice",
+     "how": "`tehas:ready` label"
+    }
+   ]
+  }
+ },
     {
       "case": "an outsider's edit after the label builds nothing and takes the label and the record off",
       "planned": {"7": {"by": "alice"}},

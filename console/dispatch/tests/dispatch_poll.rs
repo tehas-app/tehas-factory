@@ -565,7 +565,9 @@ fn a_write_of_the_ports_a_dead_poll_left_is_settled_through_the_adapter() {
     w.fx_json(
         "work-7.json",
         &serde_json::json!({
-            "number": 7, "state": "open", "title": "Widgets count their parts", "body": "",
+            "number": 7, "state": "open", "title": "Widgets count their parts",
+            // The block the one driver reads; the text of it stays empty.
+            "body": common::SPEC_BLOCK,
             "labels": [], "created_at": "2026-11-20T10:00:00Z",
             "updated_at": "2026-11-20T10:00:00Z",
             "html_url": "https://github.com/acme/widget/issues/7",

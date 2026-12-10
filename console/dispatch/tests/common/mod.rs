@@ -22,6 +22,17 @@ use tehas_core::home::{Home, Live, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, link_exe, write_exe};
 
+/// The one `pi-spec v1` block the release's one driver reads to choose lean.
+#[allow(dead_code)] // each test file uses a part of this module
+pub const SPEC_BLOCK: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
+
+/// `text` with that block appended: a case that means an issue whose cycle
+/// starts gives its text like this, as any issue of a lean host has it.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn with_spec(text: &str) -> String {
+    format!("{text}\n\n{SPEC_BLOCK}")
+}
+
 /// The answers of the stub gh, run by the wrapper in `gh_stub`. `$T/fx/...`
 /// are the fixtures; a call reads the words past `$2` through `rest_verb`
 /// and `rest_path`.
@@ -32,6 +43,11 @@ const GH: &str = r####"# rest_verb, rest_path: the verb and the path of a call o
 # directly.
 rest_verb=$3
 rest_path=$4
+# The text of an issue no case writes: the one `pi-spec v1` block the
+# release's one driver reads, so a case that means an ordinary ready issue
+# stays a start on that driver. A case that means no text names it.
+spec_body=$'Words.\n\n```pi-spec v1\n{"intent":"faster search"}\n```'
+spec_json=$(printf '%s' "$spec_body" | jq -Rs .)
 # edit_fails <the change as gh issue edit would say it>: GitHub refuses a
 # label change of the tickets port as $fx/edit-fails and $fx/edit-fails-on
 # refuse the same change made with gh issue edit, so a case names it once.
@@ -355,15 +371,15 @@ case "$1 $2" in
         # the body, the close time and the assignees of the issue are named
         # even when the case wrote none.
         if [ "$n" = 1 ] && [ -e "$T/fx/issue-1.json" ]; then
-          base=$(jq -c --arg url "$url" --argjson cnt 0 '{number: 1, body: "", title: "an issue", id: 1001,
+          base=$(jq -c --arg url "$url" --argjson cnt 0 --arg body "$spec_body" '{number: 1, body: $body, title: "an issue", id: 1001,
             created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", comments: $cnt} +
             . + {html_url: (.html_url // $url), state: ((.state // "OPEN") | ascii_upcase),
             closed_at: (.closed_at // null), assignees: (.assignees // [])}' \
             "$T/fx/issue-1.json")
         elif [ -e "$T/fx/work-$n.json" ]; then
-          base=$(jq -c --arg url "$url" --argjson n "$n" --argjson cnt "$cnt" 'if type == "object" then {number: $n, state: "open", title: "an issue",
+          base=$(jq -c --arg url "$url" --argjson n "$n" --argjson cnt "$cnt" --arg body "$spec_body" 'if type == "object" then {number: $n, state: "open", title: "an issue",
             created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", labels: [], id: (1000 + $n), comments: $cnt}
-            + . + {html_url: (.html_url // $url), body: (.body // ""), closed_at: (.closed_at // null),
+            + . + {html_url: (.html_url // $url), body: (.body // $body), closed_at: (.closed_at // null),
             assignees: (.assignees // [])} else . end' \
             "$T/fx/work-$n.json" 2>/dev/null || cat "$T/fx/work-$n.json")
         else
@@ -381,9 +397,9 @@ case "$1 $2" in
           else
             lab=$(jq -c 'if any(.[]?; type == "object" and .number == '"$n"') then [{name: "tehas:running"}] else [] end' "$T/fx/marked.json" 2>/dev/null || echo "[]")
           fi
-          base=$(jq -c --argjson n "$n" --arg url "$url" --argjson cnt "$cnt" --arg st "$st" --arg cs "$cs" --argjson lab "$lab" "{number: \$n, state: \$st, html_url: \$url, body: \"\", title: \"an issue\", id: (1000 + \$n),
+          base=$(jq -c --argjson n "$n" --arg url "$url" --argjson cnt "$cnt" --arg st "$st" --arg cs "$cs" --argjson lab "$lab" --arg body "$spec_body" "{number: \$n, state: \$st, html_url: \$url, body: \$body, title: \"an issue\", id: (1000 + \$n),
             created_at: \"2026-01-01T00:00:00Z\", updated_at: \"2026-01-01T00:00:00Z\", comments: \$cnt, closed_at: (if \$cs == \"\" then null else \$cs end), assignees: [],
-            labels: \$lab}" "$T/fx/marked.json" 2>/dev/null || echo "{\"number\":$n,\"state\":\"$st\",\"html_url\":\"$url\",\"body\":\"\",\"title\":\"an issue\",\"id\":$((1000 + n)),\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"closed_at\":null,\"assignees\":[],\"labels\":$lab,\"comments\":$cnt}")
+            labels: \$lab}" "$T/fx/marked.json" 2>/dev/null || echo "{\"number\":$n,\"state\":\"$st\",\"html_url\":\"$url\",\"body\":$spec_json,\"title\":\"an issue\",\"id\":$((1000 + n)),\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"closed_at\":null,\"assignees\":[],\"labels\":$lab,\"comments\":$cnt}")
         fi
         # The whole ticket and the plain view of it are read from this one
         # answer, so the text a case wrote as the issue's view answers the
@@ -2342,15 +2358,51 @@ impl World {
         self.parked_with(reason, by, "4001", &[]);
     }
 
+    /// `parked` with the approval of the parked cycle bound to the sum of
+    /// `body`: the hold of the last cycle's text compares against this, so
+    /// a case whose issue text carries more than `Words.` seeds the park
+    /// with the text the board will answer.
+    pub fn parked_on(&self, reason: &str, by: &str, body: &str) {
+        self.reset();
+        self.fx("ready.json", "[]");
+        self.fx("asking.json", ASKING7);
+        let a = self.attempt(7);
+        if by == "-" {
+            self.t_started(7, None, &["--by-hand"]);
+        } else {
+            let sum = format!("{:x}", Sha256::digest(body.as_bytes()));
+            self.t_approve(
+                7,
+                by,
+                "approved",
+                1_700_000_000 + a as i64,
+                &["--body-sha", &sum],
+            );
+            self.t_started(7, None, &[]);
+        }
+        let next = (a + 1).to_string();
+        self.store_must(
+            &[
+                "cycle-end",
+                "7",
+                "--attempt",
+                &next,
+                "--status",
+                "failed",
+                "--parked",
+            ],
+            None,
+            Some("7"),
+        );
+        self.t_park(7, reason, "4001", &[]);
+    }
+
     /// The same, the park recorded with `args` and its question `question`
     /// (t_park's).
     pub fn parked_with(&self, reason: &str, by: &str, question: &str, args: &[&str]) {
         self.reset();
         self.fx("ready.json", "[]");
-        self.fx(
-            "asking.json",
-            r#"[{"number":7,"labels":[{"name":"needs-human-attention"},{"name":"tehas:question"}]}]"#,
-        );
+        self.fx("asking.json", ASKING7);
         self.t_ended(7, by, "approved", &["--parked"]);
         self.t_park(7, reason, question, args);
     }
@@ -2982,6 +3034,10 @@ fn jq_with(args: &[&str], input: &str) -> String {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
+/// The asking list of a parked issue, spelled once for every park seeding.
+const ASKING7: &str =
+    r#"[{"number":7,"labels":[{"name":"needs-human-attention"},{"name":"tehas:question"}]}]"#;
+
 /// The sha256 of the body `Words.`, which an approval is recorded against.
 pub fn wsum() -> String {
     format!("{:x}", Sha256::digest(b"Words."))

@@ -329,7 +329,8 @@ fn a_poll_takes_the_request_an_ended_cycle_left_and_a_dry_run_leaves_it() {
 fn epic(w: &World, total: u64, completed: u64) {
     w.fx_json(
         "work-7.json",
-        &json!({"number": 7, "state": "open", "title": "Faster search", "body": "Make it fast.",
+        &json!({"number": 7, "state": "open", "title": "Faster search",
+            "body": common::with_spec("Make it fast."),
             "labels": [{"name": "tehas:ready"}],
             "sub_issues_summary": {"total": total, "completed": completed}}),
     );

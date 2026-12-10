@@ -256,7 +256,7 @@ fn a_lean_start_refused_with_78_is_parked_as_one_that_never_ran() {
         said.contains("the sandbox image cannot run it as this start asks"),
         "{said}"
     );
-    assert!(said.contains("take `tehas:lean` off"), "{said}");
+    assert!(said.contains("apply `tehas:classic`, then retry"), "{said}");
     assert!(
         said.contains("To run it on classic instead, which changes its driver,"),
         "{said}"
@@ -295,7 +295,7 @@ fn the_park_of_a_refused_lean_start_puts_the_label_above_its_boxes() {
             })
             .unwrap()
     };
-    let lead = "To run it on classic instead, take `tehas:lean` off this issue, then reply with one of the choices.";
+    let lead = "To run it on classic instead, apply `tehas:classic` to this issue, then reply with one of the choices.";
     let p = parks(78, true);
     let words = p.record_words();
     let reason = words.iter().position(|a| a == "--reason").unwrap();

@@ -7,10 +7,13 @@
  },
  "cases": [
   {
-   "case": "no label gives a start on classic while the setting says classic, and it names that driver",
+   "case": "no label gives a start on lean while the setting is left out, and it names that driver and the default",
    "queue": [
     "7"
    ],
+   "spec": {
+    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+   },
    "expect": {
     "exit": 0,
     "picked": [
@@ -20,13 +23,12 @@
      {
       "start": 7,
       "given": "approved",
-      "driver": "classic"
+      "driver": "lean",
+      "driver_by": "default"
      }
     ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
+    "log": [
+     "start #7 on lean: TEHAS_DRIVER=lean and its text holds a pi-spec v1 block"
     ]
    }
   },
@@ -79,7 +81,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for classic, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -240,44 +242,39 @@
     "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    }
   },
-  {
-   "case": "a person's new tehas:ready with the label off is classic, whatever the last start ran",
-   "queue": [
-    "7"
-   ],
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2026-09-01T00:00:00Z",
-     "body": "Words."
-    }
-   },
-   "after": {
-    "issues": {
-     "7": {
-      "approval": {
-       "driver": "lean"
-      }
-     }
-    }
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
+        {
+  "case": "a person's new tehas:ready with the label off is lean, whatever the last start ran",
+  "queue": [
+   "7"
+  ],
+  "approved": {
+   "7": {
+    "by": "alice",
+    "at": "2026-09-01T00:00:00Z",
+    "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    }
   },
+  "after": {
+   "issues": {
+    "7": {
+     "approval": {
+      "driver": "lean"
+     }
+    }
+   }
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7
+    }
+   ]
+  }
+ },
   {
    "case": "a retry tick keeps the driver of the start it follows",
    "world": "parked",
@@ -343,61 +340,56 @@
     }
    }
   },
-  {
-   "case": "a retry tick with the label off is classic",
-   "world": "parked",
-   "park_q": [
-    "x",
-    " ",
-    " ",
-    "alice"
+        {
+  "case": "a retry tick with the label off is lean",
+  "world": "parked",
+  "park_q": [
+   "x",
+   " ",
+   " ",
+   "alice"
+  ],
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
    ],
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "reply"
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "after": {
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [],
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": [],
-       "driver": "lean"
+   "actions": [
+    {
+     "start": 7,
+     "given": "reply"
+    }
+   ]
+  },
+  "after": {
+   "asking": [
+    {
+     "number": 7,
+     "labels": [
+      {
+       "name": "needs-human-attention"
+      },
+      {
+       "name": "tehas:question"
       }
+     ]
+    }
+   ],
+   "issues": {
+    "7": {
+     "events": [],
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
+      "links": [],
+      "driver": "lean"
      }
     }
    }
-  },
+  }
+ },
   {
    "case": "a retry tick of a classic start stays classic: a label added since changes nothing",
    "world": "parked",
@@ -523,137 +515,125 @@
     }
    }
   },
-  {
-   "case": "a retry tick on the park of a refused lean start waits while tehas:lean is on, and the tick stays",
-   "world": "parked",
-   "park_q": [
-    "x",
-    " ",
-    " ",
-    "alice"
+        {
+  "case": "a retry tick on the park of a refused lean start waits while tehas:lean is on, and the tick stays",
+  "world": "parked",
+  "park_q": [
+   "x",
+   " ",
+   " ",
+   "alice"
+  ],
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "nothing": true,
+   "log": [
+    "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
+   ]
+  },
+  "after": {
+   "asking": [
+    {
+     "number": 7,
+     "labels": [
+      {
+       "name": "needs-human-attention"
+      },
+      {
+       "name": "tehas:question"
+      },
+      {
+       "name": "tehas:lean"
+      }
+     ]
+    }
    ],
-   "expect": {
-    "exit": 0,
-    "picked": [],
-    "nothing": true,
-    "log": [
-     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; take tehas:lean off first, and the answer then starts it on classic"
-    ]
-   },
-   "after": {
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
         "name": "tehas:lean"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:lean"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:01:00Z"
-       }
-      ],
-      "approval": null,
-      "question": {
-       "reason": "lean-refused"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:01:00Z"
       }
+     ],
+     "approval": null,
+     "question": {
+      "reason": "lean-refused"
      }
     }
    }
+  }
+ },
+        {
+  "case": "a retry tick on the park of a refused lean start waits once tehas:lean is off too, and the tick stays",
+  "world": "parked",
+  "park_q": [
+   "x",
+   " ",
+   " ",
+   "alice"
+  ],
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "nothing": true,
+   "log": [
+    "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
+   ]
   },
-  {
-   "case": "a retry tick on the park of a refused lean start runs classic once tehas:lean is off",
-   "world": "parked",
-   "park_q": [
-    "x",
-    " ",
-    " ",
-    "alice"
+  "after": {
+   "asking": [
+    {
+     "number": 7,
+     "labels": [
+      {
+       "name": "needs-human-attention"
+      },
+      {
+       "name": "tehas:question"
+      }
+     ]
+    }
    ],
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "reply"
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ],
-    "log_lacks": [
-     "wait #7"
-    ]
-   },
-   "after": {
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:lean"
        },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:lean"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:01:00Z"
+       "actor": {
+        "login": "alice"
        },
-       {
-        "event": "unlabeled",
-        "label": {
-         "name": "tehas:lean"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:02:00Z"
-       }
-      ],
-      "approval": null,
-      "question": {
-       "reason": "lean-refused"
+       "created_at": "2026-10-01T00:01:00Z"
+      },
+      {
+       "event": "unlabeled",
+       "label": {
+        "name": "tehas:lean"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:02:00Z"
       }
+     ],
+     "approval": null,
+     "question": {
+      "reason": "lean-refused"
      }
     }
    }
-  },
+  }
+ },
   {
    "case": "a retry tick on a park of another reason over tehas:lean still starts lean",
    "world": "parked",
@@ -732,7 +712,7 @@
     "actions": [
      {
       "issue": 7,
-      "say": "Retry was asked for and nothing was started: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for classic, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
+      "say": "Retry was asked for and nothing was started: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
      }
     ],
     "no_actions": [
@@ -1130,93 +1110,88 @@
     }
    }
   },
-  {
-   "case": "an outage retry with the label off is classic",
-   "world": "parked",
-   "park_q": [
-    " ",
-    " ",
-    " ",
-    ""
+        {
+  "case": "an outage retry with the label off is lean",
+  "world": "parked",
+  "park_q": [
+   " ",
+   " ",
+   " ",
+   ""
+  ],
+  "body": {
+   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  },
+  "snapshot": {
+   "endpoint": {
+    "end": "main"
+   },
+   "owed": [
+    {
+     "issue": 7,
+     "started_at": 1767232800,
+     "started_by": "alice"
+    }
    ],
-   "body": {
-    "7": "Words."
-   },
-   "snapshot": {
-    "endpoint": {
-     "end": "main"
-    },
-    "owed": [
-     {
-      "issue": 7,
-      "started_at": 1767232800,
-      "started_by": "alice"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      }
-     }
-    }
-   },
-   "parked": {
+   "issues": {
     "7": {
-     "reason": "provider-outage",
-     "body": "Words."
-    }
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "after": {
-    "issues": {
-     "7": {
-      "view": {
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "events": [],
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": [],
-       "driver": "lean"
-      }
+     "view": {
+      "state": "OPEN",
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       }
+      ]
      }
     }
    }
   },
+  "parked": {
+   "7": {
+    "reason": "provider-outage",
+    "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+   }
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7
+    }
+   ]
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "view": {
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       }
+      ]
+     },
+     "events": [],
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "68a4d922128ed44ad7c7103b2763ea9832c18cd1dad0ed0bc180d81533bdc4d1",
+      "links": [],
+      "driver": "lean"
+     }
+    }
+   }
+  }
+ },
   {
    "case": "an outage retry over a stranger's tehas:lean spends the retry and says why once",
    "world": "parked",
@@ -1275,7 +1250,7 @@
      },
      {
       "issue": 7,
-      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for classic, then applies `tehas:ready`."
+      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -1470,142 +1445,137 @@
     }
    }
   },
-  {
-   "case": "a refresh with the label off is classic",
-   "settings": {
-    "TEHAS_MAX_CYCLES": 2
-   },
-   "snapshot": {
-    "ready": [],
-    "awaiting": [
-     {
-      "number": 7
-     }
-    ],
-    "refresh_requests": [
-     7
-    ],
-    "continues": true,
-    "pulls": {
-     "50": {
-      "state": "OPEN",
-      "number": 50,
-      "url": "https://github.com/acme/widget/pull/50",
-      "isDraft": false,
-      "isCrossRepository": false,
-      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "baseRefName": "main",
-      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
-      "mergeable": "CONFLICTING",
-      "author": {
-       "login": "tehas-bot"
-      },
-      "headRepository": {
-       "nameWithOwner": "acme/widget"
-      },
-      "labels": {
-       "nodes": []
-      },
-      "closingIssuesReferences": {
-       "totalCount": 1,
-       "nodes": [
         {
-         "number": 7,
-         "state": "OPEN",
-         "labels": {
-          "nodes": [
-           {
-            "name": "tehas:awaiting-merge"
-           }
-          ]
-         },
-         "closedByPullRequestsReferences": {
-          "nodes": [
-           {
-            "number": 50,
-            "state": "OPEN"
-           }
-          ]
-         }
+  "case": "a refresh with the label off is lean",
+  "settings": {
+   "TEHAS_MAX_CYCLES": 2
+  },
+  "snapshot": {
+   "ready": [],
+   "awaiting": [
+    {
+     "number": 7
+    }
+   ],
+   "refresh_requests": [
+    7
+   ],
+   "continues": true,
+   "pulls": {
+    "50": {
+     "state": "OPEN",
+     "number": 50,
+     "url": "https://github.com/acme/widget/pull/50",
+     "isDraft": false,
+     "isCrossRepository": false,
+     "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "baseRefName": "main",
+     "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+     "mergeable": "CONFLICTING",
+     "author": {
+      "login": "tehas-bot"
+     },
+     "headRepository": {
+      "nameWithOwner": "acme/widget"
+     },
+     "labels": {
+      "nodes": []
+     },
+     "closingIssuesReferences": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "number": 7,
+        "state": "OPEN",
+        "labels": {
+         "nodes": [
+          {
+           "name": "tehas:awaiting-merge"
+          }
+         ]
+        },
+        "closedByPullRequestsReferences": {
+         "nodes": [
+          {
+           "number": 50,
+           "state": "OPEN"
+          }
+         ]
         }
-       ]
-      }
+       }
+      ]
      }
-    },
-    "issues": {
-     "7": {
-      "events": [],
-      "request": {
-       "at": "2026-10-17T09:00:00Z",
-       "pr": 50,
-       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
-      },
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
-      },
-      "history": [],
-      "work": {
-       "number": 7,
-       "state": "open",
-       "labels": [
-        {
-         "name": "tehas:awaiting-merge"
-        }
-       ]
-      },
-      "edit": {
-       "lastEditedAt": null,
-       "editor": null,
-       "body": "Words."
-      }
-     }
-    },
-    "refreshing": []
+    }
    },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "refresh"
+   "issues": {
+    "7": {
+     "events": [],
+     "request": {
+      "at": "2026-10-17T09:00:00Z",
+      "pr": 50,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+     },
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "68a4d922128ed44ad7c7103b2763ea9832c18cd1dad0ed0bc180d81533bdc4d1"
+     },
+     "history": [],
+     "work": {
+      "number": 7,
+      "state": "open",
+      "labels": [
+       {
+        "name": "tehas:awaiting-merge"
+       }
+      ]
+     },
+     "edit": {
+      "lastEditedAt": null,
+      "editor": null,
+      "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
      }
-    ],
-    "no_actions": [
-     {
+    }
+   },
+   "refreshing": []
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "given": "refresh"
+    }
+   ]
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "events": [],
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "68a4d922128ed44ad7c7103b2763ea9832c18cd1dad0ed0bc180d81533bdc4d1",
+      "links": [],
       "driver": "lean"
-     }
-    ]
-   },
-   "after": {
-    "issues": {
-     "7": {
-      "events": [],
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": [],
-       "driver": "lean"
-      },
-      "work": {
-       "labels": [
-        {
-         "name": "tehas:awaiting-merge"
-        }
-       ]
-      }
+     },
+     "work": {
+      "labels": [
+       {
+        "name": "tehas:awaiting-merge"
+       }
+      ]
      }
     }
    }
-  },
+  }
+ },
   {
    "case": "a refresh over a stranger's tehas:lean is dropped and says why",
    "settings": {
@@ -2020,7 +1990,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, and takes it off for classic, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, and takes it off for the driver its text would choose, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -2030,68 +2000,58 @@
     ]
    }
   },
-  {
-   "case": "tehas:lean taken off by an allowed account is classic",
-   "queue": [
-    "7"
+        {
+  "case": "tehas:lean taken off by an allowed account is lean",
+  "queue": [
+   "7"
+  ],
+  "label_events": {
+   "7": [
+    "tehas:lean=alice",
+    "-tehas:lean=alice"
+   ]
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
    ],
-   "label_events": {
-    "7": [
-     "tehas:lean=alice",
-     "-tehas:lean=alice"
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "spec": {
-    "7": "Words."
-   }
+   "actions": [
+    {
+     "start": 7
+    }
+   ]
   },
-  {
-   "case": "a stranger's tehas:lean a stranger took off was no choice: it is classic",
-   "queue": [
-    "7"
+  "spec": {
+   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  }
+ },
+        {
+  "case": "a stranger's tehas:lean a stranger took off was no choice: it is lean",
+  "queue": [
+   "7"
+  ],
+  "label_events": {
+   "7": [
+    "tehas:lean=mallory",
+    "-tehas:lean=mallory"
+   ]
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
    ],
-   "label_events": {
-    "7": [
-     "tehas:lean=mallory",
-     "-tehas:lean=mallory"
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "spec": {
-    "7": "Words."
-   }
+   "actions": [
+    {
+     "start": 7
+    }
+   ]
   },
+  "spec": {
+   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  }
+ },
   {
    "case": "tehas:lean an allowed account applied again after a stranger took it off is lean",
    "queue": [
@@ -2120,37 +2080,32 @@
     "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    }
   },
-  {
-   "case": "tehas:lean taken off since, while the labels still list it, is classic",
-   "queue": [
-    "7 tehas:lean"
-   ],
-   "label_events": {
-    "7": [
-     "tehas:lean=alice",
-     "-tehas:lean=alice"
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "spec": {
-    "7": "Words."
-   }
+        {
+  "case": "tehas:lean taken off since, while the labels still list it, is lean",
+  "queue": [
+   "7 tehas:lean"
+  ],
+  "label_events": {
+   "7": [
+    "tehas:lean=alice",
+    "-tehas:lean=alice"
+   ]
   },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7
+    }
+   ]
+  },
+  "spec": {
+   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  }
+ },
   {
    "case": "a retry tick over a person's tehas:ready taken off since still follows the record",
    "world": "parked",
@@ -2260,7 +2215,7 @@
     "actions": [
      {
       "issue": 7,
-      "say": "Retry was asked for and nothing was started: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, and takes it off for classic, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
+      "say": "Retry was asked for and nothing was started: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, and takes it off for the driver its text would choose, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
      }
     ],
     "no_actions": [
@@ -2354,7 +2309,7 @@
        "tehas:ready",
        "tehas:blocked"
       ],
-      "say": "Tehas took `tehas:ready` and `tehas:blocked` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for classic, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` and `tehas:blocked` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -2672,38 +2627,35 @@
     ]
    }
   },
-  {
-   "case": "an issue with no block runs classic when nobody chose lean",
-   "queue": [
-    "7"
-   ],
-   "body": {
-    "7": "A plain body with no block."
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "approved"
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     },
-     {
-      "issue": 7,
-      "remove": [
-       "tehas:ready"
-      ]
-     }
-    ]
-   }
+        {
+  "case": "an issue with no block starts nothing when nobody chose lean: the block is asked for",
+  "queue": [
+   "7"
+  ],
+  "body": {
+   "7": "A plain body with no block."
   },
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "actions": [
+    {
+     "issue": 7,
+     "remove": [
+      "tehas:ready"
+     ]
+    }
+   ],
+   "no_actions": [
+    {
+     "start": 7
+    }
+   ],
+   "log": [
+    "skip #7: its text holds no `pi-spec v1` block for the lean driver to read"
+   ]
+  }
+ },
   {
    "case": "a refresh runs the driver of the start it follows: its body needs no pi-spec v1 block",
    "settings": {
@@ -3366,44 +3318,52 @@
     ]
    }
   },
-  {
-   "case": "under the classic default tehas:classic agrees with it, whoever applied it",
-   "queue": [
-    "7 tehas:classic"
-   ],
-   "label_events": {
-    "7": [
-     "tehas:classic=mallory"
-    ]
-   },
-   "spec": {
-    "7": "Words."
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   }
+        {
+  "case": "a stranger's tehas:classic starts nothing, and the ask comes off",
+  "queue": [
+   "7 tehas:classic"
+  ],
+  "label_events": {
+   "7": [
+    "tehas:classic=mallory"
+   ]
   },
+  "spec": {
+   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "log": [
+    "skip #7: tehas:classic was applied by 'mallory', not an allowed account"
+   ],
+   "actions": [
+    {
+     "issue": 7,
+     "remove": [
+      "tehas:ready"
+     ],
+     "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+    }
+   ],
+   "no_actions": [
+    {
+     "start": 7
+    }
+   ]
+  }
+ },
   {
-   "case": "TEHAS_DRIVER=classic is the classic default: no label gives a start on classic that names its driver",
+   "case": "an empty TEHAS_DRIVER line is the lean default: no label gives a start on lean that names its driver",
    "settings": {
-    "TEHAS_DRIVER": "classic"
+    "TEHAS_DRIVER": ""
    },
    "queue": [
     "7"
    ],
+   "spec": {
+    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+   },
    "expect": {
     "exit": 0,
     "picked": [
@@ -3413,13 +3373,12 @@
      {
       "start": 7,
       "given": "approved",
-      "driver": "classic"
+      "driver": "lean",
+      "driver_by": "default"
      }
     ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
+    "log": [
+     "start #7 on lean: TEHAS_DRIVER=lean and its text holds a pi-spec v1 block"
     ]
    }
   },
@@ -3453,31 +3412,7 @@
     ]
    }
   },
-  {
-   "case": "a classic start leaves needs-human-attention to the cycle's restart",
-   "queue": [
-    "7 needs-human-attention"
-   ],
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "remove": [
-       "tehas:ready"
-      ]
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   }
-  },
+      
   {
    "case": "a lean retry tick takes needs-human-attention off with tehas:question",
    "world": "parked",
@@ -3547,64 +3482,73 @@
     }
    }
   },
-  {
-   "case": "a classic retry tick leaves needs-human-attention on",
-   "world": "parked",
-   "park_q": [
-    "x",
-    " ",
-    " ",
-    "alice"
+            {
+  "case": "a classic retry tick leaves needs-human-attention on",
+  "world": "parked",
+  "park_q": [
+   "x",
+   " ",
+   " ",
+   "alice"
+  ],
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
    ],
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "reply",
-      "remove": [
-       "tehas:question"
-      ]
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "after": {
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [],
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": [],
-       "driver": "lean"
+   "actions": [
+    {
+     "start": 7,
+     "given": "reply",
+     "remove": [
+      "tehas:question"
+     ]
+    }
+   ]
+  },
+  "after": {
+   "asking": [
+    {
+     "number": 7,
+     "labels": [
+      {
+       "name": "needs-human-attention"
+      },
+      {
+       "name": "tehas:question"
+      },
+      {
+       "name": "tehas:lean"
       }
+     ]
+    }
+   ],
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:lean"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:01:00Z"
+      }
+     ],
+     "approval": {
+      "at": "2026-10-01T00:00:00Z",
+      "by": "alice",
+      "how": "approved",
+      "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
+      "links": [],
+      "driver": "classic"
      }
     }
    }
-  },
+  }
+ },
   {
    "case": "TEHAS_DRIVER=lean: a retry tick with no label and a pi-spec v1 block is lean, whatever the last start ran",
    "world": "parked",
@@ -4005,7 +3949,7 @@
    }
   },
   {
-   "case": "the classic default keeps waiting while tehas:lean is on, with TEHAS_DRIVER=classic set",
+   "case": "the lean default waits on the park of a refused lean start while tehas:lean is on, with no TEHAS_DRIVER line",
    "world": "parked",
    "park_q": [
     "x",
@@ -4018,7 +3962,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; take tehas:lean off first, and the answer then starts it on classic"
+     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
     ]
    },
    "after": {
@@ -4058,9 +4002,6 @@
       }
      }
     }
-   },
-   "settings": {
-    "TEHAS_DRIVER": "classic"
    }
   },
   {
@@ -4458,34 +4399,7 @@
     ]
    }
   },
-  {
-   "case": "the classic default asks nothing of the text: a pi-spec v1 block with no label is classic",
-   "queue": [
-    "7"
-   ],
-   "spec": {
-    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ],
-    "log_lacks": [
-     "start #7 on"
-    ]
-   }
-  },
+      
   {
    "case": "TEHAS_DRIVER=lean: a retry tick with no label and no pi-spec v1 block follows the record and runs lean",
    "world": "parked",
@@ -4749,65 +4663,74 @@
    },
    "dry": true
   },
-  {
-   "case": "lean off: no label still gives a classic start",
-   "queue": [
-    "7"
+        {
+  "case": "lean off: no label starts nothing, and the hold says TEHAS_LEAN is off",
+  "queue": [
+   "7"
+  ],
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "actions": [
+    {
+     "issue": 7,
+     "remove": [
+      "tehas:ready"
+     ],
+     "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
+    }
    ],
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "approved"
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "settings": {
-    "TEHAS_LEAN": "off"
-   }
-  },
-  {
-   "case": "lean off: tehas:classic still gives a classic start",
-   "queue": [
-    "7 tehas:classic"
+   "no_actions": [
+    {
+     "start": 7
+    }
    ],
-   "label_events": {
-    "7": [
-     "tehas:classic=mallory"
-    ]
-   },
-   "spec": {
-    "7": "Words."
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "settings": {
-    "TEHAS_LEAN": "off"
-   }
+   "log": [
+    "skip #7: tehas:lean asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"
+   ]
   },
+  "settings": {
+   "TEHAS_LEAN": "off"
+  }
+ },
+        {
+  "case": "lean off: a stranger's tehas:classic starts nothing and the ask comes off",
+  "queue": [
+   "7 tehas:classic"
+  ],
+  "label_events": {
+   "7": [
+    "tehas:classic=mallory"
+   ]
+  },
+  "spec": {
+   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [],
+   "log": [
+    "skip #7: tehas:classic was applied by 'mallory', not an allowed account"
+   ],
+   "actions": [
+    {
+     "issue": 7,
+     "remove": [
+      "tehas:ready"
+     ],
+     "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+    }
+   ],
+   "no_actions": [
+    {
+     "start": 7
+    }
+   ]
+  },
+  "settings": {
+   "TEHAS_LEAN": "off"
+  }
+ },
   {
    "case": "lean off: a retry tick that follows a lean start starts nothing and unticks once",
    "world": "parked",

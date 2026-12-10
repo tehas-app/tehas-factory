@@ -1185,11 +1185,11 @@ fn and_in_the_comment_that_is_used_when_the_question_cannot_be_posted() {
 fn a_lean_start_tehas_work_refused_is_parked_with_what_to_do_and_its_approval_goes() {
     let (w, r, said) = twin("park-lean", lean_refused);
     assert_eq!(r.rc, 0);
-    has(&said, "Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit 78). It does not run classic in its place, and nothing of it ran. The log names what the image lacks. To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, take `tehas:lean` off, then retry;");
+    has(&said, "Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit 78). It does not run classic in its place, and nothing of it ran. The log names what the image lacks. To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, apply `tehas:classic`, then retry;");
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
     has(
         &said,
-        "To run it on classic instead, take `tehas:lean` off this issue, then reply with one of the choices.",
+        "To run it on classic instead, apply `tehas:classic` to this issue, then reply with one of the choices.",
     );
     // One line names the refusal, and no warning of a missing result.
     has(&r.out, "#7: tehas work refused the start before its runner ran (exit 78): the sandbox image cannot run lean as this start asks");

@@ -1,130 +1,130 @@
 {
  "cases": [
-  {
-   "case": "the millwright's tehas:ready on a sub-issue of an epic alice made ready starts it, recorded as her label",
-   "settings": {
-    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
-    "TEHAS_MILLWRIGHT_EPICS": "1"
-   },
-   "snapshot": {
-    "ready": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "tehas:ready"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "tehas-millwright"
-        },
-        "created_at": "2026-10-02T00:00:00Z"
-       }
-      ]
-     },
-     "5": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:00:00Z"
-       },
-       {
-        "event": "unlabeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "tehas-bot"
-        },
-        "created_at": "2026-10-01T00:01:00Z"
-       }
-      ]
-     }
-    }
-   },
-   "work": {
-    "7": {
-     "parent": 5,
+    {
+  "case": "the millwright's tehas:ready on a sub-issue of an epic alice made ready starts it, recorded as her label",
+  "settings": {
+   "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+   "TEHAS_MILLWRIGHT_EPICS": "1"
+  },
+  "snapshot": {
+   "ready": [
+    {
+     "number": 7,
      "labels": [
       {
        "name": "tehas:ready"
       }
      ]
+    }
+   ],
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "tehas-millwright"
+       },
+       "created_at": "2026-10-02T00:00:00Z"
+      }
+     ]
     },
     "5": {
-     "labels": [],
-     "sub_issues_summary": {
-      "total": 3,
-      "completed": 0
-     },
-     "parts": [
-      7
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:00:00Z"
+      },
+      {
+       "event": "unlabeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "tehas-bot"
+       },
+       "created_at": "2026-10-01T00:01:00Z"
+      }
      ]
     }
-   },
-   "body": {
-    "7": "## Plan"
-   },
-   "after": {
-    "issues": {
-     "7": {
-      "edit": {
-       "createdAt": "2026-10-01T02:00:00Z",
-       "author": {
-        "login": "tehas-bot"
-       },
-       "lastEditedAt": "2026-10-01T03:00:00Z",
-       "editor": {
-        "login": "tehas-bot"
-       },
-       "userContentEdits": {
-        "totalCount": 1,
-        "nodes": [
-         {
-          "editedAt": "2026-10-01T03:00:00Z",
-          "editor": {
-           "login": "tehas-bot"
-          }
-         }
-        ]
-       }
-      }
-     }
-    }
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
+   }
+  },
+  "work": {
+   "7": {
+    "parent": 5,
+    "labels": [
      {
-      "start": 7,
-      "by": "alice",
-      "given": "approved",
-      "at": "2026-10-02T00:00:00Z",
-      "verb": "approved on epic #5, labelled by the millwright,",
-      "how": "`tehas:ready` label on epic #5 at 2026-10-01T00:00:00Z, which the millwright carried to this sub-issue"
+      "name": "tehas:ready"
      }
+    ]
+   },
+   "5": {
+    "labels": [],
+    "sub_issues_summary": {
+     "total": 3,
+     "completed": 0
+    },
+    "parts": [
+     7
     ]
    }
   },
+  "body": {
+   "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "edit": {
+      "createdAt": "2026-10-01T02:00:00Z",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "lastEditedAt": "2026-10-01T03:00:00Z",
+      "editor": {
+       "login": "tehas-bot"
+      },
+      "userContentEdits": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "editedAt": "2026-10-01T03:00:00Z",
+         "editor": {
+          "login": "tehas-bot"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "by": "alice",
+     "given": "approved",
+     "at": "2026-10-02T00:00:00Z",
+     "verb": "approved on epic #5, labelled by the millwright,",
+     "how": "`tehas:ready` label on epic #5 at 2026-10-01T00:00:00Z, which the millwright carried to this sub-issue"
+    }
+   ]
+  }
+ },
   {
    "case": "a busy store leaves the millwright's tehas:ready on a sub-issue for the next poll: no label comes off and nothing is said",
    "settings": {
@@ -1752,127 +1752,127 @@
     ]
    }
   },
-  {
-   "case": "a sub-issue a person wrote and the planner rewrote starts too",
-   "settings": {
-    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
-    "TEHAS_MILLWRIGHT_EPICS": "1"
-   },
-   "snapshot": {
-    "ready": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "tehas:ready"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "tehas-millwright"
-        },
-        "created_at": "2026-10-02T00:00:00Z"
-       }
-      ]
-     },
-     "5": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:00:00Z"
-       },
-       {
-        "event": "unlabeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "tehas-bot"
-        },
-        "created_at": "2026-10-01T00:01:00Z"
-       }
-      ]
-     }
-    }
-   },
-   "work": {
-    "7": {
-     "parent": 5,
+    {
+  "case": "a sub-issue a person wrote and the planner rewrote starts too",
+  "settings": {
+   "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+   "TEHAS_MILLWRIGHT_EPICS": "1"
+  },
+  "snapshot": {
+   "ready": [
+    {
+     "number": 7,
      "labels": [
       {
        "name": "tehas:ready"
       }
      ]
+    }
+   ],
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "tehas-millwright"
+       },
+       "created_at": "2026-10-02T00:00:00Z"
+      }
+     ]
     },
     "5": {
-     "labels": [],
-     "sub_issues_summary": {
-      "total": 3,
-      "completed": 0
-     },
-     "parts": [
-      7
-     ]
-    }
-   },
-   "body": {
-    "7": "## Plan"
-   },
-   "after": {
-    "issues": {
-     "7": {
-      "edit": {
-       "createdAt": "2026-10-01T02:00:00Z",
-       "author": {
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
         "login": "alice"
        },
-       "lastEditedAt": "2026-10-01T03:00:00Z",
-       "editor": {
+       "created_at": "2026-10-01T00:00:00Z"
+      },
+      {
+       "event": "unlabeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
         "login": "tehas-bot"
        },
-       "userContentEdits": {
-        "totalCount": 1,
-        "nodes": [
-         {
-          "editedAt": "2026-10-01T03:00:00Z",
-          "editor": {
-           "login": "tehas-bot"
-          }
-         }
-        ]
-       }
+       "created_at": "2026-10-01T00:01:00Z"
       }
-     }
+     ]
     }
-   },
-   "expect": {
-    "picked": [
-     7
-    ],
-    "actions": [
+   }
+  },
+  "work": {
+   "7": {
+    "parent": 5,
+    "labels": [
      {
-      "start": 7,
-      "by": "alice",
-      "given": "approved"
+      "name": "tehas:ready"
      }
+    ]
+   },
+   "5": {
+    "labels": [],
+    "sub_issues_summary": {
+     "total": 3,
+     "completed": 0
+    },
+    "parts": [
+     7
     ]
    }
   },
+  "body": {
+   "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "edit": {
+      "createdAt": "2026-10-01T02:00:00Z",
+      "author": {
+       "login": "alice"
+      },
+      "lastEditedAt": "2026-10-01T03:00:00Z",
+      "editor": {
+       "login": "tehas-bot"
+      },
+      "userContentEdits": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "editedAt": "2026-10-01T03:00:00Z",
+         "editor": {
+          "login": "tehas-bot"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  "expect": {
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "start": 7,
+     "by": "alice",
+     "given": "approved"
+    }
+   ]
+  }
+ },
   {
    "case": "a sub-issue an outsider renamed is refused",
    "settings": {
@@ -1995,127 +1995,127 @@
     ]
    }
   },
-  {
-   "case": "the planner's rename of a sub-issue keeps it startable",
-   "settings": {
-    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
-    "TEHAS_MILLWRIGHT_EPICS": "1"
-   },
-   "snapshot": {
-    "ready": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "tehas:ready"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "renamed",
-        "actor": {
-         "login": "tehas-bot"
-        },
-        "created_at": "2026-10-01T04:00:00Z"
-       },
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "tehas-millwright"
-        },
-        "created_at": "2026-10-02T00:00:00Z"
-       }
-      ]
-     },
-     "5": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:00:00Z"
-       },
-       {
-        "event": "unlabeled",
-        "label": {
-         "name": "tehas:ready"
-        },
-        "actor": {
-         "login": "tehas-bot"
-        },
-        "created_at": "2026-10-01T00:01:00Z"
-       }
-      ]
-     }
-    }
-   },
-   "work": {
-    "7": {
-     "parent": 5,
+    {
+  "case": "the planner's rename of a sub-issue keeps it startable",
+  "settings": {
+   "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+   "TEHAS_MILLWRIGHT_EPICS": "1"
+  },
+  "snapshot": {
+   "ready": [
+    {
+     "number": 7,
      "labels": [
       {
        "name": "tehas:ready"
       }
      ]
+    }
+   ],
+   "issues": {
+    "7": {
+     "events": [
+      {
+       "event": "renamed",
+       "actor": {
+        "login": "tehas-bot"
+       },
+       "created_at": "2026-10-01T04:00:00Z"
+      },
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "tehas-millwright"
+       },
+       "created_at": "2026-10-02T00:00:00Z"
+      }
+     ]
     },
     "5": {
-     "labels": [],
-     "sub_issues_summary": {
-      "total": 3,
-      "completed": 0
-     },
-     "parts": [
-      7
+     "events": [
+      {
+       "event": "labeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "alice"
+       },
+       "created_at": "2026-10-01T00:00:00Z"
+      },
+      {
+       "event": "unlabeled",
+       "label": {
+        "name": "tehas:ready"
+       },
+       "actor": {
+        "login": "tehas-bot"
+       },
+       "created_at": "2026-10-01T00:01:00Z"
+      }
      ]
     }
-   },
-   "body": {
-    "7": "## Plan"
-   },
-   "after": {
-    "issues": {
-     "7": {
-      "edit": {
-       "createdAt": "2026-10-01T02:00:00Z",
-       "author": {
-        "login": "tehas-bot"
-       },
-       "lastEditedAt": "2026-10-01T03:00:00Z",
-       "editor": {
-        "login": "tehas-bot"
-       },
-       "userContentEdits": {
-        "totalCount": 1,
-        "nodes": [
-         {
-          "editedAt": "2026-10-01T03:00:00Z",
-          "editor": {
-           "login": "tehas-bot"
-          }
-         }
-        ]
-       }
-      }
+   }
+  },
+  "work": {
+   "7": {
+    "parent": 5,
+    "labels": [
+     {
+      "name": "tehas:ready"
      }
-    }
+    ]
    },
-   "expect": {
-    "picked": [
+   "5": {
+    "labels": [],
+    "sub_issues_summary": {
+     "total": 3,
+     "completed": 0
+    },
+    "parts": [
      7
     ]
    }
   },
+  "body": {
+   "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+  },
+  "after": {
+   "issues": {
+    "7": {
+     "edit": {
+      "createdAt": "2026-10-01T02:00:00Z",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "lastEditedAt": "2026-10-01T03:00:00Z",
+      "editor": {
+       "login": "tehas-bot"
+      },
+      "userContentEdits": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "editedAt": "2026-10-01T03:00:00Z",
+         "editor": {
+          "login": "tehas-bot"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  "expect": {
+   "picked": [
+    7
+   ]
+  }
+ },
   {
    "case": "a sub-issue changed after the millwright's label waits for a new one",
    "settings": {

@@ -74,6 +74,15 @@ fn after_a_parked_refresh_tehas_ready_does_what_the_park_said_nothing_while_the_
     prs("CLOSED");
     pull(&w, |p| p["state"] = "CLOSED".into());
     let _ = std::fs::remove_file(refresh_dir(&w).join("7.json"));
+    // The one driver reads its `pi-spec v1` block from the text before a
+    // fresh start: the issue of this host has it, as any issue whose cycle
+    // starts must have.
+    w.fx_json(
+        "edit-7.json",
+        &serde_json::json!({"data": {"repository": {"issue": {
+            "lastEditedAt": null, "editor": null,
+            "body": common::with_spec("Words.")}}}}),
+    );
     w.poll();
     assert_eq!(w.started(), "7 ");
     assert_eq!(said_no_refresh(&w), 1);

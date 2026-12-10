@@ -11,10 +11,13 @@ use tehas_core::question::question_marker;
 
 const READ: &str = "Read the old export.";
 const TITLE: &str = "Faster search";
-/// sha256 of the empty text, from `printf '' | sha256sum`.
-const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-/// From `printf 'Read the old export.\nWrite the new store.\n' | sha256sum`.
-const TWO_LINES: &str = "a808f01e41324ffa42d2ca8197d75f592406d55175ce073c8f019f1da676e2c2";
+/// The block lean reads to choose its driver. A text without it is refused.
+const SPEC: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
+
+/// `text` with the pi-spec block lean needs to start the issue.
+fn lean(text: &str) -> String {
+    format!("{text}\n\n{SPEC}")
+}
 
 /// GitHub's answer for the issue has `text` as its body.
 fn text_is(w: &World, text: &str) {
@@ -34,11 +37,12 @@ fn taken(w: &World, body: &str) -> bool {
 /// A poll that starts the issue, then the check at the start.
 fn starts_on(name: &str, text: &str) {
     let w = World::new(name);
-    text_is(&w, text);
+    let body = lean(text);
+    text_is(&w, &body);
     let r = w.poll();
     assert_eq!((r.rc, w.started().as_str()), (0, "7 "), "{}", r.out);
-    assert!(taken(&w, text), "{}", w.approval(".", 7));
-    assert!(!taken(&w, &format!("{text} More.")));
+    assert!(taken(&w, &body), "{}", w.approval(".", 7));
+    assert!(!taken(&w, &format!("{body} More.")));
 }
 
 #[test]
@@ -69,23 +73,17 @@ fn start_takes_a_plain_text() {
 
 #[test]
 fn start_records_the_lf_sum_of_a_crlf_body() {
-    for (name, text, sum) in [
-        (
-            "it-5",
-            "Read the old export.\r\nWrite the new store.\r\n",
-            TWO_LINES,
-        ),
-        (
-            "it-6",
-            "Read the old export.\nWrite the new store.\n",
-            TWO_LINES,
-        ),
-        ("it-7", "", EMPTY),
+    for (name, text) in [
+        ("it-5", "Read the old export.\r\nWrite the new store.\r\n"),
+        ("it-6", "Read the old export.\nWrite the new store.\n"),
+        ("it-7", ""),
     ] {
         starts_on(name, text);
         let w = World::new(name);
-        text_is(&w, text);
+        let body = lean(text);
+        text_is(&w, &body);
         w.poll();
+        let sum = tehas_core::sum::sha256_hex(body.replace('\r', "").as_bytes());
         assert_eq!(w.approval(".body_sha256", 7), sum, "{name}");
     }
 }
@@ -105,7 +103,7 @@ fn host(name: &str, approved: &str, now: &str) -> World {
 }
 
 fn host_goes(kind: &str) {
-    let text = format!("{READ}\n\n{}", question_marker(kind, 7, 1));
+    let text = lean(&format!("{READ}\n\n{}", question_marker(kind, 7, 1)));
     let w = host(&format!("it-8-{kind}"), &text, &text);
     assert_eq!(w.started(), "7 ");
     assert!(taken(&w, &text));

@@ -834,73 +834,74 @@
     }
    }
   },
-  {
-   "case": "a cycle a provider outage parked starts again once, without a tick, and the issue is told",
-   "world": "parked",
-   "park_q": [
-    " ",
-    " ",
-    " ",
-    ""
-   ],
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "owed": [
-     {
-      "issue": 7,
-      "started_at": 1767232800,
-      "started_by": "alice"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      }
-     }
-    }
+      {
+  "case": "a cycle a provider outage parked starts again once, without a tick, and the issue is told",
+  "world": "parked",
+  "park_q": [
+   " ",
+   " ",
+   " ",
+   ""
+  ],
+  "snapshot": {
+   "ready": [],
+   "endpoint": {
+    "end": "main"
    },
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "issue": 7,
-      "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
-     },
-     {
-      "start": 7,
-      "by": "alice",
-      "given": "outage-retry",
-      "how": "start of the cycle a provider outage parked",
-      "remove": [
-       "tehas:question"
+   "owed": [
+    {
+     "issue": 7,
+     "started_at": 1767232800,
+     "started_by": "alice"
+    }
+   ],
+   "issues": {
+    "7": {
+     "view": {
+      "state": "OPEN",
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       }
       ]
      }
-    ],
-    "no_actions": []
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2026-01-01T01:00:00Z",
-     "body": "Words."
     }
    }
   },
+  "expect": {
+   "exit": 0,
+   "picked": [
+    7
+   ],
+   "actions": [
+    {
+     "issue": 7,
+     "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
+    },
+    {
+     "start": 7,
+     "by": "alice",
+     "given": "outage-retry",
+     "how": "start of the cycle a provider outage parked",
+     "remove": [
+      "tehas:question",
+      "needs-human-attention"
+     ]
+    }
+   ],
+   "no_actions": []
+  },
+  "approved": {
+   "7": {
+    "by": "alice",
+    "at": "2026-01-01T01:00:00Z",
+    "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+   }
+  }
+ },
   {
    "case": "a park that asks for no retry starts nothing and stays",
    "world": "parked",

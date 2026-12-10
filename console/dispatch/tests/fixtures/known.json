@@ -198,7 +198,7 @@
         "issues": {
           "8": {
             "edit": {
-              "rawBody": ""
+              "rawBody": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
             }
           }
         }
@@ -217,7 +217,7 @@
           },
           "8": {
             "edit": {
-              "rawBody": ""
+              "rawBody": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
             }
           }
         }

@@ -16,7 +16,10 @@ use tehas_dispatch::{decide, Decision, Settings, Snapshot};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, BoardAsk, Bound, Caller, Depth, Scope, Site, WorkItem};
 
-const READ: &str = "Read the old export.\nWrite the new store.";
+/// The text of the issue: a host's approval starts its cycle, so under the
+/// one driver the text carries the `pi-spec v1` block the driver reads.
+const READ: &str = "Read the old export.\nWrite the new store.\n\n\
+                    ```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 
 fn page() -> Open {
     let marker = tehas_core::question::question_marker("park", 7, 1);
