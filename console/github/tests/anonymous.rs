@@ -499,6 +499,28 @@ fn a_limit_with_no_readable_reset_holds_the_budget_for_a_minute() {
     }
 }
 
+/// The shapes of a limit whose time is not a reset of a spent budget are
+/// `Spent` too, so their words must hold for them: a 429 with no rate
+/// headers is held for the floor, a minute, and a secondary limit with a
+/// budget left (remaining 37) is held for its `retry-after`, 30 seconds
+/// (tehas-app/tehas-factory#4427).
+#[test]
+fn a_limit_that_is_no_spent_budget_is_spent_until_its_own_time() {
+    for (case, until) in [("bare-429", 1_795_530_060), ("retry-after", 1_795_530_030)] {
+        let stub = Stub::synthetic(&format!("github-anonymous-{case}"), case);
+        let site = site(REPO, &stub, Arc::new(MemoryLedger::new()));
+        let mut h = site.code_host(&Actor::Anonymous, CALLER).unwrap();
+        assert_eq!(
+            h.releases(ALL_MAX).err(),
+            Some(Outcome::Spent {
+                pool: Pool::Calls,
+                until: At::new(until),
+            }),
+            "{case}"
+        );
+    }
+}
+
 /// A spent budget cannot be made on demand, so the case is synthetic. Its
 /// reset is 174168 s off: the budget is held for an hour, the most any
 /// server's reset or `retry-after` holds it.

@@ -420,20 +420,32 @@ fn said_of(fault: fake::Fault) -> String {
     world.gh_releases("cli/cli").unwrap_err()
 }
 
+/// Every limit on an anonymous read is said in the same words, which hold
+/// for each shape the handle answers `Spent` with: a spent budget with
+/// GitHub's reset, the floor of a 429 with no rate headers, a secondary
+/// limit's `retry-after` with a budget left, and a far reset held to the
+/// hour. None of them is said as a spent budget that resets, and none as a
+/// timeout (tehas-app/tehas-factory#4427).
 #[test]
-fn a_spent_anonymous_budget_is_named_with_when_it_resets() {
-    // GitHub's reset of the address's budget, as the handle reads it from
-    // the answer's rate headers: the pins name it, never a timeout.
-    let until = tehas_ports::At::new(1_796_917_347);
-    let spent = fake::Fault::Spent {
-        pool: tehas_ports::Pool::Calls,
-        until,
-    };
-    assert_eq!(
-        said_of(spent),
-        "cannot read cli/cli: the anonymous budget of this address is spent; \
-         it resets at 2026-12-10T15:42:27Z"
-    );
+fn any_limit_on_an_anonymous_read_is_said_in_neutral_words() {
+    for (until, at) in [
+        (1_796_917_347, "2026-12-10T15:42:27Z"),
+        (1_795_530_060, "2026-11-24T14:21:00Z"),
+        (1_795_530_030, "2026-11-24T14:20:30Z"),
+        (1_795_533_600, "2026-11-24T15:20:00Z"),
+    ] {
+        let spent = fake::Fault::Spent {
+            pool: tehas_ports::Pool::Calls,
+            until: tehas_ports::At::new(until),
+        };
+        assert_eq!(
+            said_of(spent),
+            format!(
+                "cannot read cli/cli: GitHub limits reads from this address \
+                 with no credential; try again after {at}"
+            )
+        );
+    }
 }
 
 #[test]

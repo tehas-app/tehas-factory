@@ -308,13 +308,17 @@ struct Curl<'a> {
 }
 
 /// One code host read that did not answer, in our words. The handle reads
-/// without a credential, so a spent budget is the anonymous budget of
-/// this address, named with when it resets, as the answer's rate headers
-/// gave it.
+/// without a credential, so a limit is GitHub's on this address, said with
+/// the time the handle holds it out to. That time is GitHub's reset only
+/// for a spent budget that gave one; for a secondary limit it is its
+/// `retry-after`, for a limit that named no time the adapter's floor of a
+/// minute, and a far reset is held to the hour. The outcome does not carry
+/// which, so the words hold for each: never a budget spent, never a reset
+/// (tehas-app/tehas-factory#4427).
 fn cannot(repo: &str, o: &Outcome) -> String {
     let why = match o {
         Outcome::Spent { until, .. } => format!(
-            "the anonymous budget of this address is spent; it resets at {}",
+            "GitHub limits reads from this address with no credential; try again after {}",
             tehas_core::time::iso(until.secs())
         ),
         _ => o.line().to_string(),
