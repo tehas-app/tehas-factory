@@ -744,6 +744,8 @@ enum Probe {
     ChangesWithBodies,
     /// A remote to fetch, at read scope.
     Remote,
+    /// A remote to push, at full scope.
+    PushRemote,
     /// The tickets closed since the epoch, the one request both closed
     /// since laws ask first.
     ClosedSince,
@@ -927,6 +929,10 @@ impl Probe {
                 .code_host(&Actor::Ours(Scope::Read), C)
                 .and_then(|mut h| h.remote(Access::Fetch))
                 .map(drop),
+            Probe::PushRemote => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.remote(Access::Push))
+                .map(drop),
             Probe::ClosedSince => s
                 .tickets(&full(), C)
                 .and_then(|mut h| h.closed_since(&Filter::default(), At::new(0), b(50)))
@@ -1072,6 +1078,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
     ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
+    ("pin", L("another_projects_id_gives_no_push_remote"), Why::NotServed(NO_READER), &[P::PushRemote]),
     ("cites", L("a_link_is_the_items_own"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket, P::Text]),
     ("tickets", L("a_ticket_names_its_target_as_targets_does"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
     ("history", L("oldest_first"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
@@ -1431,6 +1438,11 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             Why::NotServed("tehas-app/tehas-plugin-github#57"),
         ),
         ("lists", "last_n_is_never_cut", Why::Last),
+        (
+            "pin",
+            "another_projects_id_gives_no_push_remote",
+            Why::NotServed("tehas-app/tehas-plugin-github#57"),
+        ),
     ];
     for (group, law, why) in ruled_rows {
         let row = NOT_RUN
@@ -1718,6 +1730,87 @@ fn an_unrecorded_sample_line_stands_only_over_its_own_misses() {
     assert_eq!(listed.len(), 59);
 }
 
+/// Every law of `tehas_ports::laws`, read from its source, has a line:
+/// its group's test asks it by name (where a law of [`NOT_RUN`] is not
+/// run), a row of [`NOT_RUN`] names it, or its group's test names it not
+/// run under the host's wiring (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
+/// Two public functions of the module are no law of their own and have
+/// no line, each for its reason. A law added to the ports with no line
+/// fails here, with no component.
+#[test]
+fn every_law_of_the_ports_has_a_line() {
+    const NO_LINE: &[(&str, &str, &str)] = &[
+        (
+            "ledger",
+            "all",
+            "the four ledger laws together, each with a line of its own",
+        ),
+        (
+            "marks",
+            "factory_marks",
+            "a helper giving the factory's marks, which the marks test reads",
+        ),
+    ];
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let read =
+        |at: PathBuf| fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+    let ports = read(root.join("../ports/src/laws.rs"));
+    let ours = read(root.join("src/host/plugin_laws_tests.rs"));
+    let mut group = "";
+    let mut every = Vec::new();
+    for (at, line) in ports.lines().enumerate() {
+        if let Some(rest) = line.strip_prefix("pub mod ") {
+            group = rest.trim_end_matches(" {");
+        }
+        let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
+            continue;
+        };
+        let name = rest.split(['(', '<']).next().unwrap_or_default();
+        let after: String = ports.lines().skip(at).collect::<Vec<_>>().join("\n");
+        let signature = after.split('{').next().unwrap_or_default().trim_end();
+        every.push((group, name, signature.ends_with("-> Law")));
+    }
+    assert!(every.len() > 100, "{} laws read", every.len());
+    let mut lines = Vec::new();
+    for (group, name, law) in &every {
+        let excepted = NO_LINE.iter().any(|(g, n, _)| g == group && n == name);
+        assert!(*law || excepted, "{group}::{name}: no law and no reason");
+        let test = format!("\nfn {group}_laws() {{\n");
+        let body = ours
+            .split_once(test.as_str())
+            .and_then(|(_, b)| b.split("\n}\n").next())
+            .unwrap_or_else(|| panic!("{group}: no test"));
+        let asked = body.contains(&format!("\"{name}\"")) || body.contains(&format!("\"{name} "));
+        let row = NOT_RUN
+            .iter()
+            .any(|(of, named, ..)| of == group && matches!(named, Named::Law(l) if l == name));
+        assert!(
+            !(excepted && (asked || row)),
+            "{group}::{name}: has a line and a reason for none"
+        );
+        if !(asked || row || excepted) {
+            lines.push(format!("{group}::{name}"));
+        }
+    }
+    assert!(lines.is_empty(), "laws with no line: {lines:?}");
+    for (group, name, _) in NO_LINE {
+        assert!(
+            every.iter().any(|(g, n, _)| g == group && n == name),
+            "{group}::{name}: no such function"
+        );
+    }
+    for (group, wiring) in [
+        ("identity", "NO_TOKENS"),
+        ("health", "NO_WIRING"),
+        ("ledger", "NO_LEDGER"),
+    ] {
+        let test = format!("\nfn {group}_laws() {{\n");
+        let body = ours.split_once(test.as_str()).map(|(_, b)| b).unwrap_or("");
+        let body = body.split("\n}\n").next().unwrap_or("");
+        assert!(body.contains(&format!(", {wiring})")), "{group}: {wiring}");
+    }
+}
+
 // The fixtures, named from the recorded project where it has the item.
 
 fn full() -> Actor {
@@ -1797,7 +1890,8 @@ fn sum(hex: &str, len: u64) -> Sum {
     }
 }
 
-/// The file `VERSION` holding `2.0.0\n`, under its true sum.
+/// The file `VERSION` holding `2.0.0\n`, under its true sum. No recording
+/// holds it: a write's input, not recorded.
 fn version_file() -> (Held, Vec<(RepoPath, Sum)>) {
     let s = sum(
         "c28fcca53637bc88e124af1725df13cb98c69dedefd62fb3cdbe1cdb6b760624",
@@ -1809,6 +1903,8 @@ fn version_file() -> (Held, Vec<(RepoPath, Sum)>) {
     )
 }
 
+/// A proposal of `files` on the branch `name`. No recording holds it: a
+/// write's input, not recorded.
 fn proposal(name: &str, files: &[(RepoPath, Sum)]) -> Proposal {
     Proposal {
         base: head(),
@@ -1827,6 +1923,8 @@ fn proposal(name: &str, files: &[(RepoPath, Sum)]) -> Proposal {
     }
 }
 
+/// A release to make. No recording holds it: a write's input, not
+/// recorded.
 fn release() -> NewRelease {
     NewRelease {
         tag: tag("v1.0.0"),
@@ -1914,6 +2012,8 @@ fn tickets_laws() {
                 h.as_mut(),
                 &k(7),
                 &Mark::Project(MarkName::new("bug").unwrap()),
+                // The new name defect, which no recording holds: a
+                // write's input, not recorded.
                 &Mark::Project(MarkName::new("defect").unwrap()),
                 b(50),
                 &mut || {},
@@ -1991,6 +2091,9 @@ fn tickets_laws() {
     });
     score.law("an_account_that_cannot_be_assigned_is_refused", || {
         let mut h = open!("tickets", tw());
+        // Ticket 7, tests/recorded/issue-7/issue.json. The account
+        // id-mallory, which no recording holds: absent on purpose, the law
+        // asks for what is not there (an account that cannot be assigned).
         laws::tickets::an_account_that_cannot_be_assigned_is_refused(
             h.as_mut(),
             &k(7),
@@ -2092,6 +2195,9 @@ fn code_host_laws() {
             h.as_mut(),
             &at,
             "build",
+            // The status deploy, which no recording holds (the statuses
+            // at the head are empty): feeds a law not run, the checks are
+            // not served, tehas-app/tehas-factory#4602.
             "deploy",
         )
     });
@@ -2100,12 +2206,16 @@ fn code_host_laws() {
         laws::code_host::branch_checks_are_the_branch_then_its_checks(
             h.as_mut(),
             &branch("main"),
+            // The branch gone/branch, which no recording holds: absent on
+            // purpose, the law asks for what is not there.
             &branch("gone/branch"),
             "build",
         )
     });
     score.law("a_change_gives_its_reviews_and_notes", || {
         let mut h = open!("code_host", c());
+        // The review and note of change 21, their texts, place and time,
+        // which no recording holds: feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
         let when = At::new(1_767_225_600);
         laws::code_host::a_change_gives_its_reviews_and_notes(
             h.as_mut(),
@@ -2129,6 +2239,8 @@ fn code_host_laws() {
         laws::code_host::may_write_never_guesses_a_name_it_does_not_know(
             h.as_mut(),
             &Login::new("alice"),
+            // The login nobody-here, which no recording holds: absent on
+            // purpose, the law asks for what is not there.
             &Login::new("nobody-here"),
         )
     });
@@ -2305,6 +2417,9 @@ fn blueprints_laws() {
             bp(7),
             c.as_mut(),
             cn(21),
+            // No recording holds an author's relation: feeds a law not
+            // run, a read the plugin does not serve at rc.5,
+            // tehas-app/tehas-factory#4603.
             Relation::Collaborator,
         )
     });
@@ -2315,6 +2430,10 @@ fn blueprints_laws() {
     });
     score.law("several_edits_are_each_ones", || {
         let mut h = open!("blueprints", bl());
+        // Blueprints 7 and 8, tests/recorded/issue-7/issue.json and
+        // tests/recorded/issue-8/issue.json. Blueprint 9999 and the
+        // comment no-such-comment, which no recording holds: absent on
+        // purpose, the law asks for what is not there.
         laws::blueprints::several_edits_are_each_ones(
             h.as_mut(),
             &[bp(7), bp(8), bp(9999), bp(7)],
@@ -2327,6 +2446,8 @@ fn blueprints_laws() {
         laws::blueprints::an_attachment_has_a_link_and_a_pasted_one_no_name(
             h.as_mut(),
             bp(7),
+            // The file plan.pdf, which no recording holds: feeds a law not
+            // run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
             &["plan.pdf"],
             1,
         )
@@ -2341,6 +2462,8 @@ fn blueprints_laws() {
             h.as_mut(),
             other.as_mut(),
             bp(7),
+            // The comments ours and theirs, which no recording holds:
+            // feeds a law not run, the write handles refuse at their opening, tehas-app/tehas-plugin-github#56.
             &CommentId::new("ours"),
             &[CommentId::new("theirs")],
         )
@@ -2473,6 +2596,10 @@ fn search_laws() {
             |words, within| h.search(words, within, None, n32(50)),
             |d: &TicketDigest| d.title.as_str(),
             |d: &TicketDigest| d.title.clone(),
+            // The word alpha, tests/recorded/search/alpha-titles/page-1.json.
+            // The words alpha docs, which no recording holds: feeds a law
+            // not run, the host gives no words for this route yet,
+            // tehas-app/tehas-factory#4606.
             &["alpha", "alpha docs"],
         )
     });
@@ -2519,7 +2646,9 @@ fn markers_laws() {
     // text answers with: an unreadable blocked marker, a good one,
     // another unreadable, then the hold cleared. The old fixture named
     // only the hold cleared, an order with no marker on each side of a
-    // good one, which fails the law before it reads.
+    // good one, which fails the law before it reads. No recording holds
+    // this order (blueprint 7's text is not recorded): feeds a law not
+    // run, a blueprint's text is not served, tehas-app/tehas-plugin-github#58.
     let order = vec![
         Marker::Unreadable {
             kind: MarkerKind::Blocked,
@@ -2565,6 +2694,10 @@ fn scopes_laws() {
     let mut score = Score::new("scopes", &laws, Some(s));
     let by = |scope| Actor::Ours(scope);
     let head = head();
+    // The tag v2.0.0, the release, the proposal and the files below, the
+    // status tehas/verify, the file abc, the asset tehas.tar.gz and the
+    // new ticket, which no recording holds: each a write's input, not
+    // recorded.
     score.law("an_agent_makes_no_file_write_and_no_push", || {
         let mut h = open!("scopes", s.code_host_writes(&by(Scope::Agent), C));
         let (blobs, files) = version_file();
@@ -2666,6 +2799,9 @@ fn anonymous_laws() {
     let s = host.site.as_ref();
     let mut score = Score::new("anonymous", &laws, Some(s));
     score.law("reads_public_releases_and_writes_nothing", || {
+        // The tag v1.1.0, tests/recorded/releases/fixture/tags.json. The
+        // asset tehas.tar.gz and the commit `head` on this host, which no
+        // recording holds: feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
         laws::anonymous::reads_public_releases_and_writes_nothing(
             s,
             C,
@@ -2686,6 +2822,8 @@ fn pin_laws() {
     let mut score = Score::new("pin", &laws, Some(s));
     score.law("facts_give_the_projects_id", || {
         let mut h = open!("pin", s.code_host(&full(), C));
+        // The id R_widget, which no recording holds: feeds a law not run,
+        // the facts are not served, tehas-app/tehas-factory#4601.
         laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("R_widget"))
     });
     // Ticket 7, tests/recorded/issue-7/issue.json; the label
@@ -2704,6 +2842,9 @@ fn pin_laws() {
     score.law("another_projects_id_writes_nothing", || {
         laws::pin::another_projects_id_writes_nothing(s, C, &aimed)
     });
+    score.law("another_projects_id_gives_no_push_remote", || {
+        laws::pin::another_projects_id_gives_no_push_remote(s, C)
+    });
     score.end();
 }
 
@@ -2715,6 +2856,9 @@ fn identity_laws() {
     let mut score = Score::new("identity", &laws, Some(s));
     score.law("an_accounts_spellings_fold_to_one_login", || {
         let mut h = open!("identity", s.identity(&full(), C));
+        // The logins tehas-app and tehas-app[bot],
+        // tests/recorded/identity/login-*.json. The spellings Tehas-App and
+        // app/tehas-app, which no recording holds: feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
         laws::identity::an_accounts_spellings_fold_to_one_login(
             h.as_mut(),
             &[
@@ -2728,6 +2872,9 @@ fn identity_laws() {
     score.law(
         "a_failure_is_never_standing_none (signed out person)",
         || {
+            // The person p1 and the account id-mallory, which no recording
+            // holds: absent on purpose, the law asks for what is not
+            // there (a signed out person's handle fails before it reads).
             let mut h = open!(
                 "identity",
                 s.identity(&Actor::Person(PersonKey::new("p1")), C)
@@ -2740,6 +2887,8 @@ fn identity_laws() {
     );
     score.law("standings_are_ranked", || {
         let mut h = open!("identity", s.identity(&full(), C));
+        // The account id-alice, which no recording holds (alice's standing
+        // is recorded under her login and number): feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
         laws::identity::standings_are_ranked(
             h.as_mut(),
             &[(AccountId::new("id-alice"), Standing::Admin)],
