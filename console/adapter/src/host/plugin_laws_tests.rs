@@ -21,9 +21,11 @@
 //! refused; and the requests the component asked) and fails if any law
 //! or sample it ran failed. The table holds the plugin's refusals, the
 //! host's missing words (the routes whose variables the host does not
-//! fill yet, each call refused by the gate with nothing sent) and the
-//! reads the plugin does not serve at this release (each under the issue
-//! of its row of the plugin's own list), each asserted to refuse.
+//! fill yet, each call refused by the gate with nothing sent, and the
+//! cursor word, each sample answered exactly from its first page alone)
+//! and the reads the plugin does not serve at this release (each under
+//! the issue of its row of the plugin's own list), each asserted to
+//! refuse.
 //!
 //! The table the gate begins each call with is the plugin's own route
 //! table as it ships, with the harness's own `methods` map beside it
@@ -625,7 +627,10 @@ enum Why {
     /// The plugin serves no blueprint's text, which the markers are read in.
     MarkerText,
     /// The host gives no words for the route of the call: its gate
-    /// refuses the request before any send.
+    /// refuses the request before any send. It covers the cursor word
+    /// too: the host fills no cursor of a paged read, so a sample whose
+    /// point is on a later page is answered from its first page alone,
+    /// and no later page is asked.
     HostWords,
     /// A read the plugin does not serve at this release, under the issue
     /// of its row in the plugin's own list of what it does not serve.
@@ -927,6 +932,10 @@ enum Named {
     Last,
     /// The samples of the file at these places, counted from 0.
     Samples(&'static [usize]),
+    /// The samples of the file at these places, counted from 0, whose
+    /// point is on a later page the host gives no cursor word to ask:
+    /// each answered exactly its outcome here from its first page alone.
+    FirstPage(&'static [(usize, Outcome)]),
     /// Every sample whose call asked only requests the recordings do not
     /// hold, and was answered unavailable with nothing sent.
     Unrecorded,
@@ -942,11 +951,14 @@ use Probe as P;
 /// call of its row is refused (`Score::refuses`): refused invalid by the
 /// host's gate with nothing sent for the host's missing words, refused
 /// unsupported for every other reason. A sample is not run only where its
-/// own call is refused so, or, for a sample whose requests are not
-/// recorded, where the wire missed each of them: so a line not run never
-/// stands over a read the plugin serves and the host fills. Every other
-/// law and sample runs. The laws the host's own wiring keeps from a
-/// socket stay outside it (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
+/// own call is refused so; for a sample whose point is on a page the host
+/// gives no cursor word to ask, where its call answers exactly the row's
+/// outcome with one request sent, its first page; or, for a sample whose
+/// requests are not recorded, where the wire missed each of them: so a
+/// line not run never stands over a read the plugin serves and the host
+/// fills. Every other law and sample runs. The laws the host's own wiring
+/// keeps from a socket stay outside it (`NO_TOKENS`, `NO_WIRING`,
+/// `NO_LEDGER`).
 #[rustfmt::skip]
 const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
@@ -969,6 +981,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("a_closed_proposal_opens_anew"), Why::Writes, &[P::CodeHostWrites]),
     ("code_host", L("takeover_by_shape"), Why::Writes, &[P::CodeHostWrites]),
     ("lists", L("more_is_exact"), Why::Last, &[P::Last]),
+    ("lists", L("last_n_is_never_cut"), Why::Last, &[P::Last]),
     ("blueprints", L("only_its_own_comment_is_edited"), Why::Writes, &[P::BlueprintWrites]),
     ("blueprints", L("an_edit_moves_the_revision"), Why::Writes, &[P::BlueprintWrites]),
     ("marks", L("prepare_one_makes_the_mark_held"), Why::Writes, &[P::TicketWrites]),
@@ -1038,6 +1051,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("samples/blueprints-search", Named::Samples(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]), Why::HostWords, &[]),
     ("samples/code-host-activity", Named::Samples(&[0, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13]), Why::HostWords, &[]),
     ("samples/tickets-labels", Named::Samples(&[0, 1, 2]), Why::HostWords, &[]),
+    ("samples/code-host-changes", Named::FirstPage(&[(10, Outcome::Refused(Refusal::Unsupported)), (18, Outcome::Unread(Unread::Cut))]), Why::HostWords, &[]),
     ("samples", Named::Unrecorded, Why::Unrecorded, &[]),
 ];
 
@@ -1166,14 +1180,18 @@ impl<'a> Score<'a> {
         let last = matches!(window, Some(Window::Last(_)));
         let at = name.split(' ').next().and_then(|i| i.parse::<usize>().ok());
         let listed = self.rows().find_map(|(_, named, why, _)| match named {
-            Named::Every => Some(*why),
-            Named::Last if last => Some(*why),
-            Named::Samples(these) if at.is_some_and(|i| these.contains(&i)) => Some(*why),
+            Named::Every => Some((*why, None)),
+            Named::Last if last => Some((*why, None)),
+            Named::Samples(these) if at.is_some_and(|i| these.contains(&i)) => Some((*why, None)),
+            Named::FirstPage(these) => at
+                .and_then(|i| these.iter().find(|(j, _)| *j == i))
+                .map(|(_, want)| (*why, Some(want))),
             _ => None,
         });
         let asked = self.log.since(from);
         let refused = match listed {
-            Some(Why::HostWords) => host_refused(&got, &asked),
+            Some((_, Some(want))) => first_page_alone(&got, want, &asked),
+            Some((Why::HostWords, None)) => host_refused(&got, &asked),
             _ => matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
         };
         let missed = !asked.is_empty() && asked.iter().all(|a| a.starts_with("miss "));
@@ -1184,8 +1202,8 @@ impl<'a> Score<'a> {
         let got = format!("{got:?}");
         let got: String = got.chars().take(300).collect();
         match listed {
-            Some(why) if refused => self.line(name, "not run", &why.line(), from),
-            Some(why) => {
+            Some((why, _)) if refused => self.line(name, "not run", &why.line(), from),
+            Some((why, _)) => {
                 let what = format!("listed not run ({why:?}) but got {got}");
                 self.line(name, "fail", &what, from);
             }
@@ -1214,6 +1232,14 @@ fn host_refused<T>(got: &Got<T>, asked: &[String]) -> bool {
     matches!(got, Err(Outcome::Refused(Refusal::Invalid)))
         && !asked.is_empty()
         && asked.iter().all(|a| a.starts_with("refused Rule::Route "))
+}
+
+/// Whether `got` is the outcome `want` of a sample read from its first
+/// page alone: the one request asked is a send the recordings answered,
+/// their first page of the read, so no later page was asked, sent, held
+/// or refused.
+fn first_page_alone<T>(got: &Got<T>, want: &Outcome, asked: &[String]) -> bool {
+    got.as_ref().err() == Some(want) && matches!(asked, [one] if one.starts_with("hit "))
 }
 
 /// The table names the reasons and issues of the ruling alone, each row
@@ -1298,6 +1324,49 @@ fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
             .line()
             .starts_with("a read the plugin does not serve at rc.5 "));
     }
+}
+
+/// A sample line not run for the host's missing cursor word stands only
+/// over its row's exact outcome read from one send, its first page: a
+/// second page sent, missed, held or refused, no send, or any other
+/// answer runs the sample. Each such row is of the host's missing words.
+#[test]
+fn a_first_page_line_stands_only_over_its_exact_answer_and_one_send() {
+    let cut = Outcome::Unread(Unread::Cut);
+    let unsupported = Outcome::Refused(Refusal::Unsupported);
+    let first = "hit POST api /q PullsList".to_string();
+    let second = "hit POST api /q PullsList".to_string();
+    let missed = "miss POST api /q {}".to_string();
+    let gate = "refused Rule::Route POST api /q PullsList".to_string();
+    let held = "held POST api /q PullsList".to_string();
+    let got_cut: Got<()> = Err(cut.clone());
+    let got_unsupported: Got<()> = Err(unsupported.clone());
+    let one = std::slice::from_ref(&first);
+    assert!(first_page_alone(&got_cut, &cut, one));
+    assert!(first_page_alone(&got_unsupported, &unsupported, one));
+    assert!(!first_page_alone(&got_cut, &unsupported, one));
+    assert!(!first_page_alone(&got_unsupported, &cut, one));
+    assert!(!first_page_alone(&Ok(()), &cut, one));
+    assert!(!first_page_alone(&got_cut, &cut, &[]));
+    for later in [second, missed.clone(), gate, held] {
+        assert!(!first_page_alone(&got_cut, &cut, &[first.clone(), later]));
+    }
+    assert!(!first_page_alone(&got_cut, &cut, &[missed]));
+    let rows = NOT_RUN
+        .iter()
+        .filter(|(_, named, ..)| matches!(named, Named::FirstPage(_)));
+    let mut named = 0;
+    for (of, place, why, _) in rows {
+        assert_eq!(
+            *why,
+            Why::HostWords,
+            "{of}: a first page row is of the host's words"
+        );
+        if let Named::FirstPage(these) = place {
+            named += these.len();
+        }
+    }
+    assert_eq!(named, 2, "the first page rows name samples 10 and 18 alone");
 }
 
 // The fixtures, named from the recorded project where it has the item.
