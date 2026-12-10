@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugin.schema.json",
   "title": "tehas plugin --json",
-  "description": "What tehas plugin --json prints, version 1: each plugin of TEHAS_PLUGINS, its pin, what is granted at the pin and its state. Plugins are a feature still being built, so this is not contract until the release that ships them, and a later step of the feature adds fields. Every object is closed, so a field tehas adds must be added here too. unbuilt is a plugin that is set and granted and not yet fetched at its pin; ready, one that may run; refused says why in refusal. off: the plugin is named on TEHAS_PLUGINS_OFF; once tehas update has applied it the host serves nothing of the plugin. refusal carries the reason its enablement record keeps, or says the setting is not applied yet. last_run is the newest run in the state store, null before the first: its kind, trigger, start and end in seconds since the epoch (end null while it runs), result (done, failed, timeout or lost, null while it runs) and the model tokens it used. tokens_today is the model tokens of its runs that started today, UTC. manifest_sha256 is the sha256 of the pin's tehas-plugin.json. package_sha256 is the sha256 of `tehas-package.sha256`, the checksum file an adapter's package carries of its own, the value a release pins: null for a plugin that is not an adapter, or before the factory reads the package. vetted_serial is the serial of the vetted list the host accepted: null before there is such a list. The tests of console/ops/src/plugin.rs hold what the command prints to the samples beside this file, and those of console/core/src/plugin/schema.rs hold the samples to this schema.",
+  "description": "What tehas plugin --json prints, version 1: each plugin of TEHAS_PLUGINS, its pin, what is granted at the pin and its state. Plugins are a feature still being built, so this is not contract until the release that ships them, and a later step of the feature adds fields. Every object is closed, so a field tehas adds must be added here too. unbuilt is a plugin that is set and granted and not yet fetched at its pin; ready, one that may run; refused says why in refusal. off: the plugin is named on TEHAS_PLUGINS_OFF; once tehas update has applied it the host serves nothing of the plugin. refusal carries the reason its enablement record keeps, or says the setting is not applied yet. last_run is the newest run in the state store, null before the first: its kind, trigger, start and end in seconds since the epoch (end null while it runs), result (done, failed, timeout or lost, null while it runs) and the model tokens it used. tokens_today is the model tokens of its runs that started today, UTC. manifest_sha256 is the sha256 of the pin's tehas-plugin.json. package_sha256 is the sha256 of `tehas-package.sha256`, the checksum file an adapter's package carries of its own, the value a release pins: null for a plugin that is not an adapter, or before the factory reads the package. vetted_serial is the serial of the vetted list the host accepted: null before there is such a list. standing is embedded for a plugin an annex package delivered that industry's vouched set vouches for, blessed with its annex, and none for any other, with standing_why saying why: a plugin of TEHAS_PLUGINS is installed on its own and never stands embedded; standing_why is null when the plugin stands embedded. The tests of console/ops/src/plugin.rs hold what the command prints to the samples beside this file, and those of console/core/src/plugin/schema.rs hold the samples to this schema.",
   "type": "object",
   "required": [
     "api",
@@ -28,6 +28,8 @@
           "manifest_sha256",
           "package_sha256",
           "vetted_serial",
+          "standing",
+          "standing_why",
           "last_run",
           "tokens_today"
         ],
@@ -86,6 +88,18 @@
               "null"
             ],
             "minimum": 0
+          },
+          "standing": {
+            "enum": [
+              "embedded",
+              "none"
+            ]
+          },
+          "standing_why": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "last_run": {
             "type": [

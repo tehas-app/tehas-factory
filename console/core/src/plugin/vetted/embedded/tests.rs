@@ -1,0 +1,846 @@
+//! The laws of the embedded standing (std4 §3a and §11, decision 424;
+//! tehas-app/tehas-factory#4479): the package reader, industry's vouched
+//! set as the second feeder of the blessing source, and the standing
+//! itself. The packages and answers are built here from fixed bytes: no
+//! real key, no network, no disk.
+
+use super::super::{Blessing, WhichCase};
+use super::*;
+use serde_json::json;
+
+const ANNEX: &str = "obeya";
+const TAG: &str = "v1.1.0";
+const RELEASE: &str = "1.1";
+const REPO_ID: &str = "R_kgDOH3xk7c";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A minisign public key file: its comment and the base64 of 42 bytes.
+fn key_file(comment: &str, ending: &str) -> String {
+    let mut raw = b"Ed".to_vec();
+    raw.extend((0u8..40).map(|b| b.wrapping_mul(7)));
+    format!(
+        "untrusted comment: {comment}{ending}{}{ending}",
+        crate::file::base64(&raw)
+    )
+}
+
+fn key() -> String {
+    key_file("minisign public key 0123456789ABCDEF", "\n")
+}
+
+/// The manifest of an embedded plugin `name`, with `asks` and the extra
+/// fields of `more`.
+fn manifest(name: &str, asks: &[&str], more: &str) -> Vec<u8> {
+    let more: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(more).expect("an object");
+    let mut m = json!({
+        "plugin": 2,
+        "spec": "2.0.0-r8",
+        "name": name,
+        "label": "Panel",
+        "asks": asks,
+        "requires": {"tehas": "2.1", "annex": {ANNEX: RELEASE}},
+        "repo_id": REPO_ID,
+        "commit": COMMIT,
+    });
+    for (k, v) in &more {
+        m[k] = v.clone();
+    }
+    serde_json::to_vec_pretty(&m).expect("json")
+}
+
+/// One root's files, its index written over them, each path under
+/// `plugin/<name>/`.
+fn root_files(name: &str, files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    let mut sorted: Vec<&(&str, &[u8])> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let index: String = sorted
+        .iter()
+        .map(|(p, b)| format!("{}  {p}\n", sha256_hex(b)))
+        .collect();
+    let mut out: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(p, b)| (format!("plugin/{name}/{p}"), b.to_vec()))
+        .collect();
+    out.push((format!("plugin/{name}/{INDEX}"), index.into_bytes()));
+    out
+}
+
+/// The panel plugin: a manifest, a page of `dist/` and a skill.
+fn panel(dist: &[u8], skill: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let m = manifest(
+        "panel",
+        &["product", "skill:guide"],
+        &json!({"skills": ["skills/guide/SKILL.md"]}).to_string(),
+    );
+    root_files(
+        "panel",
+        &[
+            (MANIFEST, &m),
+            ("dist/app.js", dist),
+            ("skills/guide/SKILL.md", skill),
+        ],
+    )
+}
+
+/// The board plugin, which asks the families an admin grants by hand on
+/// any other plugin.
+fn board() -> Vec<(String, Vec<u8>)> {
+    let m = manifest(
+        "board",
+        &[
+            "product",
+            "answer:board",
+            "phase:review",
+            "hook:before:cycle.started",
+        ],
+        &json!({"hooks": [{"at": "hook:before:cycle.started", "entry": "dist/hook/before.js"}]})
+            .to_string(),
+    );
+    root_files(
+        "board",
+        &[
+            (MANIFEST, &m),
+            ("dist/hook/before.js", b"export default 1;\n"),
+        ],
+    )
+}
+
+/// The relay adapter, with its origin and its route table.
+fn relay(origin: &str) -> Vec<(String, Vec<u8>)> {
+    let m = manifest(
+        "relay",
+        &["http", "feed:advisories"],
+        &json!({
+            "kind": "adapter",
+            "runtime": "component",
+            "adapter": {
+                "world": manifest::adapter_world("1.0.0"),
+                "component": "dist/wasm/relay.wasm",
+                "realms": ["code-host"],
+                "ports": ["https"],
+                "credential": "token"
+            },
+            "origins": {"api": {
+                "url": origin, "credential": false, "methods": ["GET"],
+                "body": "bounded(65536)"
+            }}
+        })
+        .to_string(),
+    );
+    root_files(
+        "relay",
+        &[
+            (MANIFEST, &m),
+            ("dist/routes.json", b"{\"mapping\":1}"),
+            ("dist/wasm/relay.wasm", b"\0asm"),
+        ],
+    )
+}
+
+fn package_of(roots: &[Vec<(String, Vec<u8>)>]) -> Vec<(String, Vec<u8>)> {
+    let mut files = vec![("obeya".to_string(), b"the annex's own program".to_vec())];
+    for r in roots {
+        files.extend(r.iter().cloned());
+    }
+    files
+}
+
+fn read(files: &[(String, Vec<u8>)]) -> Package {
+    Package::read(ANNEX, TAG, RELEASE, &key(), files).expect("the package reads")
+}
+
+fn digest_of(package: &Package, name: &str) -> String {
+    package
+        .roots
+        .iter()
+        .find(|r| r.name == name)
+        .expect("the root")
+        .package_sha256
+        .clone()
+}
+
+/// Industry's answer vouching for every root of the package as read, a
+/// JSON value a law changes field by field.
+macro_rules! answer_for {
+    ($package:expr) => {{
+        let package: &Package = $package;
+        let plugins: Vec<_> = package
+            .roots
+            .iter()
+            .map(|r| {
+                json!({"name": r.name, "repo_id": REPO_ID, "commit": COMMIT,
+                       "package_sha256": r.package_sha256})
+            })
+            .collect();
+        json!({ANNEX: {"annex": ANNEX, "tag": TAG,
+                       "key_sha256": key_sha256(&key()).expect("key"),
+                       "plugins": plugins}})
+    }};
+}
+
+fn vouched(answer: &str) -> Blessing {
+    Blessing::none()
+        .with_vouched(answer.as_bytes())
+        .expect("the answer reads")
+}
+
+fn standing<'a>(b: &Blessing, p: &'a Package, name: &str) -> Result<Standing<'a>, String> {
+    b.standing(true, p, name)
+}
+
+#[test]
+fn two_plugins_in_one_package_each_stand_on_their_own_root() {
+    let files = package_of(&[panel(b"app", b"# Guide\n"), board()]);
+    let package = read(&files);
+    assert_eq!(package.names(), ["board", "panel"]);
+    assert_ne!(digest_of(&package, "board"), digest_of(&package, "panel"));
+    let blessing = vouched(&answer_for!(&package).to_string());
+    for name in ["board", "panel"] {
+        let s = standing(&blessing, &package, name).expect("each stands");
+        assert_eq!(s.manifest.name, name);
+    }
+    // A record for one root never stands for the other.
+    let mut answer = answer_for!(&package);
+    answer[ANNEX]["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] == "panel");
+    let blessing = vouched(&answer.to_string());
+    assert!(standing(&blessing, &package, "panel").is_ok());
+    assert!(standing(&blessing, &package, "board").is_err());
+}
+
+#[test]
+fn the_package_digest_is_the_sha256_of_the_roots_own_index() {
+    let files = panel(b"app", b"# Guide\n");
+    let index = &files.iter().find(|(p, _)| p.ends_with(INDEX)).unwrap().1;
+    let package = read(&files);
+    assert_eq!(digest_of(&package, "panel"), sha256_hex(index));
+}
+
+#[test]
+fn a_prototype_is_never_read_into_the_package_nor_the_digest() {
+    let plain = read(&panel(b"app", b"# Guide\n"));
+    let mut with = panel(b"app", b"# Guide\n");
+    with.push(("plugin/panel/prototype/index.html".into(), b"<p>".to_vec()));
+    with.push((
+        "plugin/panel/prototype/oracle/world.json".into(),
+        b"{}".to_vec(),
+    ));
+    let package = read(&with);
+    assert_eq!(digest_of(&package, "panel"), digest_of(&plain, "panel"));
+    let root = &package.roots[0];
+    assert!(root.files.iter().all(|(p, _)| !p.starts_with(PROTOTYPE)));
+    // The vouch for the package without the prototype stands for it.
+    let blessing = vouched(&answer_for!(&plain).to_string());
+    assert!(standing(&blessing, &package, "panel").is_ok());
+    // An index that names a prototype file names what the package does
+    // not hold, and the package is refused.
+    let m = manifest(
+        "panel",
+        &["product", "skill:guide"],
+        &json!({"skills": ["skills/guide/SKILL.md"]}).to_string(),
+    );
+    let mut named = root_files(
+        "panel",
+        &[
+            (MANIFEST, &m),
+            ("dist/app.js", b"app"),
+            ("prototype/index.html", b"<p>"),
+            ("skills/guide/SKILL.md", b"# Guide\n"),
+        ],
+    );
+    named.retain(|(p, _)| !p.contains("/prototype/") || p.ends_with("index.html"));
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &named)
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|e| e.contains("prototype/index.html")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_changed_manifest_skill_or_dist_byte_breaks_the_match() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let blessing = vouched(&answer_for!(&package).to_string());
+    assert!(standing(&blessing, &package, "panel").is_ok());
+    // Each change is indexed again, so the package reads, under a digest
+    // the vouch does not name.
+    let dist = read(&panel(b"apq", b"# Guide\n"));
+    let skill = read(&panel(b"app", b"# Guidf\n"));
+    let label = {
+        let m = manifest(
+            "panel",
+            &["product", "skill:guide"],
+            &json!({"skills": ["skills/guide/SKILL.md"], "label": "Panem"}).to_string(),
+        );
+        read(&root_files(
+            "panel",
+            &[
+                (MANIFEST, &m),
+                ("dist/app.js", b"app"),
+                ("skills/guide/SKILL.md", b"# Guide\n"),
+            ],
+        ))
+    };
+    for changed in [&dist, &skill, &label] {
+        assert_ne!(digest_of(changed, "panel"), digest_of(&package, "panel"));
+        assert!(standing(&blessing, changed, "panel").is_err());
+    }
+    // A byte changed and not indexed again refuses the package itself.
+    let mut files = panel(b"app", b"# Guide\n");
+    for (p, b) in files.iter_mut() {
+        if p.ends_with("dist/app.js") {
+            *b = b"apq".to_vec();
+        }
+    }
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &files)
+        .err()
+        .unwrap();
+    assert!(err.iter().any(|e| e.contains("dist/app.js")), "{err:?}");
+}
+
+#[test]
+fn the_index_must_name_every_file_of_the_root_and_nothing_else() {
+    let mut extra = panel(b"app", b"# Guide\n");
+    extra.push(("plugin/panel/dist/late.js".into(), b"late".to_vec()));
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &extra)
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|e| e.contains("dist/late.js is not in")),
+        "{err:?}"
+    );
+    let mut short = panel(b"app", b"# Guide\n");
+    short.retain(|(p, _)| !p.ends_with("dist/app.js"));
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &short)
+        .err()
+        .unwrap();
+    assert!(err.iter().any(|e| e.contains("the root lacks")), "{err:?}");
+    let mut none = panel(b"app", b"# Guide\n");
+    none.retain(|(p, _)| !p.ends_with(INDEX));
+    assert!(Package::read(ANNEX, TAG, RELEASE, &key(), &none).is_err());
+}
+
+#[test]
+fn an_index_off_the_sha256sum_form_is_refused() {
+    let files = panel(b"app", b"# Guide\n");
+    let index = String::from_utf8(
+        files
+            .iter()
+            .find(|(p, _)| p.ends_with(INDEX))
+            .unwrap()
+            .1
+            .clone(),
+    )
+    .unwrap();
+    let mut lines: Vec<&str> = index.lines().collect();
+    lines.reverse();
+    let unsorted = format!("{}\n", lines.join("\n"));
+    let doubled = format!("{index}{}\n", index.lines().next().unwrap());
+    for bad in [
+        index.trim_end().to_string(),
+        index.replace("  ", " "),
+        index.to_uppercase(),
+        unsorted,
+        doubled,
+        format!("{index}\n"),
+    ] {
+        let mut f = files.clone();
+        for (p, b) in f.iter_mut() {
+            if p.ends_with(INDEX) {
+                *b = bad.clone().into_bytes();
+            }
+        }
+        assert!(
+            Package::read(ANNEX, TAG, RELEASE, &key(), &f).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn the_layout_of_the_plugin_folder_is_held() {
+    let good = panel(b"app", b"# Guide\n");
+    let refused = |extra: (&str, &[u8])| {
+        let mut f = good.clone();
+        f.push((extra.0.to_string(), extra.1.to_vec()));
+        Package::read(ANNEX, TAG, RELEASE, &key(), &f).is_err()
+    };
+    assert!(refused(("plugin/README.md", b"x")), "a file under plugin/");
+    assert!(refused(("plugin/panel/src/main.rs", b"x")), "src in a root");
+    assert!(refused(("plugin/panel/../escape", b"x")), "a climbing path");
+    assert!(refused(("plugin/panel//dist/x", b"x")), "an empty part");
+    assert!(refused(("plugin/panel/dist\\x", b"x")), "a backslash");
+    assert!(
+        refused(("plugin/panel/dist/app.js", b"app")),
+        "a path twice"
+    );
+    assert!(
+        refused(("plugin/Panel/x", b"x")),
+        "a root off the name grammar"
+    );
+    assert!(
+        refused(("plugin/other/prototype/x", b"x")),
+        "a root of only a prototype"
+    );
+    // The annex's own files are not the reader's.
+    let mut f = good.clone();
+    f.push(("bin/obeya".into(), b"x".to_vec()));
+    assert!(Package::read(ANNEX, TAG, RELEASE, &key(), &f).is_ok());
+}
+
+#[test]
+fn the_manifest_is_read_under_the_annex_and_its_release() {
+    let files = panel(b"app", b"# Guide\n");
+    // A release that is not the major and minor of the tag.
+    assert!(Package::read(ANNEX, "v1.2.0", RELEASE, &key(), &files).is_err());
+    // Another release than the one the manifest names.
+    assert!(Package::read(ANNEX, TAG, "1.2", &key(), &files).is_err());
+    // Another annex than the one the manifest names.
+    assert!(Package::read("kanban", TAG, RELEASE, &key(), &files).is_err());
+    // A manifest with no built from fields.
+    let m = String::from_utf8(manifest("panel", &["product"], &json!({}).to_string())).unwrap();
+    let bare: serde_json::Value = serde_json::from_str(&m).unwrap();
+    let mut bare = bare.as_object().unwrap().clone();
+    bare.remove("repo_id");
+    let bytes = serde_json::to_vec(&bare).unwrap();
+    let f = root_files("panel", &[(MANIFEST, &bytes), ("dist/app.js", b"app")]);
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &f)
+        .err()
+        .unwrap();
+    assert!(err.iter().any(|e| e.contains("no repo_id")), "{err:?}");
+    // Skills held that the manifest does not name.
+    let m = manifest("panel", &["product"], &json!({}).to_string());
+    let f = root_files(
+        "panel",
+        &[(MANIFEST, &m), ("skills/guide/SKILL.md", b"# Guide\n")],
+    );
+    assert!(Package::read(ANNEX, TAG, RELEASE, &key(), &f).is_err());
+}
+
+#[test]
+fn a_manifest_version_off_the_annex_release_refuses_the_package_whole() {
+    let m = manifest(
+        "board",
+        &["product"],
+        &json!({"version": "9.9.9"}).to_string(),
+    );
+    let board = root_files("board", &[(MANIFEST, &m)]);
+    let files = package_of(&[panel(b"app", b"# Guide\n"), board]);
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &files)
+        .err()
+        .expect("the package is refused");
+    assert!(
+        err.iter()
+            .any(|e| e.contains("version \"9.9.9\": not the annex release 1.1")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn two_roots_of_two_commits_refuse_the_package() {
+    let other = "fedcba9876543210fedcba9876543210fedcba98";
+    let m = manifest("board", &["product"], &json!({"commit": other}).to_string());
+    let board = root_files("board", &[(MANIFEST, &m)]);
+    let files = package_of(&[panel(b"app", b"# Guide\n"), board]);
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &files)
+        .err()
+        .unwrap();
+    assert!(err.iter().any(|e| e.contains("two commits")), "{err:?}");
+}
+
+#[test]
+fn two_key_files_differing_only_in_comment_or_line_ending_give_one_key_sha256() {
+    let lf = key_sha256(&key_file("minisign public key 0123456789ABCDEF", "\n")).unwrap();
+    let crlf = key_sha256(&key_file("minisign public key 0123456789ABCDEF", "\r\n")).unwrap();
+    let other = key_sha256(&key_file("the annex's release key", "\n")).unwrap();
+    let bare = key_sha256(key_file("x", "\n").trim_end()).unwrap();
+    assert_eq!(lf, crlf);
+    assert_eq!(lf, other);
+    assert_eq!(lf, bare);
+    // It is the digest of the decoded bytes, never of the text.
+    let mut raw = b"Ed".to_vec();
+    raw.extend((0u8..40).map(|b| b.wrapping_mul(7)));
+    assert_eq!(lf, sha256_hex(&raw));
+    // Not 42 bytes, not base64, no comment, a third line: refused.
+    for bad in [
+        format!(
+            "untrusted comment: x\n{}\n",
+            crate::file::base64(&raw[..41])
+        ),
+        "untrusted comment: x\nnot base64!\n".to_string(),
+        format!("{}\n", crate::file::base64(&raw)),
+        format!(
+            "untrusted comment: x\n{}\nmore\n",
+            crate::file::base64(&raw)
+        ),
+    ] {
+        assert!(key_sha256(&bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_base64_reader_is_strict() {
+    assert_eq!(base64("aGk="), Some(b"hi".to_vec()));
+    assert_eq!(base64("aGlq"), Some(b"hij".to_vec()));
+    assert_eq!(base64("aA=="), Some(b"h".to_vec()));
+    for bad in ["", "aGk", "aG=k", "a===", "aGk=aGk=", "aG k"] {
+        assert_eq!(base64(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn no_standing_without_the_set() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    for b in [
+        Blessing::none(),
+        Blessing::from_list(REPO_ID).expect("a named id"),
+        vouched("{}"),
+    ] {
+        assert!(standing(&b, &package, "panel").is_err());
+    }
+}
+
+#[test]
+fn the_standing_is_blessed_with_full_access() {
+    let package = read(&package_of(&[board()]));
+    let blessing = vouched(&answer_for!(&package).to_string());
+    let s = standing(&blessing, &package, "board").expect("it stands");
+    // Every ask is given, the held families included, with no admin
+    // grant: on any other plugin these wait for the admin.
+    for held in ["answer:board", "phase:review", "hook:before:cycle.started"] {
+        assert!(super::super::held(held), "{held} is held elsewhere");
+        assert!(s.grants.iter().any(|g| g == held), "{held} given");
+    }
+    assert_eq!(s.grants, s.manifest.asks);
+}
+
+#[test]
+fn an_embedded_adapter_takes_its_origins_and_routes_from_its_covered_root() {
+    let package = read(&package_of(&[relay("https://api.example.test")]));
+    let blessing = vouched(&answer_for!(&package).to_string());
+    let s = standing(&blessing, &package, "relay").expect("an adapter stands");
+    assert_eq!(s.manifest.kind, manifest::Kind::Adapter);
+    assert_eq!(s.manifest.origins.len(), 1);
+    assert_eq!(s.manifest.origins[0].url, "https://api.example.test");
+    assert!(s
+        .files
+        .iter()
+        .any(|(p, b)| p == "dist/routes.json" && b == b"{\"mapping\":1}"));
+    // Another origin is another manifest, under another digest: the vouch
+    // does not cover it.
+    let moved = read(&package_of(&[relay("https://elsewhere.example.test")]));
+    assert!(standing(&blessing, &moved, "relay").is_err());
+}
+
+#[test]
+fn embedded_plugins_stay_off_when_the_plugin_feature_is_off() {
+    let package = read(&package_of(&[
+        panel(b"app", b"# Guide\n"),
+        relay("https://api.example.test"),
+    ]));
+    let blessing = vouched(&answer_for!(&package).to_string());
+    for name in ["panel", "relay"] {
+        assert!(blessing.standing(true, &package, name).is_ok());
+        let err = blessing.standing(false, &package, name).err().unwrap();
+        assert!(err.contains("plugins are off"), "{err}");
+    }
+}
+
+#[test]
+fn the_standing_ends_when_industry_stops_vouching() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let answer = answer_for!(&package);
+    let blessing = vouched(&answer.to_string());
+    assert!(standing(&blessing, &package, "panel").is_ok());
+    // The annex turned off or removed: industry names it no more.
+    let gone = blessing.with_vouched(b"{}").unwrap();
+    assert!(standing(&gone, &package, "panel").is_err());
+    let mut other = answer.clone();
+    other["kanban"] = other[ANNEX].clone();
+    other["kanban"]["annex"] = json!("kanban");
+    other.as_object_mut().unwrap().remove(ANNEX);
+    assert!(standing(&vouched(&other.to_string()), &package, "panel").is_err());
+    // A new release vouched, this package of the old one: none.
+    let mut release = answer.clone();
+    release[ANNEX]["tag"] = json!("v1.2.0");
+    assert!(standing(&vouched(&release.to_string()), &package, "panel").is_err());
+    // The release key changed.
+    let mut rekey = answer.clone();
+    rekey[ANNEX]["key_sha256"] = json!("b".repeat(64));
+    assert!(standing(&vouched(&rekey.to_string()), &package, "panel").is_err());
+    // A package of a new release the set has not vouched yet: none.
+    let newer = Package::read(
+        ANNEX,
+        "v1.1.1",
+        RELEASE,
+        &key(),
+        &panel(b"app", b"# Guide\n"),
+    )
+    .expect("reads");
+    assert!(standing(&blessing, &newer, "panel").is_err());
+    // A package checked under another release key: none.
+    let mut raw = b"Ed".to_vec();
+    raw.extend([9u8; 40]);
+    let rekeyed = format!("untrusted comment: k\n{}\n", crate::file::base64(&raw));
+    let rekeyed =
+        Package::read(ANNEX, TAG, RELEASE, &rekeyed, &panel(b"app", b"# Guide\n")).expect("reads");
+    assert!(standing(&blessing, &rekeyed, "panel").is_err());
+}
+
+#[test]
+fn each_field_of_the_record_must_match() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let answer = answer_for!(&package);
+    for (field, value) in [
+        ("name", "board"),
+        ("repo_id", "R_other"),
+        ("commit", "fedcba9876543210fedcba9876543210fedcba98"),
+        ("package_sha256", &"c".repeat(64)),
+    ] {
+        let mut a = answer.clone();
+        a[ANNEX]["plugins"][0][field] = json!(value);
+        assert!(
+            standing(&vouched(&a.to_string()), &package, "panel").is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn a_plugin_installed_on_its_own_whose_manifest_names_an_annex_is_ordinary() {
+    let bytes = manifest("panel", &["product"], &json!({}).to_string());
+    // The plain read refuses the claim outright.
+    let err = manifest::read(&bytes, "panel").err().unwrap();
+    assert!(err.iter().any(|e| e.contains("repo_id")), "{err:?}");
+    // And the vouch widens no named blessing: the ordinary path's answer
+    // for the same repository id is unchanged.
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let blessing = vouched(&answer_for!(&package).to_string());
+    assert!(!blessing.names(REPO_ID));
+}
+
+#[test]
+fn a_digest_collision_outside_the_package_path_gets_nothing() {
+    // A vetted entry of the vouched repository, at the vouched commit and
+    // marked blessed, as an ordinary install would carry: the vouch gives
+    // it nothing, since only the named list blesses on the vetted path.
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let blessing = vouched(&answer_for!(&package).to_string());
+    let entry = super::super::Entry {
+        repo: "tehas-app/tehas-annex-obeya".into(),
+        commit: COMMIT.into(),
+        dist_sha256: digest_of(&package, "panel"),
+        manifest_sha256: digest_of(&package, "panel"),
+        routes_sha256: None,
+        vendor: BTreeMap::new(),
+        wasm: BTreeMap::new(),
+        origins: None,
+        grants: vec!["product".into()],
+        policy: format!("{}@2.0.0", super::super::WORLD_PLUGIN),
+        tests: "passed".into(),
+        blessed: true,
+        state: super::super::Word::Vetted,
+        at: "2026-12-09T00:00:00Z".into(),
+        by: "audit".into(),
+        refusal: None,
+    };
+    let defaults = super::super::Defaults {
+        api: 1,
+        entries: vec![super::super::DefaultEntry {
+            plugin: "panel".into(),
+            list_serial: 1,
+            entry,
+        }],
+    };
+    let list: super::super::VettedList = serde_json::from_value(json!({
+        "api": 1, "serial": 1, "expires": "2027-01-01T00:00:00Z", "plugins": []
+    }))
+    .expect("an empty list");
+    let pins = BTreeMap::new();
+    let grants = vec!["product".to_string()];
+    let case = WhichCase::with_blessing(
+        &list,
+        &defaults,
+        "panel",
+        Some(REPO_ID),
+        &pins,
+        &grants,
+        &blessing,
+    );
+    assert!(!case.blessed);
+}
+
+#[test]
+fn the_vouched_set_is_refused_whole_on_any_fault() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    let mut bad: Vec<String> = Vec::new();
+    macro_rules! with {
+        (|$a:ident| $body:expr) => {{
+            let mut $a = good.clone();
+            $body;
+            bad.push($a.to_string());
+        }};
+    }
+    with!(|a| a[ANNEX]["annex"] = json!("kanban"));
+    with!(|a| a[ANNEX]["tag"] = json!("v1.1.0-dev.1"));
+    with!(|a| a[ANNEX]["key_sha256"] = json!("A".repeat(64)));
+    with!(|a| a[ANNEX]["extra"] = json!(1));
+    with!(|a| a[ANNEX]["plugins"][0]["dist_sha256"] = json!("a".repeat(64)));
+    with!(|a| a[ANNEX]["plugins"][0]["commit"] = json!("abc"));
+    with!(|a| a[ANNEX]["plugins"][0]["repo_id"] = json!("R x"));
+    with!(|a| a[ANNEX]["plugins"][0]["name"] = json!("Panel"));
+    with!(|a| a[ANNEX]["plugins"][0]["package_sha256"] = json!(null));
+    with!(|a| {
+        let p = a[ANNEX]["plugins"][0].clone();
+        a[ANNEX]["plugins"].as_array_mut().unwrap().push(p);
+    });
+    with!(|a| {
+        let mut p = a[ANNEX]["plugins"][0].clone();
+        p["name"] = json!("board");
+        p["commit"] = json!("fedcba9876543210fedcba9876543210fedcba98");
+        a[ANNEX]["plugins"].as_array_mut().unwrap().push(p);
+    });
+    with!(|a| {
+        a["annex"] = a[ANNEX].clone();
+        a["annex"]["annex"] = json!("annex");
+    });
+    let entry = good[ANNEX].to_string();
+    bad.push(format!("{{\"{ANNEX}\":{entry},\"{ANNEX}\":{entry}}}"));
+    bad.push("[]".to_string());
+    bad.push(format!("\u{feff}{good}"));
+    bad.push(" ".repeat(super::super::VOUCHED_MAX + 1));
+    let held = vouched(&good.to_string());
+    for b in bad {
+        assert!(held.with_vouched(b.as_bytes()).is_err(), "{b}");
+    }
+    // An entry with no records is an annex package with no plugins.
+    let mut empty = good.clone();
+    empty[ANNEX]["plugins"] = json!([]);
+    let b = vouched(&empty.to_string());
+    assert!(standing(&b, &package, "panel").is_err());
+}
+
+#[test]
+fn an_entry_or_a_record_with_a_field_missing_or_given_twice_is_refused() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    let held = vouched(&good.to_string());
+    let refused = |b: &str| assert!(held.with_vouched(b.as_bytes()).is_err(), "{b}");
+    for field in ["annex", "tag", "key_sha256", "plugins"] {
+        let mut a = good.clone();
+        a[ANNEX].as_object_mut().unwrap().remove(field);
+        refused(&a.to_string());
+    }
+    for field in ["name", "repo_id", "commit", "package_sha256"] {
+        let mut a = good.clone();
+        a[ANNEX]["plugins"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        refused(&a.to_string());
+    }
+    let text = good.to_string();
+    for once in [
+        format!("\"tag\":\"{TAG}\""),
+        format!("\"commit\":\"{COMMIT}\""),
+    ] {
+        assert!(text.contains(&once), "{text}");
+        refused(&text.replacen(&once, &format!("{once},{once}"), 1));
+    }
+}
+
+#[test]
+fn the_fixed_parts_are_no_annex_of_the_vouched_set() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    for part in ["tehas", "industry"] {
+        let mut a = good.clone();
+        a[part] = a[ANNEX].clone();
+        a[part]["annex"] = json!(part);
+        let err = Blessing::none()
+            .with_vouched(a.to_string().as_bytes())
+            .err()
+            .unwrap_or_else(|| panic!("{part} was read as an annex"));
+        assert!(err.contains("a fixed part, not an annex"), "{err}");
+    }
+}
+
+#[test]
+fn the_release_is_the_major_and_minor_of_a_release_tag() {
+    for (tag, release) in [
+        ("v2.0.0-rc.2", "2.0"),
+        ("v1.1.0-beta.1", "1.1"),
+        ("v2.0.0-alpha.3", "2.0"),
+        ("v1.2.3", "1.2"),
+        ("v0.9.0", "0.9"),
+        ("v10.20.0", "10.20"),
+    ] {
+        assert_eq!(
+            super::super::release_of(tag).as_deref(),
+            Some(release),
+            "{tag}"
+        );
+    }
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    let held = vouched(&good.to_string());
+    for tag in [
+        "2.0.0",
+        "v2.0",
+        "v2.0.0-foo.1",
+        "v2",
+        "v2.0.0.0",
+        "v2.0.0-rc",
+        "v2.0.0-rc.",
+        "v2.0.0-rc.02",
+        "v2.0.0+build",
+        "v02.0.0",
+        "v2.00.0",
+        "vv2.0.0",
+        "",
+    ] {
+        assert_eq!(super::super::release_of(tag), None, "{tag}");
+        let mut a = good.clone();
+        a[ANNEX]["tag"] = json!(tag);
+        assert!(
+            held.with_vouched(a.to_string().as_bytes()).is_err(),
+            "{tag}"
+        );
+        // The package path refuses the same tag.
+        assert!(
+            Package::read(ANNEX, tag, RELEASE, &key(), &panel(b"app", b"# Guide\n")).is_err(),
+            "{tag}"
+        );
+    }
+    // A release field is no field of the entry: the release is the tag's.
+    let mut field = good.clone();
+    field[ANNEX]["annex_release"] = json!(RELEASE);
+    assert!(held.with_vouched(field.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn the_claim_is_read_under_the_release_of_the_vouched_tag() {
+    // A package of 1.2, its manifest claiming 1.2: a vouch of 1.1 gives
+    // it nothing, a vouch of 1.2 stands.
+    let m = String::from_utf8(manifest("panel", &["product"], &json!({}).to_string()))
+        .unwrap()
+        .replace("\"1.1\"", "\"1.2\"");
+    let files = root_files(
+        "panel",
+        &[(MANIFEST, m.as_bytes()), ("dist/app.js", b"app")],
+    );
+    let package = Package::read(ANNEX, "v1.2.0", "1.2", &key(), &files).expect("reads");
+    let mut a = answer_for!(&package);
+    a[ANNEX]["tag"] = json!("v1.1.0");
+    assert!(standing(&vouched(&a.to_string()), &package, "panel").is_err());
+    a[ANNEX]["tag"] = json!("v1.2.0");
+    assert!(standing(&vouched(&a.to_string()), &package, "panel").is_ok());
+    // A manifest claiming another release than the one its package is
+    // read under is refused at the read.
+    assert!(Package::read(ANNEX, "v1.1.0", RELEASE, &key(), &files).is_err());
+}

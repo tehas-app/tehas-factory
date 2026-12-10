@@ -460,6 +460,41 @@ It reads the version fields of a version 2 manifest too, each optional:
   `{id, title, area, order}` and an optional parent `group`. A group named
   must be one of the manifest's, and a menu is two levels at most.
 
+### A plugin embedded in an annex
+
+An annex may carry its own plugins, each in a root `plugin/<name>/` of
+the annex package. Once annex packages are delivered to a factory, such
+plugins will come and go with the annex alone. Such a plugin gets its
+standing from industry, never from its own manifest: tehas will read each
+root of the delivered package, check its index `tehas-package.sha256`
+against every file, and take the sha256 of that index as the plugin's
+package digest. A root's `prototype/` folder is
+never read and is in no digest. The plugin stands embedded only when
+industry's vouched set names the annex at the same release tag and
+release key, and a plugin of the same name, repository id, commit and
+package digest. It then holds every grant its manifest asks, the ones an
+admin grants by hand on any other plugin included, and an adapter needs
+no blessing of its own. It never stands with plugins off, and it stops
+standing as soon as industry no longer vouches for that release: the
+annex turned off or removed, a new release, or a new release key. The
+release its manifest claims in `requires.annex` is the major and minor
+of the release tag, `2.0` for `v2.0.0-rc.2`. The plugin has no version
+of its own: a `version` whose major and minor are not that release
+refuses the package. A plugin installed on its
+own whose manifest names an annex is refused at the read.
+
+Industry pushes the vouched set as `vouched.json` into the instance
+folder, as the factory's account, mode 600, and that push is all the
+trust it has. `tehas update` reads it with plugins on and refuses it
+unless it is a regular file owned by this account, not writable by
+everyone, and writable by its group only when that group is the
+account's own; a link in its place is refused. A refused file is said by the
+update with its reason, leaves no plugin standing embedded, and changes
+nothing else. `tehas plugin --json` shows each plugin's `standing` and
+`standing_why`. No annex package reaches a factory yet, so a plugin of
+`TEHAS_PLUGINS` always stands `none`: it is installed on its own
+(tehas-app/tehas-factory#4479).
+
 ## The reference plugin: Floorplan
 
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)
