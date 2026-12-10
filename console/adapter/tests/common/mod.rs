@@ -1,0 +1,923 @@
+//! The fixture the adapter host's runtime laws run on: a component of
+//! the world's own WIT under `api/adapter` whose exports the laws ask to
+//! loop, grow, answer or trap, and the short-named temporary directories
+//! the sockets of a served host bind in.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tehas_adapter::config::Config;
+use tehas_adapter::host;
+use tehas_adapter::peer::Peer;
+use tehas_adapter_api::bindings::tehas::adapter::{
+    blobs as wb, http as wh, log as wl, outcome as w,
+};
+use tehas_adapter_api::blobs::{Files, Given};
+use tehas_adapter_api::Adapter;
+use tehas_ports::{self as p, Actor, At, Bound, Caller, Scope};
+use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
+use wit_parser::abi::{AbiVariant, WasmType};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId};
+
+pub const C: Caller = Caller::new("test.runtime");
+
+/// The address the fixture's remote text sits at, past the second page
+/// of the module's memory so the bump allocator never reaches it.
+const DATA: i32 = 100_000;
+
+/// What the asking kinds' one request names, as a granted origin and a
+/// route of the call would: the origin's id, the method and the path,
+/// the three strings back to back at [`ASKED_AT`].
+pub const ASKED: (&str, &str, &str) = ("up", "GET", "/items");
+/// Where the asking request's strings sit, past the remote text.
+const ASKED_AT: i32 = DATA + 1024;
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// A temporary directory of a case, removed when the case lets go of it;
+/// the name stays short so a socket bound in it stays under the kernel's
+/// path limit, however long the gate's TMPDIR is.
+pub struct Temp(pub PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for Temp {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// The root a socket directory may sit under: the kernel gives a socket
+/// path at most 107 bytes, and the name of the directory and of the
+/// longest socket (fifteen bytes) leave room only under a short root. The
+/// gate's TMPDIR can be longer than that, so where it is, the cases bind
+/// under `/tmp`: a short fixed name, removed by the case as ever.
+fn socket_root() -> PathBuf {
+    let dir = std::env::temp_dir();
+    if dir.as_os_str().len() + 40 < 107 {
+        dir
+    } else {
+        PathBuf::from("/tmp")
+    }
+}
+
+pub fn temp() -> Temp {
+    let dir = socket_root().join(format!(
+        "ah-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .expect("a temporary directory");
+    Temp(dir)
+}
+
+pub fn full() -> Actor {
+    Actor::Ours(Scope::Full)
+}
+
+pub fn own_uid() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+pub fn secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The config of a host serving in `sock_dir`, with this very process
+/// standing for the login user.
+pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
+    Config {
+        id: id.to_string(),
+        sock_dir: sock_dir.to_path_buf(),
+        component,
+        run: sock_dir.to_path_buf(),
+        peer: Peer {
+            login_uid: own_uid(),
+            login_name: "tehas-user".to_string(),
+            group: format!("tehas-{id}"),
+            group_gid: fs::metadata(sock_dir)
+                .expect("the socket directory answers")
+                .gid(),
+        },
+        group_text: String::new(),
+        repo: None,
+    }
+}
+
+pub fn runtime(cfg: &Config) -> Arc<host::Runtime> {
+    runtime_hosts(cfg, &[])
+}
+
+/// As [`runtime`], with the hosts the served site names: a remote crosses
+/// only a URL whose host is one of them.
+pub fn runtime_hosts(cfg: &Config, site_hosts: &[&str]) -> Arc<host::Runtime> {
+    let hosts: Vec<String> = site_hosts.iter().map(|h| (*h).to_string()).collect();
+    Arc::new(
+        host::Runtime::open(
+            &cfg.component,
+            "adapter",
+            &cfg.id,
+            &hosts,
+            cfg.repo.as_deref(),
+        )
+        .expect("the engine starts"),
+    )
+}
+
+pub fn bound(n: u32) -> Bound {
+    Bound::new(n).expect("a bound")
+}
+
+/// The ports' timeout with nothing sent: what a cut call answers.
+pub const TIMEOUT: p::Outcome = p::Outcome::Unavailable {
+    why: p::Passing::Timeout,
+    sent: p::Sent::No,
+};
+
+/// The same timeout where the gate had made a request in the call.
+pub const TIMEOUT_MAYBE: p::Outcome = p::Outcome::Unavailable {
+    why: p::Passing::Timeout,
+    sent: p::Sent::Maybe,
+};
+
+// The fixture: the world's own WIT makes the component; each kind says
+// how the exports of the law's own subject behave. The other methods
+// trap, so only a law's own export runs.
+#[derive(Clone)]
+pub enum Kind {
+    /// `[method]tickets.list` loops: only the epoch can end the call.
+    Loop,
+    /// `[method]tickets.list` grows the instance's memories past the
+    /// bound summed over all of them: the limiter refuses the second
+    /// growth, and the export traps where it asked.
+    Grow,
+    /// The named export loops: `open` the tickets maker, `mark-name` the
+    /// site's, `propose` the write's, `dtor` the tickets destructor, `cite`
+    /// the tickets cite.
+    LoopIn(&'static str),
+    /// `[method]code-host.remote` answers this text.
+    Remote(&'static str),
+    /// The asking kinds: `[method]tickets.list` asks the host's `http`
+    /// once and then loops, `[method]tickets.count` asks once and answers
+    /// the count `0`, and `[method]tickets.what-is` loops without asking.
+    Ask,
+    /// The site's `realms` loops: only the bound of the making ends it.
+    Boot,
+    /// As [`Kind::Grow`], and `[static]board.open` loops too: one host
+    /// for both.
+    GrowBoard,
+    /// The sink kind: `[method]blueprints.fetch` asks the host's `http`
+    /// once, as [`Kind::Ask`] does, and answers the empty outbound for the
+    /// host to send.
+    Sink,
+    /// The paging kind: `[method]tickets.list` asks the host's `http`
+    /// again and again, whatever it answers, until the epoch cuts it.
+    Pages,
+    /// The persisted kind: `[method]tickets.what-is` and
+    /// `[method]tickets.count` each ask the host's `http` one request of
+    /// the persisted operation named here, a POST on the origin `api` to
+    /// [`PERSISTED`] of its name and no variable of the adapter's own, and
+    /// answer zeroed memory.
+    Persisted(&'static str),
+    /// The graphql kind: every method of a handle that answers asks the
+    /// host's `http` one request of the persisted operation named here, a
+    /// POST on the origin `api` to [`GRAPHQL`], as the GitHub adapter
+    /// asks it, and answers zeroed memory.
+    Graphql(&'static str),
+}
+
+/// The path the persisted kind's request is a POST to.
+pub const PERSISTED: &str = "/api/query";
+
+/// The path the graphql kind's request is a POST to: the GitHub
+/// adapter's endpoint.
+pub const GRAPHQL: &str = "/graphql";
+
+fn dir(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
+fn wasm_type(t: WasmType) -> &'static str {
+    match t {
+        WasmType::I32 | WasmType::Pointer | WasmType::Length => "i32",
+        WasmType::I64 | WasmType::PointerOrI64 => "i64",
+        WasmType::F32 => "f32",
+        WasmType::F64 => "f64",
+    }
+}
+
+/// Whether the answer is an `own` handle, alone (false) or as a
+/// `result`'s value (true, with the `result`'s error type).
+fn owned(resolve: &Resolve, ty: &Type) -> Option<(bool, Type)> {
+    let Type::Id(id) = ty else { return None };
+    match &resolve.types[*id].kind {
+        TypeDefKind::Handle(Handle::Own(_)) => Some((false, *ty)),
+        TypeDefKind::Result(r) => match &r.ok {
+            Some(Type::Id(ok)) => match &resolve.types[*ok].kind {
+                TypeDefKind::Handle(Handle::Own(_)) => Some((true, r.err.unwrap_or(Type::Bool))),
+                _ => None,
+            },
+            _ => None,
+        },
+        TypeDefKind::Type(inner) => owned(resolve, inner),
+        _ => None,
+    }
+}
+
+/// The name of the resource whose own handle the answer carries, alone
+/// or as a `result`'s value: the maker calls that resource's `new`.
+fn resource_name(resolve: &Resolve, ty: &Type) -> Option<String> {
+    let Type::Id(id) = ty else { return None };
+    let name = |id| resolve.types[id].name.clone();
+    match &resolve.types[*id].kind {
+        TypeDefKind::Handle(Handle::Own(id)) => name(*id),
+        TypeDefKind::Result(r) => r.ok.as_ref().and_then(|ok| resource_name(resolve, ok)),
+        TypeDefKind::Type(inner) => resource_name(resolve, inner),
+        _ => None,
+    }
+}
+
+/// The size of a `result`'s answer and the offsets of a string value's
+/// pointer and length, past the tag: the value must be a string type, as
+/// `git-remote` is.
+fn string_result(resolve: &Resolve, sizes: &SizeAlign, ty: &Type) -> (usize, usize, usize) {
+    let Type::Id(id) = ty else {
+        panic!("the remote answer is a result");
+    };
+    let TypeDefKind::Result(r) = &resolve.types[*id].kind else {
+        panic!("the remote answer is a result");
+    };
+    let ok = r.ok.expect("a value");
+    let err = r.err.unwrap_or(Type::Bool);
+    let offset = sizes
+        .payload_offset(wit_parser::Int::U8, [Some(&ok), Some(&err)])
+        .size_wasm32();
+    (sizes.size(ty).size_wasm32(), offset, offset + 4)
+}
+
+/// The text as the WebAssembly text holds it.
+fn wat_quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for b in text.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            _ => out.push(char::from(b)),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The world's `http.request` as an export calls it: the name of its
+/// interface, the count of its flat arguments (the outbound and the
+/// return pointer last), and the size of the answer the host lowers into
+/// that pointer.
+fn http_request(resolve: &Resolve, sizes: &SizeAlign) -> (String, usize, usize) {
+    let http = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("http"))
+        .map(|(id, _)| id)
+        .expect("the world has an http");
+    let iface = &resolve.interfaces[http];
+    let f = iface
+        .functions
+        .values()
+        .find(|f| f.name == "request")
+        .expect("http holds request");
+    let name = resolve.id_of(http).expect("http's name");
+    let export = resolve.wasm_signature(AbiVariant::GuestImport, f);
+    let anssize = sizes
+        .size(f.result.as_ref().expect("an answer"))
+        .size_wasm32();
+    (name, export.params.len(), anssize)
+}
+
+/// The flat arguments of the asking request: the outbound's origin,
+/// method and path as [`ASKED`] names them, its lists empty and no body,
+/// and the answer's place in `$a`, last.
+fn asked_args(params: usize) -> String {
+    // The outbound lowers flat: three strings and three lists of two
+    // words each, the body's case and its two words, then the pointer.
+    assert_eq!(
+        params, 16,
+        "the outbound lowers flat, as these laws write it"
+    );
+    let (origin, method, path) = ASKED;
+    let mut at = ASKED_AT;
+    let mut args = Vec::new();
+    for text in [origin, method, path] {
+        args.push(format!("(i32.const {at}) (i32.const {})", text.len()));
+        at += i32::try_from(text.len()).expect("a short text");
+    }
+    args.extend((0..9).map(|_| "(i32.const 0)".to_string()));
+    args.push("(local.get $a)".to_string());
+    args.join(" ")
+}
+
+/// The body of the persisted kind's request of operation `op`: its name
+/// and no variable of the adapter's own.
+pub fn persisted_body(op: &str) -> String {
+    format!("{{\"operation\":\"{op}\",\"variables\":{{}}}}")
+}
+
+/// The flat arguments of the persisted kind's request: the origin `api`,
+/// `POST` and `path`, back to back at [`ASKED_AT`], its lists empty, and
+/// the body of `len` bytes after them; the answer's place in `$a`, last.
+fn persisted_args(params: usize, path: &str, len: usize) -> String {
+    assert_eq!(
+        params, 16,
+        "the outbound lowers flat, as these laws write it"
+    );
+    let mut at = ASKED_AT;
+    let mut args = Vec::new();
+    for text in ["api", "POST", path] {
+        args.push(format!("(i32.const {at}) (i32.const {})", text.len()));
+        at += i32::try_from(text.len()).expect("a short text");
+    }
+    args.extend((0..6).map(|_| "(i32.const 0)".to_string()));
+    args.push(format!("(i32.const 1) (i32.const {at}) (i32.const {len})"));
+    args.push("(local.get $a)".to_string());
+    args.join(" ")
+}
+
+/// The core module of the fixture: one export per function the site
+/// interface holds, its types the world's own, and a bump allocator for
+/// the answers. `realms` and the site's plain answers are zeroed memory,
+/// which reads as the empty list or string; the resource makers answer an
+/// own handle; the exports of the law's subject run as `kind` asks; every
+/// other method traps.
+fn module(resolve: &Resolve, kind: &Kind) -> String {
+    let site = resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("site"))
+        .map(|(id, _)| id)
+        .expect("the world has a site");
+    let mut sizes = SizeAlign::default();
+    sizes.fill(resolve).expect("the sizes of the world");
+    let iface = &resolve.interfaces[site];
+    let site_name = resolve.id_of(site).expect("the site's name");
+    let site_name = site_name.as_str();
+    let mut funcs = String::new();
+    let mut imports = String::new();
+    let mut data = String::new();
+    // The asking kind calls the host's `http` once before it runs on.
+    let http = matches!(
+        kind,
+        Kind::Ask | Kind::Sink | Kind::Pages | Kind::Persisted(_) | Kind::Graphql(_)
+    )
+    .then(|| http_request(resolve, &sizes))
+    .map(|(name, params, anssize)| {
+        let flat = vec!["i32"; params].join(" ");
+        writeln!(
+            imports,
+            "(import \"{name}\" \"request\"\n\
+             \x20 (func $http (param {flat})))"
+        )
+        .unwrap();
+        let asked = match kind {
+            Kind::Persisted(op) => wat_quote(&format!("apiPOST{PERSISTED}{}", persisted_body(op))),
+            Kind::Graphql(op) => wat_quote(&format!("apiPOST{GRAPHQL}{}", persisted_body(op))),
+            _ => {
+                let (origin, method, path) = ASKED;
+                format!("\"{origin}{method}{path}\"")
+            }
+        };
+        writeln!(data, "(data (i32.const {ASKED_AT}) {asked})").unwrap();
+        (params, anssize)
+    });
+    for (_, resource) in iface.types.iter() {
+        let name = resolve.types[*resource].name.clone().expect("a named type");
+        if !matches!(resolve.types[*resource].kind, TypeDefKind::Resource) {
+            continue;
+        }
+        if name == "tickets" && matches!(kind, Kind::LoopIn("dtor")) {
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#[dtor]{name}\") (param i32) (loop $l (br $l)))"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#[dtor]{name}\") (param i32))"
+            )
+            .unwrap();
+        }
+        writeln!(
+            imports,
+            "(import \"[export]{site_name}\" \"[resource-new]{name}\"\n\
+             \x20 (func $new_{name} (param i32) (result i32)))"
+        )
+        .unwrap();
+    }
+    for (_, f) in iface.functions.iter() {
+        let export = resolve.wasm_signature(AbiVariant::GuestExport, f);
+        let params: Vec<&str> = export.params.iter().map(|t| wasm_type(*t)).collect();
+        let params = params.join(" ");
+        let makes_a_handle = matches!(
+            f.kind,
+            FunctionKind::Static(_) | FunctionKind::Constructor(_)
+        );
+        let is_method = f.name.starts_with("[method]") || f.name.starts_with("[constructor]");
+        if f.name == "realms" && matches!(kind, Kind::Boot) {
+            // The making asks the realms once: looping there holds the
+            // making until its own bound cuts it.
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#realms\") (result i32) (loop $l (br $l)) unreachable)"
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "realms" {
+            // The one realm the fixture serves: a host that answers no
+            // realm is treated as down by the caller, and every law
+            // begins by opening a handle.
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#realms\") (result i32) (local $r i32) (local $b i32)\n\
+                 \x20 (local.set $r (call $alloc (i32.const 8)))\n\
+                 \x20 (local.set $b (call $alloc (i32.const 4)))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const 8))\n\
+                 \x20 (memory.fill (local.get $b) (i32.const 0) (i32.const 4))\n\
+                 \x20 (i32.store (local.get $r) (local.get $b))\n\
+                 \x20 (i32.store offset=4 (local.get $r) (i32.const 1))\n\
+                 \x20 (local.get $r))"
+            )
+            .unwrap();
+            continue;
+        }
+        let loop_export = match kind {
+            Kind::LoopIn("open") => f.name == "[static]tickets.open",
+            Kind::LoopIn("mark-name") => f.name == "mark-name",
+            Kind::LoopIn("propose") => f.name == "[method]code-host-writes.propose",
+            Kind::LoopIn("board-open") => f.name == "[static]board.open",
+            Kind::LoopIn("cite") => f.name == "[method]tickets.cite",
+            Kind::GrowBoard => f.name == "[static]board.open",
+            Kind::Ask => f.name == "[method]tickets.what-is",
+            Kind::Loop => f.name == "[method]tickets.list",
+            _ => false,
+        };
+        if loop_export {
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) \
+                 (loop $l (br $l)) unreachable)",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]code-host.remote" {
+            // The remote answers its text alone: the ok tag and a string
+            // the module's own data holds.
+            let Some(text) = (match kind {
+                Kind::Remote(text) => Some(*text),
+                _ => None,
+            }) else {
+                writeln!(
+                    funcs,
+                    "(func (export \"{site_name}#{}\") (param {params}) (result i32) unreachable)",
+                    f.name,
+                )
+                .unwrap();
+                continue;
+            };
+            let (size, at, len_at) =
+                string_result(resolve, &sizes, f.result.as_ref().expect("an answer"));
+            writeln!(data, "(data (i32.const {DATA}) {})", wat_quote(text)).unwrap();
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (i32.store offset={at} (local.get $r) (i32.const {DATA}))\n\
+                 \x20 (i32.store offset={len_at} (local.get $r) (i32.const {}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+                text.len(),
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]tickets.list" && matches!(kind, Kind::Grow | Kind::GrowBoard) {
+            // Two growths no memory of its own could refuse: the first
+            // takes its memory just under the bound, the second a second
+            // memory past what the bound leaves for both. Refused, it
+            // traps where it asked; given leave, it answers the empty.
+            let size = sizes
+                .size(f.result.as_ref().expect("an answer"))
+                .size_wasm32();
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                 \x20 (drop (memory.grow (i32.const 640)))\n\
+                 \x20 (if (i32.eq (memory.grow $m2 (i32.const 640)) (i32.const -1))\n\
+                 \x20   (then unreachable))\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]tickets.list" && matches!(kind, Kind::Ask) {
+            // The asking export: it asks the host's `http` one request,
+            // and runs on past the deadline of its own call after the
+            // answer came back.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the asking kind asks")
+            };
+            let args = asked_args(*http_params);
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $a i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (call $http {args})\n\
+                 \x20 (loop $l (br $l))\n\
+                 \x20 unreachable)",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]tickets.list" && matches!(kind, Kind::Pages) {
+            // The paging export: one request after another, the answer
+            // of each written over the last, and no end of its own.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the paging kind asks")
+            };
+            let args = asked_args(*http_params);
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $a i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (loop $l (call $http {args}) (br $l))\n\
+                 \x20 unreachable)",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]tickets.count" && matches!(kind, Kind::Ask) {
+            // The asking export that is in time: it asks the host's
+            // `http` one request, and answers the count `0` as it is
+            // told, the digit held in the module's own data.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the asking kind asks")
+            };
+            let (size, at, len_at) =
+                string_result(resolve, &sizes, f.result.as_ref().expect("an answer"));
+            writeln!(data, "(data (i32.const {DATA}) \"0\")").unwrap();
+            let args = asked_args(*http_params);
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
+                 \x20 (local $a i32) (local $r i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (call $http {args})\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (i32.store offset={at} (local.get $r) (i32.const {DATA}))\n\
+                 \x20 (i32.store offset={len_at} (local.get $r) (i32.const 1))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        let persisted = match (kind, f.name.as_str()) {
+            (Kind::Persisted(op), "[method]tickets.what-is" | "[method]tickets.count") => {
+                Some((*op, PERSISTED))
+            }
+            (Kind::Graphql(op), name) if name.starts_with("[method]") && f.result.is_some() => {
+                Some((*op, GRAPHQL))
+            }
+            _ => None,
+        };
+        if let Some((op, path)) = persisted {
+            // The persisted export: it asks the host's `http` the one
+            // request of the operation, then answers zeroed memory.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the persisted kind asks")
+            };
+            let size = sizes
+                .size(f.result.as_ref().expect("an answer"))
+                .size_wasm32();
+            let args = persisted_args(*http_params, path, persisted_body(op).len());
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
+                 \x20 (local $a i32) (local $r i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (call $http {args})\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]blueprints.fetch" && matches!(kind, Kind::Sink) {
+            // The sink's request: it asks the host's `http` one request of
+            // its own, then answers the ok tag and an outbound of empty
+            // strings and lists and no body, zeroed memory.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the sink kind asks")
+            };
+            let size = sizes
+                .size(f.result.as_ref().expect("an answer"))
+                .size_wasm32();
+            let args = asked_args(*http_params);
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
+                 \x20 (local $a i32) (local $r i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (call $http {args})\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if !makes_a_handle && !is_method {
+            // The site's own answers: zeroed memory, which reads as the
+            // empty list or string of nothing.
+            let size = sizes
+                .size(f.result.as_ref().expect("an answer"))
+                .size_wasm32();
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if makes_a_handle {
+            // The resource maker: the ok tag and a handle born of the
+            // resource's own `new`, the same count of one for each; the
+            // host passes it back unopened, opaque.
+            let ty = f.result.as_ref().expect("an answer");
+            let size = sizes.size(ty).size_wasm32();
+            let (in_result, err) = owned(resolve, ty).expect("a maker answers a handle");
+            assert!(in_result, "{} answers a handle in a result", f.name);
+            let resource = resource_name(resolve, ty).expect("the handle's resource");
+            let offset = sizes
+                .payload_offset(wit_parser::Int::U8, [Some(&Type::U32), Some(&err)])
+                .size_wasm32();
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (i32.store offset={offset} (local.get $r) (call $new_{resource} (i32.const 1)))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        // Every other method traps.
+        writeln!(
+            funcs,
+            "(func (export \"{site_name}#{}\") (param {params}) (result i32) unreachable)",
+            f.name,
+        )
+        .unwrap();
+    }
+    format!(
+        "(module\n\
+         {imports}\n\
+         (memory (export \"memory\") 2)\n\
+         (memory $m2 2)\n\
+         {data}\
+         (global $top (mut i32) (i32.const 1024))\n\
+         (func $realloc (export \"cabi_realloc\") (param i32 i32 i32 i32) (result i32) (local $p i32)\n\
+         \x20 (local.set $p (i32.and (i32.add (global.get $top) (i32.sub (local.get 2) (i32.const 1)))\n\
+         \x20   (i32.sub (i32.const 0) (local.get 2))))\n\
+         \x20 (global.set $top (i32.add (local.get $p) (local.get 3)))\n\
+         \x20 (block $room\n\
+         \x20   (br_if $room (i32.le_u (global.get $top) (i32.mul (memory.size) (i32.const 65536))))\n\
+         \x20   (drop (memory.grow (i32.add (i32.const 1)\n\
+         \x20     (i32.div_u (i32.sub (global.get $top) (i32.mul (memory.size) (i32.const 65536)))\n\
+         \x20       (i32.const 65536))))))\n\
+         \x20 (local.get $p))\n\
+         (func $alloc (param i32) (result i32)\n\
+         \x20 (call $realloc (i32.const 0) (i32.const 0) (i32.const 8) (local.get 0)))\n\
+         {funcs})\n"
+    )
+}
+
+/// The bytes of the fixture component of `kind`: the core module above,
+/// with the world's types around it, as a component's own build wraps it.
+pub fn component(kind: Kind) -> Vec<u8> {
+    let mut resolve = Resolve::new();
+    let (package, _) = resolve
+        .push_dir(dir("../../api/adapter"))
+        .expect("api/adapter resolves");
+    let world: WorldId = resolve
+        .select_world(&[package], Some("adapter"))
+        .expect("the adapter world");
+    let wat = module(&resolve, &kind);
+    let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
+    wit_component::embed_component_metadata(
+        &mut core,
+        &resolve,
+        world,
+        wit_component::StringEncoding::UTF8,
+        false,
+    )
+    .expect("the world embeds");
+    wit_component::ComponentEncoder::default()
+        .module(&core)
+        .expect("the module reads")
+        .validate(true)
+        .encode()
+        .unwrap_or_else(|e| panic!("the fixture does not encode: {e:?}\n{wat}"))
+}
+
+// The shim's own surface: laws whose subject is the shim, not the served
+// socket, run a component over `Adapter` directly, on an engine with the
+// host's epoch ticker. The wire is not their subject, and the caller's
+// quiet limit (five seconds, `caller::QUIET`) is not the bound they test.
+
+/// What a direct pass's data was told, in order: each arm of the call
+/// now entering, and each request it was asked, with the end and the
+/// count of requests made since the arm as the request found them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Armed(At),
+    Asked { end: Option<At>, made: bool },
+}
+
+/// The store's data of a direct pass: the files of a given call, the
+/// store's limits, and a gate that lets no request out. It counts each
+/// request it is asked as made, from the last arm on, as the host's gate
+/// counts one that left.
+pub struct ShimData {
+    pub files: Files,
+    pub limits: StoreLimits,
+    /// The time the call in flight was armed to end by.
+    pub end: Option<At>,
+    /// The same end, shared, so a law reads it while the pass holds the
+    /// store.
+    pub armed: Arc<Mutex<Option<At>>>,
+    /// Whether a request was asked since the last arm.
+    pub made: bool,
+    /// Every arm and request, shared as `armed` is.
+    pub seen: Arc<Mutex<Vec<Seen>>>,
+    /// What the shim named as each entry armed, shared as `armed` is.
+    pub named: Arc<Mutex<Vec<Named>>>,
+}
+
+/// What the shim names as an entry arms: the port method, by its name in
+/// the route table, and the call's typed values by name (`Given::bounded`).
+pub type Entered<'a> = Option<(&'a str, &'a dyn Fn(&str) -> Option<Vec<String>>)>;
+
+/// What the shim named at an entry: the port method, and the values of
+/// its argument `number`; None for an entry of no port method.
+pub type Named = Option<(String, Option<Vec<String>>)>;
+
+impl ShimData {
+    pub fn new() -> Self {
+        ShimData {
+            files: Files::default(),
+            limits: StoreLimitsBuilder::new().build(),
+            end: None,
+            armed: Arc::new(Mutex::new(None)),
+            made: false,
+            seen: Arc::new(Mutex::new(Vec::new())),
+            named: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl Default for ShimData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl wh::Host for ShimData {
+    /// These laws send no request: one asked is recorded and answered
+    /// unreachable, unsent.
+    fn request(&mut self, _req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        self.seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Seen::Asked {
+                end: self.end,
+                made: self.made,
+            });
+        self.made = true;
+        Err(wh::Error::Unavailable(w::Sent::No))
+    }
+}
+
+impl wb::Host for ShimData {
+    fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
+        wb::Host::read(&mut self.files, file, at, len)
+    }
+}
+
+impl wl::Host for ShimData {
+    fn log(&mut self, _line: String) {}
+}
+
+impl Given for ShimData {
+    fn files(&mut self) -> &mut Files {
+        &mut self.files
+    }
+
+    fn bounded(&mut self, end: At, call: Entered<'_>) {
+        self.named
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call.map(|(method, values)| (method.to_string(), values("number"))));
+        self.end = Some(end);
+        self.made = false;
+        *self.armed.lock().unwrap_or_else(|p| p.into_inner()) = Some(end);
+        self.seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Seen::Armed(end));
+    }
+
+    fn made_request(&self) -> bool {
+        self.made
+    }
+
+    fn ends_by(&self) -> Option<At> {
+        self.end
+    }
+}
+
+impl AsMut<dyn ResourceLimiter> for ShimData {
+    fn as_mut(&mut self) -> &mut (dyn ResourceLimiter + 'static) {
+        &mut self.limits
+    }
+}
+
+/// The engine (with the host's ticker on it), the component of `kind`,
+/// the linker of the world's imports, and the store of `data`: a law
+/// whose subject is the making of the pass calls `Adapter::new` itself.
+pub fn rig<T>(data: T, kind: Kind) -> (Engine, Component, Linker<T>, Store<T>)
+where
+    T: AsMut<dyn ResourceLimiter> + wh::Host + wb::Host + wl::Host + Given + Send + 'static,
+{
+    let mut config = wasmtime::Config::new();
+    config.wasm_component_model(true);
+    config.epoch_interruption(true);
+    let engine = Engine::new(&config).expect("the engine starts");
+    let tick = engine.clone();
+    std::thread::spawn(move || loop {
+        tick.increment_epoch();
+        std::thread::sleep(tehas_adapter_api::shim::TICK);
+    });
+    let component = Component::new(&engine, component(kind)).expect("the fixture compiles");
+    let mut linker = Linker::new(&engine);
+    wh::add_to_linker::<_, HasSelf<_>>(&mut linker, |d| d).expect("the gate links");
+    wb::add_to_linker::<_, HasSelf<_>>(&mut linker, |d| d).expect("the blobs link");
+    wl::add_to_linker::<_, HasSelf<_>>(&mut linker, |d| d).expect("the log links");
+    let store = Store::new(&engine, data);
+    (engine, component, linker, store)
+}
+
+/// The pass of `kind` over the shim, on `data`.
+pub fn shim<T>(data: T, kind: Kind) -> (Engine, Adapter<T>)
+where
+    T: AsMut<dyn ResourceLimiter> + wh::Host + wb::Host + wl::Host + Given + Send + 'static,
+{
+    let (engine, component, linker, store) = rig(data, kind);
+    let adapter = Adapter::new(store, &component, &linker, Arc::new(p::SameItem), None)
+        .expect("it instantiates");
+    (engine, adapter)
+}

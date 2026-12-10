@@ -905,7 +905,9 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
 /// `release`: zero keys, two, a key off the annex name grammar or naming
 /// another annex or naming a fixed part, a value that is no string or off
 /// the `<major>.<minor>` grammar, and a version unequal to the annex
-/// release are all refused, each with its own reason. `release` is held to
+/// release are all refused, each with its own reason. A `version`, when
+/// the manifest gives one, is refused unless its major and minor are the
+/// release's: the plugin has no version line of its own. `release` is held to
 /// that grammar and `annex` to the annex name grammar as caller input:
 /// off either, the read fails closed. `repo_id` and `commit` are shape
 /// checked (`commit`: 40 lowercase hex digits) and carried in the returned
@@ -1034,12 +1036,20 @@ fn read_at(
                 "read under {annex}: {annex} is a part, not an annex"
             ));
         }
-        if numbers(release, 2).is_none() {
-            out.say(format!(
+        match numbers(release, 2) {
+            None => out.say(format!(
                 "read under {named} at {}: not a release version, <major>.<minor>, {}",
                 shown(release, false),
                 numbers_rule()
-            ));
+            )),
+            // #4479: the plugin has no version line of its own.
+            Some(r) => {
+                if let (Some(v), Some(got)) = (&version, field("version")) {
+                    if [v.major, v.minor] != r[..] {
+                        out.say(format!("version {got}: not the annex release {release}"));
+                    }
+                }
+            }
         }
     }
     // #4145: the parts a plugin needs, read in the order of PARTS and then
@@ -4360,6 +4370,25 @@ mod tests {
             &claim(json!({"annex": "2.1"})),
             "requires.annex.annex: not an annex name",
         );
+    }
+
+    /// #4479: an embedded plugin has no version line of its own. A manifest
+    /// version off the annex release is refused; one of that release, or
+    /// none, reads.
+    #[test]
+    fn the_embedded_read_refuses_a_version_off_the_annex_release() {
+        let claimed = set(&bare(), "requires", json!({"annex": {"obeya": "2.1"}}));
+        for v in ["9.9.9", "2.2.0", "3.1.0", "1.1.0"] {
+            refuses_under(
+                &set(&claimed, "version", json!(v)),
+                &format!("version \"{v}\": not the annex release 2.1"),
+            );
+        }
+        for v in ["2.1.0", "2.1.7"] {
+            let (m, _) = reads_under(&set(&claimed, "version", json!(v)));
+            assert!(m.version.is_some());
+        }
+        assert!(reads_under(&claimed).0.version.is_none());
     }
 
     /// std4 §4: the built-from fields are shape checked. A claim may be

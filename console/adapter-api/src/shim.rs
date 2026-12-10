@@ -15,7 +15,10 @@
 //! make: the shim sends it through the store's `http`, the gate of the
 //! call in flight, and writes the answer into the caller's writer
 //! (`Handle::sink`). A remote crosses as its URL alone: the credential is
-//! the host's to fill (10.2). A write given files (`CodeHostWrites::propose`
+//! the host's to fill (10.2), and the URL is held to the hosts the site
+//! names before its answer leaves the host: the gate's own origin rule
+//! judges it, and a host it will not name answers the refusal outcome with
+//! nothing sent. A write given files (`CodeHostWrites::propose`
 //! and `upload`) reads each whole from the caller and checks it against
 //! its sum before the adapter is entered: a file not given whole is
 //! `Refused(Invalid)` there, and the adapter is never asked. The rest go
@@ -25,16 +28,42 @@
 //! too (10.2): the view `Site::until` makes carries it, and at or past it
 //! every call of its handles answers `Unavailable { why: Timeout, sent:
 //! No }` without entering the adapter, so no request leaves. A call that
-//! enters before it is not yet bounded by it: once the adapter host opens
-//! the `http` gate for each port call (#3339), it will open it with the
-//! earlier of the call's deadline and the view's, and the gate will refuse
-//! each request past that, as it refuses one past the deadline it opened
-//! with today.
+//! enters before it is bounded by it as well (`bound_pass`, the serve
+//! side's clock check, and the epoch of the adapter host, #3339): every
+//! entry that lets guest code run arms the store's epoch deadline and
+//! closes the blob stream on the same instant, the giving of a handle's
+//! files (`Handle::given`) and the release of a handle (`Drop`) among
+//! them, and each entry bounds the pass's store to the earlier of the
+//! call's deadline, the view's, and the cap of a served call: the bound of
+//! the poll that caused it (spec 10.9), since the units pass the poll's
+//! remaining seconds in the frame's `until`. A late call answers the
+//! timeout with `sent no` when the gate made no request in it and `sent
+//! maybe` when it did, so a retry is not risked on a call that already
+//! sent something. A request inside a call is bounded as well: the `http`
+//! gate of the call in flight answers every request past it `timeout` with
+//! `sent no`, as the gate holds each request to the deadline it opened
+//! with, and the epoch cuts the component's run there and it answers the
+//! same timeout.
+//! The host gives the id on record of setup's pin (#3437) to
+//! `Adapter::new`: before a write handle's first write the shim asks the
+//! project's id of the adapter, one read, and lets the write go only where
+//! it is the recorded one; another project writes nothing, the write is
+//! `Unread(Inconsistent)` and the handle reports it (`Handle::confirm`).
+//! An id not on record pins nothing.
+//! Each entry of a port method names the method to the store's data, by
+//! its name in the route table (`tickets.what_is`), with the call's typed
+//! values (`Entry`), so the gate of the call begins that method's call
+//! (tehas-app/tehas-factory#4569); an entry of no port method, a handle's making or release, a
+//! cite, the reports, names none. An argument of a shape of its own gives
+//! the route words the GitHub adapter's fill makes of it (`words`), and
+//! one that narrows a read where no word carries the narrowing holds the
+//! call: it enters as no port method's, so its every request is refused
+//! and nothing is sent.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
@@ -45,13 +74,14 @@ use tehas_ports::{
     CommentId, CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
     HappenedKind, Identity, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
     MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewRelease,
-    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectName, Proposal,
-    ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, Standing,
-    Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
-    WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectId,
+    ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote,
+    RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode,
+    SignInState, Site, Standing, Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit,
+    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
+    Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
+use url::Url;
 use wasmtime::component::{Component, Linker, ResourceAny};
 use wasmtime::{ResourceLimiter, Store};
 
@@ -61,6 +91,9 @@ use crate::bindings::tehas::adapter::http::{self as wh, Host as Http};
 use crate::bindings::tehas::adapter::outcome as w;
 use crate::blobs::Given;
 use crate::cross::{from, to};
+use crate::http::grant;
+
+mod words;
 
 /// What a call that trapped answers. The adapter may have sent its
 /// request before it trapped, so a write is never taken as not sent.
@@ -86,6 +119,14 @@ const CUT: Outcome = Outcome::Unread(Unread::Cut);
 const TIMEOUT: Outcome = Outcome::Unavailable {
     why: Passing::Timeout,
     sent: Sent::No,
+};
+
+/// The same timeout for a call the gate had already made a request in:
+/// what left the host is known, that its answer came back is not, so a
+/// retry could double what the call was doing (10.10).
+const TIMEOUT_MAYBE: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::Maybe,
 };
 
 /// `TIMEOUT` where `until` is at or past now, by the host's clock: the
@@ -154,6 +195,53 @@ fn taken(len: usize, more: bool, window: Option<Window>) -> Got<()> {
         Some(Window::Whole(_)) if more => Err(CUT),
         _ => Ok(()),
     }
+}
+
+/// The epoch's stride: the adapter host's ticker advances the engine's
+/// epoch this often (10.9: nothing of the adapter's run is unbounded), and
+/// a call's deadline is held to it. The engine is made by the host, which
+/// ticks it, and the deadline is set here, so the stride is stated once,
+/// in this crate, and the host's ticker keeps to it.
+pub const TICK: Duration = Duration::from_millis(500);
+
+/// The margin the host keeps at each hop of a call's deadline (10.9).
+const MARGIN: i64 = 1;
+
+/// The dispatcher's poll's fixed deadline, in seconds (10.9): the bound of
+/// every call a poll causes.
+const POLL_BOUND: i64 = 30;
+
+/// The cap of one served call, in seconds: the bound of the poll that
+/// caused it (10.9). The units pass the poll's remaining seconds in the
+/// frame's `until`, so a call whose caller gave no deadline is still
+/// bounded, and one whose caller gave a later one is bounded by this too.
+/// The call runs to the earlier of its own time and this, in the component
+/// as in the gate. One margin is spent on the way in, so the call has the
+/// rest, and a request inside it is left time enough to end before it.
+const SERVED_CALL_CAP: i64 = POLL_BOUND - MARGIN;
+
+/// The wall clock, seconds since the epoch: the component keeps none
+/// (10.2, "time is call input"), so the deadline is read by the host.
+fn secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The latest time the call now entering may run to: the earlier of the
+/// deadline it carries and the cap of a served call, the poll's bound.
+fn cap(until: Option<At>) -> At {
+    let host = At::new(secs().saturating_add(SERVED_CALL_CAP));
+    until.map_or(host, |a| a.min(host))
+}
+
+/// The engine strides left till `end`: wasm is cut at the first stride
+/// past it, and two are given over the count so a deadline that falls
+/// inside one is not read as passed before it is.
+fn ticks_of(end: At) -> u64 {
+    let left = end.secs().saturating_sub(secs()).max(0) as u64;
+    let strides = Duration::from_secs(1).as_millis() as u64 / TICK.as_millis() as u64;
+    left * strides + 2
 }
 
 /// How a call of the adapter gave no answer.
@@ -264,6 +352,116 @@ struct Pass<T: 'static> {
     world: bindings::Adapter,
 }
 
+/// The pass now entering a call of the adapter: its store is bounded to
+/// the earlier of the deadline the call carries and the host's bound of
+/// one call (10.9), both for the `http` gate the call runs under and for
+/// the epoch that cuts the component there. `until` is the handle's or the
+/// site's, the one the ports' deadline laws already hold the call to.
+fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&Entry>) {
+    let end = bound_data(pass.store.data_mut(), until, entry);
+    pass.store.set_epoch_deadline(ticks_of(end));
+}
+
+/// The store's data told the bound of the call now entering, the end
+/// `bound_pass` arms: its gate holds a request to that end and counts
+/// what the call sends from nothing. A request the host makes itself (a
+/// sink's) is held and counted so too. `entry` names the port method the
+/// call is of and its typed values, so the gate begins that method's call;
+/// None where the entry is no port method's call.
+fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) -> At {
+    let end = cap(until);
+    match entry {
+        Some(e) if !e.held => data.bounded(end, Some((e.method, &|name: &str| e.value(name)))),
+        _ => data.bounded(end, None),
+    }
+    end
+}
+
+/// The port method a call of a handle enters, by its name in the route
+/// table, the world's resource and the ports' method (`tickets.what_is`),
+/// and the call's typed values by the names of its arguments
+/// (tehas-app/tehas-factory#4569): a
+/// number, a key or an id as its text, a time as RFC 3339 in UTC, a list
+/// as each of its values, and none for an absent one. An argument of a
+/// shape of its own gives the route words `words` makes of it (`with`);
+/// one it makes none of (a window, a depth, a mark, an intent, a rev)
+/// gives no value, so a route that needs one is left out of
+/// the call and its request is refused, as one off the call's routes is.
+/// A held entry names no method: the call begins with no route.
+struct Entry {
+    method: &'static str,
+    values: Vec<(&'static str, Vec<String>)>,
+    held: bool,
+}
+
+impl Entry {
+    fn of(method: &'static str, values: Vec<(&'static str, Vec<String>)>) -> Entry {
+        Entry {
+            method,
+            values,
+            held: false,
+        }
+    }
+
+    /// The entry with the route words of an argument of a shape of its
+    /// own beside its values; held where the argument gives none (None).
+    fn with(mut self, words: Option<words::Words>) -> Entry {
+        match words {
+            Some(w) => self.values.extend(w),
+            None => self.held = true,
+        }
+        self
+    }
+
+    /// The values of the argument `name`; None where the call has none.
+    fn value(&self, name: &str) -> Option<Vec<String>> {
+        self.values
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+    }
+}
+
+/// A number as the route table types it: its decimal.
+fn as_number(n: impl Into<u64>) -> Vec<String> {
+    vec![n.into().to_string()]
+}
+
+/// A text value, whole.
+fn as_text(s: &str) -> Vec<String> {
+    vec![s.to_string()]
+}
+
+/// A ticket's key: its number's decimal, or its key's text.
+fn as_key(k: &TicketKey) -> Vec<String> {
+    match k {
+        TicketKey::Number(n) => as_number(n.get()),
+        TicketKey::Key(k) => as_text(k.as_str()),
+    }
+}
+
+/// A time as the table's `datetime` types it: RFC 3339 in UTC with a `Z`,
+/// to the second (the days to a civil date as Howard Hinnant gives them).
+fn as_datetime(at: At) -> Vec<String> {
+    let secs = at.secs();
+    let (days, day) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    vec![format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        day / 3600,
+        day % 3600 / 60,
+        day % 60
+    )]
+}
+
 /// One pass's instance of an adapter: its `Site`, which makes the
 /// handles of its site, or a view of it with a deadline (`Site::until`).
 pub struct Adapter<T: 'static> {
@@ -271,6 +469,9 @@ pub struct Adapter<T: 'static> {
     realms: Vec<Realm>,
     until: Option<At>,
     links: Arc<dyn Links>,
+    /// The project's id on record, which a write handle compares before
+    /// its first write; None where none is on record, which pins nothing.
+    pin: Option<ProjectId>,
 }
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
@@ -285,7 +486,7 @@ type Call<'a, T, W> = Box<
     dyn FnOnce(&Guest, &mut Store<T>, ResourceAny) -> wasmtime::Result<Result<W, w::Outcome>> + 'a,
 >;
 
-impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
+impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// The adapter of a pass: `component` instantiated in `store` through
     /// `linker`, and the realms it serves, asked once. The store's data
     /// gives the limiter of its memory, which holds the instance from its
@@ -299,15 +500,26 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
     /// imports alone: a component that asks for more than the host gives
     /// is refused before any of its code runs. `links` are the host's
     /// (`Links`, which the caller's store answers): the `Join` that answers
-    /// a board the adapter leaves to the host reads them.
+    /// a board the adapter leaves to the host reads them. `pin` is the
+    /// project's id on record of setup's record (#3437, `store
+    /// project-pin`): the write handles of the site refuse a write whose
+    /// project has another id, as `Handle::confirm` tells. None, where none
+    /// is on record, pins nothing: every write goes as it did before the
+    /// pin.
     pub fn new(
         mut store: Store<T>,
         component: &Component,
         linker: &Linker<T>,
         links: Arc<dyn Links>,
+        pin: Option<ProjectId>,
     ) -> wasmtime::Result<Adapter<T>> {
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
+        // The instance's own making runs adapter code too: it is bounded
+        // by the host's bound of one call, the deadline no caller gave.
+        let end = cap(None);
+        store.data_mut().bounded(end, None);
+        store.set_epoch_deadline(ticks_of(end));
         let world = bindings::Adapter::instantiate(&mut store, component, linker)?;
         let realms = world
             .tehas_adapter_site()
@@ -320,6 +532,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
             realms,
             until: None,
             links,
+            pin,
         })
     }
 
@@ -331,6 +544,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
         call: impl FnOnce(&Guest, &mut Store<T>) -> wasmtime::Result<A>,
     ) -> Option<A> {
         let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until, None);
         let Pass { store, world } = &mut *pass;
         call(world.tehas_adapter_site(), store).ok()
     }
@@ -348,14 +562,19 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
             &String,
         ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
     ) -> Got<Handle<T>> {
-        let mut pass = lock(&self.pass);
-        let Pass { store, world } = &mut *pass;
-        let opened = open(
-            world.tehas_adapter_site(),
-            &mut *store,
-            &to::actor(by),
-            &caller.as_str().to_string(),
-        );
+        // The lock is let go before the fault is read: `failed_at` takes
+        // it again to ask the store what the call made.
+        let opened = {
+            let mut pass = lock(&self.pass);
+            bound_pass(&mut pass, self.until, None);
+            let Pass { store, world } = &mut *pass;
+            open(
+                world.tehas_adapter_site(),
+                &mut *store,
+                &to::actor(by),
+                &caller.as_str().to_string(),
+            )
+        };
         match opened {
             Ok(Ok(handle)) => Ok(Handle {
                 pass: Arc::clone(&self.pass),
@@ -364,10 +583,61 @@ impl<T: AsMut<dyn ResourceLimiter> + Send + 'static> Adapter<T> {
                 until: self.until,
                 trapped: Cell::new(0),
                 past: Cell::new(0),
+                arm: bound_pass::<T>,
+                pin: None,
+                confirmed: Cell::new(false),
+                refused: Cell::new(0),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(_) => Err(TRAPPED),
+            Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
         }
+    }
+
+    /// The write resource of `port`, as `open` makes it, held to the id on
+    /// record: where one is, the handle also holds a code host handle of
+    /// the same actor and caller, the one it asks the project's id through
+    /// before its first write (`Handle::confirm`). A handle of a site with
+    /// nothing on record asks nothing, as an unpinned site does.
+    fn write_open(
+        &self,
+        port: PortName,
+        by: &Actor,
+        caller: Caller,
+        open: impl FnOnce(
+            &Guest,
+            &mut Store<T>,
+            &w::Actor,
+            &String,
+        ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
+    ) -> Got<Handle<T>> {
+        let mut h = self.open(port, by, caller, open)?;
+        if let Some(id) = self.pin.clone() {
+            let ask = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+                g.code_host().call_open(s, by, caller)
+            })?;
+            h.pin = Some(Box::new(Pin { id, ask }));
+        }
+        Ok(h)
+    }
+
+    /// What a site entry that gave no answer at or past the view's time
+    /// is: the ports' timeout, with nothing sent where the gate made no
+    /// request in this call and with the request maybe sent where it did,
+    /// as every handle call reads its fault (`Handle::failed_at`). Before
+    /// its time it is the adapter's own fault. The opened handle carries no
+    /// counts yet, so the fault is not counted here.
+    fn failed_at(&self, fault: &Fault) -> Outcome {
+        let (end, asked) = {
+            let pass = lock(&self.pass);
+            (
+                pass.store.data().ends_by().or(self.until),
+                pass.store.data().made_request(),
+            )
+        };
+        if past(end).is_err() {
+            return if asked { TIMEOUT_MAYBE } else { TIMEOUT };
+        }
+        fault.outcome()
     }
 }
 
@@ -395,7 +665,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let reads = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
             g.tickets().call_open(s, by, caller)
         })?;
-        let writes = self.open(PortName::Tickets, by, caller, |g, s, by, caller| {
+        let writes = self.write_open(PortName::Tickets, by, caller, |g, s, by, caller| {
             g.ticket_writes().call_open(s, by, caller)
         })?;
         Ok(Box::new(TicketWritesHandle {
@@ -417,7 +687,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let reads = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
             g.blueprints().call_open(s, by, caller)
         })?;
-        let writes = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+        let writes = self.write_open(PortName::Blueprints, by, caller, |g, s, by, caller| {
             g.blueprint_writes().call_open(s, by, caller)
         })?;
         Ok(Box::new(BlueprintWritesHandle {
@@ -430,7 +700,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host().call_open(s, by, caller)
         })?;
-        Ok(Box::new(CodeHostHandle(h)))
+        Ok(Box::new(CodeHostHandle(h, self.pin.clone())))
     }
 
     /// The write resource, beside the read handle this site opens for the
@@ -439,12 +709,12 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
         let reads = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host().call_open(s, by, caller)
         })?;
-        let writes = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+        let writes = self.write_open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host_writes().call_open(s, by, caller)
         })?;
         Ok(Box::new(CodeHostWritesHandle {
             writes,
-            reads: CodeHostHandle(reads),
+            reads: CodeHostHandle(reads, None),
         }))
     }
 
@@ -519,6 +789,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             realms: self.realms.clone(),
             until: Some(until),
             links: Arc::clone(&self.links),
+            pin: self.pin.clone(),
         })
     }
 }
@@ -534,27 +805,126 @@ struct Handle<T: 'static> {
     until: Option<At>,
     trapped: Cell<u32>,
     past: Cell<u32>,
+    /// `bound_pass` of the store's data, kept where the handle is made:
+    /// `Drop` may not name the store's `Given`, and the release is armed
+    /// as every other entry is.
+    arm: fn(&mut Pass<T>, Option<At>, Option<&Entry>),
+    /// The id on record and the handle to ask the project's id through,
+    /// on a write handle of a site pinned to the id (`Adapter::write_open`,
+    /// #3437). None on a read handle, on a handle of an identity that
+    /// writes nothing, and on any handle of a site with nothing on record.
+    pin: Option<Box<Pin<T>>>,
+    /// A write found the project's id to be the recorded one, so the
+    /// handle's later writes ask no more.
+    confirmed: Cell<bool>,
+    /// Writes refused because the project's id was not the recorded one,
+    /// for the reports.
+    refused: Cell<u32>,
+}
+
+/// What a pinned write handle compares: the project's id the instance has
+/// on record, and the code host handle it asks that project's id through.
+struct Pin<T: 'static> {
+    id: ProjectId,
+    ask: Handle<T>,
 }
 
 impl<T> Drop for Handle<T> {
     fn drop(&mut self) {
         let mut pass = lock(&self.pass);
+        // The release runs the adapter's destructor: an entry like any
+        // other, so its store and its epoch are armed to the same bound
+        // as the calls of its own view.
+        (self.arm)(&mut pass, self.until, None);
         // A trapped instance cannot drop it; the pass ends with the
         // instance either way.
         let _ = self.handle.resource_drop(&mut pass.store);
     }
 }
 
-impl<T: Send + 'static> Handle<T> {
+impl<T: Given + Send + 'static> Handle<T> {
     /// A call of the handle's resource. Its answer is read by `read`; a
-    /// trap is counted. At or past the handle's deadline it is not made.
-    fn ask<W, R>(&mut self, call: Call<'_, T, W>, read: impl FnOnce(W) -> Got<R>) -> Got<R> {
+    /// trap is counted. At or past the handle's deadline it is not made,
+    /// and a pinned handle whose id is not confirmed asks before the call
+    /// is made (`confirm`).
+    fn ask<W, R>(
+        &mut self,
+        entry: &Entry,
+        call: Call<'_, T, W>,
+        read: impl FnOnce(W) -> Got<R>,
+    ) -> Got<R> {
         past(self.until)?;
-        match self.raw(call) {
+        self.confirm()?;
+        match self.raw(Some(entry), call) {
             Ok(Ok(value)) => read(value),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.failed(&fault)),
+            Err(fault) => Err(self.failed_at(&fault)),
         }
+    }
+
+    /// The pin's law before a write, as the fake keeps it
+    /// (`fake::Handle::confirm_pin`, `laws::pin`): the first write of a
+    /// pinned handle asks the project's id, one read of the code host, and
+    /// goes on only where it is the recorded one; where it is not, the
+    /// write is `Unread(Inconsistent)`, nothing is sent, and the next
+    /// write asks again. A failed question is its own outcome. Once
+    /// confirmed, a handle's later writes ask no more; an unpinned handle
+    /// asks nothing. The question is a read, never a write: the law counts
+    /// no write sent while the project differs.
+    fn confirm(&mut self) -> Got<()> {
+        let Some(pin) = &mut self.pin else {
+            return Ok(());
+        };
+        if self.confirmed.get() {
+            return Ok(());
+        }
+        let facts = pin.ask.ask(
+            &Entry::of("code-host.facts", Vec::new()),
+            Box::new(|g, s, h| g.code_host().call_facts(s, h)),
+            from::facts,
+        );
+        let id = pin.id.clone();
+        self.held(&id, facts)
+    }
+
+    /// What the project's facts asked for the pin tell of `id`: a failed
+    /// question is its own outcome, another id is refused and counted for
+    /// the reports, and the recorded one confirms the handle.
+    fn held(&self, id: &ProjectId, facts: Got<Facts>) -> Got<()> {
+        if let Err(refused) = crate::pin_holds(id, &facts?) {
+            self.refused.set(self.refused.get().saturating_add(1));
+            return Err(refused);
+        }
+        self.confirmed.set(true);
+        Ok(())
+    }
+
+    /// What a call that gave no answer at or past its deadline is: the
+    /// ports' timeout, with nothing sent where the gate made no request
+    /// in this call and with the request maybe sent where it did. The
+    /// call entered before its time and the epoch cut it there; a request
+    /// made before the cut left the host, and a retry of the call could
+    /// make it twice, so the answer says so. Before its time it is the
+    /// adapter's own fault, counted as a trap or as an answer past
+    /// `ANSWER`.
+    fn failed_at(&self, fault: &Fault) -> Outcome {
+        let (end, asked) = {
+            let pass = lock(&self.pass);
+            (
+                pass.store.data().ends_by().or(self.until),
+                pass.store.data().made_request(),
+            )
+        };
+        if past(end).is_err() {
+            return if asked { TIMEOUT_MAYBE } else { TIMEOUT };
+        }
+        self.failed(fault)
+    }
+
+    /// The hosts the store names, which a remote must name.
+    fn remote_hosts(&self) -> Vec<String> {
+        let pass = lock(&self.pass);
+        pass.store.data().remote_hosts()
     }
 
     /// What a call that gave no answer answers; a trap, and an answer
@@ -569,11 +939,16 @@ impl<T: Send + 'static> Handle<T> {
     }
 
     /// A call of the handle's resource, as it answered, or how it gave
-    /// none. It counts nothing itself: its callers count a fault through
-    /// `failed`. An answer past `ANSWER` leaves the instance as a trap
+    /// none. It counts nothing itself: its callers read a fault through
+    /// `failed_at`. An answer past `ANSWER` leaves the instance as a trap
     /// does: wasmtime enters it no more, and later calls trap.
-    fn raw<W>(&self, call: Call<'_, T, W>) -> Result<Result<W, w::Outcome>, Fault> {
+    fn raw<W>(
+        &self,
+        entry: Option<&Entry>,
+        call: Call<'_, T, W>,
+    ) -> Result<Result<W, w::Outcome>, Fault> {
         let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until, entry);
         let Pass { store, world } = &mut *pass;
         call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
@@ -584,6 +959,7 @@ impl<T: Send + 'static> Handle<T> {
     /// past the handle's deadline it is not made, and each key times out.
     fn each<K: Clone + PartialEq, W, R>(
         &mut self,
+        entry: &Entry,
         keys: &[K],
         call: Call<'_, T, Vec<W>>,
         read: impl FnMut(W) -> Got<(K, Got<R>)>,
@@ -591,24 +967,24 @@ impl<T: Send + 'static> Handle<T> {
         if let Err(o) = past(self.until) {
             return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
         }
-        let answered = match self.raw(call) {
+        let answered = match self.raw(Some(entry), call) {
             Ok(Ok(answered)) => answered,
             Ok(Err(o)) => {
                 let o = from::outcome(o);
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
             Err(fault) => {
-                let o = self.failed(&fault);
+                let o = self.failed_at(&fault);
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
         };
         matched(keys, answered, read)
     }
 
-    /// The reports of the resource, with this handle's own of its traps
-    /// and of its answers past `ANSWER`.
+    /// The reports of the resource, with this handle's own of its traps,
+    /// of its answers past `ANSWER`, and of its writes refused by the pin.
     fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Vec<Report> {
-        let mut reports: Vec<Report> = match self.raw(take) {
+        let mut reports: Vec<Report> = match self.raw(None, take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
             _ => Vec::new(),
         };
@@ -622,36 +998,44 @@ impl<T: Send + 'static> Handle<T> {
                 reports.push(own);
             }
         }
+        let refused = self.refused.take();
+        if refused > 0 {
+            let mut own = Report::new(self.port, crate::PIN_REFUSED);
+            own.calls = refused;
+            reports.push(own);
+        }
         reports
     }
 
     /// `Cites::cite`: a cite the world does not hold, or a call that gave
-    /// no answer, names nothing; how it gave none, a trap or an answer
-    /// past `ANSWER`, is counted as a counted read counts it.
+    /// no answer, names nothing; how it gave none is read through
+    /// `failed_at`, as a counted read reads it: a cut past the deadline
+    /// is no fault of the adapter's, a trap or an answer past `ANSWER`
+    /// before it is counted.
     fn cite(&self, what: &Cite, call: CiteCall<T, String>) -> String {
         let Some(what) = to::cite(what) else {
             return String::new();
         };
-        match self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
+        match self.raw(None, Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
             Ok(Ok(text)) => text,
             Ok(Err(_)) => String::new(),
             Err(fault) => {
-                self.failed(&fault);
+                self.failed_at(&fault);
                 String::new()
             }
         }
     }
 
     /// `Cites::link`: None where the call gave no answer or its link does
-    /// not read; how it gave none, a trap or an answer past `ANSWER`, is
-    /// counted as a counted read counts it.
+    /// not read; how it gave none is read through `failed_at`, as `cite`
+    /// reads it.
     fn link(&self, what: &Cite, call: CiteCall<T, Option<String>>) -> Option<WebLink> {
         let what = to::cite(what)?;
-        let link = match self.raw(Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
+        let link = match self.raw(None, Box::new(move |g, s, h| call(g, s, h, &what).map(Ok))) {
             Ok(Ok(link)) => link?,
             Ok(Err(_)) => return None,
             Err(fault) => {
-                self.failed(&fault);
+                self.failed_at(&fault);
                 return None;
             }
         };
@@ -659,7 +1043,7 @@ impl<T: Send + 'static> Handle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> Handle<T> {
+impl<T: Http + Given + Send + 'static> Handle<T> {
     /// A sink's request, sent through the store's `http`, the gate of the
     /// call in flight, on its routes, caps and deadline, and its answer
     /// written into `into` (10.2: the component never holds the bytes).
@@ -668,12 +1052,21 @@ impl<T: Http + Send + 'static> Handle<T> {
     /// `Unread(TooLarge)` and writes nothing, as is one the gate cut at its
     /// cap; a writer that will not take the bytes is `Unread(Malformed)`,
     /// as the ports' fake answers. At or past the handle's deadline it is
-    /// not sent.
-    fn sink(&self, req: wh::Outbound, limit: u64, into: &mut dyn std::io::Write) -> Did {
+    /// not sent. The store's data is told the handle's bound first, as at
+    /// every entry, so the request is held to it and counted on its own.
+    fn sink(
+        &self,
+        entry: &Entry,
+        req: wh::Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Did {
         past(self.until)?;
         let answer = {
             let mut pass = lock(&self.pass);
-            pass.store.data_mut().request(req)
+            let data = pass.store.data_mut();
+            bound_data(data, self.until, Some(entry));
+            data.request(req)
         };
         let answer = answer.map_err(sink_error)?;
         if answer.status != 200 {
@@ -692,15 +1085,21 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// and checked against its sum, is the store's for this call alone, and
     /// the adapter reads it through `blobs` (10.2). One not given whole is
     /// `Refused(Invalid)` here, and the adapter is not asked. The files are
-    /// taken back when the call answers, or traps. It counts nothing
+    /// taken back when the call answers, or traps. An entry that lets
+    /// guest code run like any other, so it arms the pass to the call's
+    /// bound before the adapter is entered: the giving itself runs the
+    /// store's `files` and the call reads the bytes through the adapter's
+    /// `blobs`, and both are under the bound. It counts nothing
     /// itself, as `raw` counts nothing.
     fn given<W>(
         &self,
+        entry: &Entry,
         sums: &[&Sum],
         files: &dyn Blobs,
         call: Call<'_, T, W>,
     ) -> Got<Result<Result<W, w::Outcome>, Fault>> {
         let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until, Some(entry));
         let Pass { store, world } = &mut *pass;
         store.data_mut().files().give(sums, files)?;
         let answer = call(world.tehas_adapter_site(), &mut *store, self.handle);
@@ -712,7 +1111,7 @@ impl<T: Given + Send + 'static> Handle<T> {
 /// An identity handle over the adapter's `identity` resource.
 struct IdentityHandle<T: 'static>(Handle<T>);
 
-impl<T: Send + 'static> Reports for IdentityHandle<T> {
+impl<T: Given + Send + 'static> Reports for IdentityHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.identity().call_take_reports(s, h).map(Ok)
@@ -720,49 +1119,67 @@ impl<T: Send + 'static> Reports for IdentityHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Identity for IdentityHandle<T> {
+impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
     fn me(&mut self) -> Got<Account> {
-        self.0
-            .ask(Box::new(|g, s, h| g.identity().call_me(s, h)), |a| {
-                Ok(from::account(a))
-            })
+        let entry = Entry::of("identity.me", vec![]);
+        self.0.ask(
+            &entry,
+            Box::new(|g, s, h| g.identity().call_me(s, h)),
+            |a| Ok(from::account(a)),
+        )
     }
 
     fn standing(&mut self, who: &AccountId) -> Got<Standing> {
+        let entry = Entry::of("identity.standing", vec![("who", as_text(who.as_str()))]);
         let who = who.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.identity().call_standing(s, h, &who)),
             |x| Ok(from::standing(x)),
         )
     }
 
     fn account(&mut self, who: &AccountId) -> Got<Account> {
+        let entry = Entry::of("identity.account", vec![("who", as_text(who.as_str()))]);
         let who = who.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.identity().call_account(s, h, &who)),
             |a| Ok(from::account(a)),
         )
     }
 
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
+        let entry = Entry::of(
+            "identity.account_by_login",
+            vec![("login", as_text(login.as_str()))],
+        );
         let login = login.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.identity().call_account_by_login(s, h, &login)),
             |a| Ok(from::account(a)),
         )
     }
 
     fn is_organisation(&mut self, name: &Login) -> Got<bool> {
+        let entry = Entry::of(
+            "identity.is_organisation",
+            vec![("name", as_text(name.as_str()))],
+        );
         let name = name.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.identity().call_is_organisation(s, h, &name)),
             Ok,
         )
     }
 
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
+        let entry = Entry::of("identity.assignable", vec![("who", as_text(who.as_str()))]);
         let who = who.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.identity().call_assignable(s, h, &who)),
             Ok,
         )
@@ -783,15 +1200,20 @@ impl<T: Send + 'static> Identity for IdentityHandle<T> {
     }
 
     fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
+        let entry = Entry::of(
+            "identity.sign_in_link",
+            vec![("state", as_text(state.as_str()))],
+        );
         let state = state.as_str().to_string();
         // `&self`: the trap is not counted, as the trait gives no handle
         // to count it on.
-        match self.0.raw(Box::new(move |g, s, h| {
-            g.identity().call_sign_in_link(s, h, &state)
-        })) {
+        match self.0.raw(
+            Some(&entry),
+            Box::new(move |g, s, h| g.identity().call_sign_in_link(s, h, &state)),
+        ) {
             Ok(Ok(text)) => from::web_link(text),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(fault.outcome()),
+            Err(fault) => Err(self.0.failed_at(&fault)),
         }
     }
 
@@ -809,7 +1231,7 @@ fn keys(keys: &[TicketKey]) -> Vec<w::TicketKey> {
     keys.iter().map(to::ticket_key).collect()
 }
 
-impl<T: Send + 'static> Reports for TicketsHandle<T> {
+impl<T: Given + Send + 'static> Reports for TicketsHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.tickets().call_take_reports(s, h).map(Ok)
@@ -817,7 +1239,7 @@ impl<T: Send + 'static> Reports for TicketsHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for TicketsHandle<T> {
+impl<T: Given + Send + 'static> Cites for TicketsHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.0
             .cite(what, |g, s, h, what| g.tickets().call_cite(s, h, what))
@@ -829,14 +1251,16 @@ impl<T: Send + 'static> Cites for TicketsHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Tickets for TicketsHandle<T> {
+impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
+        let entry = Entry::of("tickets.ticket", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         // Without a window, `Depth::Cut`, the history holds none.
         let asked = history.or(depth.history());
         let depth = to::depth(&depth);
         let history = history.as_ref().map(to::window);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_ticket(s, h, &key, depth, history)),
             |t| {
                 taken(t.history.items.len(), t.history.more, asked)?;
@@ -846,16 +1270,26 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn what_is(&mut self, number: NonZeroU64) -> Got<Item> {
+        let entry = Entry::of("tickets.what_is", vec![("number", as_number(number.get()))]);
         let number = number.get().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_what_is(s, h, &number)),
             from::item,
         )
     }
 
     fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        let entry = Entry::of(
+            "tickets.what_are",
+            vec![(
+                "numbers",
+                numbers.iter().map(|n| n.get().to_string()).collect(),
+            )],
+        );
         let asked: Vec<String> = numbers.iter().map(|n| n.get().to_string()).collect();
         self.0.each(
+            &entry,
             numbers,
             Box::new(move |g, s, h| g.tickets().call_what_are(s, h, &asked).map(Ok)),
             |(n, item)| {
@@ -868,8 +1302,11 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        let entry = Entry::of("tickets.list", vec![("bound", as_number(bound.get()))])
+            .with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_list(s, h, &filter, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -879,8 +1316,11 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        let entry = Entry::of("tickets.recent", vec![("first", as_number(first.get()))])
+            .with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_recent(s, h, &filter, first.get())),
             |t| {
                 at_most(t.items.len(), first.get())?;
@@ -890,7 +1330,12 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
+        let entry = Entry::of(
+            "tickets.recently_closed",
+            vec![("first", as_number(first.get()))],
+        );
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_recently_closed(s, h, first.get())),
             |t| {
                 at_most(t.items.len(), first.get())?;
@@ -900,16 +1345,23 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn count(&mut self, filter: &Filter) -> Got<u64> {
+        let entry = Entry::of("tickets.count", vec![]).with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_count(s, h, &filter)),
             |n| from::decimal(&n),
         )
     }
 
     fn several(&mut self, keys_: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        let entry = Entry::of(
+            "tickets.several",
+            vec![("keys", keys_.iter().flat_map(as_key).collect())],
+        );
         let asked = keys(keys_);
         self.0.each(
+            &entry,
             keys_,
             Box::new(move |g, s, h| g.tickets().call_several(s, h, &asked).map(Ok)),
             |(k, d)| {
@@ -922,8 +1374,13 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn several_with_closers(&mut self, keys_: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        let entry = Entry::of(
+            "tickets.several_with_closers",
+            vec![("keys", keys_.iter().flat_map(as_key).collect())],
+        );
         let asked = keys(keys_);
         self.0.each(
+            &entry,
             keys_,
             Box::new(move |g, s, h| g.tickets().call_several_with_closers(s, h, &asked).map(Ok)),
             |(k, d)| {
@@ -941,12 +1398,18 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         window: Window,
         only: Option<&[HappenedKind]>,
     ) -> Got<Took<TicketEvent>> {
+        let entry = Entry::of(
+            "tickets.history",
+            vec![("key", as_key(key)), ("number", as_key(key))],
+        )
+        .with(Some(words::history_types(only)));
         let key = to::ticket_key(key);
         let asked = Some(window);
         let window = to::window(&window);
         let only: Option<Vec<w::HappenedKind>> =
             only.map(|k| k.iter().map(to::happened_kind).collect());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.tickets()
                     .call_history(s, h, &key, window, only.as_deref())
@@ -959,10 +1422,12 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
+        let entry = Entry::of("tickets.notes", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let asked = Some(window);
         let window = to::window(&window);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_notes(s, h, &key, window)),
             |t| {
                 taken(t.items.len(), t.more, asked)?;
@@ -972,8 +1437,16 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        let entry = Entry::of(
+            "tickets.note_edits",
+            vec![
+                ("id", as_text(id.as_str())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let id = id.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_note_edits(s, h, &id, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -983,16 +1456,20 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
+        let entry = Entry::of("tickets.blockers", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_blockers(s, h, &key)),
             |l| from::whole(l, from::blocker),
         )
     }
 
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
+        let entry = Entry::of("tickets.parts", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_parts(s, h, &key)),
             |l| from::whole(l, from::part),
         )
@@ -1004,8 +1481,17 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         since: At,
         bound: Bound,
     ) -> Got<Whole<ClosedTicket>> {
+        let entry = Entry::of(
+            "tickets.closed_since",
+            vec![
+                ("since", as_datetime(since)),
+                ("bound", as_number(bound.get())),
+            ],
+        )
+        .with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.tickets()
                     .call_closed_since(s, h, &filter, since.secs(), bound.get())
@@ -1024,9 +1510,18 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         open: Option<bool>,
         first: NonZeroU32,
     ) -> Got<Took<TicketDigest>> {
+        let entry = Entry::of(
+            "tickets.search",
+            vec![
+                ("words", as_text(words)),
+                ("open", open.map(|b| b.to_string()).into_iter().collect()),
+                ("first", as_number(first.get())),
+            ],
+        );
         let words = words.to_string();
         let within = to::within(&within);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.tickets()
                     .call_search(s, h, &words, within, open, first.get())
@@ -1039,8 +1534,17 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn filed_by(&mut self, by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>> {
+        let entry = Entry::of(
+            "tickets.filed_by",
+            vec![
+                ("by", as_text(by.as_str())),
+                ("since", as_datetime(since)),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let by = by.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.tickets()
                     .call_filed_by(s, h, &by, since.secs(), bound.get())
@@ -1059,24 +1563,36 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
         key: &MarkerKey,
         open: Option<bool>,
     ) -> Got<Whole<TicketKey>> {
+        let entry = Entry::of(
+            "tickets.find_marked",
+            vec![
+                ("key", as_text(key.as_str())),
+                ("open", open.map(|b| b.to_string()).into_iter().collect()),
+            ],
+        );
         let mark = to::mark(mark);
         let kind = to::marker_kind(kind);
         let key = key.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_find_marked(s, h, &mark, &kind, &key, open)),
             |l| from::whole(l, from::ticket_key),
         )
     }
 
     fn kinds(&mut self) -> Got<Whole<Kind>> {
-        self.0
-            .ask(Box::new(|g, s, h| g.tickets().call_kinds(s, h)), |l| {
-                from::whole(l, from::kind)
-            })
+        let entry = Entry::of("tickets.kinds", vec![]);
+        self.0.ask(
+            &entry,
+            Box::new(|g, s, h| g.tickets().call_kinds(s, h)),
+            |l| from::whole(l, from::kind),
+        )
     }
 
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
+        let entry = Entry::of("tickets.marks", vec![("bound", as_number(bound.get()))]);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_marks(s, h, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -1086,7 +1602,9 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
+        let entry = Entry::of("tickets.targets", vec![("bound", as_number(bound.get()))]);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_targets(s, h, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -1096,8 +1614,16 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
+        let entry = Entry::of(
+            "tickets.members",
+            vec![
+                ("target", as_text(target.as_str())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let target = target.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_members(s, h, &target, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -1107,16 +1633,35 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        let entry = Entry::of(
+            "tickets.changed",
+            vec![(
+                "since",
+                since.map(|v| v.as_str().to_string()).into_iter().collect(),
+            )],
+        );
         let since = since.map(|t| t.as_str().to_string());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_changed(s, h, since.as_ref())),
             |(changed, token)| Ok((changed, ChangeToken::new(token))),
         )
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        let entry = Entry::of(
+            "tickets.delta",
+            vec![
+                (
+                    "from",
+                    from_.map(|v| v.as_str().to_string()).into_iter().collect(),
+                ),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let cursor = from_.map(|c| c.as_str().to_string());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.tickets().call_delta(s, h, cursor.as_ref(), bound.get())),
             |d| {
                 at_most(d.tickets.len().saturating_add(d.notes.len()), bound.get())?;
@@ -1126,14 +1671,21 @@ impl<T: Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+        let entry = Entry::of(
+            "tickets.new_ticket_link",
+            vec![("title", as_text(title)), ("text", as_text(text))],
+        );
         let (title, text) = (title.to_string(), text.to_string());
         let link = self
             .0
-            .raw(Box::new(move |g, s, h| {
-                g.tickets()
-                    .call_new_ticket_link(s, h, &title, &text)
-                    .map(Ok)
-            }))
+            .raw(
+                Some(&entry),
+                Box::new(move |g, s, h| {
+                    g.tickets()
+                        .call_new_ticket_link(s, h, &title, &text)
+                        .map(Ok)
+                }),
+            )
             .ok()
             .and_then(Result::ok)
             .and_then(|l| from::web_link(l).ok());
@@ -1168,14 +1720,14 @@ struct TicketWritesHandle<T: 'static> {
     reads: TicketsHandle<T>,
 }
 
-impl<T: Send + 'static> TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> TicketWritesHandle<T> {
     /// A call of the write resource that answers nothing but how it went.
-    fn did(&mut self, call: Call<'_, T, ()>) -> Did {
-        self.writes.ask(call, Ok)
+    fn did(&mut self, entry: &Entry, call: Call<'_, T, ()>) -> Did {
+        self.writes.ask(entry, call, Ok)
     }
 }
 
-impl<T: Send + 'static> Reports for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> Reports for TicketWritesHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         let mut reports = self.reads.take_reports();
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
@@ -1185,7 +1737,7 @@ impl<T: Send + 'static> Reports for TicketWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> Cites for TicketWritesHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.reads.cite(what)
     }
@@ -1195,7 +1747,7 @@ impl<T: Send + 'static> Cites for TicketWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Tickets for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> Tickets for TicketWritesHandle<T> {
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
         self.reads.ticket(key, depth, history)
     }
@@ -1319,7 +1871,7 @@ impl<T: Send + 'static> Tickets for TicketWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
+impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     /// The answer of a step that never started, or whose answer did not
     /// read: nothing applied, stopped at the first part it asked.
     fn apply(
@@ -1327,6 +1879,7 @@ impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
         key: &TicketKey,
         step: &Step,
     ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+        let entry = Entry::of("ticket-writes.apply", vec![("key", as_key(key))]);
         let asked = first_part(step);
         let stopped = |why: Outcome| {
             let mut out = Applied::default();
@@ -1336,11 +1889,15 @@ impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
         if let Err(o) = past(self.writes.until) {
             return stopped(o);
         }
+        if let Err(o) = self.writes.confirm() {
+            return stopped(o);
+        }
         let key = to::ticket_key(key);
         let step = to::step(step);
-        match self.writes.raw(Box::new(move |g, s, h| {
-            g.ticket_writes().call_apply(s, h, &key, &step).map(Ok)
-        })) {
+        match self.writes.raw(
+            Some(&entry),
+            Box::new(move |g, s, h| g.ticket_writes().call_apply(s, h, &key, &step).map(Ok)),
+        ) {
             Ok(Ok((applied, posted))) => {
                 let posted = match posted.map(from::posted_comment_id).transpose() {
                     Ok(posted) => posted,
@@ -1354,15 +1911,18 @@ impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
             // The method answers no outcome; an answer that carries one
             // does not read.
             Ok(Err(_)) => stopped(from::MALFORMED),
-            Err(fault) => stopped(self.writes.failed(&fault)),
+            Err(fault) => stopped(self.writes.failed_at(&fault)),
         }
     }
 
     fn prepare(&mut self) -> Result<(), Unprepared> {
+        let entry = Entry::of("ticket-writes.prepare", vec![]);
         past(self.writes.until).map_err(Unprepared::from)?;
-        match self.writes.raw(Box::new(|g, s, h| {
-            g.ticket_writes().call_prepare(s, h).map(Ok)
-        })) {
+        self.writes.confirm().map_err(Unprepared::from)?;
+        match self.writes.raw(
+            Some(&entry),
+            Box::new(|g, s, h| g.ticket_writes().call_prepare(s, h).map(Ok)),
+        ) {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(u))) => {
                 from::unprepared(u).map_or_else(|why| Err(Unprepared::from(why)), Err)
@@ -1370,70 +1930,89 @@ impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
             // The method answers no outcome; an answer that carries one
             // does not read.
             Ok(Err(_)) => Err(Unprepared::from(from::MALFORMED)),
-            Err(fault) => Err(Unprepared::from(self.writes.failed(&fault))),
+            Err(fault) => Err(Unprepared::from(self.writes.failed_at(&fault))),
         }
     }
 
     fn prepare_one(&mut self, mark: &Mark) -> Did {
+        let entry = Entry::of("ticket-writes.prepare_one", vec![]);
         let mark = to::mark(mark);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_prepare_one(s, h, &mark)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_prepare_one(s, h, &mark)),
+        )
     }
 
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
+        let entry = Entry::of("ticket-writes.ensure_mark", vec![]);
         let spec = to::mark_spec(spec);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_ensure_mark(s, h, &spec)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_ensure_mark(s, h, &spec)),
+        )
     }
 
     fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let entry = Entry::of("ticket-writes.mark", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let mark = to::mark(mark);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_mark(s, h, &key, &mark)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_mark(s, h, &key, &mark)),
+        )
     }
 
     fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let entry = Entry::of("ticket-writes.unmark", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let mark = to::mark(mark);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_unmark(s, h, &key, &mark)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_unmark(s, h, &key, &mark)),
+        )
     }
 
     fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+        let entry = Entry::of("ticket-writes.close", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let reason = to::close_reason(reason);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_close(s, h, &key, &reason)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_close(s, h, &key, &reason)),
+        )
     }
 
     fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
+        let entry = Entry::of("ticket-writes.close_at", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let reason = to::close_reason(reason);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_close_at(s, h, &key, &reason)),
             |t| Ok(t.map(At::new)),
         )
     }
 
     fn note(&mut self, key: &TicketKey, body: &str, markers: &[Marker]) -> Got<Posted<CommentId>> {
+        let entry = Entry::of(
+            "ticket-writes.note",
+            vec![("key", as_key(key)), ("body", as_text(body))],
+        );
         let key = to::ticket_key(key);
         let body = body.to_string();
         let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_note(s, h, &key, &body, &markers)),
             from::posted_comment_id,
         )
     }
 
     fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
+        let entry = Entry::of("ticket-writes.file", vec![]);
         let new = to::new_ticket(new);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_file(s, h, &new)),
             from::posted_ticket_key,
         )
@@ -1447,12 +2026,21 @@ impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink> {
+        let entry = Entry::of(
+            "ticket-writes.edit",
+            vec![
+                ("key", as_key(key)),
+                ("title", title.map(str::to_string).into_iter().collect()),
+                ("text", text.map(str::to_string).into_iter().collect()),
+            ],
+        );
         let key = to::ticket_key(key);
         let title = title.map(str::to_string);
         let text = text.map(str::to_string);
         let markers = to::marker_edit(markers);
         let since = since.as_str().to_string();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.ticket_writes().call_edit(
                     s,
@@ -1469,92 +2057,143 @@ impl<T: Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn reopen(&mut self, key: &TicketKey) -> Did {
+        let entry = Entry::of("ticket-writes.reopen", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_reopen(s, h, &key)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_reopen(s, h, &key)),
+        )
     }
 
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
+        let entry = Entry::of("ticket-writes.set_kind", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let kind = kind.map(to::kind);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_set_kind(s, h, &key, kind.as_ref())
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_set_kind(s, h, &key, kind.as_ref())),
+        )
     }
 
     fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
+        let entry = Entry::of("ticket-writes.set_priority", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let p = to::priority(&p);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_set_priority(s, h, &key, p)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_set_priority(s, h, &key, p)),
+        )
     }
 
     fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
+        let entry = Entry::of("ticket-writes.wait_on", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let on = to::item(on);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_wait_on(s, h, &key, &on)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_wait_on(s, h, &key, &on)),
+        )
     }
 
     fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
+        let entry = Entry::of("ticket-writes.stop_waiting", vec![("key", as_key(key))]);
         let key = to::ticket_key(key);
         let on = to::item(on);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_stop_waiting(s, h, &key, &on)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_stop_waiting(s, h, &key, &on)),
+        )
     }
 
     fn assign(&mut self, key: &TicketKey, who: &AccountId) -> Did {
+        let entry = Entry::of(
+            "ticket-writes.assign",
+            vec![("key", as_key(key)), ("who", as_text(who.as_str()))],
+        );
         let key = to::ticket_key(key);
         let who = who.as_str().to_string();
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_assign(s, h, &key, &who)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_assign(s, h, &key, &who)),
+        )
     }
 
     fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        let entry = Entry::of(
+            "ticket-writes.add_part",
+            vec![("parent", as_key(parent)), ("child", as_key(child))],
+        );
         let parent = to::ticket_key(parent);
         let child = to::ticket_key(child);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_add_part(s, h, &parent, &child)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_add_part(s, h, &parent, &child)),
+        )
     }
 
     fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        let entry = Entry::of(
+            "ticket-writes.remove_part",
+            vec![("parent", as_key(parent)), ("child", as_key(child))],
+        );
         let parent = to::ticket_key(parent);
         let child = to::ticket_key(child);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_remove_part(s, h, &parent, &child)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_remove_part(s, h, &parent, &child)),
+        )
     }
 
     fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
+        let entry = Entry::of(
+            "ticket-writes.new_target",
+            vec![
+                ("title", as_text(title)),
+                ("due", due.map(as_datetime).unwrap_or_default()),
+            ],
+        );
         let title = title.to_string();
         let due = due.map(|a| a.secs());
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_new_target(s, h, &title, due)),
             |t| Ok(TargetId::new(t)),
         )
     }
 
     fn edit_target(&mut self, id: &TargetId, edit: &TargetEdit) -> Did {
+        let entry = Entry::of(
+            "ticket-writes.edit_target",
+            vec![("id", as_text(id.as_str()))],
+        );
         let id = id.as_str().to_string();
         let edit = to::target_edit(edit);
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes().call_edit_target(s, h, &id, &edit)
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| g.ticket_writes().call_edit_target(s, h, &id, &edit)),
+        )
     }
 
     fn set_target(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
+        let entry = Entry::of(
+            "ticket-writes.set_target",
+            vec![
+                ("key", as_key(key)),
+                (
+                    "target",
+                    target.map(|v| v.as_str().to_string()).into_iter().collect(),
+                ),
+            ],
+        );
         let key = to::ticket_key(key);
         let target = target.map(|t| t.as_str().to_string());
-        self.did(Box::new(move |g, s, h| {
-            g.ticket_writes()
-                .call_set_target(s, h, &key, target.as_ref())
-        }))
+        self.did(
+            &entry,
+            Box::new(move |g, s, h| {
+                g.ticket_writes()
+                    .call_set_target(s, h, &key, target.as_ref())
+            }),
+        )
     }
 }
 
@@ -1576,7 +2215,7 @@ fn edits(answer: Result<Vec<w::Edit>, w::Outcome>, bound: Bound) -> Got<Whole<Ed
     from::whole(l, from::edit)
 }
 
-impl<T: Send + 'static> Reports for BlueprintsHandle<T> {
+impl<T: Given + Send + 'static> Reports for BlueprintsHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.blueprints().call_take_reports(s, h).map(Ok)
@@ -1584,7 +2223,7 @@ impl<T: Send + 'static> Reports for BlueprintsHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for BlueprintsHandle<T> {
+impl<T: Given + Send + 'static> Cites for BlueprintsHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.0
             .cite(what, |g, s, h, what| g.blueprints().call_cite(s, h, what))
@@ -1596,12 +2235,14 @@ impl<T: Send + 'static> Cites for BlueprintsHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
+impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+        let entry = Entry::of("blueprints.blueprint", vec![("no", as_number(no.get()))]);
         let asked = depth.notes();
         let no = to::blueprint_no(no);
         let depth = to::depth(&depth);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprints().call_blueprint(s, h, &no, depth)),
             |b| {
                 taken(b.comments.items.len(), b.comments.more, asked)?;
@@ -1615,10 +2256,15 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
         nos_: &[BlueprintNo],
         depth: Depth,
     ) -> Vec<(BlueprintNo, Got<Blueprint>)> {
+        let entry = Entry::of(
+            "blueprints.several",
+            vec![("nos", nos_.iter().map(|n| n.get().to_string()).collect())],
+        );
         let asked = nos(nos_);
         let window = depth.notes();
         let depth = to::depth(&depth);
         self.0.each(
+            &entry,
             nos_,
             Box::new(move |g, s, h| g.blueprints().call_several(s, h, &asked, depth).map(Ok)),
             |(n, b)| {
@@ -1632,8 +2278,16 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
     }
 
     fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
+        let entry = Entry::of(
+            "blueprints.comments",
+            vec![
+                ("no", as_number(no.get())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let no = to::blueprint_no(no);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprints().call_comments(s, h, &no, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -1643,8 +2297,13 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
     }
 
     fn comments_by_id(&mut self, ids_: &[CommentId]) -> Vec<(CommentId, Got<Comment>)> {
+        let entry = Entry::of(
+            "blueprints.comments_by_id",
+            vec![("ids", ids_.iter().map(|c| c.as_str().to_string()).collect())],
+        );
         let asked = ids(ids_);
         self.0.each(
+            &entry,
             ids_,
             Box::new(move |g, s, h| g.blueprints().call_comments_by_id(s, h, &asked).map(Ok)),
             |(id, c)| {
@@ -1657,16 +2316,32 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
     }
 
     fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
+        let entry = Entry::of(
+            "blueprints.body_edits",
+            vec![
+                ("no", as_number(no.get())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let no = to::blueprint_no(no);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprints().call_body_edits(s, h, &no, bound.get())),
             |l| edits(Ok(l), bound),
         )
     }
 
     fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        let entry = Entry::of(
+            "blueprints.comment_edits",
+            vec![
+                ("id", as_text(id.as_str())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let id = id.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprints().call_comment_edits(s, h, &id, bound.get())),
             |l| edits(Ok(l), bound),
         )
@@ -1677,8 +2352,16 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
         nos_: &[BlueprintNo],
         bound: Bound,
     ) -> Vec<(BlueprintNo, Got<Whole<Edit>>)> {
+        let entry = Entry::of(
+            "blueprints.body_edits_of",
+            vec![
+                ("nos", nos_.iter().map(|n| n.get().to_string()).collect()),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let asked = nos(nos_);
         self.0.each(
+            &entry,
             nos_,
             Box::new(move |g, s, h| {
                 g.blueprints()
@@ -1696,8 +2379,16 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
         nos_: &[BlueprintNo],
         bound: Bound,
     ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        let entry = Entry::of(
+            "blueprints.body_edits_together",
+            vec![
+                ("nos", nos_.iter().map(|n| n.get().to_string()).collect()),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let asked = nos(nos_);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.blueprints()
                     .call_body_edits_together(s, h, &asked, bound.get())
@@ -1715,8 +2406,16 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
         ids_: &[CommentId],
         bound: Bound,
     ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
+        let entry = Entry::of(
+            "blueprints.comment_edits_of",
+            vec![
+                ("ids", ids_.iter().map(|c| c.as_str().to_string()).collect()),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let asked = ids(ids_);
         self.0.each(
+            &entry,
             ids_,
             Box::new(move |g, s, h| {
                 g.blueprints()
@@ -1734,9 +2433,18 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
         open: Option<bool>,
         first: NonZeroU32,
     ) -> Got<Took<BlueprintHit>> {
+        let entry = Entry::of(
+            "blueprints.search",
+            vec![
+                ("words", as_text(words)),
+                ("open", open.map(|b| b.to_string()).into_iter().collect()),
+                ("first", as_number(first.get())),
+            ],
+        );
         let words = words.to_string();
         let within = to::within(&within);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.blueprints()
                     .call_search(s, h, &words, within, open, first.get())
@@ -1749,25 +2457,29 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
     }
 
     fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
+        let entry = Entry::of("blueprints.attachments", vec![("no", as_number(no.get()))]);
         let no = to::blueprint_no(no);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprints().call_attachments(s, h, &no)),
             |l| from::whole(l, from::attachment),
         )
     }
 
     /// The method has no failure: a call that gave no answer, or an answer
-    /// any of whose items does not read, gives none. How it gave none, a
-    /// trap or an answer past `ANSWER`, is counted as a read counts it.
+    /// any of whose items does not read, gives none. How it gave none is
+    /// read through `failed_at`, as a read reads it.
     fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        let entry = Entry::of("blueprints.attachments_in", vec![("text", as_text(text))]);
         let text = text.to_string();
-        match self.0.raw(Box::new(move |g, s, h| {
-            g.blueprints().call_attachments_in(s, h, &text).map(Ok)
-        })) {
+        match self.0.raw(
+            Some(&entry),
+            Box::new(move |g, s, h| g.blueprints().call_attachments_in(s, h, &text).map(Ok)),
+        ) {
             Ok(Ok(found)) => from::list(found, from::attachment).unwrap_or_default(),
             Ok(Err(_)) => Vec::new(),
             Err(fault) => {
-                self.0.failed(&fault);
+                self.0.failed_at(&fault);
                 Vec::new()
             }
         }
@@ -1777,26 +2489,50 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintsHandle<T> {
     /// attachment, and the shim sends it and writes the answer into
     /// `into`, at most `limit` bytes (`Handle::sink`).
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let entry = Entry::of(
+            "blueprints.fetch",
+            vec![("a", as_text(a.as_str())), ("limit", as_number(limit))],
+        );
         let a = a.as_str().to_string();
         let most = limit.to_string();
         let req = self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprints().call_fetch(s, h, &a, &most)),
             Ok,
         )?;
-        self.0.sink(req, limit, into)
+        self.0.sink(&entry, req, limit, into)
     }
 
     fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        let entry = Entry::of(
+            "blueprints.changed",
+            vec![(
+                "since",
+                since.map(|v| v.as_str().to_string()).into_iter().collect(),
+            )],
+        );
         let since = since.map(|t| t.as_str().to_string());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprints().call_changed(s, h, since.as_ref())),
             |(changed, token)| Ok((changed, ChangeToken::new(token))),
         )
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+        let entry = Entry::of(
+            "blueprints.delta",
+            vec![
+                (
+                    "from",
+                    from_.map(|v| v.as_str().to_string()).into_iter().collect(),
+                ),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let cursor = from_.map(|c| c.as_str().to_string());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.blueprints()
                     .call_delta(s, h, cursor.as_ref(), bound.get())
@@ -1820,7 +2556,7 @@ struct BlueprintWritesHandle<T: 'static> {
     reads: BlueprintsHandle<T>,
 }
 
-impl<T: Send + 'static> Reports for BlueprintWritesHandle<T> {
+impl<T: Given + Send + 'static> Reports for BlueprintWritesHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         let mut reports = self.reads.take_reports();
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
@@ -1830,7 +2566,7 @@ impl<T: Send + 'static> Reports for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for BlueprintWritesHandle<T> {
+impl<T: Given + Send + 'static> Cites for BlueprintWritesHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.reads.cite(what)
     }
@@ -1840,7 +2576,7 @@ impl<T: Send + 'static> Cites for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
+impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         self.reads.blueprint(no, depth)
     }
@@ -1920,10 +2656,12 @@ impl<T: Http + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
+impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
+        let entry = Entry::of("blueprint-writes.open", vec![]);
         let new = to::new_blueprint(new);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprint_writes().call_open_blueprint(s, h, &new)),
             from::posted_blueprint_no,
         )
@@ -1937,12 +2675,21 @@ impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink> {
+        let entry = Entry::of(
+            "blueprint-writes.edit",
+            vec![
+                ("no", as_number(no.get())),
+                ("title", title.map(str::to_string).into_iter().collect()),
+                ("body", body.map(str::to_string).into_iter().collect()),
+            ],
+        );
         let no = to::blueprint_no(no);
         let title = title.map(str::to_string);
         let body = body.map(str::to_string);
         let markers = to::marker_edit(markers);
         let since = since.as_str().to_string();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.blueprint_writes().call_edit(
                     s,
@@ -1964,10 +2711,15 @@ impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
         body: &str,
         markers: &[Marker],
     ) -> Got<Posted<CommentId>> {
+        let entry = Entry::of(
+            "blueprint-writes.comment",
+            vec![("no", as_number(no.get())), ("body", as_text(body))],
+        );
         let no = to::blueprint_no(no);
         let body = body.to_string();
         let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.blueprint_writes()
                     .call_comment(s, h, &no, &body, &markers)
@@ -1983,11 +2735,16 @@ impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink> {
+        let entry = Entry::of(
+            "blueprint-writes.edit_comment",
+            vec![("id", as_text(id.as_str())), ("body", as_text(body))],
+        );
         let id = id.as_str().to_string();
         let body = body.to_string();
         let markers = to::marker_edit(markers);
         let since = since.as_str().to_string();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.blueprint_writes()
                     .call_edit_comment(s, h, &id, &body, &markers, &since)
@@ -1997,18 +2754,29 @@ impl<T: Http + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
     }
 
     fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
+        let entry = Entry::of(
+            "blueprint-writes.close",
+            vec![
+                ("no", as_number(no.get())),
+                ("done", vec![done.to_string()]),
+            ],
+        );
         let no = to::blueprint_no(no);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.blueprint_writes().call_close(s, h, &no, done)),
             Ok,
         )
     }
 }
 
-/// A code host read handle over the adapter's `code-host` resource.
-struct CodeHostHandle<T: 'static>(Handle<T>);
+/// A code host read handle over the adapter's `code-host` resource, and
+/// the id on record its push remote is held to (#3437): a push is a
+/// write. None beside a write handle, which holds the push to its own
+/// pin, and on a site with nothing on record.
+struct CodeHostHandle<T: 'static>(Handle<T>, Option<ProjectId>);
 
-impl<T: Send + 'static> Reports for CodeHostHandle<T> {
+impl<T: Given + Send + 'static> Reports for CodeHostHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.code_host().call_take_reports(s, h).map(Ok)
@@ -2016,7 +2784,7 @@ impl<T: Send + 'static> Reports for CodeHostHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for CodeHostHandle<T> {
+impl<T: Given + Send + 'static> Cites for CodeHostHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.0
             .cite(what, |g, s, h, what| g.code_host().call_cite(s, h, what))
@@ -2032,25 +2800,133 @@ fn commit(text: String) -> Got<CommitId> {
     CommitId::new(text).map_err(|_| from::MALFORMED)
 }
 
-impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
+/// The host a remote names, with its port, read by a grammar over the
+/// whole text. Only three forms are taken:
+///
+/// - `https://HOST[:PORT]/PATH`
+/// - `ssh://[USER@]HOST[:PORT]/PATH`
+/// - `USER@HOST:PATH`, where the user tells git it is not a local path
+///
+/// A USER is letters, digits and `._-`; a HOST is letters, digits, `.` and
+/// `-` and does not begin with `.`; a PORT is one to five digits; a PATH is
+/// segments of letters, digits and `._-` joined by single `/`, with one
+/// trailing `/` allowed and no segment of dots alone. No part begins with
+/// `-`, which ssh would read as an option. Every other text is `None`:
+/// git and ssh read more of a remote than its authority (an `@[` or a
+/// percent escape in the path moves the host), so only a text that leaves
+/// them nothing to read another way is judged. That leaves one `@` at
+/// most, and only before the host.
+fn remote_authority(text: &str) -> Option<String> {
+    let (authority, path) = if let Some(rest) = text.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/')?;
+        (host_port(authority)?, path)
+    } else if let Some(rest) = text.strip_prefix("ssh://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = match authority.split_once('@') {
+            Some((user, host)) if remote_word(user, b"._-") => host,
+            Some(_) => return None,
+            None => authority,
+        };
+        (host_port(host)?, path)
+    } else {
+        let (user, rest) = text.split_once('@')?;
+        let (host, path) = rest.split_once(':')?;
+        if !remote_word(user, b"._-") || !remote_host(host) {
+            return None;
+        }
+        (host.to_ascii_lowercase(), path)
+    };
+    remote_path(path).then_some(authority)
+}
+
+/// Whether a part of a remote is one or more letters, digits and `more`,
+/// and does not begin with `-`.
+fn remote_word(part: &str, more: &[u8]) -> bool {
+    !part.is_empty()
+        && !part.starts_with('-')
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || more.contains(&b))
+}
+
+fn remote_host(host: &str) -> bool {
+    remote_word(host, b".-") && !host.starts_with('.')
+}
+
+/// A host and its port, lower cased: the gate's rule compares the port
+/// too, so it is kept.
+fn host_port(authority: &str) -> Option<String> {
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let port_ok =
+        port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    (remote_host(host) && port_ok).then(|| authority.to_ascii_lowercase())
+}
+
+fn remote_path(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    path.split('/')
+        .all(|seg| remote_word(seg, b"._-") && seg.bytes().any(|b| b != b'.'))
+}
+
+/// Whether a remote's text names a host this host may serve. Each allowed
+/// host is made an origin and asked of the gate's own rule, so a remote
+/// passes by the rule that lets a request leave the host, and a form that
+/// rule cannot name exactly (a port that is not the scheme's, an IP
+/// literal, a trailing dot) is refused with it.
+fn remote_holds(hosts: &[String], text: &str) -> bool {
+    let Some(authority) = remote_authority(text) else {
+        return false;
+    };
+    let Ok(url) = Url::parse(&format!("https://{authority}")) else {
+        return false;
+    };
+    hosts.iter().any(|host| {
+        grant::Origin::new(
+            host,
+            &format!("https://{host}"),
+            false,
+            &["GET"],
+            grant::Body::None,
+        )
+        .is_ok_and(|origin| origin.holds(&url))
+    })
+}
+
+impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
+        let entry = Entry::of("code-host.facts", vec![]);
         self.0.ask(
+            &entry,
             Box::new(|g, s, h| g.code_host().call_facts(s, h)),
             from::facts,
         )
     }
 
     fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
+        let entry = Entry::of("code-host.branch", vec![("name", as_text(name.as_str()))])
+            .with(Some(words::branch_ref(name)));
         let name = name.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_branch(s, h, &name)),
             |c| c.map(commit).transpose(),
         )
     }
 
     fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
+        let entry = Entry::of(
+            "code-host.compare",
+            vec![
+                ("base", as_text(base.as_str())),
+                ("head", as_text(head.as_str())),
+            ],
+        );
         let (base, head) = (base.as_str().to_string(), head.as_str().to_string());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_compare(s, h, &base, &head)),
             from::compared,
         )
@@ -2062,10 +2938,18 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     /// lazy `WasmList` is read only after the export's post-return, which
     /// may free it. `ANSWER` caps the copy.
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
+        let entry = Entry::of(
+            "code-host.file",
+            vec![
+                ("path", as_text(path.as_str())),
+                ("limit", as_number(limit)),
+            ],
+        );
         let path = path.as_str().to_string();
         let at = to::rev(at);
         let most = limit.to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_file(s, h, &path, &at, &most)),
             |bytes| {
                 if u64::try_from(bytes.len()).map_or(true, |n| n > limit) {
@@ -2078,8 +2962,11 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
+        let entry = Entry::of("code-host.changes", vec![("bound", as_number(bound.get()))])
+            .with(words::change_filter(filter));
         let filter = to::change_filter(filter);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_changes(s, h, &filter, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2089,8 +2976,16 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
+        let entry = Entry::of(
+            "code-host.change",
+            vec![
+                ("no", as_number(no.get())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let no = no.get().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_change(s, h, &no, bound.get())),
             |c| {
                 for len in [c.files.len(), c.reviews.len(), c.comments.len()] {
@@ -2102,8 +2997,16 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>> {
+        let entry = Entry::of(
+            "code-host.changed_files",
+            vec![
+                ("no", as_number(no.get())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let no = no.get().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_changed_files(s, h, &no, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2113,10 +3016,12 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
+        let entry = Entry::of("code-host.activity", vec![("no", as_number(no.get()))]);
         let no = no.get().to_string();
         let asked = Some(window);
         let window = to::window(&window);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_activity(s, h, &no, window)),
             |t| {
                 taken(t.items.len(), t.more, asked)?;
@@ -2126,8 +3031,16 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
+        let entry = Entry::of(
+            "code-host.reviews",
+            vec![
+                ("no", as_number(no.get())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let no = no.get().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_reviews(s, h, &no, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2137,8 +3050,16 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
+        let entry = Entry::of(
+            "code-host.review_comments",
+            vec![
+                ("no", as_number(no.get())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let no = no.get().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_review_comments(s, h, &no, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2148,8 +3069,16 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
+        let entry = Entry::of(
+            "code-host.conversation",
+            vec![
+                ("no", as_number(no.get())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let no = no.get().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_conversation(s, h, &no, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2159,17 +3088,27 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn may_write(&mut self, who: &Login) -> Got<bool> {
+        let entry = Entry::of("code-host.may_write", vec![("who", as_text(who.as_str()))]);
         let who = who.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_may_write(s, h, &who)),
             Ok,
         )
     }
 
     fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks> {
+        let entry = Entry::of(
+            "code-host.checks",
+            vec![
+                ("at", as_text(at.as_str())),
+                ("name", name.map(str::to_string).into_iter().collect()),
+            ],
+        );
         let at = at.as_str().to_string();
         let name = name.map(str::to_string);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_checks(s, h, &at, name.as_deref())),
             from::checks,
         )
@@ -2180,9 +3119,17 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
         branch: &Branch,
         name: Option<&str>,
     ) -> Got<Option<(CommitId, Checks)>> {
+        let entry = Entry::of(
+            "code-host.branch_checks",
+            vec![
+                ("branch", as_text(branch.as_str())),
+                ("name", name.map(str::to_string).into_iter().collect()),
+            ],
+        );
         let branch = branch.as_str().to_string();
         let name = name.map(str::to_string);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.code_host()
                     .call_branch_checks(s, h, &branch, name.as_deref())
@@ -2196,7 +3143,9 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
+        let entry = Entry::of("code-host.tags", vec![("bound", as_number(bound.get()))]);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_tags(s, h, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2206,7 +3155,12 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
+        let entry = Entry::of(
+            "code-host.recent_tags",
+            vec![("first", as_number(first.get()))],
+        );
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_recent_tags(s, h, first.get())),
             |t| {
                 at_most(t.items.len(), first.get())?;
@@ -2216,15 +3170,26 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn resolve_tag(&mut self, name: &TagName) -> Got<CommitId> {
+        let entry = Entry::of(
+            "code-host.resolve_tag",
+            vec![("name", as_text(name.as_str()))],
+        )
+        .with(Some(words::tag_ref(name)));
         let name = name.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_resolve_tag(s, h, &name)),
             commit,
         )
     }
 
     fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
+        let entry = Entry::of(
+            "code-host.releases",
+            vec![("bound", as_number(bound.get()))],
+        );
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_releases(s, h, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2234,7 +3199,12 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn recent_releases(&mut self, first: NonZeroU32) -> Got<Took<Release>> {
+        let entry = Entry::of(
+            "code-host.recent_releases",
+            vec![("first", as_number(first.get()))],
+        );
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_recent_releases(s, h, first.get())),
             |t| {
                 at_most(t.items.len(), first.get())?;
@@ -2244,15 +3214,19 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn latest_release(&mut self) -> Got<Option<Release>> {
+        let entry = Entry::of("code-host.latest_release", vec![]);
         self.0.ask(
+            &entry,
             Box::new(|g, s, h| g.code_host().call_latest_release(s, h)),
             |r| r.map(from::release).transpose(),
         )
     }
 
     fn release(&mut self, tag: &TagName) -> Got<Release> {
+        let entry = Entry::of("code-host.release", vec![("tag", as_text(tag.as_str()))]);
         let tag = tag.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_release(s, h, &tag)),
             from::release,
         )
@@ -2268,38 +3242,71 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
         limit: u64,
         into: &mut dyn std::io::Write,
     ) -> Did {
+        let entry = Entry::of(
+            "code-host.download",
+            vec![
+                ("tag", as_text(tag.as_str())),
+                ("file", as_text(file.as_str())),
+                ("limit", as_number(limit)),
+            ],
+        );
         let tag = tag.as_str().to_string();
         let file = file.as_str().to_string();
         let most = limit.to_string();
         let req = self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_download(s, h, &tag, &file, &most)),
             Ok,
         )?;
-        self.0.sink(req, limit, into)
+        self.0.sink(&entry, req, limit, into)
     }
 
     /// A sink, as `download`: the request that fetches the tarball.
     fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let entry = Entry::of(
+            "code-host.archive",
+            vec![("at", as_text(at.as_str())), ("limit", as_number(limit))],
+        );
         let at = at.as_str().to_string();
         let most = limit.to_string();
         let req = self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_archive(s, h, &at, &most)),
             Ok,
         )?;
-        self.0.sink(req, limit, into)
+        self.0.sink(&entry, req, limit, into)
     }
 
     fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        let entry = Entry::of(
+            "code-host.changed",
+            vec![(
+                "since",
+                since.map(|v| v.as_str().to_string()).into_iter().collect(),
+            )],
+        );
         let since = since.map(|t| t.as_str().to_string());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_changed(s, h, since.as_ref())),
             |(changed, token)| Ok((changed, ChangeToken::new(token))),
         )
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
+        let entry = Entry::of(
+            "code-host.delta",
+            vec![
+                (
+                    "from",
+                    from_.map(|v| v.as_str().to_string()).into_iter().collect(),
+                ),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let cursor = from_.map(|c| c.as_str().to_string());
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_delta(s, h, cursor.as_ref(), bound.get())),
             |d| {
                 at_most(
@@ -2313,14 +3320,57 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostHandle<T> {
 
     /// The URL alone crosses: the credential is the host's to fill
     /// (10.2), and no secret crosses into the adapter, so the remote
-    /// answered here holds none.
+    /// answered here holds none. The host of the URL must be one the site
+    /// names before the answer leaves the host: the credential is the
+    /// site's, and the remote is read with it, so a URL of another host
+    /// answers the refusal outcome and crosses nowhere. A push remote of a
+    /// pinned handle confirms the project's id first, once, as a write
+    /// handle's first write does.
     fn remote(&mut self, access: Access) -> Got<Remote> {
+        let entry = Entry::of("code-host.remote", vec![]);
+        if let (Access::Push, Some(id)) = (access, self.1.clone()) {
+            if !self.0.confirmed.get() {
+                let facts = self.facts();
+                self.0.held(&id, facts)?;
+            }
+        }
         let access = to::access(access);
-        self.0.ask(
+        let remote = self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host().call_remote(s, h, access)),
             |url| from::git_remote(url).map(Remote::new),
-        )
+        )?;
+        let hosts = self.0.remote_hosts();
+        if !remote_holds(&hosts, remote.url.as_str()) {
+            return Err(refuse_remote(
+                &hosts,
+                remote.url.as_str(),
+                &mut std::io::stderr(),
+            ));
+        }
+        Ok(remote)
     }
+}
+
+/// The words the host says when it refuses a remote on a port.
+const REMOTE_PORT: &str =
+    "the code host remote names a port other than the default, which is not supported";
+
+/// The refusal of a remote that does not hold. A remote the grammar reads
+/// with a port other than the default, which would hold on the site's
+/// hosts without it, is refused for the port alone, because an origin names
+/// no port, so the host says that on `out`; any other is refused unsaid.
+fn refuse_remote(hosts: &[String], text: &str, out: &mut dyn std::io::Write) -> Outcome {
+    let port_alone = remote_authority(text).is_some_and(|authority| {
+        authority.split_once(':').is_some_and(|(host, port)| {
+            port.parse::<u32>().is_ok_and(|port| port != 443)
+                && remote_holds(hosts, &format!("https://{host}/r"))
+        })
+    });
+    if port_alone {
+        let _ = writeln!(out, "tehas-adapter: {REMOTE_PORT}; the remote is refused");
+    }
+    Outcome::Refused(Refusal::Invalid)
 }
 
 /// A code host write handle over the adapter's `code-host-writes`
@@ -2331,7 +3381,7 @@ struct CodeHostWritesHandle<T: 'static> {
     reads: CodeHostHandle<T>,
 }
 
-impl<T: Send + 'static> Reports for CodeHostWritesHandle<T> {
+impl<T: Given + Send + 'static> Reports for CodeHostWritesHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         let mut reports = self.reads.take_reports();
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
@@ -2341,7 +3391,7 @@ impl<T: Send + 'static> Reports for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Cites for CodeHostWritesHandle<T> {
+impl<T: Given + Send + 'static> Cites for CodeHostWritesHandle<T> {
     fn cite(&self, what: &Cite) -> String {
         self.reads.cite(what)
     }
@@ -2351,7 +3401,7 @@ impl<T: Send + 'static> Cites for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Http + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
+impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         self.reads.facts()
     }
@@ -2462,15 +3512,21 @@ impl<T: Http + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
         self.reads.delta(from_, bound)
     }
 
+    /// A push remote is held to the write handle's own pin.
     fn remote(&mut self, access: Access) -> Got<Remote> {
+        if access == Access::Push {
+            self.writes.confirm()?;
+        }
         self.reads.remote(access)
     }
 }
 
 impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
     fn open_change(&mut self, new: &NewChange) -> Got<Posted<ChangeNo>> {
+        let entry = Entry::of("code-host-writes.open_change", vec![]);
         let new = to::new_change(new);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_open_change(s, h, &new)),
             from::posted_change_no,
         )
@@ -2483,11 +3539,20 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         body: Option<&str>,
         markers: &MarkerEdit,
     ) -> Got<WebLink> {
+        let entry = Entry::of(
+            "code-host-writes.edit_change",
+            vec![
+                ("no", as_number(no.get())),
+                ("title", title.map(str::to_string).into_iter().collect()),
+                ("body", body.map(str::to_string).into_iter().collect()),
+            ],
+        );
         let no = no.get().to_string();
         let title = title.map(str::to_string);
         let body = body.map(str::to_string);
         let markers = to::marker_edit(markers);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.code_host_writes().call_edit_change(
                     s,
@@ -2503,18 +3568,28 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
     }
 
     fn mark_change(&mut self, no: ChangeNo, mark: &Mark) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.mark_change",
+            vec![("no", as_number(no.get()))],
+        );
         let no = no.get().to_string();
         let mark = to::mark(mark);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_mark_change(s, h, &no, &mark)),
             Ok,
         )
     }
 
     fn unmark_change(&mut self, no: ChangeNo, mark: &Mark) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.unmark_change",
+            vec![("no", as_number(no.get()))],
+        );
         let no = no.get().to_string();
         let mark = to::mark(mark);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_unmark_change(s, h, &no, &mark)),
             Ok,
         )
@@ -2526,10 +3601,15 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         body: &str,
         markers: &[Marker],
     ) -> Got<Posted<CommentId>> {
+        let entry = Entry::of(
+            "code-host-writes.comment_change",
+            vec![("no", as_number(no.get())), ("body", as_text(body))],
+        );
         let no = no.get().to_string();
         let body = body.to_string();
         let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.code_host_writes()
                     .call_comment_change(s, h, &no, &body, &markers)
@@ -2539,18 +3619,31 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
     }
 
     fn close_change(&mut self, no: ChangeNo) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.close_change",
+            vec![("no", as_number(no.get()))],
+        );
         let no = no.get().to_string();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_close_change(s, h, &no)),
             Ok,
         )
     }
 
     fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.merge",
+            vec![
+                ("no", as_number(no.get())),
+                ("head", as_text(head.as_str())),
+            ],
+        );
         let no = no.get().to_string();
         let head = head.as_str().to_string();
         let how = to::merge_how(how);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_merge(s, h, &no, &head, how)),
             Ok,
         )
@@ -2565,17 +3658,20 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         p: &Proposal,
         files: &dyn Blobs,
     ) -> Result<Proposed, Applied<ProposalPart>> {
+        let entry = Entry::of("code-host-writes.propose", vec![]);
         let stopped = |why: Outcome| {
             let mut out = Applied::default();
             out.stopped = Some((ProposalPart::Branch, why));
             out
         };
         past(self.writes.until).map_err(stopped)?;
+        self.writes.confirm().map_err(stopped)?;
         let sums: Vec<&Sum> = p.files.iter().map(|(_, sum)| sum).collect();
         let proposal = to::proposal(p);
         match self
             .writes
             .given(
+                &entry,
                 &sums,
                 files,
                 Box::new(move |g, s, h| g.code_host_writes().call_propose(s, h, &proposal).map(Ok)),
@@ -2589,31 +3685,46 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
             // The method answers no outcome; an answer that carries one
             // does not read.
             Ok(Err(_)) => Err(stopped(from::MALFORMED)),
-            Err(fault) => Err(stopped(self.writes.failed(&fault))),
+            Err(fault) => Err(stopped(self.writes.failed_at(&fault))),
         }
     }
 
     fn tag(&mut self, name: &TagName, at: &CommitId) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.tag",
+            vec![
+                ("name", as_text(name.as_str())),
+                ("at", as_text(at.as_str())),
+            ],
+        );
         let name = name.as_str().to_string();
         let at = at.as_str().to_string();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_tag(s, h, &name, &at)),
             Ok,
         )
     }
 
     fn set_status(&mut self, at: &CommitId, status: &Status) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.set_status",
+            vec![("at", as_text(at.as_str()))],
+        );
         let at = at.as_str().to_string();
         let status = to::status(status);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_set_status(s, h, &at, &status)),
             Ok,
         )
     }
 
     fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>> {
+        let entry = Entry::of("code-host-writes.new_release", vec![]);
         let new = to::new_release(new);
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_new_release(s, h, &new)),
             from::posted_release_id,
         )
@@ -2628,24 +3739,38 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         file: &Sum,
         files: &dyn Blobs,
     ) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.upload",
+            vec![
+                ("release", as_text(release.as_str())),
+                ("name", as_text(name.as_str())),
+            ],
+        );
         past(self.writes.until)?;
+        self.writes.confirm()?;
         let id = release.as_str().to_string();
         let name = name.as_str().to_string();
         let sum = to::sum(file);
         match self.writes.given(
+            &entry,
             &[file],
             files,
             Box::new(move |g, s, h| g.code_host_writes().call_upload(s, h, &id, &name, &sum)),
         )? {
             Ok(Ok(())) => Ok(()),
             Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.writes.failed(&fault)),
+            Err(fault) => Err(self.writes.failed_at(&fault)),
         }
     }
 
     fn publish_release(&mut self, release: &ReleaseId) -> Did {
+        let entry = Entry::of(
+            "code-host-writes.publish_release",
+            vec![("release", as_text(release.as_str()))],
+        );
         let id = release.as_str().to_string();
         self.writes.ask(
+            &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_publish_release(s, h, &id)),
             Ok,
         )
@@ -2746,7 +3871,7 @@ fn items_within(
 /// breaks a window, fails alone, as one past its bound does.
 struct BoardHandle<T: 'static>(Handle<T>);
 
-impl<T: Send + 'static> Reports for BoardHandle<T> {
+impl<T: Given + Send + 'static> Reports for BoardHandle<T> {
     fn take_reports(&mut self) -> Vec<Report> {
         self.0.reports(Box::new(|g, s, h| {
             g.board().call_take_reports(s, h).map(Ok)
@@ -2754,11 +3879,14 @@ impl<T: Send + 'static> Reports for BoardHandle<T> {
     }
 }
 
-impl<T: Send + 'static> Board for BoardHandle<T> {
+impl<T: Given + Send + 'static> Board for BoardHandle<T> {
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
+        let entry = Entry::of("board.open_work", vec![("bound", as_number(bound.get()))])
+            .with(words::board_ask(ask));
         let held = ask;
         let ask = to::board_ask(ask);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.board().call_open_work(s, h, &ask, bound.get())),
             |o| {
                 at_most(o.items.len(), bound.get())?;
@@ -2770,10 +3898,13 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
     }
 
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+        let entry =
+            Entry::of("board.work_item", vec![("key", as_key(key))]).with(words::board_ask(ask));
         let held = ask;
         let key = to::ticket_key(key);
         let ask = to::board_ask(ask);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.board().call_work_item(s, h, &key, &ask)),
             |i| {
                 let i = from::work_item(i)?;
@@ -2789,9 +3920,18 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
         since: At,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let entry = Entry::of(
+            "board.closed_work",
+            vec![
+                ("since", as_datetime(since)),
+                ("bound", as_number(bound.get())),
+            ],
+        )
+        .with(words::board_ask(ask));
         let held = ask;
         let ask = to::board_ask(ask);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| {
                 g.board()
                     .call_closed_work(s, h, &ask, since.secs(), bound.get())
@@ -2809,10 +3949,18 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
         target: &TargetId,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        let entry = Entry::of(
+            "board.target_work",
+            vec![
+                ("target", as_text(target.as_str())),
+                ("bound", as_number(bound.get())),
+            ],
+        );
         let held = ask;
         let ask = to::board_ask(ask);
         let target = target.as_str().to_string();
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.board().call_target_work(s, h, &ask, &target, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2824,9 +3972,15 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
     /// One change past a window fails the read, as one past its bound of
     /// files does (`ChangeAsk.files`): the list has no answer per item.
     fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
+        let entry = Entry::of(
+            "board.open_changes",
+            vec![("bound", as_number(bound.get()))],
+        )
+        .with(words::change_ask(ask));
         let held = ask;
         let ask = to::change_ask(ask);
         self.0.ask(
+            &entry,
             Box::new(move |g, s, h| g.board().call_open_changes(s, h, &ask, bound.get())),
             |l| {
                 at_most(l.len(), bound.get())?;
@@ -2840,8 +3994,16 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
     }
 
     fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
+        let entry = Entry::of(
+            "board.as_blockers",
+            vec![(
+                "numbers",
+                numbers.iter().map(|n| n.get().to_string()).collect(),
+            )],
+        );
         let asked: Vec<String> = numbers.iter().map(|n| n.get().to_string()).collect();
         self.0.each(
+            &entry,
             numbers,
             Box::new(move |g, s, h| g.board().call_as_blockers(s, h, &asked).map(Ok)),
             |(n, blocker)| {
@@ -2851,5 +4013,318 @@ impl<T: Send + 'static> Board for BoardHandle<T> {
                 ))
             },
         )
+    }
+}
+
+/// The rule that holds a remote's URL to the site's hosts, on its own: the
+/// forms a remote may take, and the forms the gate's origin rule will not
+/// name, judged as the gate judges them. And the cap of a served call,
+/// held to the poll's bound less one margin.
+#[cfg(test)]
+mod laws {
+    use super::{
+        cap, refuse_remote, remote_authority, remote_holds, secs, Outcome, Refusal, MARGIN,
+        POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
+    };
+
+    /// The values are written here, not read from the constants, so a
+    /// change of a constant fails the law: spec 10.9 fixes the poll's
+    /// bound at 30 seconds and one margin at each hop, and a cap of the
+    /// whole poll bound leaves no margin for the way in.
+    #[test]
+    fn the_cap_of_a_served_call_is_the_poll_bound_less_one_margin() {
+        assert_eq!(POLL_BOUND, 30, "the poll's fixed deadline (10.9)");
+        assert_eq!(MARGIN, 1, "one margin at each hop (10.9)");
+        assert_eq!(SERVED_CALL_CAP, 29, "the cap keeps one margin of the poll");
+        assert_eq!(SERVED_CALL_CAP, POLL_BOUND - MARGIN);
+        let before = secs();
+        let end = cap(None).secs();
+        let after = secs();
+        assert!(
+            end >= before + 29 && end <= after + 29,
+            "a call with no deadline of its own ends 29 seconds on: {} past now",
+            end - before
+        );
+    }
+
+    fn hosts(names: &[&str]) -> Vec<String> {
+        names.iter().map(|h| (*h).to_string()).collect()
+    }
+
+    #[test]
+    fn a_remote_of_an_allowed_host_holds() {
+        let allowed = hosts(&["good.example", "github.com"]);
+        for text in [
+            "https://good.example/tehas-app/tehas-factory.git",
+            "https://GOOD.example/tehas-app/tehas-factory.git",
+            "https://good.example:443/tehas-app/tehas-factory.git",
+            "ssh://git@good.example/tehas-app/tehas-factory.git",
+            "ssh://good.example/tehas-app/tehas-factory.git",
+            "ssh://git@GOOD.example/tehas-app/tehas-factory.git",
+            "ssh://git@good.example/o/p.git",
+            "git@good.example:tehas-app/tehas-factory.git",
+            "https://github.com/o/p.git",
+            "ssh://git@github.com/o/p.git",
+            "git@github.com:o/p.git",
+            "https://github.com:443/o/p.git",
+            "ssh://git@github.com:443/o/p.git",
+            "https://github.com/o/p/",
+            "ssh://git@github.com/o/p",
+            "git@github.com:p.git",
+            "git@github.com:22/r",
+            "ssh://git.user_1@github.com/o.x/p_y-z.git",
+        ] {
+            assert!(remote_holds(&allowed, text), "the rule refused {text}");
+        }
+    }
+
+    #[test]
+    fn a_remote_the_gate_would_not_name_does_not_hold() {
+        let allowed = hosts(&["good.example"]);
+        for text in [
+            "https://evil.example/tehas-app/tehas-factory.git",
+            "https://user@good.example/tehas-app/tehas-factory.git",
+            "https://good.example:8443/tehas-app/tehas-factory.git",
+            "https://good.example./tehas-app/tehas-factory.git",
+            "https://192.0.2.1/tehas-app/tehas-factory.git",
+            "https://[::1]/tehas-app/tehas-factory.git",
+            "ssh://git@evil.example/tehas-app/tehas-factory.git",
+            "git@evil.example:tehas-app/tehas-factory.git",
+            "ssh://evil.example/x@good.example/repo.git",
+            "ssh://git@evil.example/o/p@good.example",
+            "ssh://evil.example?@good.example/",
+            "https://good.example\\.evil.example/o/p.git",
+            "ssh://evil.example#@good.example/r",
+            "ssh://git@good.example@evil.example/r",
+            "ssh://good.example%2f@evil.example/r",
+            "ssh://git@good.example\\@evil.example/r",
+            "ssh://@/r",
+            "ssh:///r",
+            "https://",
+            "git@good.example@evil.example:o/p",
+            "git@evil.example/x@good.example:o/p",
+            "@good.example:o/p",
+            "git@good.example:",
+            "git@:o/p",
+            "ssh://git@good.example#@evil.example/r",
+            "ssh://git@good.example?@evil.example/r",
+            "ssh://good.example#x@evil.example/r",
+            "ssh://good.example?x@evil.example/r",
+            "ssh://-oProxyCommand=x@good.example/r",
+            "ssh://-good.example/r",
+            "ssh://git@-good.example/r",
+            "ssh://git@good.example#/r",
+            "ssh://good.example?/r",
+            "git@good.example#@evil.example:o/p",
+            "git@good.example?@evil.example:o/p",
+            "git@good.example#:o/p",
+            "git@-good.example:o/p",
+            "-git@good.example:o/p",
+            "not a remote at all",
+            "",
+            // `@[` in the path: git takes the bracketed text as the host.
+            "git@good.example:o/@[evil.example]:p",
+            "ssh://git@good.example/@[evil.example]/r",
+            "ssh://git@good.example/%40%5Bevil.example%5D/r",
+            "ssh://good.example/x@[evil.example]/r",
+            "user@evil.example@good.example:o/p",
+            "ssh://user:pass@good.example/r",
+            "ssh://git@good.example:/r",
+            "ssh://git@good.example:22/r",
+            "ssh://git@[good.example]/r",
+            "git@[good.example]:o/p",
+            "good.example:o/p",
+            "https://good.example",
+            "https://good.example/",
+        ] {
+            assert!(!remote_holds(&allowed, text), "the rule let {text} through");
+        }
+    }
+
+    fn refused(hosts: &[String], text: &str) -> String {
+        let mut out = Vec::new();
+        assert_eq!(
+            refuse_remote(hosts, text, &mut out),
+            Outcome::Refused(Refusal::Invalid),
+            "{text} is refused as invalid"
+        );
+        String::from_utf8(out).expect("the words are text")
+    }
+
+    /// A remote on a port other than the default, on a host the site
+    /// names, is refused, and the host says why; any other refused remote,
+    /// a host the site does not name with a port among them, is refused as
+    /// before, unsaid.
+    #[test]
+    fn a_remote_on_a_port_is_refused_with_its_reason() {
+        let allowed = hosts(&["ghe.example", "github.com"]);
+        for text in [
+            "https://ghe.example:8443/o/r.git",
+            "ssh://git@ghe.example:2222/o/r.git",
+            "ssh://git@github.com:22/o/r",
+            "https://ghe.example:65536/o/r.git",
+        ] {
+            assert!(!remote_holds(&allowed, text), "the rule let {text} through");
+            let said = refused(&allowed, text);
+            assert!(
+                said.contains(REMOTE_PORT),
+                "the refusal of {text} says why: {said:?}"
+            );
+        }
+        assert_eq!(
+            REMOTE_PORT,
+            "the code host remote names a port other than the default, which is not supported"
+        );
+        for text in [
+            "https://evil.example/o/r.git",
+            "git@evil.example:o/r.git",
+            "https://user@ghe.example/o/r.git",
+            "https://evil.example:8443/o/r.git",
+            "ssh://git@evil.example:2222/o/r",
+            "ssh://git@evil.example:22/o/r",
+        ] {
+            assert!(!remote_holds(&allowed, text), "the rule let {text} through");
+            assert_eq!(refused(&allowed, text), "", "{text} is refused unsaid");
+        }
+    }
+
+    /// The grammar reads the host and port it holds, lower cased, and the
+    /// gate's rule judges them; a port is kept for that rule to judge.
+    #[test]
+    fn a_remote_in_the_grammar_names_its_host_and_port() {
+        for (text, host) in [
+            ("https://Good.Example/o/p.git", "good.example"),
+            ("https://good.example:8443/o/p.git", "good.example:8443"),
+            ("ssh://git@GOOD.example:2222/o/p", "good.example:2222"),
+            ("ssh://good.example/o/p.git/", "good.example"),
+            ("git@Good.Example:o/p.git", "good.example"),
+            ("git@good.example:22/r", "good.example"),
+            ("ssh://git@192.0.2.1/r", "192.0.2.1"),
+        ] {
+            assert_eq!(remote_authority(text).as_deref(), Some(host), "{text}");
+        }
+    }
+
+    fn none_of(rule: &str, texts: &[&str]) {
+        for text in texts {
+            assert_eq!(remote_authority(text), None, "{rule}: {text} names a host");
+        }
+    }
+
+    #[test]
+    fn a_character_outside_a_part_names_no_host() {
+        let mut texts = Vec::new();
+        for c in [
+            "@", "[", "]", "%", "?", "#", "\\", ":", "~", " ", "\t", "\n", "\u{0}", "\u{7f}", "=",
+            "+", "!", "$", "'", "\"", ";", ",", "*", "é",
+        ] {
+            texts.push(format!("https://good.example/o{c}x/p.git"));
+            texts.push(format!("https://good{c}x.example/o/p.git"));
+            texts.push(format!("ssh://git{c}x@good.example/o/p.git"));
+            texts.push(format!("ssh://git@good{c}x.example/o/p.git"));
+            texts.push(format!("ssh://git@good.example/o{c}x/p.git"));
+            texts.push(format!("git{c}x@good.example:o/p.git"));
+            texts.push(format!("git@good{c}x.example:o/p.git"));
+            texts.push(format!("git@good.example:o{c}x/p.git"));
+            texts.push(format!("git@good.example:o/p.git{c}"));
+        }
+        texts.extend(
+            [
+                "ssh://git@good.example:22x/r",
+                "ssh://git@good.example:123456/r",
+                "ssh://git@.good.example/r",
+                "git@.good.example:o/p",
+                "https://good.example/o//p.git",
+                "git@good.example:/o/p.git",
+                "git@good.example:~o/p.git",
+                "ssh://git@good.example/~o/p.git",
+                "ssh://git@good.example//o/p.git",
+                "ssh://git@[::1]/r",
+                "ssh://git@::1/r",
+                "file:///o/p.git",
+                "http://good.example/o/p.git",
+                "git://good.example/o/p.git",
+                "ssh:/good.example/o/p.git",
+                "SSH://good.example/o/p.git",
+            ]
+            .map(String::from),
+        );
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        none_of("a character outside a part", &texts);
+    }
+
+    #[test]
+    fn a_second_at_sign_names_no_host() {
+        none_of(
+            "a second at sign",
+            &[
+                "ssh://git@good.example@evil.example/r",
+                "ssh://git@good.example/@evil.example/r",
+                "ssh://good.example/x@evil.example/r",
+                "git@good.example@evil.example:o/p",
+                "user@evil.example@good.example:o/p",
+                "git@good.example:o/@evil.example",
+                "https://good.example/o/p@evil.example",
+                "git@@good.example:o/p",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_dot_dot_segment_names_no_host() {
+        none_of(
+            "a dot dot segment",
+            &[
+                "https://good.example/../p.git",
+                "https://good.example/o/..",
+                "ssh://git@good.example/o/../p.git",
+                "ssh://git@good.example/../",
+                "git@good.example:../p.git",
+                "git@good.example:o/../../p",
+                "git@good.example:./p",
+                "git@good.example:..",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_remote_ssh_would_read_as_an_option_names_no_host() {
+        none_of(
+            "a leading dash",
+            &[
+                "https://-good.example/o/p.git",
+                "https://good.example/-o/p.git",
+                "https://good.example/o/-p.git",
+                "ssh://-good.example/r",
+                "ssh://git@-good.example/r",
+                "ssh://-git@good.example/r",
+                "ssh://git@good.example/-oProxyCommand",
+                "ssh://git@good.example/o/-p",
+                "git@-good.example:o/p",
+                "-git@good.example:o/p",
+                "git@good.example:-oProxyCommand",
+                "git@good.example:o/-p",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_percent_anywhere_names_no_host() {
+        none_of(
+            "a percent",
+            &[
+                "https://good.example/o%2Fp.git",
+                "https://good%2eexample/o/p.git",
+                "ssh://git@good.example/%40%5Bevil.example%5D/r",
+                "ssh://git@good.example%40evil.example/r",
+                "ssh://git%40good.example@evil.example/r",
+                "ssh://git@good.example%2d/r",
+                "ssh://git@good.example:22%30/r",
+                "git@good.example%40evil:o/p",
+                "git%40x@good.example:o/p",
+                "git@good.example:o/%40%5Bevil.example%5D",
+                "git@good.example:o/p%",
+            ],
+        );
     }
 }

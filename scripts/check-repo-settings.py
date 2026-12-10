@@ -86,8 +86,12 @@ GATE_PATHS = [
     # The engine every factory runs plugins in: what builds and checks it.
     "console/xtask/src/engine.rs",
     "tools/engine/build.mjs",
+    "tools/engine/laws.mjs",
     "tools/engine/package-lock.json",
     "tools/engine/package.json",
+    # The contract the engine is built for, and the one a plugin calls.
+    "api/engine/",
+    "api/wit/",
 ]
 
 # The plugin engine's tags (.github/workflows/engine.yml), and two tags of
@@ -280,7 +284,15 @@ def pattern_regex(pattern):
 
 def gate_samples(gate, root):
     """Paths a gate pattern stands for, to ask CODEOWNERS about: for a glob,
-    its stem, stem.json and every file of the checkout it covers."""
+    its stem, stem.json and every file of the checkout it covers; for a gate
+    ending in `/`, the gate and every file under it in the checkout."""
+    if gate.endswith("/"):
+        samples = [gate]
+        for top, dirs, files in os.walk(os.path.join(root, gate)):
+            dirs.sort()
+            rel = os.path.relpath(top, root).replace(os.sep, "/")
+            samples += [f"{rel}/{f}" for f in sorted(files)]
+        return samples
     if not gate.endswith("*"):
         return [gate]
     stem = gate.rstrip("*")

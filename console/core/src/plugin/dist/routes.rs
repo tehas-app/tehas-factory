@@ -5,156 +5,376 @@
 //! as data, every object closed, and holds it to the schema's words and
 //! patterns; a test holds this reader and the schema to the same samples.
 //! A field left out is absent, and a `null` is refused in every field, as
-//! the schema refuses it. A graphql route names a persisted operation of
-//! `dist/operations.json` (#3341), and `methods` lists each port method's
-//! routes; vetting holds the two files to each other.
+//! the schema refuses it, and so is a port method or an intent field
+//! given twice, and a variable a route declares twice. A graphql route
+//! names a persisted operation of `dist/operations.json` (#3341), and
+//! `methods` lists each port method's
+//! routes; vetting holds the two files to each other. Beyond the schema,
+//! vetting refuses what the wasm gate holds back: a route of no persisted
+//! operation at the GraphQL endpoint, and a search route with free text
+//! besides one `q`, each read on the path decoded whole; a route of kind
+//! GraphQL that declares a query key; and a path that climbs above its
+//! root.
+//!
+//! `read`, private to core, runs every check vetting runs on the file and
+//! gives the table back as typed data, so vetting and the host read a
+//! table one way. The host reads an adapter's table and operations
+//! together through [`super::read_adapter`], which holds the two files to
+//! each other as vetting does, and reads a table no other way.
 
+use super::operations::OperationType;
+use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::marker::PhantomData;
 
 /// Where an adapter's release carries its route table: the one file of
 /// `dist/` that is neither code, a page nor a module.
 pub const ROUTES: &str = "dist/routes.json";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Table {
-    mapping: u8,
-    origins: Vec<Origin>,
-    routes: Vec<Route>,
-    #[serde(default, deserialize_with = "present")]
-    methods: Option<BTreeMap<String, PortMethod>>,
+/// A route table `read` took: every field as the file holds it, a field
+/// left out as None or empty. Only `read` makes one, and outside core
+/// only [`super::read_adapter`] gives one. Serde does not build one, so
+/// no check is skipped:
+///
+/// ```compile_fail
+/// use tehas_core::plugin::dist::routes::RouteTable;
+/// let _ = serde_json::from_slice::<RouteTable>(b"{}");
+/// ```
+///
+/// The same names, read through the pair read, do compile:
+///
+/// ```
+/// use tehas_core::plugin::dist::{read_adapter, routes::RouteTable};
+/// let a = read_adapter(b"{}", None).ok();
+/// let t: Option<&RouteTable> = a.as_ref().map(|a| a.routes());
+/// assert_eq!(t, None);
+/// let _ = serde_json::from_slice::<serde_json::Value>(b"{}");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RouteTable {
+    /// The mapping the table is written for: 1.
+    pub(crate) mapping: u8,
+    /// The hosts the adapter's routes send to.
+    pub origins: Vec<Origin>,
+    /// The adapter's routes.
+    pub routes: Vec<Route>,
+    /// Each port method by its name, such as `tickets.extras`.
+    pub methods: Option<BTreeMap<String, PortMethod>>,
 }
 
 /// What one port method may send: the schema's one definition of
 /// `methods`, kept whole so its shape can change in one place.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PortMethod {
-    #[serde(rename = "credential")]
-    _credential: Credential,
-    writes: u32,
-    operations: Vec<String>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PortMethod {
+    /// Whose token a call of this method carries.
+    pub credential: Credential,
+    /// How many writes one call may make.
+    pub writes: u32,
+    /// The operations of the table's routes it may send.
+    pub operations: Vec<String>,
     /// A write method's typed intent: each field by its name, with its ty.
-    #[serde(default, deserialize_with = "present")]
-    intent: Option<BTreeMap<String, String>>,
+    pub(crate) intent: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Origin {
-    id: String,
-    host: String,
-    #[serde(rename = "credential")]
-    _credential: Credential,
+/// A host the adapter's routes send to, by the id they name it with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Origin {
+    /// The id the routes name this host with.
+    pub id: String,
+    /// The host's name, as the routes address it.
+    pub host: String,
+    /// Whose token a call to this host carries.
+    pub credential: Credential,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Credential {
-    Factory,
-    Person,
-    None,
+words! {
+    /// Whose token a call carries: the factory's, the person's, or none.
+    pub enum Credential, read as CredentialWord in "lowercase" {
+        Factory,
+        Person,
+        None,
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Route {
-    operation: String,
-    kind: RouteKind,
-    #[serde(default, deserialize_with = "present")]
-    #[serde(rename = "type")]
-    op_type: Option<OperationType>,
-    #[serde(default, deserialize_with = "present")]
-    #[serde(rename = "method")]
-    _method: Option<Method>,
-    #[serde(default, deserialize_with = "present")]
-    path: Option<String>,
-    origin: String,
-    #[serde(default)]
-    keys: Vec<(String, String)>,
-    pools: Vec<Pool>,
-    #[serde(rename = "credential")]
-    _credential: Credential,
-    #[serde(default, deserialize_with = "present")]
-    #[serde(rename = "accept")]
-    _accept: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    #[serde(rename = "expect_size")]
-    _expect_size: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    #[serde(rename = "limit")]
-    _limit: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    when: Option<When>,
-    #[serde(default)]
-    variables: Vec<Variable>,
+/// One route of the table: an operation the adapter may send, where and
+/// how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Route {
+    /// The route's name, which for a graphql route is its document's own.
+    pub operation: String,
+    /// What the route sends.
+    pub kind: RouteKind,
+    /// A graphql route's operation type: a query when left out.
+    pub op_type: Option<OperationType>,
+    /// The route's HTTP method, when the table names one.
+    pub method: Option<Method>,
+    /// The route's path, when the table names one.
+    pub path: Option<String>,
+    /// The id of one of the table's origins.
+    pub origin: String,
+    /// Each query key with its ty, in the table's order.
+    pub keys: Vec<(String, String)>,
+    /// The pools of calls the route counts against.
+    pub(crate) pools: Vec<Pool>,
+    /// Whose token the route's call carries, as the route itself says.
+    pub(crate) credential: Credential,
+    /// The media type the route asks for.
+    pub(crate) accept: Option<String>,
+    /// The table's word for how large an answer is.
+    pub(crate) expect_size: Option<String>,
+    /// The table's word for how far the route pages.
+    pub(crate) limit: Option<String>,
+    /// What the route waits for, when the table gives it a `when`.
+    pub(crate) when: Option<When>,
+    /// The route's variables.
+    pub variables: Vec<Variable>,
 }
 
-#[derive(Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum RouteKind {
-    Rest,
-    Graphql,
-    Sink,
+words! {
+    /// What a route sends: a REST call, a persisted GraphQL operation, or
+    /// a write to a sink.
+    pub enum RouteKind, read as RouteKindWord in "lowercase" {
+        Rest,
+        Graphql,
+        Sink,
+    }
 }
 
-/// A graphql route's operation type: a query when left out.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum OperationType {
-    Query,
-    Mutation,
+words! {
+    /// A route's HTTP method.
+    pub enum Method, read as MethodWord in "UPPERCASE" {
+        Get,
+        Post,
+        Patch,
+        Put,
+        Delete,
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-enum Method {
-    Get,
-    Post,
-    Patch,
-    Put,
-    Delete,
+words! {
+    /// A pool of calls a route counts against.
+    pub(crate) enum Pool, read as PoolWord in "lowercase" {
+        Calls,
+        Priced,
+        Search,
+        Writes,
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Pool {
-    Calls,
-    Priced,
-    Search,
-    Writes,
+/// A route sent only after the operation `after` answered `status`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct When {
+    /// The operation whose answer the route waits for.
+    pub(crate) after: String,
+    /// The status of that answer.
+    pub(crate) status: u16,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct When {
-    after: String,
-    status: u16,
+/// A variable of a route, by its name, with its ty and where its value
+/// comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Variable {
+    /// The variable's name, which is also the name of the argument or
+    /// intent field its value is taken from.
+    pub name: String,
+    /// A ty word of host/docs/contract.md, as the table writes it.
+    pub ty: String,
+    /// Where the variable's value comes from.
+    pub source: Source,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Variable {
-    name: String,
-    ty: String,
-    #[serde(rename = "source")]
-    _source: Source,
+words! {
+    /// Where a variable's value comes from, as the table names it.
+    pub enum Source, read as SourceWord in "lowercase" {
+        /// The host's instance, such as its repository.
+        Instance,
+        /// The port call's argument of the variable's name.
+        Argument,
+        /// A field of the typed intent core sends with the call.
+        Intent,
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Source {
-    Instance,
-    Argument,
-    /// A field of the typed intent core sends with the call.
-    Intent,
+/// What serde reads: private, so only [`super::read`] builds the types
+/// above, and named as before so a refusal of the shape reads the same.
+mod wire {
+    use super::{present, unique, CredentialWord, MethodWord, PoolWord, RouteKindWord, SourceWord};
+    use crate::plugin::dist::operations::OperationWord;
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Table {
+        mapping: u8,
+        origins: Vec<Origin>,
+        routes: Vec<Route>,
+        #[serde(default, deserialize_with = "unique")]
+        methods: Option<BTreeMap<String, PortMethod>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PortMethod {
+        credential: CredentialWord,
+        writes: u32,
+        operations: Vec<String>,
+        #[serde(default, deserialize_with = "unique")]
+        intent: Option<BTreeMap<String, String>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Origin {
+        id: String,
+        host: String,
+        credential: CredentialWord,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Route {
+        operation: String,
+        kind: RouteKindWord,
+        #[serde(default, deserialize_with = "present")]
+        #[serde(rename = "type")]
+        op_type: Option<OperationWord>,
+        #[serde(default, deserialize_with = "present")]
+        method: Option<MethodWord>,
+        #[serde(default, deserialize_with = "present")]
+        path: Option<String>,
+        origin: String,
+        #[serde(default)]
+        keys: Vec<(String, String)>,
+        pools: Vec<PoolWord>,
+        credential: CredentialWord,
+        #[serde(default, deserialize_with = "present")]
+        accept: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        expect_size: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        limit: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        when: Option<When>,
+        #[serde(default)]
+        variables: Vec<Variable>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct When {
+        after: String,
+        status: u16,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Variable {
+        name: String,
+        ty: String,
+        source: SourceWord,
+    }
+
+    pub(super) fn table(bytes: &[u8]) -> serde_json::Result<super::RouteTable> {
+        let t: Table = serde_json::from_slice(bytes)?;
+        let origins = t.origins.into_iter().map(|o| super::Origin {
+            id: o.id,
+            host: o.host,
+            credential: o.credential.into(),
+        });
+        let methods = t.methods.map(|m| {
+            m.into_iter()
+                .map(|(name, m)| {
+                    let m = super::PortMethod {
+                        credential: m.credential.into(),
+                        writes: m.writes,
+                        operations: m.operations,
+                        intent: m.intent,
+                    };
+                    (name, m)
+                })
+                .collect()
+        });
+        Ok(super::RouteTable {
+            mapping: t.mapping,
+            origins: origins.collect(),
+            routes: t.routes.into_iter().map(route).collect(),
+            methods,
+        })
+    }
+
+    fn route(r: Route) -> super::Route {
+        let variables = r.variables.into_iter().map(|v| super::Variable {
+            name: v.name,
+            ty: v.ty,
+            source: v.source.into(),
+        });
+        super::Route {
+            operation: r.operation,
+            kind: r.kind.into(),
+            op_type: r.op_type.map(Into::into),
+            method: r.method.map(Into::into),
+            path: r.path,
+            origin: r.origin,
+            keys: r.keys,
+            pools: r.pools.into_iter().map(Into::into).collect(),
+            credential: r.credential.into(),
+            accept: r.accept,
+            expect_size: r.expect_size,
+            limit: r.limit,
+            when: r.when.map(|w| super::When {
+                after: w.after,
+                status: w.status,
+            }),
+            variables: variables.collect(),
+        }
+    }
 }
 
 /// An optional field that is there holds a value: a `null` is refused, as
 /// no type of the schema allows it, and only a field left out is absent.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
+}
+
+/// An optional map that is there, each key given once: serde would keep
+/// the last of a key given twice, and the signed bytes read one way.
+fn unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<BTreeMap<String, T>>, D::Error> {
+    struct Once<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Once<T> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a map")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<BTreeMap<String, T>, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((k, v)) = a.next_entry::<String, T>()? {
+                match out.entry(k) {
+                    Entry::Occupied(e) => {
+                        return Err(de::Error::custom(format_args!(
+                            "the key {} is given twice",
+                            e.key()
+                        )))
+                    }
+                    Entry::Vacant(e) => {
+                        e.insert(v);
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_map(Once(PhantomData)).map(Some)
 }
 
 /// A word of the shape `first` then `rest`, each byte by its test.
@@ -212,17 +432,114 @@ fn ty(s: &str) -> bool {
     )
 }
 
-/// Why `bytes` is not a route table of mapping 1, or None when it is.
-pub fn refused(bytes: &[u8]) -> Option<String> {
-    let t: Table = match serde_json::from_slice(bytes) {
-        Ok(t) => t,
-        Err(e) => {
-            return Some(format!(
-                "not the route table api/adapter-routes.schema.json describes: {e}"
-            ))
+/// `s` percent-decoded where a `%` is followed by two hex digits; any
+/// other byte is kept.
+fn decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(h) if c == b'%' => {
+                out.push(h);
+                i += 3;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
         }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether segment `s` names `word` in any case: `word`, then nothing or
+/// a character no name holds, such as `;`. A copy of the wasm gate's test,
+/// which core cannot reach.
+fn names(s: &str, word: &str) -> bool {
+    s.get(..word.len())
+        .is_some_and(|h| h.eq_ignore_ascii_case(word))
+        && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The segments of `path` as a server may read it: the whole path
+/// percent-decoded, as the wasm gate decodes it, then split at `/`, each
+/// `.` dropped and each `..` taking back the segment before it, and the
+/// empty segments at the end dropped. None when a `..` climbs above the
+/// root. A private copy for core: the gate itself refuses an escaped `/`
+/// and any dot segment outright.
+fn plain_segments(path: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for s in decoded(path).split('/').skip(1) {
+        match s {
+            "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            _ => out.push(s.to_string()),
+        }
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    Some(out)
+}
+
+/// Whether a key's type is free text: `text(max)`, alone, in a list or
+/// with a `?`.
+fn free_text(ty: &str) -> bool {
+    let ty = ty.to_ascii_lowercase();
+    let ty = ty.strip_prefix("list(").unwrap_or(&ty);
+    ty.starts_with("text(")
+}
+
+/// Why route `r` would send what the wasm gate holds back: a route of no
+/// persisted operation at the GraphQL endpoint, a route of kind GraphQL
+/// that declares a query key, a search route with free text the search
+/// rule does not hold, or a path of any kind that climbs above its root.
+/// Its filled `q` stays the gate's.
+fn unheld(r: &Route) -> Option<&'static str> {
+    let segments = match r.path.as_deref().map(plain_segments) {
+        Some(None) => return Some("a route's path climbs above its root"),
+        Some(Some(s)) => s,
+        None => Vec::new(),
     };
-    let say = |why: &str| Some(format!("{why}, as api/adapter-routes.schema.json has it"));
+    if r.kind == RouteKind::Graphql {
+        return (!r.keys.is_empty()).then_some("a route of kind GraphQL takes no query key");
+    }
+    if segments.last().is_some_and(|s| names(s, "graphql")) {
+        return Some(
+            "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint",
+        );
+    }
+    let held = |(n, (k, ty)): (usize, &(String, String))| {
+        (k == "q" || !(free_text(ty) || k.eq_ignore_ascii_case("q")))
+            && !r.keys[..n].iter().any(|(j, _)| j == k)
+    };
+    if segments.iter().any(|s| names(s, "search")) && !r.keys.iter().enumerate().all(held) {
+        return Some("a search route takes no free text but one q, and each key once");
+    }
+    None
+}
+
+/// Why `bytes` is not a route table of mapping 1, or None when it is.
+#[cfg(test)]
+pub(crate) fn refused(bytes: &[u8]) -> Option<String> {
+    read(bytes).err()
+}
+
+/// The route table `bytes` holds, held to every check vetting runs on the
+/// file alone, or why it is not one. The host reads a table only through
+/// [`super::read_adapter`], with its operations.
+pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
+    let t = wire::table(bytes).map_err(|e| {
+        format!("not the route table api/adapter-routes.schema.json describes: {e}")
+    })?;
+    let say = |why: &str| Err(format!("{why}, as api/adapter-routes.schema.json has it"));
     if t.mapping != 1 {
         return say("mapping is 1");
     }
@@ -274,6 +591,13 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
         if r.variables.iter().any(|v| !ty(&v.ty)) {
             return say("a variable's ty is a word of host/docs/contract.md");
         }
+        let mut declared = std::collections::BTreeSet::new();
+        if let Some(v) = r.variables.iter().find(|v| !declared.insert(&v.name)) {
+            return Err(format!("a route declares the variable {} twice", v.name));
+        }
+        if let Some(why) = unheld(r) {
+            return Err(why.to_string());
+        }
     }
     for (name, m) in t.methods.iter().flatten() {
         if !port_method(name) {
@@ -310,14 +634,140 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
             }
         }
     }
-    None
+    Ok(t)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::refused;
+    use super::{read, Credential, Method, OperationType, Pool, RouteKind, Source};
     use crate::plugin::schema::{api, closed, fits};
     use serde_json::{json, Value};
+
+    /// Every table of these tests goes through both readers: `read`
+    /// refuses what `refused` refuses, in the same words, and takes the
+    /// rest.
+    fn refused(bytes: &[u8]) -> Option<String> {
+        let said = super::refused(bytes);
+        assert_eq!(
+            read(bytes).err(),
+            said,
+            "{}",
+            String::from_utf8_lossy(bytes)
+        );
+        said
+    }
+
+    /// A read of the schema's sample gives back each of its values.
+    #[test]
+    fn a_read_gives_back_the_table_s_values() {
+        let t = read(api("adapter-routes.sample.json").to_string().as_bytes()).unwrap();
+        assert_eq!(t.mapping, 1);
+        let origins: Vec<_> = t
+            .origins
+            .iter()
+            .map(|o| (o.id.as_str(), o.host.as_str(), o.credential))
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                ("api", "api.example.com", Credential::Factory),
+                ("assets", "objects.example.com", Credential::None)
+            ]
+        );
+        let [get, post, extras] = &t.routes[..] else {
+            panic!("{:?}", t.routes)
+        };
+        assert_eq!(
+            (get.operation.as_str(), get.kind, get.op_type, get.method),
+            ("issues.get", RouteKind::Rest, None, Some(Method::Get))
+        );
+        assert_eq!(get.path.as_deref(), Some("/items/{owner}/{number}"));
+        assert_eq!(get.origin, "api");
+        assert_eq!(get.keys, [("number".to_string(), "number".to_string())]);
+        assert_eq!(get.pools, [Pool::Calls]);
+        assert_eq!(get.credential, Credential::Factory);
+        assert_eq!(
+            (
+                get.accept.as_deref(),
+                get.expect_size.as_deref(),
+                get.limit.as_deref()
+            ),
+            (Some("application/json"), Some("small"), Some("one page"))
+        );
+        let when = get.when.as_ref().unwrap();
+        assert_eq!((when.after.as_str(), when.status), ("issues.list", 304));
+        let vars: Vec<_> = get
+            .variables
+            .iter()
+            .map(|v| (v.name.as_str(), v.ty.as_str(), v.source))
+            .collect();
+        assert_eq!(vars, [("owner", "login", Source::Instance)]);
+        assert_eq!(
+            (post.operation.as_str(), post.kind, post.path.as_deref()),
+            ("events.post", RouteKind::Sink, None)
+        );
+        assert_eq!(post.origin, "api");
+        assert!(post.keys.is_empty() && post.variables.is_empty() && post.when.is_none());
+        assert_eq!(post.pools, [Pool::Priced, Pool::Calls]);
+        assert_eq!(post.credential, Credential::Person);
+        assert_eq!(
+            (extras.operation.as_str(), extras.kind, extras.op_type),
+            (
+                "TicketExtras",
+                RouteKind::Graphql,
+                Some(OperationType::Query)
+            )
+        );
+        assert_eq!(
+            (
+                extras.method,
+                extras.path.as_deref(),
+                extras.origin.as_str()
+            ),
+            (Some(Method::Post), Some(endpoint().as_str()), "api")
+        );
+        assert!(extras.keys.is_empty());
+        let vars: Vec<_> = extras
+            .variables
+            .iter()
+            .map(|v| (v.name.as_str(), v.ty.as_str(), v.source))
+            .collect();
+        assert_eq!(vars, [("number", "number?", Source::Argument)]);
+        let methods = t.methods.as_ref().unwrap();
+        let names: Vec<_> = methods.keys().map(String::as_str).collect();
+        assert_eq!(names, ["code-host-writes.mark_change", "tickets.extras"]);
+        let read_m = &methods["tickets.extras"];
+        assert_eq!((read_m.credential, read_m.writes), (Credential::Factory, 0));
+        assert_eq!(read_m.operations, ["issues.get", "TicketExtras"]);
+        assert_eq!(read_m.intent, None);
+        let write_m = &methods["code-host-writes.mark_change"];
+        assert_eq!(
+            (write_m.credential, write_m.writes),
+            (Credential::Person, 2)
+        );
+        assert_eq!(write_m.operations, ["events.post"]);
+        let intent: Vec<_> = write_m
+            .intent
+            .iter()
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(intent, [("change", "number"), ("mark", "label")]);
+    }
+
+    /// A field left out reads as absent: a table of no methods, a route of
+    /// no type, and a variable of the intent.
+    #[test]
+    fn a_field_left_out_reads_as_absent() {
+        let mut t = api("adapter-routes.sample.json");
+        t.as_object_mut().unwrap().remove("methods");
+        t["routes"][2].as_object_mut().unwrap().remove("type");
+        t["routes"][0]["variables"][0]["source"] = json!("intent");
+        let got = read(t.to_string().as_bytes()).unwrap();
+        assert_eq!(got.methods, None);
+        assert_eq!(got.routes[2].op_type, None);
+        assert_eq!(got.routes[0].variables[0].source, Source::Intent);
+    }
 
     /// Each change the schema refuses, the reader refuses too, and the
     /// sample of api/, a table of every field the schema has, fits both.
@@ -502,6 +952,52 @@ mod tests {
         }
     }
 
+    /// A refusal of the shape reads as it did before the typed read: serde
+    /// names the private struct it reads, not the public one.
+    #[test]
+    fn a_refusal_of_the_shape_reads_as_before() {
+        let why = refused(b"1").unwrap_or_default();
+        assert!(
+            why.starts_with(
+                "not the route table api/adapter-routes.schema.json describes: invalid type: integer `1`, expected struct Table "
+            ),
+            "{why}"
+        );
+    }
+
+    /// A name the file gives twice would read two ways, the last one
+    /// winning: a port method, an intent field and a route's variable are
+    /// each refused.
+    #[test]
+    fn a_name_given_twice_is_refused() {
+        let sample = api("adapter-routes.sample.json");
+        let s = sample.to_string();
+        let m = sample["methods"]["tickets.extras"].to_string();
+        let methods = s.replacen(
+            "\"methods\":{",
+            &format!("\"methods\":{{\"tickets.extras\":{m},"),
+            1,
+        );
+        let intent = s.replacen("\"intent\":{", "\"intent\":{\"mark\":\"number\",", 1);
+        for (t, key) in [(methods, "tickets.extras"), (intent, "mark")] {
+            assert_ne!(t, s);
+            let why = refused(t.as_bytes()).unwrap_or_default();
+            let want = format!(
+                "not the route table api/adapter-routes.schema.json describes: the key {key} is given twice"
+            );
+            assert!(why.starts_with(&want), "{why}");
+        }
+        let mut t = sample.clone();
+        t["routes"][2]["variables"] = json!([
+            {"name": "number", "ty": "number?", "source": "argument"},
+            {"name": "number", "ty": "number", "source": "intent"}
+        ]);
+        assert_eq!(
+            refused(t.to_string().as_bytes()).as_deref(),
+            Some("a route declares the variable number twice")
+        );
+    }
+
     /// What the schema leaves to the reader: a variable's ty and an intent
     /// field's are words of the contract's list, and a port method names
     /// only the table's routes.
@@ -572,6 +1068,263 @@ mod tests {
             said(&t).as_deref(),
             Some("a port method names only operations of the table's routes, as api/adapter-routes.schema.json has it")
         );
+    }
+
+    /// The sample with its first route, of kind rest, at `path` with `keys`.
+    fn rest_at(path: &str, keys: &[(&str, &str)]) -> Option<String> {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["path"] = json!(path);
+        t["routes"][0]["keys"] = json!(keys);
+        refused(t.to_string().as_bytes())
+    }
+
+    const ENDPOINT: &str =
+        "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint";
+    const SEARCH: &str = "a search route takes no free text but one q, and each key once";
+
+    /// The path of the sample's route of kind GraphQL.
+    fn endpoint() -> String {
+        api("adapter-routes.sample.json")["routes"][2]["path"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn a_plain_route_at_the_graphql_endpoint_is_refused() {
+        let no_keys: &[(&str, &str)] = &[];
+        for path in [
+            endpoint(),
+            "/GraphQL/".to_string(),
+            "/%67raphql".to_string(),
+            "/%47RAPHQL".to_string(),
+            format!("{};x", endpoint()),
+            format!("/api{}", endpoint()),
+        ] {
+            assert_eq!(rest_at(&path, no_keys).as_deref(), Some(ENDPOINT), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_sink_at_the_graphql_endpoint_is_refused() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][1]["path"] = json!(endpoint());
+        assert_eq!(refused(t.to_string().as_bytes()).as_deref(), Some(ENDPOINT));
+    }
+
+    #[test]
+    fn a_graphql_route_at_the_graphql_endpoint_and_routes_beside_it_pass() {
+        let mut t = api("adapter-routes.sample.json");
+        for path in [
+            endpoint(),
+            "/GraphQL/".to_string(),
+            "/%67raphql".to_string(),
+        ] {
+            t["routes"][2]["path"] = json!(path);
+            assert_eq!(refused(t.to_string().as_bytes()), None, "{path}");
+        }
+        for path in [
+            format!("{}x", endpoint()),
+            format!("{}_x", endpoint()),
+            format!("{}/x", endpoint()),
+            "/items/{owner}/{number}".to_string(),
+        ] {
+            assert_eq!(rest_at(&path, &[]), None, "{path}");
+        }
+    }
+
+    /// A route of kind GraphQL sends a persisted operation, its text and
+    /// variables the host's: a query key in its URL is text the gate never
+    /// reads, so a route that declares one is refused at load, at the
+    /// endpoint or at a search path. The sample's, of no key, loads.
+    #[test]
+    fn a_graphql_route_that_declares_a_key_is_refused() {
+        const KEYED: &str = "a route of kind GraphQL takes no query key";
+        let keyed: &[&[(&str, &str)]] = &[
+            &[("query", "text(4096)")],
+            &[("variables", "text(4096)")],
+            &[("operationName", "text(64)")],
+            &[("number", "number")],
+        ];
+        for path in [endpoint(), "/operations".to_string()] {
+            for keys in keyed {
+                let mut t = api("adapter-routes.sample.json");
+                t["routes"][2]["path"] = json!(path);
+                t["routes"][2]["keys"] = json!(keys);
+                assert_eq!(
+                    refused(t.to_string().as_bytes()).as_deref(),
+                    Some(KEYED),
+                    "{path} {keys:?}"
+                );
+            }
+        }
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][2]["path"] = json!("/search/issues");
+        t["routes"][2]["keys"] = json!([["q", "text(256)"], ["title", "text(10)"]]);
+        assert_eq!(refused(t.to_string().as_bytes()).as_deref(), Some(KEYED));
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][2]["keys"] = json!([]);
+        assert_eq!(refused(t.to_string().as_bytes()), None);
+    }
+
+    #[test]
+    fn a_search_route_with_a_text_key_besides_q_is_refused() {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)"), ("state", "text(10)")],
+            &[("q", "text(256)"), ("title", "text(10)?")],
+            &[("q", "text(256)"), ("labels", "list(text(10))")],
+            &[("title", "text(10)")],
+        ];
+        for keys in cases {
+            assert_eq!(
+                rest_at("/search/issues", keys).as_deref(),
+                Some(SEARCH),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_q_in_another_case_is_refused() {
+        let cases: &[&[(&str, &str)]] = &[&[("Q", "text(256)")], &[("Q", "number")]];
+        for keys in cases {
+            assert_eq!(
+                rest_at("/search/issues", keys).as_deref(),
+                Some(SEARCH),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_a_key_given_twice_is_refused() {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)"), ("q", "text(256)")],
+            &[("q", "text(256)"), ("page", "number"), ("page", "number")],
+        ];
+        for keys in cases {
+            assert_eq!(
+                rest_at("/search/issues", keys).as_deref(),
+                Some(SEARCH),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_segment_in_any_spelling_is_a_search() {
+        let keys = &[("q", "text(256)"), ("title", "text(10)")];
+        for path in [
+            "/search;x/issues",
+            "/Search/issues",
+            "/%73earch/issues",
+            "/api/v3/SEARCH/issues/",
+        ] {
+            assert_eq!(rest_at(path, keys).as_deref(), Some(SEARCH), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_search_route_with_only_q_and_routes_of_no_search_pass() {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("q", "text(256)")],
+            &[
+                ("q", "text(256)"),
+                ("page", "number"),
+                ("per_page", "number"),
+            ],
+            &[],
+        ];
+        for keys in cases {
+            assert_eq!(rest_at("/search/issues", keys), None, "{keys:?}");
+        }
+        let text = &[("title", "text(10)"), ("Q", "number")];
+        for path in [
+            "/items/{owner}/{name}/notes",
+            "/searches/issues",
+            "/research",
+        ] {
+            assert_eq!(rest_at(path, text), None, "{path}");
+        }
+    }
+
+    const CLIMB: &str = "a route's path climbs above its root";
+
+    /// The path read whole: decoded, its `.` dropped and each `..` taken
+    /// back, then split, so an escaped `/` or a step up hides no segment.
+    #[test]
+    fn an_escaped_slash_or_a_step_up_hides_no_endpoint() {
+        let word = &endpoint()[1..];
+        for path in [
+            format!("/%2F{word}"),
+            format!("/%2f{word}"),
+            format!("/x/..%2F{word}"),
+            format!("/x/y/%2E%2E/..%2F{word}"),
+            format!("{}/.", endpoint()),
+            format!("{}/%2e/", endpoint()),
+            format!("{}/x/..", endpoint()),
+        ] {
+            assert_eq!(rest_at(&path, &[]).as_deref(), Some(ENDPOINT), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_slash_or_a_step_up_hides_no_search() {
+        let keys = &[("q", "text(256)"), ("title", "text(10)")];
+        for path in [
+            "/x/..%2Fsearch/issues",
+            "/a/%2E%2E/%2Fsearch/issues",
+            "/%2Fsearch/issues",
+            "/x/%2e/..%2fsearch",
+        ] {
+            assert_eq!(rest_at(path, keys).as_deref(), Some(SEARCH), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_climbs_above_its_root_is_refused() {
+        for path in [
+            format!("/%2e%2e{}", endpoint()),
+            "/..".to_string(),
+            "/x/../..".to_string(),
+            "/x/%2E%2E%2F%2e%2e/items".to_string(),
+        ] {
+            assert_eq!(rest_at(&path, &[]).as_deref(), Some(CLIMB), "{path}");
+        }
+        // Of every kind: a sink and a route of kind GraphQL too.
+        for n in [1, 2] {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][n]["path"] = json!(format!("/x/%2E%2E/..{}", endpoint()));
+            assert_eq!(
+                refused(t.to_string().as_bytes()).as_deref(),
+                Some(CLIMB),
+                "route {n}"
+            );
+        }
+    }
+
+    /// An escaped `/` that names no endpoint or search passes, and so does
+    /// a segment a `..` takes back.
+    #[test]
+    fn a_decoded_path_of_no_endpoint_or_search_passes() {
+        let text = &[("title", "text(10)"), ("Q", "number")];
+        for path in [
+            "/items/%2Fx/notes".to_string(),
+            "/items/a%2Fb/%2e/notes".to_string(),
+            "/search/..%2Fitems".to_string(),
+            "/x/%2E%2E/search%2F..".to_string(),
+            format!("{}/..%2Fitems", endpoint()),
+        ] {
+            assert_eq!(rest_at(&path, text), None, "{path}");
+        }
+    }
+
+    /// Every route table in the tree still loads: the schema's sample.
+    /// The built-in GitHub adapter is native and carries no routes.json.
+    #[test]
+    fn every_route_table_in_the_tree_loads() {
+        let sample = api("adapter-routes.sample.json");
+        assert_eq!(refused(sample.to_string().as_bytes()), None);
     }
 
     /// The operation names the GitHub adapter's table holds, all 63, fit

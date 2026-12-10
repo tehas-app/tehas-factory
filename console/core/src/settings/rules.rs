@@ -161,6 +161,10 @@ pub enum Rule {
     /// address literal and a port that is not the dashboard's or the
     /// router's.
     GateAddress,
+    /// A selector (`features::Shape::Selector`): unset or empty runs the
+    /// default the release names, and this release takes no value. Values
+    /// are only added within 2.x, and one taken never changes meaning.
+    Selector,
 }
 
 impl Rule {
@@ -210,6 +214,7 @@ impl Rule {
             Rule::PluginGrants => "plugin-grants",
             Rule::Slots => "slots",
             Rule::GateAddress => "gate-address",
+            Rule::Selector => "selector",
         }
     }
 
@@ -260,6 +265,7 @@ impl Rule {
             Rule::PluginGrants => "view",
             Rule::Slots => "-1",
             Rule::GateAddress => "0.0.0.0:8095",
+            Rule::Selector => "default",
         }
     }
 }
@@ -375,11 +381,13 @@ pub const TABLE: &[Setting] = &[
     always("TEHAS_PREVIEWS", SWITCH, "0"),
     always("TEHAS_EGRESS", SWITCH, "0"),
     given_or("TEHAS_EGRESS_HOSTS", Rule::EgressHosts, ""),
-    // The adapter, being built for 2.1 (core/src/features.rs). While it is
-    // building the load refuses a line that sets one of these; the rows hold
-    // the shape 2.1 will read. TEHAS_PLUGIN_ORIGINS_<NAME> is a family, one
-    // per plugin, like TEHAS_PLUGIN_GRANTS_<NAME>.
-    always("TEHAS_ADAPTER", SWITCH, "0"),
+    // The adapter's selector (core/src/features.rs): unset or empty, and no
+    // default, for the adapter the release names as its default.
+    given("TEHAS_ADAPTER", Rule::Selector),
+    // The adapter's upstream, being built (core/src/features.rs). While it
+    // is building the load refuses a line that sets one of these; the rows
+    // hold the shape 2.1 will read. TEHAS_PLUGIN_ORIGINS_<NAME> is a
+    // family, one per plugin, like TEHAS_PLUGIN_GRANTS_<NAME>.
     given("TEHAS_ADAPTER_UPSTREAM", Rule::OneWord),
     given("TEHAS_ADAPTER_UPSTREAM_SPKI", Rule::Token),
     given("TEHAS_ADAPTER_UPSTREAM_CERT", Rule::Path),
@@ -660,6 +668,7 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
         Rule::PluginOff => crate::plugin::off_list(v).map(|_| ()),
         Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
         Rule::GateAddress => refuse(gate_address(v), GATE_WHY),
+        Rule::Selector => selector(v),
     }
 }
 
@@ -889,6 +898,21 @@ fn clean_dirs(v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a selector says to each value it refuses: none is taken yet, and
+/// the reason names why the line has to go.
+fn selector(v: &str) -> Result<(), String> {
+    let why = if v.is_empty() {
+        return Ok(());
+    } else if switch(v).is_some() {
+        "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out"
+    } else if v.starts_with("plugin:") {
+        "expected no value: this release takes no plugin here yet; take the line out to run the default this release names"
+    } else {
+        "expected no value: this release takes none yet; take the line out to run the default this release names"
+    };
+    Err(why.to_string())
+}
+
 fn follow(v: &str) -> Result<(), String> {
     if v == "release" {
         return Ok(());
@@ -1093,13 +1117,12 @@ mod tests {
             "TEHAS_ANALYTICS",
             "TEHAS_LEAN",
             "TEHAS_PLUGIN",
-            "TEHAS_ADAPTER",
             "TEHAS_WORK_ORDERS",
             "TEHAS_REMOTE_RUNNER",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 16);
+        assert_eq!(switches.len(), 15);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);
@@ -1248,6 +1271,41 @@ mod tests {
     }
 
     #[test]
+    fn the_adapter_selector_takes_nothing_but_unset_or_empty() {
+        let row = TABLE.iter().find(|s| s.name == "TEHAS_ADAPTER").unwrap();
+        assert!(row.when == When::Given && row.default.is_none());
+        assert_eq!(words("TEHAS_ADAPTER"), None);
+        takes("TEHAS_ADAPTER", "");
+        let switch = "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out";
+        let plugin = "expected no value: this release takes no plugin here yet; take the line out to run the default this release names";
+        let other = "expected no value: this release takes none yet; take the line out to run the default this release names";
+        for (value, why) in [
+            ("on", switch),
+            ("off", switch),
+            ("1", switch),
+            ("0", switch),
+            ("builtin", other),
+            ("default", other),
+            (" ", other),
+            ("plugin:github", plugin),
+            (
+                "plugin:github@0123456789abcdef0123456789abcdef01234567",
+                plugin,
+            ),
+            ("plugin:", plugin),
+        ] {
+            refuses("TEHAS_ADAPTER", value, why);
+        }
+        // No reason says what a later release may take.
+        for why in [switch, plugin, other] {
+            assert!(
+                !why.contains("builtin") && !why.contains("built-in"),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
     fn the_adapter_settings_reserved_for_2_1_hold_their_shapes() {
         let row = "TEHAS_PLUGIN_ORIGINS_<NAME>";
         assert_eq!(&row[..PLUGIN_ORIGINS.len()], PLUGIN_ORIGINS);
@@ -1256,8 +1314,6 @@ mod tests {
             TABLE.iter().any(|s| s.name == row),
             "the origins family row holds the prefix plus the family end"
         );
-        takes("TEHAS_ADAPTER", "1");
-        refuses("TEHAS_ADAPTER", "maybe", "expected on or off");
         takes("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443");
         refuses("TEHAS_ADAPTER_UPSTREAM", "two words", "expected one word");
         takes("TEHAS_ADAPTER_UPSTREAM_SPKI", "d6iRzK+9Y8kUY2zPp0a2rw==");

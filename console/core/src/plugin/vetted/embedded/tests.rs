@@ -422,6 +422,25 @@ fn the_manifest_is_read_under_the_annex_and_its_release() {
 }
 
 #[test]
+fn a_manifest_version_off_the_annex_release_refuses_the_package_whole() {
+    let m = manifest(
+        "board",
+        &["product"],
+        &json!({"version": "9.9.9"}).to_string(),
+    );
+    let board = root_files("board", &[(MANIFEST, &m)]);
+    let files = package_of(&[panel(b"app", b"# Guide\n"), board]);
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &files)
+        .err()
+        .expect("the package is refused");
+    assert!(
+        err.iter()
+            .any(|e| e.contains("version \"9.9.9\": not the annex release 1.1")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn two_roots_of_two_commits_refuse_the_package() {
     let other = "fedcba9876543210fedcba9876543210fedcba98";
     let m = manifest("board", &["product"], &json!({"commit": other}).to_string());
@@ -704,6 +723,51 @@ fn the_vouched_set_is_refused_whole_on_any_fault() {
     empty[ANNEX]["plugins"] = json!([]);
     let b = vouched(&empty.to_string());
     assert!(standing(&b, &package, "panel").is_err());
+}
+
+#[test]
+fn an_entry_or_a_record_with_a_field_missing_or_given_twice_is_refused() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    let held = vouched(&good.to_string());
+    let refused = |b: &str| assert!(held.with_vouched(b.as_bytes()).is_err(), "{b}");
+    for field in ["annex", "tag", "key_sha256", "plugins"] {
+        let mut a = good.clone();
+        a[ANNEX].as_object_mut().unwrap().remove(field);
+        refused(&a.to_string());
+    }
+    for field in ["name", "repo_id", "commit", "package_sha256"] {
+        let mut a = good.clone();
+        a[ANNEX]["plugins"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        refused(&a.to_string());
+    }
+    let text = good.to_string();
+    for once in [
+        format!("\"tag\":\"{TAG}\""),
+        format!("\"commit\":\"{COMMIT}\""),
+    ] {
+        assert!(text.contains(&once), "{text}");
+        refused(&text.replacen(&once, &format!("{once},{once}"), 1));
+    }
+}
+
+#[test]
+fn the_fixed_parts_are_no_annex_of_the_vouched_set() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    for part in ["tehas", "industry"] {
+        let mut a = good.clone();
+        a[part] = a[ANNEX].clone();
+        a[part]["annex"] = json!(part);
+        let err = Blessing::none()
+            .with_vouched(a.to_string().as_bytes())
+            .err()
+            .unwrap_or_else(|| panic!("{part} was read as an annex"));
+        assert!(err.contains("a fixed part, not an annex"), "{err}");
+    }
 }
 
 #[test]

@@ -13,17 +13,27 @@ the container each run had, is gone ([What a run gets](#what-a-run-gets)).
 
 ## Not in a release yet
 
-`plugins` is a feature still being built. A release refuses
-`TEHAS_PLUGIN=on`, and any line of the other `TEHAS_PLUGIN*` settings, with
-exit 78. `tehas plugin` exits 78 too, except `tehas plugin check`. No release
+`plugins` has shipped, and a release holds it off. Its word is in
+`features`, `flags.plugins` is `false`, and its settings are public. A
+release refuses `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1` with exit 78 and says
+`TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. The feature's six own settings, `TEHAS_PLUGINS`,
+`TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+`TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`, are checked by their
+rules and against each other, and otherwise inert: a malformed line stops
+every command with 78, and a good one does nothing.
+`TEHAS_PLUGIN_ORIGINS_<NAME>` is not one of them: it belongs to
+`adapter-upstream`, which is still being built, and a line of it stops
+every command with 78.
+`tehas plugin` exits 78 too, except `tehas plugin check`. No release
 installs the gate or its unit, and no plugin is fetched on a host. There is
 no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
 what has been seen working.
 
 What this means for you now:
 
-- There is nothing to turn on. Leave every `TEHAS_PLUGIN*` line out of
-  `instance.env`.
+- There is nothing to turn on. A line of one of the six own settings
+  above may stay in `instance.env` if it is well formed; it does nothing
+  yet. Take out any `TEHAS_PLUGIN_ORIGINS_<NAME>` line.
 - A plugin's author can check a folder on any machine with
   `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
   its manifest, and its `dist/` by the rules that vet the code before it
@@ -46,7 +56,7 @@ A plugin takes two lines of `instance.env`, its pin and its grants, and
 ```
 TEHAS_PLUGIN=on
 TEHAS_PLUGINS="floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@<commit>"
-TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view product model:15000000 action:refresh hook:after:change.offered"
+TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view menu product model:15000000 action:refresh hook:after:change.offered"
 TEHAS_PLUGIN_ACCESS=write
 ```
 
@@ -68,9 +78,10 @@ each setting.
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. A custom
-   role counts as `read` at most, whatever it allows, as it does for the
-   dispatcher. On a public repository every GitHub account has `read`, so
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate
+   reads the person's standing as the code host port's `Identity::standing`
+   gives it. A custom role counts as `read` at most, never above, whatever
+   it allows, as it does for the dispatcher. On a public repository every GitHub account has `read`, so
    the gate lets no one in with `read` or `triage` while the repository is
    public.
 5. **Bound it.** `model:<tokens>` is the most one run may spend.
@@ -293,6 +304,14 @@ flood can hold off new sign-ins, though: about 1024 requests fill the gate
 for 10 minutes, and until they age out only people who already have a
 session get in.
 
+The view of an embedded UI plugin reaches its own annex only through the
+host: `request` and `subscribe` on the view's port are relayed to that
+annex alone, over its bridge with the annex key, and answered with
+`response`, `event` and `end`; the view never holds the annex key or the
+person's credential, and the frame keeps `connect-src 'none'`
+(tehas-app/tehas-factory#4485). Until the relay ships, the element answers
+these types `unknown`.
+
 ### The gate and the menu
 
 `tehas-plugin-gate.service` runs the gate, `tehasbot plugin-gate`. It listens
@@ -303,11 +322,15 @@ again, when a setting or the App's client files are missing.
 
 ### The plugins menu
 
-`tehas update` lists each ready plugin with a view granted in
-`live/plugins.json`: its name, its label, and each of its views it is
-granted, with the view's label, its address and whether it opens in the dock
-or a new tab. v1's `view` is the view `view`, labelled from the manifest,
-and opens in the dock. A plugin that goes or is refused leaves the file.
+`tehas update` lists each ready plugin granted `menu` or the bare v1 word
+`view` in `live/plugins.json`: its name, its label, and the views that
+open from the menu, each with its label, its address and whether it opens
+in the dock or a new tab. A `view:<id>` opens from the menu only when the
+plugin is granted `menu`: granted without it, the view is still served
+behind the sign-in but is not listed. v1's `view` is the view `view`,
+labelled from the manifest, and opens in the dock: a plugin granted only
+that word is listed in place of a panel, as 2.0 promised. A plugin that
+goes or is refused leaves the file.
 The front page reads the file and shows each plugin's label in the menu,
 after the host bridge's items, with its views as links under it. `live/` is
 public, so a plugin's name and labels are; what a view shows is behind the
@@ -391,11 +414,12 @@ It reads the version fields of a version 2 manifest too, each optional:
 ### A plugin embedded in an annex
 
 An annex may carry its own plugins, each in a root `plugin/<name>/` of
-the annex package, and they come and go with the annex alone. Such a
-plugin gets its standing from industry, never from its own manifest:
-tehas reads each root of the delivered package, checks its index
-`tehas-package.sha256` against every file, and takes the sha256 of that
-index as the plugin's package digest. A root's `prototype/` folder is
+the annex package. Once annex packages are delivered to a factory, such
+plugins will come and go with the annex alone. Such a plugin gets its
+standing from industry, never from its own manifest: tehas will read each
+root of the delivered package, check its index `tehas-package.sha256`
+against every file, and take the sha256 of that index as the plugin's
+package digest. A root's `prototype/` folder is
 never read and is in no digest. The plugin stands embedded only when
 industry's vouched set names the annex at the same release tag and
 release key, and a plugin of the same name, repository id, commit and
@@ -405,14 +429,17 @@ no blessing of its own. It never stands with plugins off, and it stops
 standing as soon as industry no longer vouches for that release: the
 annex turned off or removed, a new release, or a new release key. The
 release its manifest claims in `requires.annex` is the major and minor
-of the release tag, `2.0` for `v2.0.0-rc.2`. A plugin installed on its
+of the release tag, `2.0` for `v2.0.0-rc.2`. The plugin has no version
+of its own: a `version` whose major and minor are not that release
+refuses the package. A plugin installed on its
 own whose manifest names an annex is refused at the read.
 
 Industry pushes the vouched set as `vouched.json` into the instance
 folder, as the factory's account, mode 600, and that push is all the
 trust it has. `tehas update` reads it with plugins on and refuses it
-unless it is a regular file of this account that no other account can
-write; a link in its place is refused. A refused file is said by the
+unless it is a regular file owned by this account, not writable by
+everyone, and writable by its group only when that group is the
+account's own; a link in its place is refused. A refused file is said by the
 update with its reason, leaves no plugin standing embedded, and changes
 nothing else. `tehas plugin --json` shows each plugin's `standing` and
 `standing_why`. A plugin of `TEHAS_PLUGINS` always stands `none`: it is

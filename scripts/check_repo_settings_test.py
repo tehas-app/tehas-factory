@@ -546,11 +546,44 @@ class CheckRepoSettings(unittest.TestCase):
 
     def test_the_engine_release_files_are_gate_paths(self):
         # The workflow that builds and publishes the plugin engine, the tree
-        # it builds it with, and the check it holds the engine to.
+        # it builds it with, the laws its build answers, and the check it
+        # holds the engine to.
         for path in [".github/workflows/engine.yml", "console/xtask/src/engine.rs",
-                     "tools/engine/build.mjs", "tools/engine/package-lock.json",
-                     "tools/engine/package.json"]:
+                     "tools/engine/build.mjs", "tools/engine/laws.mjs",
+                     "tools/engine/package-lock.json", "tools/engine/package.json"]:
             self.assertIn(path, GATE)
+
+    def test_the_engine_and_plugin_wit_are_gate_paths(self):
+        # The contract the engine is built for, and the one a plugin calls.
+        for path in ["api/engine/", "api/wit/"]:
+            self.assertIn(path, GATE)
+
+    def test_a_gate_directory_without_its_own_line_has_no_owner(self):
+        for gate in ("api/wit/", "api/engine/"):
+            lines = ["* @octo"] + [f"{p} @octo" for p in GATE if p != gate]
+            fails = self.world(codeowners=lines).fails()
+            self.assertTrue(any(repr(gate) in f and "no code owner" in f for f in fails), (gate, fails))
+
+    def test_a_later_line_for_a_file_under_a_gate_directory_takes_it(self):
+        # A directory gate covers every file under it in the checkout: each
+        # one is asked about, as GitHub reads the file. A later line for one
+        # of them takes the gate from its own line.
+        files = ["api/wit/plugin.wit", "api/wit/deps/x.wit", "api/engine/engine.wit"]
+        gate = gate_lines()
+        fails = self.world(codeowners=gate + ["*.wit @other"], files=files).fails()
+        self.assertTrue(any("'api/wit/'" in f and "*.wit" in f for f in fails), fails)
+        self.assertTrue(any("'api/engine/'" in f and "*.wit" in f for f in fails), fails)
+        fails = self.world(codeowners=gate + ["api/wit/plugin.wit @mallory"], files=files).fails()
+        self.assertTrue(any("'api/wit/'" in f for f in fails), fails)
+        self.assertFalse(any("'api/engine/'" in f for f in fails), fails)
+        fails = self.world(codeowners=gate + ["api/wit/deps/ @x"], files=files).fails()
+        self.assertTrue(any("'api/wit/'" in f for f in fails), fails)
+        self.assertEqual(self.world(codeowners=gate, files=files).fails(), [])
+
+    def test_an_earlier_broader_line_does_not_take_a_gate_directory(self):
+        files = ["api/wit/plugin.wit", "api/wit/deps/x.wit", "api/engine/engine.wit"]
+        lines = ["api/ @someone", "* @octo"] + [f"{p} @octo" for p in GATE]
+        self.assertEqual(self.world(codeowners=lines, files=files).fails(), [])
 
     def test_the_workflow_keeps_no_credentials_in_the_checkout(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

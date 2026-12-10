@@ -1,0 +1,866 @@
+//! The host of the adapter's world (10.5, 10.6): the engine and component
+//! read once, one instance per caller's pass (`Served` answers each
+//! connection on its own thread; here each pass is one connection, and
+//! its instance drops when it ends, so nothing is shared between passes
+//! or callers), and the accept loop that brings a connection to the
+//! served side of `tehas-adapter-api`.
+//!
+//! Before a frame of a connection is read, its peer passes the one
+//! audited check of [`crate::peer`]. Past [`MAX_LIVE`] live instances of
+//! the adapter a further connection is closed unread, as #4346 asks of
+//! what one caller may hold. With no component the host keeps serving:
+//! every call answers as a host that cannot be reached, so no caller
+//! reads a value and nothing is ever sent (10.7).
+//!
+//! The component runs under the store's limits (10.9): [`MEMORY`] of wasm
+//! memory for one instance, all its linear memories summed, [`MEMORIES`]
+//! memories, [`TABLES`] tables of at most [`TABLE_ELEMENTS`] elements,
+//! [`INSTANCES`] core instances, and the answer budgets the shim holds
+//! itself. Nothing of its run is unbounded either: the engine has epoch
+//! interruption on, one ticker thread advances it by [`shim::TICK`], and
+//! the shim arms every entry of the component with the call's bound, the
+//! earlier of the caller's deadline, the view's, and the cap of a served
+//! call: a component that runs past it is cut there and its call answers
+//! the ports' timeout, with nothing sent where the gate made no request
+//! in the call and with the request maybe sent where it did. Each entry
+//! begins the gate's call with that same bound, so a call begun within
+//! its margin sends nothing and every request of it keeps the margin
+//! (#4493). The gate's keys are the connection's desk: the token the
+//! caller lent with the port call in flight, renewed only inside it over
+//! the caller's own socket, and gone when the call ends (10.4, #3338).
+//! The `http` import answers from a gate granted the origins of the route
+//! table installed beside the component, `dist/routes.json` and
+//! `dist/operations.json` as the adapter's release carries them, loaded
+//! when the host starts (`Table`, tehas-app/tehas-factory#4569); a table
+//! the host refuses holds the adapter with its reason. An entry of a port
+//! method begins the gate with that method's call from the table, the
+//! instance's repository filling its owner and name and the call's typed
+//! arguments the rest:
+//! the shim names the port method each call enters and its typed values
+//! (`Given::bounded`), and the repository is `TEHAS_REPO`, as the host's
+//! config reads it. A table installed where the host is told no
+//! repository holds the adapter. An entry of no port method, and one of a
+//! method the table routes nothing of, begins the call of no route, so
+//! every request of it is refused as off its routes, the answer the gate
+//! gives a request past its grant. The wire sends nothing yet: the
+//! adapter's upstream comes with its settings (10.5). A remote answers
+//! only a URL whose host one of the site's hosts is, judged by the gate's
+//! own origin rule (10.7); with no site named yet, no remote crosses.
+
+use std::io::ErrorKind;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
+use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
+use tehas_adapter_api::blobs::{Files, Given};
+use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::{Begin, Gate};
+use tehas_adapter_api::lend::Desk;
+use tehas_adapter_api::operator::Unreached;
+use tehas_adapter_api::{serve, shim, sockets, Adapter};
+use tehas_ports::{self as p, At, SameItem, Sent};
+use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
+
+use crate::config::Config;
+use crate::peer;
+
+include!("host/table.rs");
+
+/// The linear memory of one instance of the adapter, all of its memories
+/// together (10.9): a component growing past it is refused the growth,
+/// whatever memory it asks it of.
+pub const MEMORY: usize = 64 << 20;
+
+/// The linear memories of one instance: the adapter's own and the few the
+/// component model builds beside it, no more. The count is a bound of its
+/// own; the bytes of all the memories together are held to [`MEMORY`] by
+/// the store's limiter, so several memories cannot reach past it between
+/// them. The unit's `MemoryMax` is the hard ceiling over all eight live
+/// instances; a wider count would only let a component make memories to
+/// reach that ceiling through several small ones. (Measured on the host's
+/// own fixture component; raise it only with the count of memories a real
+/// adapter's component shows it needs.)
+const MEMORIES: usize = 4;
+/// The tables of one instance, function tables of the component model's
+/// own and none the ports' answers ride, and the elements of one of them:
+/// 65536 at eight bytes is half a MiB, past which a component growing a
+/// table to hold an answer is trapped where it should have answered too
+/// large (10.9).
+const TABLES: usize = 16;
+/// The elements of one table (see [`TABLES`]).
+const TABLE_ELEMENTS: usize = 1 << 16;
+/// The core instances of one pass: the adapter's own and the component
+/// model's for its builtins. wasmtime's default of 10000 lets a component
+/// make instances to multiply every bound above.
+const INSTANCES: usize = 64;
+
+/// The instances at once in the adapter host (10.9): past it a further
+/// connection is closed unread, so one caller cannot make instances of
+/// the adapter, and threads with them, without end (10.5, #4346).
+pub const MAX_LIVE: usize = 8;
+
+/// What one pass's log may hold before the rest of it is dropped (the
+/// caps of part 1.4, kept small until the settings name it).
+const LOG_LIMIT: u64 = 1 << 20;
+
+/// The way out, until the settings give the grant it sends under: a
+/// gate with no origin asks it for nothing, and it sends nothing.
+struct NoWire;
+
+impl Wire for NoWire {
+    fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        Err(Fault::Unavailable(Sent::No))
+    }
+}
+
+/// The gate's way out, whichever wire it is: [`NoWire`] in the host
+/// until the settings give the grant it sends under, a wire of the laws'
+/// own in the laws that prove what a request that left the host counts.
+struct Way(Box<dyn Wire + Send>);
+
+impl Wire for Way {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.0.send(out)
+    }
+}
+
+/// The caps of 10.9, as the gate reads them.
+fn limits() -> Limits {
+    Limits {
+        request: Duration::from_secs(20),
+        margin: Duration::from_secs(1),
+        answer: 16 << 20,
+        body: 8 << 20,
+        call: 100,
+        pass: 1000,
+        redirects: 2,
+        unsent: 64,
+        // 10.4: a token is renewed while it has fewer than 10 minutes
+        // left, so the window is under 600 s, and a renewal is taken only
+        // where the new token clears it.
+        renew: Duration::from_secs(540),
+    }
+}
+
+/// The store's data of one pass: the request gate of the instance in
+/// flight, the files of the write call in flight, the limits of the
+/// instance's memory, and the count of what its log has taken.
+pub struct Data {
+    gate: Gate<Way, Desk>,
+    files: Files,
+    limits: StoreLimits,
+    /// The bytes the instance's linear memories have grown by, all of
+    /// them together: what the store's limiter holds to [`MEMORY`]. The
+    /// pages a memory is made with are none the less counted in the
+    /// growth that asks for them; the count of memories and the unit's
+    /// `MemoryMax` hold those.
+    mem_bytes: usize,
+    /// The bytes of the growth the limiter let through last, while its
+    /// outcome is open: taken back once if wasmtime then says the growth
+    /// failed, and let go at the next question and at every entry, after
+    /// which that growth is known to have happened. wasmtime says a growth
+    /// failed with no question before it only for a memory of custom page
+    /// sizes, which the engine keeps off (`Runtime::open`), so a failure
+    /// always pairs with the question just answered.
+    pending: Option<usize>,
+    logged: u64,
+    instance: String,
+    /// The time the call in flight must end by, set as the shim enters
+    /// it: the earlier of the caller's deadline, the view's, and the cap
+    /// of a served call (10.9).
+    until: Option<At>,
+    /// Whether the gate has made a request that left the host in the
+    /// call in flight, read by the shim when it answers a late call
+    /// (10.10). Set as the call enters, and since then by its requests.
+    asked: bool,
+    /// The hosts a remote may name: the site's own hosts, and the hosts
+    /// of the grant's origins (10.7).
+    hosts: Vec<String>,
+    /// The port call an entry begins the gate with where the table routes
+    /// nothing of its method.
+    call: Call,
+    /// The installed adapter's route table: each port method's call, the
+    /// origins of the grant and the instance's repository. None where no
+    /// table is installed.
+    table: Option<Arc<Table>>,
+    /// Whether the call in flight began within its margin: none of its
+    /// requests leaves, each answers the timeout, sent no (#4493).
+    late: bool,
+}
+
+/// The call an entry begins the gate with where the route table routes
+/// nothing of its method: the factory's credential, and no route.
+fn no_routes() -> Call {
+    Call {
+        method: "adapter".to_string(),
+        credential: Credential::Factory,
+        routes: Vec::new(),
+        writes: 0,
+    }
+}
+
+impl Data {
+    /// The data of a pass of `plugin` in the instance `instance`, under
+    /// the installed adapter's `table`, with `site_hosts` as the hosts its
+    /// site serves: a remote crosses only a URL whose host is one of them,
+    /// or of a granted origin. `desk` is the connection's, the gate's keys.
+    fn new(
+        plugin: &str,
+        instance: &str,
+        table: Option<Arc<Table>>,
+        site_hosts: &[String],
+        desk: Desk,
+    ) -> Result<Data, String> {
+        // The table's origins are granted, and the wire sends nothing yet:
+        // the egress connection comes with the adapter's upstream settings.
+        Data::with_wire(
+            plugin,
+            instance,
+            Vec::new(),
+            table,
+            Box::new(NoWire),
+            site_hosts,
+            desk,
+        )
+    }
+
+    /// As [`Data::new`], with the gate granted `origins` beside the
+    /// table's and sending through `wire`.
+    fn with_wire(
+        plugin: &str,
+        instance: &str,
+        mut origins: Vec<Origin>,
+        table: Option<Arc<Table>>,
+        wire: Box<dyn Wire + Send>,
+        site_hosts: &[String],
+        desk: Desk,
+    ) -> Result<Data, String> {
+        origins.extend(table.iter().flat_map(|t| t.origins.iter().cloned()));
+        let repository = table.as_ref().and_then(|t| t.repository.clone());
+        let grant = Grant::new(origins.clone(), &[], &[])?;
+        let mut hosts: Vec<String> = site_hosts.to_vec();
+        hosts.extend(
+            origins
+                .iter()
+                .filter_map(|o| o.url().host_str().map(str::to_string)),
+        );
+        Ok(Data {
+            gate: Gate::new(
+                plugin,
+                instance,
+                repository.as_deref(),
+                grant,
+                limits(),
+                Way(wire),
+                desk,
+            ),
+            files: Files::default(),
+            limits: StoreLimitsBuilder::new()
+                .memories(MEMORIES)
+                .tables(TABLES)
+                .table_elements(TABLE_ELEMENTS)
+                .instances(INSTANCES)
+                .build(),
+            mem_bytes: 0,
+            pending: None,
+            logged: 0,
+            instance: instance.to_string(),
+            until: None,
+            asked: false,
+            hosts,
+            call: no_routes(),
+            table,
+            late: false,
+        })
+    }
+
+    /// The entry of a port call, bound to end by `end`: the gate's call of
+    /// the last entry ends, and this one begins with the call of the port
+    /// method `method` names from the table, its variables filled from
+    /// the call's typed values (`Table::call`), as the shim names them.
+    /// With no method named, or one the table routes nothing of, it begins
+    /// with no route, so every request of it is refused.
+    fn enter(&mut self, method: Option<(&str, Values<'_>)>, end: At) {
+        self.until = Some(end);
+        // What the last entry held, its token among it, goes.
+        self.gate.end();
+        let call = method
+            .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
+            .unwrap_or_else(|| self.call.clone());
+        let begun = self.gate.begin(call, instant_of(end), None);
+        self.late = matches!(begun, Err(Begin::Late));
+        // The call entering now has made no request yet.
+        self.asked = false;
+        // A growth of an earlier call has happened by now.
+        self.pending = None;
+    }
+}
+
+/// Whether this decision of the gate is a request that left the host: an
+/// answer came, or the bytes were out before the refusal or the failure
+/// (10.10). A request the gate refused, held or cut asked nothing of the
+/// wire, and keeps a late call's answer at `sent no`.
+fn left_host(decision: &Decision) -> bool {
+    matches!(
+        decision,
+        Decision::Answered
+            | Decision::RefusedAfterSend(_)
+            | Decision::Failed(
+                Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe) | Fault::TooLarge
+            )
+    )
+}
+
+impl wh::Host for Data {
+    fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        // A call begun within its margin has no call in the gate: its
+        // requests answer the ports' timeout with nothing sent. One begun
+        // in time is held by the gate to the deadline it began with, the
+        // margin kept at each request (10.9, the paging case of 10.3).
+        if self.late {
+            return Err(wh::Error::Timeout(w::Sent::No));
+        }
+        let before = self.gate.records().len();
+        let out = wh::Host::request(&mut self.gate, req);
+        // The call in flight has sent something when the gate let a
+        // request out: a late answer of the call says `sent maybe` then.
+        if self.gate.records()[before..]
+            .iter()
+            .any(|r| left_host(&r.decision))
+        {
+            self.asked = true;
+        }
+        out
+    }
+}
+
+impl wb::Host for Data {
+    fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
+        wb::Host::read(&mut self.files, file, at, len)
+    }
+}
+
+impl wl::Host for Data {
+    fn log(&mut self, line: String) {
+        if self.logged < LOG_LIMIT {
+            self.logged = self.logged.saturating_add(line.len() as u64 + 1);
+            eprintln!("adapter[{}]: {line}", self.instance);
+        }
+    }
+}
+
+impl Given for Data {
+    fn files(&mut self) -> &mut Files {
+        &mut self.files
+    }
+
+    /// The shim names the port method it enters and the call's typed
+    /// values: the entry begins the gate with that method's call from the
+    /// table, to end by the same bound (`Data::enter`).
+    fn bounded(&mut self, end: At, call: Option<(&str, Values<'_>)>) {
+        self.enter(call, end);
+    }
+
+    fn made_request(&self) -> bool {
+        self.asked
+    }
+
+    fn ends_by(&self) -> Option<At> {
+        self.until
+    }
+
+    fn remote_hosts(&self) -> Vec<String> {
+        self.hosts.clone()
+    }
+}
+
+/// The instant the wall clock reads `at`, now where that has passed.
+fn instant_of(at: At) -> Instant {
+    let then = UNIX_EPOCH + Duration::from_secs(u64::try_from(at.secs()).unwrap_or(0));
+    Instant::now()
+        + then
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO)
+}
+
+/// The wall clock, seconds since the epoch.
+#[cfg(test)]
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The limits of one instance's run (10.9), what the store asks before it
+/// lets the component grow or make anything: the linear memories of the
+/// instance together hold to [`MEMORY`], a growth past it refused and the
+/// component trapped where it asked, and the counts of memories, tables,
+/// table elements and core instances are the [`StoreLimits`] this wraps,
+/// [`MEMORIES`], [`TABLES`] of [`TABLE_ELEMENTS`] and [`INSTANCES`].
+impl ResourceLimiter for Data {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        // A growth asked again of the same memory asks of a `current`
+        // that already tells in the growth before it: only the ask's own
+        // bytes join the count here.
+        self.pending = None;
+        let grown = desired.saturating_sub(current);
+        if self.mem_bytes.saturating_add(grown) > MEMORY {
+            return Ok(false);
+        }
+        self.mem_bytes = self.mem_bytes.saturating_add(grown);
+        self.pending = Some(grown);
+        Ok(true)
+    }
+
+    fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        // The growth the last question allowed did not happen: its bytes
+        // go back once, and the next question starts from the truth. A
+        // failure with no open growth of its own leaves the count as it
+        // was.
+        if let Some(grown) = self.pending.take() {
+            self.mem_bytes = self.mem_bytes.saturating_sub(grown);
+        }
+        Ok(())
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.limits.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.limits.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.limits.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.limits.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.limits.memories()
+    }
+}
+
+impl AsMut<dyn ResourceLimiter> for Data {
+    fn as_mut(&mut self) -> &mut (dyn ResourceLimiter + 'static) {
+        self
+    }
+}
+
+/// The engine of the host and its one component, compiled once at start
+/// (10.9: the engine and module are precompiled for each instance, not
+/// compiled per pass). A component that will not read or compile is kept
+/// as why, and the host serves without one.
+pub struct Runtime {
+    engine: Engine,
+    component: Option<Arc<Component>>,
+    why: Option<String>,
+    plugin: String,
+    instance: String,
+    /// The hosts the site serves, as far as the host knows them: a
+    /// remote crosses only a URL whose host is one of them, or of a
+    /// granted origin (10.7).
+    site_hosts: Vec<String>,
+    /// The installed adapter's route table, loaded: None where none is
+    /// installed beside the component.
+    table: Option<Arc<Table>>,
+}
+
+/// The route table beside `component`, at the path of its release's
+/// `dist/` there, and the operations beside it: None where no table is
+/// installed, or why the adapter is held: the instance's repository is
+/// not told (`repository_of`), a file is a link or past the cap vetting
+/// reads it to, or the table does not read or is refused (`Table::load`).
+/// The host has no signed vetted entry, so no routes hash to hold the file
+/// to: the entry is in the instance's state, which the unit hides
+/// (tehas-app/tehas-factory#4610).
+fn table_beside(component: &Path, repository: Option<&str>) -> Result<Option<Table>, String> {
+    use tehas_core::file::{read_regular, ReadError};
+    let dir = component.parent().unwrap_or(Path::new("/"));
+    let refused = |why: String| format!("the route table is refused: {why}");
+    let read = |name: &str| {
+        let cap = dist::read_max(name);
+        match read_regular(&dir.join(name), cap) {
+            Ok((bytes, _)) => Ok(Some(bytes)),
+            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(ReadError::Io(e)) => Err(refused(format!("{name} does not read: {e}"))),
+            Err(ReadError::NotRegular) => Err(refused(format!("{name} is not a regular file"))),
+            Err(ReadError::Replaced) => Err(refused(format!("{name} was replaced as it was read"))),
+            Err(ReadError::TooLarge) => {
+                Err(refused(format!("{name} is past its cap of {cap} bytes")))
+            }
+        }
+    };
+    let Some(routes) = read(routes::ROUTES)? else {
+        return Ok(None);
+    };
+    let repository = repository_of(repository)?;
+    let operations = read(operations::OPERATIONS)?;
+    Table::load(&routes, operations.as_deref(), None, Some(repository))
+        .map(Some)
+        .map_err(refused)
+}
+
+/// The instance's repository a route table is loaded for: the existing
+/// setting `TEHAS_REPO`, as the host's environment gives it
+/// (`Config::repo`). The table's calls name it, the owner and name of
+/// every persisted read among them (10.3: the repository is the host's),
+/// so a host with a table and none, or one that is not `owner/name`,
+/// holds the adapter with that reason, and nothing is sent.
+fn repository_of(repository: Option<&str>) -> Result<&str, String> {
+    match repository {
+        None => Err(
+            "TEHAS_REPO is not set: the route table's calls name the instance's repository"
+                .to_string(),
+        ),
+        Some(r) if !tehas_core::release::repo_ok(r) => {
+            Err(format!("TEHAS_REPO {r} is not owner/name"))
+        }
+        Some(r) => Ok(r),
+    }
+}
+
+impl Runtime {
+    /// The runtime of the component at `component`, named `plugin` of the
+    /// instance `instance` for the gate's records, whose site serves the
+    /// hosts `site_hosts`, for the instance whose repository, `owner/name`,
+    /// is `repository`: `TEHAS_REPO`, as the host's config reads it
+    /// (`Config::repo`).
+    pub fn open(
+        component: &Path,
+        plugin: &str,
+        instance: &str,
+        site_hosts: &[String],
+        repository: Option<&str>,
+    ) -> Result<Runtime, String> {
+        Runtime::open_for(component, plugin, instance, site_hosts, repository)
+    }
+
+    /// [`Runtime::open`]. A route table installed beside the component is
+    /// loaded for `repository` before anything is served, and a table that
+    /// is refused, or one installed where the host is told no repository,
+    /// holds the adapter with its reason, as a component that does not
+    /// compile does: it is never served with no routes.
+    fn open_for(
+        component: &Path,
+        plugin: &str,
+        instance: &str,
+        site_hosts: &[String],
+        repository: Option<&str>,
+    ) -> Result<Runtime, String> {
+        let mut config = wasmtime::Config::new();
+        config.wasm_component_model(true);
+        // Nothing of a component's run is unbounded (10.9): the shim arms
+        // every entry with the call's deadline, the epoch cuts the
+        // component there, and this ticker is the clock that reaches the
+        // deadline. One thread for the engine's life, one stride each;
+        // the process ends with the host's.
+        config.epoch_interruption(true);
+        // A memory of custom page sizes is the one wasmtime tells a failed
+        // growth of without asking the limiter first, which the summed
+        // count of [`MEMORY`] does not read: such memories stay off.
+        config.wasm_custom_page_sizes(false);
+        let engine = Engine::new(&config).map_err(|why| format!("no engine: {why}"))?;
+        let tick = engine.clone();
+        std::thread::spawn(move || loop {
+            tick.increment_epoch();
+            std::thread::sleep(shim::TICK);
+        });
+        let (made, why) = match std::fs::read(component)
+            .map_err(|why| format!("the component {} does not read: {why}", component.display()))
+            .and_then(|bytes| {
+                Component::new(&engine, bytes)
+                    .map_err(|why| format!("the component does not compile: {why}"))
+            }) {
+            Ok(component) => (Some(Arc::new(component)), None),
+            Err(why) => (None, Some(why)),
+        };
+        let (made, why, table) = match why {
+            Some(why) => (made, Some(why), None),
+            None => match table_beside(component, repository) {
+                Ok(table) => (made, None, table.map(Arc::new)),
+                Err(held) => (None, Some(held), None),
+            },
+        };
+        Ok(Runtime {
+            engine,
+            component: made,
+            why,
+            plugin: plugin.to_string(),
+            instance: instance.to_string(),
+            site_hosts: site_hosts.to_vec(),
+            table,
+        })
+    }
+
+    /// Why there is no component, where there is none.
+    pub fn held(&self) -> Option<&str> {
+        self.why.as_deref()
+    }
+}
+
+/// The world's imports, which the component may ask and nothing else:
+/// the host's loader holds that rule of the component itself
+/// (`imports::check`, whose use joins the gate's vetting of the entry).
+fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
+    wh::add_to_linker::<_, HasSelf<_>>(linker, |d| d)?;
+    wb::add_to_linker::<_, HasSelf<_>>(linker, |d| d)?;
+    wl::add_to_linker::<_, HasSelf<_>>(linker, |d| d)?;
+    Ok(())
+}
+
+/// One pass's instance of the adapter: its store, its imports linked, the
+/// host's links for the board the adapter leaves to the host.
+pub fn instance(rt: &Runtime, desk: &Desk) -> Result<Adapter<Data>, String> {
+    let component = rt
+        .component
+        .as_ref()
+        .ok_or_else(|| rt.held().unwrap_or("no component").to_string())?;
+    let mut linker = Linker::new(&rt.engine);
+    link(&mut linker).map_err(|why| why.to_string())?;
+    let store = Store::new(
+        &rt.engine,
+        Data::new(
+            &rt.plugin,
+            &rt.instance,
+            rt.table.clone(),
+            &rt.site_hosts,
+            desk.clone(),
+        )?,
+    );
+    // The adapter host reads no state store; the caller holds the pin over
+    // the socket.
+    Adapter::new(store, component, &linker, Arc::new(SameItem), None)
+        .map_err(|why| format!("the adapter does not answer: {why}"))
+}
+
+/// One of the [`MAX_LIVE`] places, freed when the connection's thread
+/// ends.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Bind the five sockets of `cfg` and answer each from one instance of
+/// the adapter of its own, made by `make` per connection (10.6: a pass
+/// is one instance, dropped when the pass ends). The peer check and the
+/// place bound of #4346 come before any frame is read.
+pub fn bind_and_serve_with(
+    cfg: &Config,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+) -> std::io::Result<Vec<JoinHandle<()>>> {
+    let make = Arc::new(make);
+    // One count for the host, not one per socket: the cap of 10.9 is
+    // what the host holds at once, whatever socket they came from.
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut threads = Vec::new();
+    for (socket, listener) in sockets::bind(&cfg.sock_dir)?.into_bound() {
+        let want = cfg.peer.clone();
+        let group = cfg.group_text.clone();
+        let make = make.clone();
+        let live = live.clone();
+        threads.push(std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(stream) => accept(stream, socket, &want, &group, &make, &live),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                }
+            }
+        }));
+    }
+    Ok(threads)
+}
+
+/// Bind and serve over the runtime's component: one instance of the
+/// adapter per connection, or, where the adapter is held, a site that
+/// answers as a host that cannot be reached (10.7).
+pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
+    bind_and_serve_with(cfg, move |desk| match instance(&rt, desk) {
+        Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
+        Err(why) => Arc::new(Unreached {
+            why: format!("the adapter is held: {why}"),
+        }) as Arc<dyn p::Site>,
+    })
+}
+
+/// One connection, seen from the listener: refused on sight if its peer
+/// is not the login user holding the instance's group, or if the host
+/// already holds its instances; answered on a thread of its own else.
+fn accept<F>(
+    stream: UnixStream,
+    socket: sockets::Socket,
+    want: &peer::Peer,
+    group: &str,
+    make: &Arc<F>,
+    live: &Arc<AtomicUsize>,
+) where
+    F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+{
+    if let Err(why) = peer::check(&stream, want, group) {
+        eprintln!("adapter: {} closed a connection: {why}", socket.name());
+        return;
+    }
+    if live.fetch_add(1, Ordering::Relaxed) >= MAX_LIVE {
+        live.fetch_sub(1, Ordering::Relaxed);
+        eprintln!(
+            "adapter: {} holds its {} instances; a connection was closed unread",
+            socket.name(),
+            MAX_LIVE
+        );
+        return;
+    }
+    let make = make.clone();
+    let live = live.clone();
+    std::thread::spawn(move || {
+        let _slot = Slot(live);
+        let desk = Desk::new(limits().renew);
+        let site = make(&desk);
+        serve::answer(stream, socket, site.as_ref(), &desk);
+    });
+}
+
+#[cfg(test)]
+pub mod sent_tests;
+
+#[cfg(test)]
+mod deadline_tests;
+
+#[cfg(test)]
+mod table_tests;
+
+#[cfg(test)]
+mod loaded_tests;
+
+#[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outbound() -> wh::Outbound {
+        wh::Outbound {
+            origin: "up".to_string(),
+            method: "GET".to_string(),
+            path: "/items/{item}".to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    /// 10.4: a token is renewed while it has fewer than ten minutes left,
+    /// and a token past the renewal window outlasts any one request.
+    #[test]
+    fn renewal_begins_with_fewer_than_ten_minutes_left() {
+        let l = limits();
+        assert!(l.renew < Duration::from_secs(600), "{:?}", l.renew);
+        assert!(l.renew > l.request + l.margin);
+    }
+
+    /// The host's caps and the gate's defaults renew a token at the same
+    /// time left, so a gate made with either renews as 10.4 says.
+    #[test]
+    fn the_hosts_renewal_time_is_the_gates_default() {
+        assert_eq!(limits().renew, Limits::default().renew);
+        assert_eq!(Limits::default().renew, Duration::from_secs(540));
+    }
+
+    /// The margin law of 10.9, told without a clock race: a call with no
+    /// more time left than a request needs asks its request nowhere, and
+    /// one with time to spare puts it to the gate, which answers it on
+    /// its own rules.
+    #[test]
+    fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
+        let mut d =
+            Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        // One second to its end: the margin each hop keeps, so a call
+        // this short of its deadline sends nothing. The count is written
+        // here, not from the constant, so the law moves when the margin
+        // does.
+        d.bounded(At::new(now_secs() + 1), None);
+        assert!(
+            matches!(
+                wh::Host::request(&mut d, outbound()),
+                Err(wh::Error::Timeout(w::Sent::No))
+            ),
+            "a request with no more time than its own margin does not leave"
+        );
+        d.bounded(At::new(now_secs() + 3), None);
+        assert!(
+            matches!(
+                wh::Host::request(&mut d, outbound()),
+                Err(wh::Error::Refused(_))
+            ),
+            "a request with time asks the gate, which refuses it off its routes"
+        );
+    }
+
+    /// The summed count takes a failed growth back once, only the growth
+    /// the question just before it let through, and never one an earlier
+    /// call made.
+    #[test]
+    fn a_failed_growth_takes_back_its_own_bytes_alone() {
+        let mut d =
+            Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        let page = 64 << 10;
+        assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
+        assert_eq!(d.mem_bytes, 10 * page);
+        assert!(d.memory_growing(10 * page, 12 * page, None).expect("asked"));
+        d.memory_grow_failed(wasmtime::Error::msg("no room"))
+            .expect("told");
+        assert_eq!(d.mem_bytes, 10 * page, "the failed growth went back");
+        d.memory_grow_failed(wasmtime::Error::msg("no room"))
+            .expect("told");
+        assert_eq!(d.mem_bytes, 10 * page, "and only once");
+        assert!(d.memory_growing(10 * page, 11 * page, None).expect("asked"));
+        d.bounded(At::new(now_secs() + 30), None);
+        d.memory_grow_failed(wasmtime::Error::msg("no room"))
+            .expect("told");
+        assert_eq!(
+            d.mem_bytes,
+            11 * page,
+            "a growth of an earlier call stays counted"
+        );
+    }
+
+    /// The count the shim reads is the gate's own truth: a request the
+    /// gate refused asked nothing of the wire, and the count begins
+    /// clean as each call enters.
+    #[test]
+    fn the_count_of_requests_is_the_calls_own() {
+        let mut d =
+            Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        d.bounded(At::new(now_secs() + 30), None);
+        assert!(wh::Host::request(&mut d, outbound()).is_err());
+        assert!(!d.made_request(), "the gate refused; the host sent nothing");
+        d.asked = true;
+        d.bounded(At::new(now_secs() + 30), None);
+        assert!(!d.made_request(), "the entry count begins clean");
+    }
+}

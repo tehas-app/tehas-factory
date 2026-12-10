@@ -69,7 +69,7 @@ t_eq "$(field 4)" "11"
 shim pr ready 6
 t_eq "$(field 2)" "pr ready"
 t_eq "$(field 4)" "6"
-shim label create tehas:ready --repo o/r
+shim label create tehas:ready --repo=o/r --color=0e8a16 --description=-x
 t_eq "$(field 2)" "label create"
 t_eq "$(field 3)" "o/r"
 t_eq "$(field 4)" "-"

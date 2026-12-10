@@ -201,20 +201,22 @@ t_eq "$t_rc" 1
 
 t_case "the build takes no lab marker, rustflags or release profile setting from the runner"
 step 'build the programs' >"$T/build.sh"
+mkdir -p "$T/tree/scripts" && cp "$T_ROOT/scripts/build-programs.sh" "$T/tree/scripts/"
 # A cargo that writes down what each build is given, and leaves the programs.
 # shellcheck disable=SC2016  # the stub's own variables
 t_stub cargo '[ "$1" = build ] || exit 0
-{ env | grep -E "^([A-Z0-9_]*RUSTFLAGS|CARGO_PROFILE_[A-Z0-9_]*|TEHAS_LAB_BUILD)=" | LC_ALL=C sort
+{ env | grep -E "^([A-Z0-9_]*RUSTFLAGS|CARGO_PROFILE_[A-Z0-9_]*|TEHAS_LAB_BUILD|CC_[a-z0-9_]*)=" | LC_ALL=C sort
   echo "encoded rustflags ${CARGO_ENCODED_RUSTFLAGS+set}"; } >>"$T/build.env"
 dir="" tr="" ps=()
 while [ "$#" -gt 0 ]; do
-  case $1 in --target-dir) dir=$2; shift ;; --target) tr=$2/; shift ;; -p) ps+=("$2"); shift ;; esac
+  case $1 in --target-dir) dir=$2; shift ;; --target) tr=$2/; shift ;; --package=*) ps+=("${1#*=}") ;; esac
   shift
 done
 mkdir -p "$dir/${tr}release"
 for p in "${ps[@]}"; do : >"$dir/${tr}release/$p"; done'
 t_stub rustup 'exit 0'
 t_stub od 'echo " 3e 00"'
+t_stub musl-gcc
 rm -rf "$T/rt" "$T/build.env"
 mkdir -p "$T/rt"
 t_run "cd '$T/tree' && RUNNER_TEMP='$T/rt' TEHAS_LAB_BUILD=on RUSTFLAGS='-C debug-assertions' \
@@ -223,9 +225,40 @@ t_run "cd '$T/tree' && RUNNER_TEMP='$T/rt' TEHAS_LAB_BUILD=on RUSTFLAGS='-C debu
   CARGO_PROFILE_RELEASE_PACKAGE_STORE_DEBUG_ASSERTIONS=true bash -eo pipefail '$T/build.sh'"
 t_eq "$t_rc" 0
 t_eq "$(cat "$T/build.env")" "CARGO_ENCODED_RUSTFLAGS=
+CC_x86_64_unknown_linux_musl=musl-gcc
 encoded rustflags set
 CARGO_ENCODED_RUSTFLAGS=
+CC_x86_64_unknown_linux_musl=musl-gcc
 encoded rustflags set"
+t_eq "$(find "$T/rt/programs" -type f | wc -l)" 10
+t_contains "$(cat "$T_ROOT/.github/workflows/release-gate.yml")" "scripts/build-programs.sh \"\$RUNNER_TEMP/target\""
+
+t_case "without musl's C compiler the build names the package and builds nothing"
+rm -f "$T/build.env"
+t_run "cd '$T/tree' && RUNNER_TEMP='$T/rt' CC_x86_64_unknown_linux_musl=no-such-cc bash -eo pipefail scripts/build-programs.sh t o"
+t_eq "$t_rc" 1
+t_contains "$t_out" "no no-such-cc, the C compiler the static MCP server's build needs: install musl-tools"
+t_eq "$(cat "$T/build.env" 2>/dev/null)" ""
+
+t_case "the release and the gate's build job install musl-tools and rust alike, before the build"
+# The two jobs that run scripts/build-programs.sh, each a file of its own for step.
+awk '/^  release:$/ {s = 1; next} s && /^  [a-z]/ {exit} s' "$workflow" >"$T/release.job"
+awk '/^  build:$/ {s = 1; next} s && /^  [a-z]/ {exit} s' "${workflow%/*}/release-gate.yml" >"$T/gate.job"
+for j in release gate; do
+  names=$(grep -nE '^      - name:' "$T/$j.job")
+  musl=$(grep -F "name: musl's C compiler" <<<"$names" | cut -d: -f1)
+  built=$(grep -F 'name: build the programs' <<<"$names" | cut -d: -f1)
+  [ "${musl:-9999}" -lt "${built:-0}" ] || t_bad "$j: no musl-tools step before the build"
+  block=$(sed -En '/^      - name: build the programs$/,/^      - (name|uses):/p' "$T/$j.job")
+  t_contains "$block" 'scripts/build-programs.sh'
+  t_contains "$block" $'\n          CC_x86_64_unknown_linux_musl: musl-gcc\n'
+  # The steps' commands. Comments may differ; only the release fetches crates, for its pack.
+  workflow=$T/$j.job step "musl's C compiler" | grep -v '^#' >"$T/$j.musl"
+  workflow=$T/$j.job step 'rust at the pinned version' | grep -v -e '^#' -e '" fetch --locked' >"$T/$j.rust"
+done
+t_contains "$(cat "$T/release.musl")" 'apt-get install -y -qq --no-install-recommends musl-tools'
+t_eq "$(cat "$T/gate.musl")" "$(cat "$T/release.musl")"
+t_eq "$(cat "$T/gate.rust")" "$(cat "$T/release.rust")"
 
 t_case "a prerelease tag starts the release, and is published as a prerelease, never the latest"
 on=$(sed -n '/^on:/,/^permissions:/p' "$workflow")

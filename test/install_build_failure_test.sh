@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
 # Tests for install.sh: a build whose crate is missing from cargo's cache, a
-# build that runs past its time and TEHAS_BUILD_TIMEOUT, a checkout without
-# lib/paths.sh, and an analytics build that fails.
+# build that runs past its time and TEHAS_BUILD_TIMEOUT, a host without musl's
+# C compiler, a checkout without lib/paths.sh, and an analytics build that fails.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 # shellcheck source=test/install_lib.sh
 . "$(dirname "$0")/install_lib.sh" || exit 1
+
+t_case "a host without musl's C compiler is told to install musl-tools before the MCP server's build"
+fresh
+instance
+t_env CC_x86_64_unknown_linux_musl=no-such-cc
+t_run "$install"
+t_eq "$t_rc" 1
+t_contains "$t_out" "the MCP server is built static and compiles C, which needs no-such-cc: install musl-tools; nothing was installed"
+t_lacks "$(t_calls cargo)" "x86_64-unknown-linux-musl"
+t_eq "$(host_files | wc -l)" 0
+t_env
 
 # A crate that is not in cargo's cache: the offline build says so in cargo's own
 # words, the retry without --offline builds, and the program is installed.
