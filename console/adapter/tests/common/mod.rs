@@ -178,6 +178,9 @@ pub enum Kind {
     /// once, as [`Kind::Ask`] does, and answers the empty outbound for the
     /// host to send.
     Sink,
+    /// The paging kind: `[method]tickets.list` asks the host's `http`
+    /// again and again, whatever it answers, until the epoch cuts it.
+    Pages,
 }
 
 fn dir(path: &str) -> PathBuf {
@@ -325,7 +328,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
     let mut imports = String::new();
     let mut data = String::new();
     // The asking kind calls the host's `http` once before it runs on.
-    let http = matches!(kind, Kind::Ask | Kind::Sink)
+    let http = matches!(kind, Kind::Ask | Kind::Sink | Kind::Pages)
         .then(|| http_request(resolve, &sizes))
         .map(|(name, params, anssize)| {
             let flat = vec!["i32"; params].join(" ");
@@ -494,6 +497,24 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                  \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
                  \x20 (call $http {args})\n\
                  \x20 (loop $l (br $l))\n\
+                 \x20 unreachable)",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]tickets.list" && matches!(kind, Kind::Pages) {
+            // The paging export: one request after another, the answer
+            // of each written over the last, and no end of its own.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the paging kind asks")
+            };
+            let args = asked_args(*http_params);
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $a i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (loop $l (call $http {args}) (br $l))\n\
                  \x20 unreachable)",
                 f.name,
             )
