@@ -680,7 +680,7 @@ fn use_tree(
 fn run_host(upstream: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, Vec<PathBuf>) {
     use std::process::{Command, Stdio};
     let run = temp();
-    let layout = happy(&run, "0a1b2c3d");
+    let layout = happy(&run, "id-one");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tehas-adapter"));
     cmd.env_clear()
         .stdin(Stdio::null())

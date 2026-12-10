@@ -848,6 +848,40 @@ mod tests {
         );
     }
 
+    /// A host whose settings name an upstream gives each pass a wire to
+    /// it, and one whose settings name none the wire that sends nothing:
+    /// neither falls back to the other.
+    #[test]
+    fn a_host_with_an_upstream_sends_through_it() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/upstream");
+        let dir = std::env::temp_dir().join(format!("host-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        for (id, name) in [
+            ("upstream-cert", "client-long.pem"),
+            ("upstream-key", "client-long-key.pem"),
+        ] {
+            std::fs::copy(fixtures.join(name), dir.join(id)).expect("copied");
+        }
+        let pin = std::fs::read_to_string(fixtures.join("upstream-a.spki")).expect("a pin");
+        let (pin, creds) = (pin.trim().to_string(), dir.display().to_string());
+        let lookup = move |name: &str| match name {
+            "TEHAS_ADAPTER_UPSTREAM" => Some("https://upstream.test".to_string()),
+            "TEHAS_ADAPTER_UPSTREAM_SPKI" => Some(pin.clone()),
+            "CREDENTIALS_DIRECTORY" => Some(creds.clone()),
+            _ => None,
+        };
+        let up = crate::egress::config::load(&lookup);
+        let _ = std::fs::remove_dir_all(&dir);
+        let up = up.expect("the upstream loads").expect("an upstream");
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), Some(&up))
+            .expect("the data starts");
+        assert!(d.gate.wire().upstream(), "the pass sends through the upstream");
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
+        assert!(!d.gate.wire().upstream(), "no upstream, the wire sends nothing");
+    }
+
     /// 10.4: a token is renewed while it has fewer than ten minutes left,
     /// and a token past the renewal window outlasts any one request.
     #[test]

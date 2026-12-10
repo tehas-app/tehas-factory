@@ -69,7 +69,7 @@ fn settings(url: &str, pins: &str, dir: &Path) -> impl Fn(&str) -> Option<String
 
 /// The client's own credentials: the long lived certificate and its key.
 fn long() -> Temp {
-    credentials(&fixture("client-long.pem"), &fixture("client-long.key"))
+    credentials(&fixture("client-long.pem"), &fixture("client-long-key.pem"))
 }
 
 /// Two pins, each 64 lower case hex digits, for the tables.
@@ -267,7 +267,7 @@ const PLANTED: &str = "PLANTED-KEY-BYTES";
 #[test]
 fn a_missing_or_malformed_client_credential_stops_at_start() {
     let cert = fixture("client-long.pem");
-    let key = fixture("client-long.key");
+    let key = fixture("client-long-key.pem");
     let planted = format!("-----BEGIN PRIVATE KEY-----\n{PLANTED}\n-----END PRIVATE KEY-----\n");
     let planted_cert = format!("-----BEGIN CERTIFICATE-----\n{PLANTED}\n-----END CERTIFICATE-----\n");
     let mut cases: Vec<(&str, Temp, &str)> = Vec::new();
@@ -281,7 +281,7 @@ fn a_missing_or_malformed_client_credential_stops_at_start() {
     cases.push(("an empty key", credentials(&cert, b""), KEY));
     cases.push((
         "a key of another certificate",
-        credentials(&cert, &fixture("client-mismatch.key")),
+        credentials(&cert, &fixture("client-mismatch-key.pem")),
         KEY,
     ));
     cases.push((
@@ -346,7 +346,7 @@ fn no_error_and_no_debug_holds_the_key() {
     assert!(text.contains("upstream.test"), "{text}");
     assert!(text.contains("8443"), "{text}");
     assert!(text.contains(PIN_A) && text.contains(PIN_B), "{text}");
-    let key = String::from_utf8(fixture("client-long.key")).expect("PEM is text");
+    let key = String::from_utf8(fixture("client-long-key.pem")).expect("PEM is text");
     let cert = String::from_utf8(fixture("client-long.pem")).expect("PEM is text");
     for line in key.lines().chain(cert.lines()).filter(|l| l.len() > 8) {
         assert!(!text.contains(line), "the Debug holds a credential's line");
@@ -354,7 +354,7 @@ fn no_error_and_no_debug_holds_the_key() {
     assert!(!text.contains("PRIVATE"), "{text}");
     // A pair that does not match names both credentials, and neither's
     // bytes.
-    let bad = credentials(&fixture("client-long.pem"), &fixture("client-short.key"));
+    let bad = credentials(&fixture("client-long.pem"), &fixture("client-short-key.pem"));
     let why = load(&settings("https://upstream.test", PIN_A, &bad.0)).expect_err("no pair");
     assert!(why.contains(CERT) && why.contains(KEY), "{why}");
     for line in key.lines().filter(|l| l.len() > 8) {
@@ -422,7 +422,7 @@ fn the_built_client_reads_back_its_settings() {
 /// host: the upstream loads and every call holds (the laws of the wire).
 #[test]
 fn a_client_certificate_outside_its_dates_loads() {
-    let short = credentials(&fixture("client-short.pem"), &fixture("client-short.key"));
+    let short = credentials(&fixture("client-short.pem"), &fixture("client-short-key.pem"));
     let up = load(&settings("https://upstream.test", PIN_A, &short.0))
         .expect("an expired certificate is no stop")
         .expect("an upstream");
@@ -432,7 +432,7 @@ fn a_client_certificate_outside_its_dates_loads() {
         HTTPS_PORT,
         vec![[0; 32]],
         &fixture("client-short.pem"),
-        &fixture("client-short.key"),
+        &fixture("client-short-key.pem"),
         year_2200,
     )
     .expect("it builds");
