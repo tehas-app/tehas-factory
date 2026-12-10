@@ -13,9 +13,8 @@ use std::time::Duration;
 
 // The probe the laws of `tests/laws` run through: the served laws of the
 // links take the adapter the host makes of it, and read none of the rest.
-#[allow(dead_code)]
 #[path = "probe/mod.rs"]
-mod probe;
+pub mod probe;
 
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item as Wire;

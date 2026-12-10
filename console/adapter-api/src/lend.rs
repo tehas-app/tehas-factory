@@ -61,7 +61,7 @@ struct Inner {
 
 /// The most rows of links one board call carries: past it the caller
 /// sends nothing and the host refuses the call.
-pub(crate) const MAX_LINKS: usize = 2048;
+const MAX_LINKS: usize = 2048;
 
 /// The most tokens the desk watches for at once. Past it a call is lent
 /// no token.
