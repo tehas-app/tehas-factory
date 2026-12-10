@@ -13,5 +13,12 @@
 - The pinned @solidjs/signals moves from 2.0.3 to 2.0.5.
 - The pinned @solidjs/web moves from 2.0.3 to 2.0.5.
 - The pinned @solidjs/html moves from 2.0.1 to 2.0.3.
-- parallel-cli 1.1.0 is out, a new major version. `host/versions.env`
-  keeps 0.11.4: the move is a person's call.
+- The pinned parallel-cli stays on 0.11.x: 1.1.0 is a new major
+  version, and that move is a person's call.
+
+### Adopter action
+
+- After updating, run `bootstrap.sh user` as the tehas user: the pinned
+  Node, gh, shellcheck, Rust and codebase-memory-mcp moved, and so did
+  the pi, ctx7, parallel-cli and Playwright trees. Until it runs,
+  `tehas update --check` says Dependencies: NOT OK.
