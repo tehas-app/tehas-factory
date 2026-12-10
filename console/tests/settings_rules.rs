@@ -192,7 +192,7 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     has(&section, "`TEHAS_ADAPTER` is its selector");
     has(
         &section,
-        "unset or empty runs the adapter the release names as its default",
+        "unset or empty selects the adapter the release names as its",
     );
     // Each value the contract names as refused, the load refuses, with a
     // reason.
