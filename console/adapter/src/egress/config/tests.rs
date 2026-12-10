@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DistinguishedName, HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
-use tehas_adapter_api::bindings::tehas::adapter::http::{Error as WError, Host as _, Outbound};
+use tehas_adapter_api::bindings::tehas::adapter::http::{Error as WError, Host as _, Outbound, Rule};
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
 use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire};
@@ -611,6 +611,8 @@ enum Act {
     Slow(Vec<u8>, Duration),
     /// Resets the connection.
     Reset,
+    /// Answers these bytes again and again, until the client lets go.
+    Flood(Vec<u8>),
 }
 
 /// One connection the fake upstream took: the bytes it read off the
@@ -764,6 +766,9 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
                 }
                 std::thread::sleep(gap);
             }
+        }
+        Act::Flood(bytes) => {
+            while stream.write_all(&bytes).and_then(|()| stream.flush()).is_ok() {}
         }
         Act::Reset => {
             let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
@@ -1603,4 +1608,277 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
     }
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(f.accepts(), 0, "no connection was opened");
+}
+
+/// An answer's bytes, gzip'd.
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(bytes).expect("compressed");
+    z.finish().expect("compressed")
+}
+
+/// One answer of the fake upstream, through the wire, with `answer` as
+/// the cap of its body and `wait` as its deadline.
+fn answered_by(act: Act, answer: u32, wait: Duration) -> (Result<Incoming, Fault>, Fake) {
+    let f = fake(A, vec![act]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let s = Spec {
+        answer,
+        wait,
+        ..spec()
+    };
+    (send(&mut up, &s), f)
+}
+
+/// The answer returns as it came: its status, whatever it is, and its
+/// headers in order, names in lower case, a value that is no text read
+/// as near as it can be; the wire reads none of it for meaning.
+#[test]
+fn an_answer_returns_with_its_headers_as_it_came() {
+    let mut bytes = format!("HTTP/1.1 {UNSERVED} x\r\n").into_bytes();
+    bytes.extend_from_slice(b"X-First: 1\r\nTehas-Upstream-Error: zzz-word\r\nX-Word: caf");
+    bytes.push(0xe9);
+    bytes.extend_from_slice(b"\r\ncontent-length: 4\r\n\r\nbody");
+    let (got, _) = answered_by(Act::Answer(bytes), 1 << 20, Duration::from_secs(10));
+    let got = got.expect("the answer returns");
+    assert_eq!(got.status, UNSERVED);
+    assert_eq!(
+        got.headers,
+        vec![
+            ("x-first".to_string(), "1".to_string()),
+            ("tehas-upstream-error".to_string(), "zzz-word".to_string()),
+            ("x-word".to_string(), "caf\u{fffd}".to_string()),
+            ("content-length".to_string(), "4".to_string()),
+        ]
+    );
+    assert_eq!(body_of(&got), "body");
+}
+
+/// 10.4: every word the upstream names its own error by folds through
+/// the gate to the cause the host tells, whatever the status it came on;
+/// `protocol` is the upstream refusing the request's form; the same
+/// status with no word is the supplier's answer.
+#[test]
+fn each_gateway_word_folds_through_the_gate() {
+    let supplier = ["connect", "tls", "answer", "encoding", "body-cap", "resolve", "address"];
+    let mut rows: Vec<(u16, &str, Cause)> = supplier
+        .iter()
+        .map(|w| (GATEWAY, *w, Cause::Supplier))
+        .collect();
+    rows.extend([
+        (LATE, "timeout", Cause::Supplier),
+        (UNSERVED, "not-served", Cause::NotServed),
+        (UNSERVED, "busy", Cause::Busy),
+        (DESTINATION, "destination", Cause::Destination),
+        (FORM, "protocol", Cause::Unformed),
+        (FINE, "protocol", Cause::Unformed),
+        (UNSERVED, "zzz", Cause::Other),
+    ]);
+    for (status, word, cause) in rows {
+        let act = Act::Answer(answer_bytes(status, &[("tehas-upstream-error", word)], b"{}"));
+        let f = fake(A, vec![act]);
+        let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
+        let got = g.request(outbound("GET")).map(|_| ());
+        assert_eq!(got, Err(WError::Unavailable(WSent::Maybe)), "{status} {word}");
+        assert_eq!(
+            last(&g),
+            Decision::Failed(Fault::Upstream(Sent::Maybe, cause)),
+            "{status} {word}"
+        );
+        assert_eq!(g.keys().failed, vec![cause], "{status} {word}");
+    }
+    for status in [UNSERVED, LATE] {
+        let act = Act::Answer(answer_bytes(status, &[("tehas-upstream-error", "deadline")], b""));
+        let f = fake(A, vec![act]);
+        let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
+        let got = g.request(outbound("GET")).map(|_| ());
+        assert_eq!(got, Err(WError::Timeout(WSent::Maybe)), "{status} deadline");
+    }
+    let f = fake(A, vec![Act::Answer(answer_bytes(FORM, &[], b"{}"))]);
+    let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
+    let a = g.request(outbound("GET")).expect("the supplier's answer");
+    assert_eq!(a.status, FORM);
+    assert!(g.keys().failed.is_empty());
+}
+
+/// A gzip answer is inflated, and the framing that named its compressed
+/// bytes is dropped.
+#[test]
+fn a_gzip_answer_is_inflated_and_its_framing_dropped() {
+    let body = gzip(b"hello, inflated world");
+    let act = Act::Answer(answer_bytes(
+        FINE,
+        &[("content-type", "text/plain"), ("content-encoding", "gzip")],
+        &body,
+    ));
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    let got = got.expect("answered");
+    assert_eq!(body_of(&got), "hello, inflated world");
+    assert_eq!(
+        got.headers,
+        vec![("content-type".to_string(), "text/plain".to_string())]
+    );
+}
+
+/// A gzip bomb is cut at the answer's cap, and soon: the inflated bytes
+/// are counted as they come.
+#[test]
+fn a_gzip_bomb_is_cut_at_the_cap() {
+    let bomb = gzip(&vec![0u8; 64 << 20]);
+    assert!(bomb.len() < 1 << 20, "{}", bomb.len());
+    let act = Act::Answer(answer_bytes(FINE, &[("content-encoding", "gzip")], &bomb));
+    let began = Instant::now();
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
+    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+}
+
+/// Only gzip, or identity, is taken, once, in one header.
+#[test]
+fn an_encoding_other_than_gzip_or_identity_is_refused() {
+    let body = gzip(b"x");
+    for headers in [
+        vec![("content-encoding", "br")],
+        vec![("content-encoding", "deflate")],
+        vec![("content-encoding", "gzip, gzip")],
+        vec![("content-encoding", "gzip"), ("content-encoding", "gzip")],
+    ] {
+        let act = Act::Answer(answer_bytes(FINE, &headers, &body));
+        let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+        assert_eq!(
+            got.map(|_| ()),
+            Err(Fault::Upstream(Sent::Maybe, Cause::Other)),
+            "{headers:?}"
+        );
+    }
+    let act = Act::Answer(answer_bytes(FINE, &[("content-encoding", "identity")], b"as is"));
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    assert_eq!(body_of(&got.expect("identity is as is")), "as is");
+    let mut bytes = format!("HTTP/1.1 {FINE} x\r\n").into_bytes();
+    bytes.extend_from_slice(b"transfer-encoding: gzip, chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n");
+    let (got, _) = answered_by(Act::Answer(bytes), 1 << 20, Duration::from_secs(10));
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::Upstream(Sent::Maybe, Cause::Other)),
+        "a transfer coding other than chunked"
+    );
+}
+
+/// The cap of the answer's body holds its compressed bytes too: many
+/// members that inflate to nothing are cut as they come.
+#[test]
+fn the_body_cap_counts_the_compressed_bytes_too() {
+    let empty = gzip(b"");
+    let members: Vec<u8> = empty.repeat(4000 / empty.len() + 1);
+    let act = Act::Answer(answer_bytes(FINE, &[("content-encoding", "gzip")], &members));
+    let (got, _) = answered_by(act, 1000, Duration::from_secs(10));
+    assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
+    let act = Act::Answer(answer_bytes(FINE, &[], &[b'x'; 1001]));
+    let (got, _) = answered_by(act, 1000, Duration::from_secs(10));
+    assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
+    let act = Act::Answer(answer_bytes(FINE, &[], &[b'x'; 1000]));
+    let (got, _) = answered_by(act, 1000, Duration::from_secs(10));
+    assert_eq!(got.expect("at the cap").body.len(), 1000);
+}
+
+/// A head past 64 KiB, or past 100 headers, is an answer the host
+/// cannot read, sent maybe.
+#[test]
+fn an_oversized_head_is_refused() {
+    let long = "x".repeat(70 << 10);
+    let act = Act::Answer(answer_bytes(FINE, &[("x-long", &long)], b""));
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    assert_eq!(got.map(|_| ()), Err(Fault::Upstream(Sent::Maybe, Cause::Other)));
+    let names: Vec<String> = (0..101).map(|i| format!("x-h{i}")).collect();
+    let many: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "v")).collect();
+    let act = Act::Answer(answer_bytes(FINE, &many, b""));
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    assert_eq!(got.map(|_| ()), Err(Fault::Upstream(Sent::Maybe, Cause::Other)));
+}
+
+/// An upstream that answers a byte at a time is ended by the call's
+/// deadline, sent maybe.
+#[test]
+fn a_slow_loris_ends_at_the_deadline() {
+    let act = Act::Slow(answer_bytes(FINE, &[], b"slow"), Duration::from_millis(100));
+    let began = Instant::now();
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(1));
+    assert_eq!(got.map(|_| ()), Err(Fault::Timeout(Sent::Maybe)));
+    assert!(
+        began.elapsed() < Duration::from_millis(1300),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+/// An upstream that answers interim answers without end is ended by the
+/// call's deadline, sent maybe.
+#[test]
+fn a_1xx_flood_ends_at_the_deadline() {
+    let act = Act::Flood(format!("HTTP/1.1 {GOING} x\r\n\r\n").into_bytes());
+    let began = Instant::now();
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(1));
+    assert_eq!(got.map(|_| ()), Err(Fault::Timeout(Sent::Maybe)));
+    assert!(
+        began.elapsed() < Duration::from_millis(1300),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+/// A switch of protocols, an upgrade, or an answer of HTTP/1.0 is an
+/// answer the host cannot read, sent maybe.
+#[test]
+fn an_upgrade_or_http10_answer_is_refused() {
+    let switch = format!("HTTP/1.1 {SWITCH} x\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n");
+    let upgrade = format!("HTTP/1.1 {FINE} x\r\nupgrade: h2c\r\ncontent-length: 0\r\n\r\n");
+    let old = format!("HTTP/1.0 {FINE} x\r\ncontent-length: 2\r\n\r\nok");
+    for bytes in [switch, upgrade, old] {
+        let (got, _) = answered_by(
+            Act::Answer(bytes.clone().into_bytes()),
+            1 << 20,
+            Duration::from_secs(10),
+        );
+        assert_eq!(
+            got.map(|_| ()),
+            Err(Fault::Upstream(Sent::Maybe, Cause::Other)),
+            "{bytes:?}"
+        );
+    }
+}
+
+/// A connection reset after the request left is the upstream down, sent
+/// maybe; through the gate the write may have gone, so it is not made
+/// again.
+#[test]
+fn a_reset_after_the_first_byte_is_maybe() {
+    let (got, f) = answered_by(Act::Reset, 1 << 20, Duration::from_secs(10));
+    assert_eq!(got.map(|_| ()), Err(Fault::Upstream(Sent::Maybe, Cause::Down)));
+    assert!(!f.plain().is_empty(), "the request left");
+    let f = fake(A, vec![Act::Reset, fine()]);
+    let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
+    let got = g.request(outbound("POST")).map(|_| ());
+    assert_eq!(got, Err(WError::Unavailable(WSent::Maybe)));
+    let got = g.request(outbound("POST")).map(|_| ());
+    assert_eq!(got, Err(WError::Refused(Rule::Writes)));
+    assert_eq!(f.accepts(), 1, "the write was not made again");
+}
+
+/// A redirect is returned as it came and never followed by the wire: the
+/// gate decides it.
+#[test]
+fn a_redirect_is_returned_not_followed() {
+    let act = Act::Answer(answer_bytes(
+        FOUND,
+        &[("location", "https://elsewhere.test/items")],
+        b"",
+    ));
+    let (got, f) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    let got = got.expect("the redirect returns");
+    assert_eq!(got.status, FOUND);
+    assert!(got
+        .headers
+        .contains(&("location".to_string(), "https://elsewhere.test/items".to_string())));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(f.accepts(), 1, "nothing followed it");
 }
