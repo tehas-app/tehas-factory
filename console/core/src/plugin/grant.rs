@@ -90,10 +90,16 @@ pub fn check(word: &str) -> Result<(), String> {
         );
     }
     if value.is_empty() {
-        return Err(format!("{front}: wants a value after the colon"));
+        return Err(format!(
+            "{}: wants a value after the colon",
+            super::told(front)
+        ));
     }
     if value.len() > VALUE_MAX && front != "clock" {
-        return Err(format!("{front}: its value is over {VALUE_MAX} characters"));
+        return Err(format!(
+            "{}: its value is over {VALUE_MAX} characters",
+            super::told(front)
+        ));
     }
     match front {
         // :220. A token budget for one run.
@@ -106,7 +112,11 @@ pub fn check(word: &str) -> Result<(), String> {
         "feed" if is_value(value) => Ok(()),
         // Floating 5.5: a closed list; a later minor may add a name.
         "live" if LIVE.contains(&value) => Ok(()),
-        "live" => Err(format!("live: {value} is not one of {}", LIVE.join(", "))),
+        "live" => Err(format!(
+            "live: {} is not one of {}",
+            super::told(value),
+            LIVE.join(", ")
+        )),
         // :219.
         "industry" if is_value(value) => Ok(()),
         // Floating 1.6. The laws over all of a plugin's asks, one kind, four
@@ -181,12 +191,20 @@ fn every(v: &str) -> Result<u32, String> {
         return Err("every: expected <n>m or <n>h, such as every:5m".to_string());
     }
     if unit.is_empty() {
-        return Err(format!("every: {v} has no unit, and means every:{v}h"));
+        return Err(format!(
+            "every: {} has no unit, and means every:{v}h",
+            super::told(v)
+        ));
     }
     let per = match unit {
         "m" => 1,
         "h" => 60,
-        _ => return Err(format!("every: the unit is m or h, not {unit}")),
+        _ => {
+            return Err(format!(
+                "every: the unit is m or h, not {}",
+                super::told(unit)
+            ))
+        }
     };
     let minutes = n.parse::<u64>().ok().and_then(|n| n.checked_mul(per));
     let minutes = match minutes {
@@ -221,7 +239,8 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
             };
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(format!(
-                    "clock: {item} is not daily, a day of mon to sun or a range of them"
+                    "clock: {} is not daily, a day of mon to sun or a range of them",
+                    super::told(item)
                 ));
             };
             if item.contains('-') && a >= b {
@@ -242,7 +261,8 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
         ));
     }
     for t in times.split(',') {
-        let m = time(t).ok_or_else(|| format!("clock: {t} is not a time of 00:00 to 23:59"))?;
+        let m = time(t)
+            .ok_or_else(|| format!("clock: {} is not a time of 00:00 to 23:59", super::told(t)))?;
         if minutes.contains(&m) {
             return Err(format!("clock: {t} is named twice"));
         }
@@ -943,5 +963,37 @@ mod tests {
         );
         assert!(frame_pages(&["menu", "view"], DOMAIN).unwrap().is_empty());
         assert!(frame_pages(&["frame:a=http://a.example/"], DOMAIN).is_err());
+    }
+
+    /// A word of 100000 characters, or one holding ESC and U+202E, gives a
+    /// reason under 200 characters with neither raw.
+    #[test]
+    fn a_long_or_hostile_word_is_shown_cut_and_quoted() {
+        let long = "a".repeat(100_000);
+        let hostile = "a\u{1b}[2J\u{202e}b";
+        let mut bad = Vec::new();
+        for t in [long.as_str(), hostile] {
+            let mut words = vec![
+                format!("{t}:"),
+                format!("{t}:{}", "a".repeat(70)),
+                format!("clock:{t}@06:00"),
+                format!("clock:daily@{t}"),
+            ];
+            // Over 64 characters these two are refused without the value.
+            if t == hostile {
+                words.extend([format!("every:5{t}"), format!("live:{t}")]);
+            }
+            for word in words {
+                let why = refused(&word);
+                let n = why.chars().count();
+                if n >= 200 || why.contains(['\u{1b}', '\u{202e}']) || !why.contains('"') {
+                    bad.push(format!(
+                        "{n}: {}",
+                        why.chars().take(80).collect::<String>().escape_debug()
+                    ));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 }

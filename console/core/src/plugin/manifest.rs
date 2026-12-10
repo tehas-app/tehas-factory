@@ -1251,7 +1251,7 @@ fn read_at(
                 }
                 match grant::check(word) {
                     Ok(()) => asks.push(word.to_string()),
-                    Err(why) => out.say(format!("asks: {word}: {why}")),
+                    Err(why) => out.say(format!("asks: {}: {why}", told(word))),
                 }
             }
         }
@@ -4763,9 +4763,9 @@ mod tests {
         ] {
             let mut needs = Map::new();
             needs.insert(bad.to_string(), json!("1.0"));
-            // Over 64 characters, a name is shown quoted and cut.
+            // Over 64 characters, a name is shown quoted and cut to 48.
             let said = if bad.len() > 64 {
-                format!("\"{}\"", &bad[..64])
+                format!("\"{}\"", &bad[..48])
             } else {
                 bad.to_string()
             };
@@ -5399,6 +5399,49 @@ mod tests {
                     vec![super::upstream_url(&git, "x.js").unwrap_err()]
                 }),
             ),
+        ];
+        let got = faults(&cases);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// An ask a refusal copies, and what the grant module says of it, is
+    /// shown cut, quoted and escaped, the long skill id among them.
+    #[test]
+    fn a_long_ask_is_shown_cut_and_quoted() {
+        let asks = |word: String| plain_errs(&set(&bare(), "asks", json!(["product", word])));
+        let cases: Vec<Case> = vec![
+            (
+                "asks: ",
+                true,
+                Box::new(move |t| asks(format!("skill:{t}"))),
+            ),
+            ("asks: ", true, Box::new(move |t| asks(t.to_string()))),
+            (
+                "wants a value",
+                true,
+                Box::new(move |t| asks(format!("{t}:"))),
+            ),
+            (
+                "its value is over",
+                true,
+                Box::new(move |t| asks(format!("{t}:{}", "a".repeat(70)))),
+            ),
+            (
+                "is not daily",
+                true,
+                Box::new(move |t| asks(format!("clock:{t}@06:00"))),
+            ),
+            (
+                "is not a time",
+                true,
+                Box::new(move |t| asks(format!("clock:daily@{t}"))),
+            ),
+            (
+                "asks: ",
+                true,
+                Box::new(move |t| asks(format!("every:5{t}"))),
+            ),
+            ("asks: ", true, Box::new(move |t| asks(format!("live:{t}")))),
         ];
         let got = faults(&cases);
         assert!(got.is_empty(), "{got:?}");
