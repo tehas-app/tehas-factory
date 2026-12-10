@@ -1339,3 +1339,268 @@ fn the_egress_source_resolves_no_name() {
         }
     }
 }
+
+/// What the fake upstream read of one request: its bytes, as text.
+fn read_by(f: &Fake) -> String {
+    String::from_utf8_lossy(&f.plain()).into_owned()
+}
+
+/// 10.4: the request leaves byte for byte in the upstream's form: the
+/// path of its class and the supplier's URL, the upstream's own name and
+/// port as its host, the call's id, deadline and port method, the bound
+/// in core's order on an adapter's request alone, the person's token on
+/// a person's alone, the adapter's headers in order, a user agent where
+/// the adapter named none, and the framing.
+#[test]
+fn the_request_is_byte_exact_in_each_class() {
+    let until = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+    let adapter = Spec {
+        url: "https://api.example.com/repos/items?state=open&page=2".to_string(),
+        class: Credential::Factory,
+        until: Some(until),
+        headers: vec![("Accept".to_string(), "application/json".to_string())],
+        bound: Some(vec![
+            ("pull_requests".to_string(), "read".to_string()),
+            ("contents".to_string(), "read".to_string()),
+            ("issues".to_string(), "write".to_string()),
+        ]),
+        ..spec()
+    };
+    let person = Spec {
+        method: "POST",
+        class: Credential::Person,
+        token: Some("person-token-bytes".to_string()),
+        body: Some(b"{\"a\":1}".to_vec()),
+        until: Some(until),
+        headers: vec![
+            ("User-Agent".to_string(), "own-agent/1".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ],
+        ..spec()
+    };
+    let none = Spec {
+        method: "HEAD",
+        until: Some(until),
+        ..spec()
+    };
+    // The id is the bytes 0 to 15, written two lower case hex digits each.
+    let id: String = (0..16u8).map(|b| format!("{b:02x}")).collect();
+    let shared = |port: u16| {
+        format!(
+            "host: {NAME}:{port}\r\n\
+             tehas-request-id: {id}\r\n\
+             tehas-deadline: 2033-05-18T03:33:20Z\r\n\
+             tehas-port-method: tickets.list\r\n"
+        )
+    };
+    let cases = [
+        (
+            adapter,
+            "GET /v1/adapter/api.example.com/repos/items?state=open&page=2 HTTP/1.1\r\n",
+            "tehas-permissions: pull_requests:read contents:read issues:write\r\n\
+             accept: application/json\r\n\
+             user-agent: tehas-adapter\r\n\
+             accept-encoding: gzip\r\n\
+             connection: close\r\n\
+             \r\n",
+        ),
+        (
+            person,
+            "POST /v1/person/api.example.com/items HTTP/1.1\r\n",
+            "authorization: Bearer person-token-bytes\r\n\
+             user-agent: own-agent/1\r\n\
+             content-type: application/json\r\n\
+             accept-encoding: gzip\r\n\
+             connection: close\r\n\
+             content-length: 7\r\n\
+             \r\n\
+             {\"a\":1}",
+        ),
+        (
+            none,
+            "HEAD /v1/none/api.example.com/items HTTP/1.1\r\n",
+            "user-agent: tehas-adapter\r\n\
+             accept-encoding: gzip\r\n\
+             connection: close\r\n\
+             \r\n",
+        ),
+    ];
+    for (s, line, rest) in cases {
+        let f = fake(A, vec![fine()]);
+        let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+        send(&mut up, &s).expect("answered");
+        let want = format!("{line}{}{rest}", shared(f.port));
+        assert_eq!(read_by(&f), want);
+    }
+}
+
+/// 10.4: a deadline that floors to a second already gone is told as a
+/// timeout, nothing sent and no connection opened: the upstream would
+/// refuse it.
+#[test]
+fn a_deadline_already_floored_away_is_timeout_sent_no() {
+    let f = fake(A, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs();
+    let s = Spec {
+        until: Some(UNIX_EPOCH + Duration::from_secs(now) + Duration::from_millis(999)),
+        ..spec()
+    };
+    let got = send(&mut up, &s).map(|_| ());
+    assert_eq!(got, Err(Fault::Timeout(Sent::No)));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(f.accepts(), 0);
+}
+
+/// A request the adapter or the gate could have formed wrong is the
+/// request unformed before a connection opens: a header that smuggles a
+/// line or names what the wire keeps for itself, a URL with a port, an
+/// address, a user or a fragment, a method the upstream does not take, a
+/// body past its cap, a credential off its class, and a bound that does
+/// not read.
+#[test]
+fn each_hostile_header_or_url_is_unformed_before_connect() {
+    let f = fake(A, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let header = |name: &str, value: &str| Spec {
+        headers: vec![(name.to_string(), value.to_string())],
+        ..spec()
+    };
+    let url = |url: &str| Spec {
+        url: url.to_string(),
+        ..spec()
+    };
+    let adapter = |bound: Option<Vec<(&str, &str)>>| Spec {
+        class: Credential::Factory,
+        bound: bound.map(|b| {
+            b.into_iter()
+                .map(|(n, l)| (n.to_string(), l.to_string()))
+                .collect()
+        }),
+        ..spec()
+    };
+    let mut cases: Vec<(String, Spec)> = vec![
+        ("a line in a value".into(), header("x-a", "a\r\nX-Smuggled: y")),
+        ("a line feed".into(), header("x-a", "a\nb")),
+        ("a NUL".into(), header("x-a", "a\0b")),
+        ("a DEL".into(), header("x-a", "a\u{7f}b")),
+        ("no ASCII".into(), header("x-a", "caf\u{e9}")),
+        ("a name of a space".into(), header("x a", "b")),
+        ("a name of a colon".into(), header("x:a", "b")),
+        ("no name".into(), header("", "b")),
+        ("a URL with a port".into(), url("https://api.example.com:8443/items")),
+        ("an address".into(), url("https://192.0.2.1/items")),
+        ("an address of six".into(), url("https://[2001:db8::1]/items")),
+        ("a user".into(), url("https://user@api.example.com/items")),
+        ("a password".into(), url("https://user:pw@api.example.com/items")),
+        ("a fragment".into(), url("https://api.example.com/items#f")),
+        ("plain http".into(), url("http://api.example.com/items")),
+        ("one label".into(), url("https://localhost/items")),
+        ("TRACE".into(), Spec { method: "TRACE", ..spec() }),
+        ("CONNECT".into(), Spec { method: "CONNECT", ..spec() }),
+        (
+            "a body past 4 MiB".into(),
+            Spec {
+                method: "POST",
+                body: Some(vec![b'x'; (4 << 20) + 1]),
+                ..spec()
+            },
+        ),
+        (
+            "a token in no person's class".into(),
+            Spec {
+                token: Some("t".to_string()),
+                ..spec()
+            },
+        ),
+        (
+            "a token in the adapter's class".into(),
+            Spec {
+                token: Some("t".to_string()),
+                ..adapter(Some(vec![("contents", "read")]))
+            },
+        ),
+        (
+            "a person with no token".into(),
+            Spec {
+                class: Credential::Person,
+                ..spec()
+            },
+        ),
+        (
+            "a token that is no visible text".into(),
+            Spec {
+                class: Credential::Person,
+                token: Some("a b".to_string()),
+                ..spec()
+            },
+        ),
+        ("an adapter with no bound".into(), adapter(None)),
+        ("an empty bound".into(), adapter(Some(vec![]))),
+        (
+            "a bound naming one twice".into(),
+            adapter(Some(vec![("contents", "read"), ("contents", "write")])),
+        ),
+        ("a level of neither".into(), adapter(Some(vec![("contents", "admin")]))),
+        ("a name in capitals".into(), adapter(Some(vec![("Contents", "read")]))),
+        (
+            "no request id".into(),
+            Spec {
+                request: None,
+                ..spec()
+            },
+        ),
+        (
+            "no port method".into(),
+            Spec {
+                call: String::new(),
+                ..spec()
+            },
+        ),
+        (
+            "a port method past its length".into(),
+            Spec {
+                call: "m".repeat(129),
+                ..spec()
+            },
+        ),
+    ];
+    for name in [
+        "host",
+        "Connection",
+        "keep-alive",
+        "proxy-authorization",
+        "Proxy-Connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "http2-settings",
+        "expect",
+        "content-length",
+        "accept-encoding",
+        "authorization",
+        "cookie",
+        "tehas-deadline",
+        "Tehas-Permissions",
+        "tehas-anything",
+        "idempotency-key",
+        "forwarded",
+        "x-forwarded-for",
+    ] {
+        cases.push((format!("the header {name}"), header(name, "v")));
+    }
+    for (what, s) in &cases {
+        let got = send(&mut up, s).map(|_| ());
+        assert_eq!(
+            got,
+            Err(Fault::Upstream(Sent::No, Cause::Unformed)),
+            "{what}"
+        );
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(f.accepts(), 0, "no connection was opened");
+}
