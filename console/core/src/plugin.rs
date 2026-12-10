@@ -56,6 +56,17 @@ fn shown(text: &str, plain: bool) -> String {
     out
 }
 
+/// Text a plugin's manifest gives, as a refusal shows it: as it is when it
+/// is at most 64 characters of printable ASCII with no quote or backslash,
+/// else as [`shown`] shows text off its grammar.
+fn told(text: &str) -> String {
+    let plain = text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\');
+    shown(text, plain)
+}
+
 /// The front of the grants settings, one per plugin:
 /// `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case.
 pub const GRANTS: &str = "TEHAS_PLUGIN_GRANTS_";

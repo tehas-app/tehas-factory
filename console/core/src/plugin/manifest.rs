@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_name, params, shown};
+use super::{is_action_id, is_name, params, shown, told};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -447,7 +447,10 @@ fn seconds(v: &Value, field: &str, bounds: (u64, u64), out: &mut Refusals) -> Op
 /// The keys of an object that are not `known`, each said.
 fn closed(m: &Map<String, Value>, known: &[&str], field: &str, out: &mut Refusals) {
     for key in m.keys().filter(|k| !known.contains(&k.as_str())) {
-        out.say(format!("{field}{key}: no field of manifest version 2"));
+        out.say(format!(
+            "{field}{}: no field of manifest version 2",
+            told(key)
+        ));
     }
 }
 
@@ -784,7 +787,7 @@ pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
             .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
         && file.split('/').all(|p| !matches!(p, "" | "." | ".."));
     if !plain {
-        return Err(format!("not a file name: {file:?}"));
+        return Err(format!("not a file name: {}", shown(file, false)));
     }
     Ok(match u {
         Upstream::Npm { name, version } => {
@@ -803,7 +806,7 @@ pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
             // parsed parts. Another host has no address to build, and
             // vetting of `dist/` refuses the library before anything asks.
             if host != "github.com" {
-                return Err(format!("no address to build for the host {host}"));
+                return Err(format!("no address to build for the host {}", told(host)));
             }
             format!("https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{file}")
         }
@@ -953,7 +956,7 @@ fn read_at(
         let known = FIELDS.contains(&key.as_str())
             || under.is_some() && EMBEDDED_FIELDS.contains(&key.as_str());
         if !known {
-            out.say(format!("{key}: no field of manifest version 2"));
+            out.say(format!("{}: no field of manifest version 2", told(key)));
         }
     }
     for field in REQUIRED.iter().filter(|f| !m.contains_key(**f)) {
@@ -1097,11 +1100,13 @@ fn read_at(
             {
                 out.say(if part == ANNEX {
                     format!(
-                        "requires.{part}: not a part tehas knows: the word {ANNEX} is reserved for an embedded plugin's annex claim"
+                        "requires.{}: not a part tehas knows: the word {ANNEX} is reserved for an embedded plugin's annex claim",
+                        told(part)
                     )
                 } else {
                     format!(
-                        "requires.{part}: not a part tehas knows: tehas, industry or an annex name"
+                        "requires.{}: not a part tehas knows: tehas, industry or an annex name",
+                        told(part)
                     )
                 });
             }
@@ -1153,14 +1158,15 @@ fn read_at(
                                     keys.len()
                                 ));
                             }
-                            for (k, v) in keys {
-                                if !is_annex_name(k) {
+                            for (key, v) in keys {
+                                let k = told(key);
+                                if !is_annex_name(key) {
                                     out.say(format!("requires.{ANNEX}.{k}: not an annex name"));
-                                } else if PARTS.contains(&k.as_str()) {
+                                } else if PARTS.contains(&key.as_str()) {
                                     out.say(format!(
                                         "requires.{ANNEX}.{k}: a fixed part names no annex"
                                     ));
-                                } else if k != annex {
+                                } else if key != annex {
                                     out.say(format!(
                                         "requires.{ANNEX}.{k}: the plugin is read under the annex {}",
                                         shown(annex, is_annex_name(annex))
@@ -1240,7 +1246,7 @@ fn read_at(
                     continue;
                 };
                 if asks.iter().any(|a| a == word) {
-                    out.say(format!("asks: {word} is asked twice"));
+                    out.say(format!("asks: {} is asked twice", told(word)));
                     continue;
                 }
                 match grant::check(word) {
@@ -1430,7 +1436,7 @@ fn actions(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<Action> {
     }
     let mut got: Vec<Action> = Vec::new();
     for (id, v) in m {
-        let at = format!("actions[{id}]");
+        let at = format!("actions[{}]", told(id));
         if !is_action_id(id) {
             out.say(format!("{at}: expected 1 to 16 characters of a-z and -"));
             continue;
@@ -1521,7 +1527,7 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
         let group = o.get("group").and_then(|v| {
             let found = v.as_str().and_then(|n| groups.iter().find(|g| g.id == n));
             let Some(g) = found else {
-                let said = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                let said = v.as_str().map_or_else(|| json_shown(v), told);
                 out.say(format!(
                     "{at}.group {said}: no group of this plugin's groups"
                 ));
@@ -1556,7 +1562,8 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
         }
         if let Some(g) = got.iter().find(|g| g.entry == entry) {
             out.say(format!(
-                "{at}: the entry {entry} is the view {}'s too",
+                "{at}: the entry {} is the view {}'s too",
+                told(&entry),
                 g.id
             ));
         }
@@ -1663,10 +1670,12 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
         };
         match got.iter().map(|(_, p)| p).find(|p| &p.id == name) {
             None => out.say(format!(
-                "{at}.group {name}: no group of this plugin's groups"
+                "{at}.group {}: no group of this plugin's groups",
+                told(name)
             )),
             Some(p) if p.group.is_some() => out.say(format!(
-                "{at}.group {name}: a group in a group holds no group, two levels at most"
+                "{at}.group {}: a group in a group holds no group, two levels at most",
+                told(name)
             )),
             Some(p) if p.area != g.area => out.say(format!(
                 "{at}.area {}: the group {} is in {}",
@@ -1697,12 +1706,16 @@ fn skills(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<String> {
             continue;
         };
         if got.contains(&s) {
-            out.say(format!("{at}: {s} is there twice"));
+            out.say(format!("{at}: {} is there twice", told(&s)));
         }
         if let Some(id) = skill_id(&s) {
             let ask = format!("skill:{id}");
             if !asks.contains(&ask) {
-                out.say(format!("{at}: the skill {id} needs the ask {ask}"));
+                out.say(format!(
+                    "{at}: the skill {} needs the ask {}",
+                    told(id),
+                    told(&ask)
+                ));
             }
         }
         got.push(s);
@@ -1740,7 +1753,8 @@ fn hooks(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<Hook> {
             .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/", out));
         if let (Some(at_), Some(entry)) = (at_.clone(), entry) {
             if !asks.iter().any(|a| a == &at_) {
-                out.say(format!("{at}: the hook {at_} needs the ask {at_}"));
+                let hook = told(&at_);
+                out.say(format!("{at}: the hook {hook} needs the ask {hook}"));
             } else {
                 got.push(Hook { at: at_, entry });
             }
@@ -1761,7 +1775,7 @@ fn modules(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Vec<Modu
     };
     let mut got: Vec<Module> = Vec::new();
     for (name, v) in m {
-        let at = format!("{field}[{name}]");
+        let at = format!("{field}[{}]", told(name));
         if !is_word(name) {
             out.say(format!(
                 "{at}: expected a name of a letter, then a-z, 0-9 and -"
@@ -1800,7 +1814,7 @@ fn vendor(v: &Value, out: &mut Refusals) -> Vec<Vendor> {
     };
     let mut got: Vec<Vendor> = Vec::new();
     for (name, v) in m {
-        let at = format!("vendor[{name}]");
+        let at = format!("vendor[{}]", told(name));
         if !is_word(name) {
             out.say(format!(
                 "{at}: expected a name of a letter, then a-z, 0-9 and -"
@@ -1831,15 +1845,15 @@ fn vendor(v: &Value, out: &mut Refusals) -> Vec<Vendor> {
             let mut kept: Vec<(String, String)> = Vec::new();
             for (file, sha) in f {
                 let Some(hex) = sha.as_str() else {
-                    out.say(format!("{at}.files[{file}]: expected a sha256"));
+                    out.say(format!("{at}.files[{}]: expected a sha256", told(file)));
                     continue;
                 };
                 if !is_sha256(hex) {
-                    out.say(format!("{at}.files[{file}]: expected 64 hexadecimal characters, lower case"));
+                    out.say(format!("{at}.files[{}]: expected 64 hexadecimal characters, lower case", told(file)));
                     continue;
                 }
                 if !is_parts(file) {
-                    out.say(format!("{at}.files[{file}]: expected a path of letters, digits and ._-, with no . or .."));
+                    out.say(format!("{at}.files[{}]: expected a path of letters, digits and ._-, with no . or ..", told(file)));
                     continue;
                 }
                 kept.push((file.to_string(), hex.to_string()));
@@ -1868,7 +1882,7 @@ fn origins(v: &Value, out: &mut Refusals) -> Vec<Origin> {
     };
     let mut got: Vec<Origin> = Vec::new();
     for (id, v) in m {
-        let at = format!("origins[{id}]");
+        let at = format!("origins[{}]", told(id));
         if !is_word(id) {
             out.say(format!(
                 "{at}: expected a name of a letter, then a-z, 0-9 and -"
@@ -4749,10 +4763,16 @@ mod tests {
         ] {
             let mut needs = Map::new();
             needs.insert(bad.to_string(), json!("1.0"));
+            // Over 64 characters, a name is shown quoted and cut.
+            let said = if bad.len() > 64 {
+                format!("\"{}\"", &bad[..64])
+            } else {
+                bad.to_string()
+            };
             refuses(
                 &set(&bare(), "requires", Value::Object(needs)),
                 &format!(
-                    "requires.{bad}: not a part tehas knows: tehas, industry or an annex name"
+                    "requires.{said}: not a part tehas knows: tehas, industry or an annex name"
                 ),
             );
         }
@@ -5238,6 +5258,145 @@ mod tests {
                         "groups",
                         json!([{"id": "g", "title": "G", "area": "top", "order": 1, "group": [t]}]),
                     ))
+                }),
+            ),
+        ];
+        let got = faults(&cases);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// Every key, id, ask, path and name a refusal copies from the
+    /// manifest is shown cut, quoted and escaped when it is long or does
+    /// not print.
+    #[test]
+    fn a_long_key_or_word_in_the_manifest_is_shown_cut_and_quoted() {
+        let sha = sha();
+        let commit = "a".repeat(40);
+        let cases: Vec<Case> = vec![
+            (
+                "no field of manifest version 2",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), t, 1))),
+            ),
+            (
+                "actions[refresh].",
+                true,
+                Box::new(|t| plain_errs(&with(&full(), |m| m["actions"]["refresh"][t] = json!(1)))),
+            ),
+            (
+                "not a part tehas knows",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "requires", json!({t: "1.0"})))),
+            ),
+            (
+                "requires.annex.",
+                true,
+                Box::new(|t| under_errs(&set(&bare(), "requires", json!({"annex": {t: 1}})))),
+            ),
+            (
+                "is asked twice",
+                false,
+                Box::new(|_| {
+                    let times: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
+                    let word = format!("clock:daily@{}", times.join(","));
+                    plain_errs(&set(&bare(), "asks", json!(["product", word, word])))
+                }),
+            ),
+            (
+                "expected 1 to 16 characters",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "actions", json!({t: {"label": "X"}})))),
+            ),
+            (
+                "views[0].group",
+                true,
+                Box::new(|t| plain_errs(&with(&full(), |m| m["views"][0]["group"] = json!(t)))),
+            ),
+            (
+                "groups[0].group",
+                true,
+                Box::new(|t| {
+                    plain_errs(&set(
+                        &full(),
+                        "groups",
+                        json!([{"id": "g", "title": "G", "area": "top", "order": 1, "group": t}]),
+                    ))
+                }),
+            ),
+            (
+                "is there twice",
+                false,
+                Box::new(|t| {
+                    let p = format!("skills/{}/a.md", &t[..240]);
+                    plain_errs(&with(&full(), |m| m["skills"] = json!([p, p])))
+                }),
+            ),
+            (
+                "the skill \"",
+                false,
+                Box::new(|t| {
+                    let p = format!("skills/{}/a.md", &t[..240]);
+                    plain_errs(&with(&full(), |m| m["skills"] = json!([p])))
+                }),
+            ),
+            (
+                "is the view",
+                false,
+                Box::new(|t| {
+                    let p = format!("dist/view/{}.html", &t[..240]);
+                    plain_errs(&with(&full(), |m| {
+                        m["views"][0]["entry"] = json!(p);
+                        m["views"][1]["entry"] = json!(p);
+                    }))
+                }),
+            ),
+            (
+                "the hook \"",
+                false,
+                Box::new(|t| {
+                    plain_errs(&with(&full(), |m| {
+                        m["hooks"] = json!([{"at": format!("hook:a:{t}"), "entry": "dist/h.js"}])
+                    }))
+                }),
+            ),
+            (
+                "wasm[",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "wasm", json!({t: 1})))),
+            ),
+            (
+                "vendor[",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "vendor", json!({t: 1})))),
+            ),
+            (
+                "origins[",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "origins", json!({t: 1})))),
+            ),
+            (
+                ".files[",
+                true,
+                Box::new(move |t| {
+                    let files = json!({format!("{t} x"): sha.clone()});
+                    let lib = json!({"lib": {"version": "1.0.0", "upstream": "npm:lib@1.0.0", "files": files}});
+                    plain_errs(&set(&bare(), "vendor", lib))
+                }),
+            ),
+            (
+                "not a file name",
+                true,
+                Box::new(|t| {
+                    let npm = super::upstream("npm:pad@1.0.0").unwrap();
+                    vec![super::upstream_url(&npm, &format!("{t}/..")).unwrap_err()]
+                }),
+            ),
+            (
+                "no address to build",
+                false,
+                Box::new(move |t| {
+                    let git = super::upstream(&format!("git:{t}/o/r@{commit}")).unwrap();
+                    vec![super::upstream_url(&git, "x.js").unwrap_err()]
                 }),
             ),
         ];
