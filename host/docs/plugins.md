@@ -286,7 +286,9 @@ path under `/_v/<version>/`, where the version is a digest of the view's
 contents, 16 lower-case hex digits. A refresh makes it when it puts a new
 view in place: the sha256 of one line
 `<path> NUL <sha256 of its bytes> LF` for each file the gate serves,
-sorted by path, its first 16 hex digits.
+sorted by path, its first 16 hex digits. A file of the out that has
+another name too (a hard link), or an entry that is not a file, a
+directory or a link, refuses the refresh.
 It writes it in the view's `_tehas/version`, beside `_tehas/commit`, before
 the view's rename, so a refresh that changes any file changes the version,
 and one that leaves the same bytes keeps it. A view put in place by an

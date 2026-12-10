@@ -42,10 +42,13 @@ const MADE_BYTES: u64 = 256 << 20;
 /// one line `<path> NUL <sha256 of its bytes> LF` for each, sorted by the
 /// bytes of its path, `/` between segments, its first [`VERSION_LEN`]
 /// lower-case hex digits. A link is not served, so not counted. More than
-/// [`MADE_ENTRIES`] entries or [`MADE_BYTES`] bytes is an error.
+/// [`MADE_ENTRIES`] entries or [`MADE_BYTES`] bytes is an error, and so is
+/// a file of another name too, whose bytes could change after, or any
+/// other kind of entry. No file is opened through a link or left waiting.
 fn digest(view: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let (mut entries, mut left) = (0, MADE_BYTES);
     let mut files = Vec::new();
     let mut todo = vec![(view.to_path_buf(), Vec::new())];
@@ -69,6 +72,10 @@ fn digest(view: &Path) -> std::io::Result<String> {
             }
             path.extend_from_slice(name);
             let kind = entry.file_type()?;
+            let refused = |why: &str| {
+                let shown = String::from_utf8_lossy(&path).into_owned();
+                std::io::Error::other(format!("{shown} {why}"))
+            };
             if kind.is_dir() {
                 todo.push((entry.path(), path));
             } else if kind.is_file() {
@@ -78,15 +85,27 @@ fn digest(view: &Path) -> std::io::Result<String> {
                         MADE_BYTES >> 20
                     ))
                 };
-                if entry.metadata()?.len() > left {
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(entry.path())?;
+                let meta = file.metadata()?;
+                if !meta.is_file() {
+                    return Err(refused("is not a file"));
+                }
+                if meta.nlink() > 1 {
+                    return Err(refused("has another name"));
+                }
+                if meta.len() > left {
                     return Err(too_big());
                 }
                 let mut sum = Sha256::new();
-                let file = std::fs::File::open(entry.path())?;
                 let read = std::io::copy(&mut file.take(left + 1), &mut sum)?;
                 left = left.checked_sub(read).ok_or_else(too_big)?;
                 let hex = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
                 files.push((path, hex));
+            } else if !kind.is_symlink() {
+                return Err(refused("is not a file or a directory"));
             }
         }
     }
@@ -112,8 +131,9 @@ fn digest_of(mut files: Vec<(Vec<u8>, String)>) -> String {
 /// into `made`, the new view, and renames it to `view/` in place of the
 /// one before. `made` is beside `view/`, on the same file system. Returns
 /// the version. `made` is the plugin's out: a `_tehas` that is not a
-/// directory, a stamp already in it, or a made over the tar reader's limits
-/// is refused before anything is written.
+/// directory, a stamp already in it, a made over the tar reader's limits,
+/// a file of more than one name or an entry of another kind is refused
+/// before anything is written.
 pub fn put_view(home: &Path, name: &str, made: &Path, commit: &str) -> std::io::Result<String> {
     let own = made.join("_tehas");
     let there = match std::fs::symlink_metadata(&own) {
@@ -396,6 +416,38 @@ mod tests {
         let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
         assert!(e.to_string().contains("MiB"), "{e}");
         assert!(!made.join("_tehas").exists());
+        view_unchanged(&home, &v1);
+    }
+
+    #[test]
+    fn a_hard_linked_file_in_made_is_refused_naming_it() {
+        let (home, made, outside, v1) = home_with_view("runs-hard-link");
+        std::fs::create_dir_all(made.join("map")).unwrap();
+        std::fs::hard_link(&outside, made.join("map/app.js")).unwrap();
+        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        assert!(e.to_string().contains("map/app.js"), "{e}");
+        assert!(!made.join("_tehas").exists());
+        view_unchanged(&home, &v1);
+    }
+
+    #[test]
+    fn a_fifo_in_made_is_refused_and_not_waited_on() {
+        let (home, made, _, v1) = home_with_view("runs-fifo");
+        let pipe = made.join("pipe");
+        let made_it = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made_it.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = home.to_path_buf();
+        let from = made.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(put_view(&at, "floorplan", &from, "c2").map_err(|e| e.to_string()));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let e = got.expect("put_view waited on a fifo").unwrap_err();
+        assert!(e.contains("pipe"), "{e}");
         view_unchanged(&home, &v1);
     }
 
