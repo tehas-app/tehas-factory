@@ -23,11 +23,12 @@
 //! request leaves through, `TEHAS_ADAPTER_UPSTREAM`, with its pinned keys,
 //! `TEHAS_ADAPTER_UPSTREAM_SPKI` (`egress::config`). It reads two
 //! credentials, the upstream's client certificate and its key, from the
-//! directory systemd loads them into, `CREDENTIALS_DIRECTORY`. A setting
-//! of the upstream path that is no UTF-8, or one that does not read,
-//! stops the host: never read as unset, which is the direct path. The host
-//! never reads the login user's home: the settings, the state store and
-//! the keys live there, and the unit hides it besides.
+//! directory systemd loads them into, `CREDENTIALS_DIRECTORY`, on the
+//! upstream path alone. A setting of the upstream path that is no UTF-8,
+//! or one that does not read, stops the host: never read as unset, which
+//! is the direct path. The host never reads the login user's home: the
+//! settings, the state store and the keys live there, and the unit hides
+//! it besides.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -63,9 +64,6 @@ const REPO: &str = "TEHAS_REPO";
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
 /// The upstream's pinned keys (`egress::config`).
 const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
-/// Where systemd puts the unit's credentials, the upstream's client
-/// certificate and its key among them (`egress::config`).
-const CREDENTIALS: &str = "CREDENTIALS_DIRECTORY";
 
 /// What the host was told to be: every path it touches, and the peer it
 /// serves. The `load` of it makes no change anywhere.
@@ -228,8 +226,10 @@ pub fn load(
 /// [`load`] over the process's environment and the system's own texts.
 pub fn from_env(own_uid: u32) -> Result<Config, String> {
     // A setting of the upstream path that is no UTF-8 stops the host: read
-    // as unset, it would be the direct path.
-    for name in [UPSTREAM, UPSTREAM_SPKI, CREDENTIALS] {
+    // as unset, it would be the direct path. The credentials' directory is
+    // read on the upstream path alone, where one that is no UTF-8 reads as
+    // none and stops the host there.
+    for name in [UPSTREAM, UPSTREAM_SPKI] {
         if let Err(std::env::VarError::NotUnicode(_)) = std::env::var(name) {
             return Err(format!("{name} is not UTF-8"));
         }

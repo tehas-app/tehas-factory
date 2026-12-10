@@ -146,7 +146,11 @@ pub fn load(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<Upstream>,
     let dir = lookup(CREDENTIALS)
         .map(std::path::PathBuf::from)
         .filter(|d| d.is_absolute())
-        .ok_or_else(|| format!("{CREDENTIALS} names no directory of the upstream credentials"))?;
+        .ok_or_else(|| {
+            format!(
+                "{CREDENTIALS} names no absolute directory of the upstream credentials in UTF-8"
+            )
+        })?;
     // The key first: a unit that loaded neither lacks its key above all.
     let key = credential(&dir, KEY, KEY_MAX)?;
     let cert = credential(&dir, CERT, CERT_MAX)?;
