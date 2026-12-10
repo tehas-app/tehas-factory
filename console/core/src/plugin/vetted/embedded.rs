@@ -537,7 +537,12 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
     };
     let mut named: Vec<&str> = Vec::new();
     for line in body.split('\n') {
-        let malformed = || format!("{INDEX} holds a line that is not sha256sum's: {line:?}");
+        let malformed = || {
+            format!(
+                "{INDEX} holds a line that is not sha256sum's: {}",
+                shown(line, false)
+            )
+        };
         let (sum, path) = line.split_at_checked(64).ok_or_else(malformed)?;
         let path = path.strip_prefix("  ").ok_or_else(malformed)?;
         if !super::is_hex(sum, 64) || !is_plain(path) || path == INDEX {

@@ -362,6 +362,24 @@ fn an_index_off_the_sha256sum_form_is_refused() {
 }
 
 #[test]
+fn a_malformed_index_line_is_shown_cut() {
+    let mut files = panel(b"app", b"# Guide\n");
+    for (p, b) in files.iter_mut() {
+        if p.ends_with(INDEX) {
+            *b = format!("{}\n", "x".repeat(100_000)).into_bytes();
+        }
+    }
+    let Err(why) = Package::read(ANNEX, TAG, RELEASE, &key(), &files) else {
+        panic!("refused");
+    };
+    let line = why
+        .iter()
+        .find(|e| e.contains("not sha256sum's"))
+        .expect("the malformed line is said");
+    assert!(line.chars().count() < 200, "{} characters", line.len());
+}
+
+#[test]
 fn the_layout_of_the_plugin_folder_is_held() {
     let good = panel(b"app", b"# Guide\n");
     let refused = |extra: (&str, &[u8])| {
