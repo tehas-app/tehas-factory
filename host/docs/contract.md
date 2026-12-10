@@ -1999,8 +1999,8 @@ route table, which are on the surface list now and ship in 2.1
 release while the selector is unset or empty.
 
 The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
-role: unset or empty runs the adapter the release names as its default,
-through the adapter host. This release takes no other value: any value,
+role: unset or empty selects the adapter the release names as its
+default. This release takes no other value: any value,
 `on`, `off`, `1` and `0` among them, and any `plugin:` form, stops every
 command with exit 78 and names `TEHAS_ADAPTER` with the reason, before any
 call or write. Values are only added within 2.x: a value refused today may
@@ -2021,7 +2021,13 @@ and no `building` mark.
   specification's number, not the release's.
 - A release installs its program `tehas-adapter` beside the console; an
   install from a checkout leaves it out. The health file's `checks.adapter`
-  is `{on, installed}`, with `reason` when it is not installed. No command,
+  is `{on, installed}`, with `reason` when it is not installed. The
+  dispatcher, the cycle supervisor, the MCP server and the plugins' gate
+  take their ports from the adapter host only where it is installed and
+  the host's own units give them its socket directory; otherwise they read
+  GitHub directly, as in 2.0. This release's units give none. Once given,
+  a socket directory that is empty, or an adapter host that cannot be
+  reached there, stops them with exit 78 and says why. No command,
   no label, no `--json` field of another command, no MCP tool, no unit.
   What the adapter's parts promise beyond this is contract when a release
   names it.
