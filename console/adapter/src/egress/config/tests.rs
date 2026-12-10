@@ -2096,6 +2096,24 @@ fn an_answer_framed_both_ways_is_refused() {
     }
 }
 
+/// RFC 9112 7: a transfer coding's name is read in any case, as the HTTP
+/// library reads it, so `Chunked` is the chunked coding.
+#[test]
+fn a_chunked_coding_is_read_in_any_case() {
+    for name in ["Chunked", "CHUNKED", "chunked"] {
+        let answer = format!(
+            "HTTP/1.1 {FINE} x\r\ntransfer-encoding: {name}\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        );
+        let (got, _) = answered_by(
+            Act::Answer(answer.into_bytes()),
+            1 << 20,
+            Duration::from_secs(10),
+        );
+        let got = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(body_of(&got), "hello", "{name}");
+    }
+}
+
 /// The cap of the answer's body holds its compressed bytes too: many
 /// members that inflate to nothing are cut as they come.
 #[test]
