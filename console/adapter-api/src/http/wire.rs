@@ -3,12 +3,14 @@
 //! host (spec 10.5) implements the wire over its egress connection and the
 //! keys over core's socket; the tests implement both in memory.
 
+use std::fmt;
 use std::net::IpAddr;
 use std::time::{Duration, Instant, SystemTime};
 
 use tehas_ports::{Sent, Token};
 use url::Url;
 
+use super::grant::Credential;
 use crate::bindings::tehas::adapter::http::Rule;
 
 /// A request the gate built, ready for the wire. Its `Debug` names no
@@ -20,13 +22,43 @@ pub struct Outgoing<'a> {
     pub url: &'a Url,
     /// The adapter's headers, each on the allow-list.
     pub headers: &'a [(String, String)],
-    /// Attached by the wire as `Authorization: Bearer`, never logged.
+    /// Attached by the wire as `Authorization: Bearer`, never logged. On
+    /// the upstream path it is Some only in the class `Person`.
     pub credential: Option<&'a Token>,
     pub body: Option<&'a [u8]>,
     /// When the wire stops waiting.
     pub deadline: Instant,
     /// The most bytes of the answer's body the wire reads.
     pub answer: u32,
+    /// The hop's class: the credential the gate gives this hop, so `None`
+    /// off the call's first origin or on an origin of no credential,
+    /// never the port method's own word.
+    pub class: Credential,
+    /// The port method the request serves.
+    pub call: &'a str,
+    /// `deadline` on the wall clock, read as the hop is built.
+    pub until: SystemTime,
+    /// Core's id of the port call, the same on every hop of it; None
+    /// where the call frame brought none.
+    pub request: Option<&'a [u8; 16]>,
+    /// The calling socket's permission bound, as core sent it with the
+    /// call: Some only in the class `Factory`.
+    pub bound: Option<&'a [(String, String)]>,
+    /// The addresses core resolved for the call, by name: the wire
+    /// resolves nothing itself.
+    pub resolved: &'a [(String, Vec<IpAddr>)],
+}
+
+/// What core sent with the port call in flight beside its token (spec
+/// 5.2, 5.4 and 10.4): the call's request id, the calling socket's
+/// permission bound as pairs of permission and level, and the addresses
+/// core resolved, by name. The gate puts it on each request of the call.
+/// The default is that nothing came.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    pub request: Option<[u8; 16]>,
+    pub bound: Option<Vec<(String, String)>>,
+    pub resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
 /// What came back on the wire.
@@ -47,11 +79,104 @@ pub enum Fault {
     Unavailable(Sent),
     /// The body passed `Outgoing::answer`.
     TooLarge,
+    /// The upstream path failed, for the named cause (spec 5.2, 10.4,
+    /// 10.7). `Sent::No` only where the failure came before the request's
+    /// first byte left the host: a handshake that failed, a local
+    /// certificate missing or expired, no address, a request that could
+    /// not be formed, or a connection refused. The handshake is no
+    /// request byte. After the first byte every fault is `Sent::Maybe`.
+    Upstream(Sent, Cause),
+}
+
+/// Why the upstream path failed. Its text is the host's own words, never
+/// a word the upstream wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The upstream's key is none of the pinned set.
+    KeyMismatch,
+    /// The factory's client certificate is missing.
+    CertificateMissing,
+    /// The factory's client certificate has expired.
+    CertificateExpired,
+    /// The upstream refused the factory's client certificate.
+    CertificateRefused,
+    /// No connection to the upstream, or it broke.
+    Down,
+    /// The call brought no address for the upstream.
+    NoAddress,
+    /// The request lacked what the upstream needs to take it.
+    Unformed,
+    /// The upstream refused the destination.
+    Destination,
+    /// The upstream does not serve the request.
+    NotServed,
+    /// The upstream is busy.
+    Busy,
+    /// The upstream could not reach the supplier.
+    Supplier,
+    /// The factory's mint through the upstream failed.
+    MintFailed,
+    /// Any other error the upstream named.
+    Other,
+}
+
+/// The answer header an upstream names its own error in.
+const UPSTREAM_ERROR: &str = "tehas-upstream-error";
+
+impl Cause {
+    /// The cause an answer names in its upstream error header, found by
+    /// name in any case; None where it names none. The word is read
+    /// trimmed and in lower case, and a word the host does not know is
+    /// `Other`.
+    pub fn named(headers: &[(String, String)]) -> Option<Cause> {
+        let (_, word) = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(UPSTREAM_ERROR))?;
+        let word = word.trim();
+        if !word.is_ascii() {
+            return Some(Cause::Other);
+        }
+        Some(match word.to_ascii_lowercase().as_str() {
+            "busy" => Cause::Busy,
+            "not-served" => Cause::NotServed,
+            "destination" => Cause::Destination,
+            "timeout" | "resolve" | "address" | "connect" | "tls" | "answer" | "encoding"
+            | "body-cap" => Cause::Supplier,
+            _ => Cause::Other,
+        })
+    }
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Cause::KeyMismatch => "upstream key mismatch",
+            Cause::CertificateMissing => "client certificate missing",
+            Cause::CertificateExpired => "client certificate expired",
+            Cause::CertificateRefused => "client certificate refused",
+            Cause::Down => "upstream down",
+            Cause::NoAddress => "upstream address missing",
+            Cause::Unformed => "upstream request unformed",
+            Cause::Destination => "upstream refused the destination",
+            Cause::NotServed => "upstream does not serve it",
+            Cause::Busy => "upstream busy",
+            Cause::Supplier => "upstream could not reach the supplier",
+            Cause::MintFailed => "mint failed",
+            Cause::Other => "upstream error",
+        })
+    }
 }
 
 /// The way out: the egress connection of the adapter host.
 pub trait Wire {
+    /// One request out and its answer back. A wire to an upstream says
+    /// `Sent::No` only before the request's first byte reached the
+    /// connection (see `Fault::Upstream`), and returns every answer as it
+    /// came, its headers whole: the gate reads the upstream's error.
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault>;
+    /// Whether the wire sends through an upstream (spec 10.4) rather than
+    /// to the supplier directly. Every wire says which.
+    fn upstream(&self) -> bool;
 }
 
 /// Where the gate takes the factory's credential from: core, over the
@@ -66,6 +191,12 @@ pub trait Keys {
     /// Whether `bytes` hold a secret the host keeps, the factory's
     /// tokens the keys gave among them.
     fn secret_in(&self, bytes: &[u8]) -> bool;
+    /// What core sent with the port call in flight beside its token.
+    fn stamp(&self) -> Stamp {
+        Stamp::default()
+    }
+    /// The call in flight failed on the upstream path for `cause`.
+    fn failed(&mut self, _cause: Cause) {}
 }
 
 /// What became of a request.
@@ -78,7 +209,8 @@ pub enum Decision {
     /// It went out, and the gate refused its answer or the next hop: the
     /// adapter was told `refused-after-send`.
     RefusedAfterSend(Rule),
-    /// The gate let it go and the wire failed.
+    /// The gate let it go and the wire failed, or held it before the wire
+    /// for want of what the upstream needs.
     Failed(Fault),
     /// It was not sent: the deadline, the credential, the paging limit,
     /// the budget, or the first request past the pass's unsent requests
@@ -103,6 +235,8 @@ pub struct Record {
     pub path: String,
     pub peer: Option<IpAddr>,
     pub decision: Decision,
+    /// Core's id of the port call the request served.
+    pub request: Option<[u8; 16]>,
     pub status: Option<u16>,
     pub sent: u64,
     pub got: u64,

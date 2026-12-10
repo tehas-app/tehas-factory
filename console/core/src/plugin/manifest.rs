@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_name, params};
+use super::{is_action_id, is_name, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -562,20 +562,6 @@ fn numbers(s: &str, count: usize) -> Option<Vec<u32>> {
 }
 
 /// What [`numbers`] holds each number to, in a refusal's words.
-/// Caller input as a refusal shows it: as it is when it is on its
-/// grammar, else cut to 64 characters and quoted with every character
-/// that does not print escaped (controls, C1 controls, line and paragraph
-/// separators, format characters such as bidi overrides), so a broken or
-/// hostile value cannot shape the reason.
-fn shown(text: &str, plain: bool) -> String {
-    if plain {
-        text.to_string()
-    } else {
-        let cut: String = text.chars().take(64).collect();
-        format!("\"{}\"", cut.escape_debug())
-    }
-}
-
 fn numbers_rule() -> String {
     format!("each a whole number of at most {DIGITS_MAX} digits and no leading zero")
 }

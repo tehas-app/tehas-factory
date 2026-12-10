@@ -12,10 +12,15 @@
 //! The token handle a call lends is live on the connection's desk while
 //! the call runs and dropped when it ends (10.4, `lend`); one that does
 //! not read refuses the call. So are the links a board call carries
-//! (10.2): the adapter's `Join` reads them through `Desk::links`.
+//! (10.2): the adapter's `Join` reads them through `Desk::links`. So is
+//! what core sends beside the token: the call's request id, the calling
+//! socket's permission bound and the addresses core resolved. One that
+//! does not read refuses the call, and a write level on a socket that
+//! serves no writes is `Forbidden`, before anything runs.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
+use std::net::IpAddr;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -29,6 +34,7 @@ use tehas_ports as p;
 use crate::caller::{end_of, CALL_WAIT};
 use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
+use crate::http::wire::{Cause, Stamp};
 use crate::lend::{handle_of, links_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
@@ -51,6 +57,112 @@ const MAX_CONNECTIONS: usize = 16;
 /// The handles one connection may open: past it `open` is refused, so
 /// one caller cannot hold handles on the host without end (10.5).
 const MAX_HANDLES: usize = 32;
+
+/// The most permissions a call's bound names.
+const BOUND_ENTRIES: usize = 16;
+
+/// The most names a call's addresses are given for, and the most
+/// addresses of one name.
+const RESOLVED_NAMES: usize = 8;
+const NAME_ADDRESSES: usize = 16;
+
+/// The longest name a call's addresses are given for.
+const NAME_LEN: usize = 253;
+
+/// What core sent with a call beside its token, read from its frame: the
+/// call's request id, 16 bytes; the calling socket's permission bound, a
+/// map of at most 16 permissions, each `[a-z_]{1,40}`, to `read` or
+/// `write`; and the addresses core resolved, a map of at most 8 lower
+/// case names to at most 16 addresses each. An entry that does not read
+/// is `Refused(Invalid)`. The socket decides, never the frame text: a
+/// write level on a socket that serves no writes is `Forbidden`.
+fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
+    let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+    let request = match body.get("request") {
+        None => None,
+        Some(item) => Some(
+            item.bytes()
+                .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                .ok_or_else(invalid)?,
+        ),
+    };
+    let bound = match body.get("permissions") {
+        None => None,
+        Some(item) => Some(bound_of(&item).ok_or_else(invalid)?),
+    };
+    let resolved = match body.get("resolved") {
+        None => Vec::new(),
+        Some(item) => resolved_of(&item).ok_or_else(invalid)?,
+    };
+    let writes = sockets::serves(socket, Port::TicketWrites);
+    if !writes && bound.iter().flatten().any(|(_, level)| level != "read") {
+        return Err(p::Outcome::Forbidden);
+    }
+    Ok(Stamp {
+        request,
+        bound,
+        resolved,
+    })
+}
+
+/// The pairs of a bound's map, or None where it does not read.
+fn bound_of(item: &Item) -> Option<Vec<(String, String)>> {
+    let Item::Map(entries) = item else {
+        return None;
+    };
+    if entries.is_empty() || entries.len() > BOUND_ENTRIES {
+        return None;
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (name, level) in entries {
+        let named = (1..=40).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let level = level.text().filter(|l| matches!(*l, "read" | "write"))?;
+        if !named || pairs.iter().any(|(n, _)| n == name) {
+            return None;
+        }
+        pairs.push((name.clone(), level.to_string()));
+    }
+    Some(pairs)
+}
+
+/// The addresses of a call's map, by name, or None where it does not
+/// read. The unspecified address, a multicast one and the broadcast
+/// address are none an upstream answers at.
+fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
+    let Item::Map(entries) = item else {
+        return None;
+    };
+    if entries.is_empty() || entries.len() > RESOLVED_NAMES {
+        return None;
+    }
+    let mut out: Vec<(String, Vec<IpAddr>)> = Vec::new();
+    for (name, list) in entries {
+        let named = (1..=NAME_LEN).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+        let list = list.list()?;
+        if !named
+            || out.iter().any(|(n, _)| n == name)
+            || list.is_empty()
+            || list.len() > NAME_ADDRESSES
+        {
+            return None;
+        }
+        let mut addresses = Vec::new();
+        for a in list {
+            let a: IpAddr = a.text()?.parse().ok()?;
+            let broadcast = matches!(a, IpAddr::V4(v4) if v4.is_broadcast());
+            if a.is_unspecified() || a.is_multicast() || broadcast {
+                return None;
+            }
+            addresses.push(a);
+        }
+        out.push((name.clone(), addresses));
+    }
+    Some(out)
+}
 
 /// One handle a connection opened, by its port.
 enum Open {
@@ -724,23 +836,29 @@ impl Peer<'_> {
     }
 
     /// One call with the token it lent and the links it carried, if any,
-    /// live on the desk while it runs and dropped when it ends. A token or
-    /// links entry that does not read refuses the call before anything
-    /// runs.
-    fn lent(&mut self, call: u64, body: &Body) -> Answer {
+    /// and what core sent beside the token, live on the desk while it
+    /// runs and dropped when it ends, and the last cause the call failed
+    /// for on the upstream path. A token, links or stamp entry that does
+    /// not read refuses the call before anything runs.
+    fn lent(&mut self, call: u64, body: &Body) -> (Answer, Option<Cause>) {
         let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
-        let lent = match body.get("token") {
-            None => None,
-            Some(item) => Some(handle_of(&item).ok_or_else(invalid)?),
+        let carried = match body.get("token") {
+            None => Ok(None),
+            Some(item) => handle_of(&item).map(Some).ok_or_else(invalid),
+        }
+        .and_then(|lent| match body.get("links") {
+            None => Ok((lent, None)),
+            Some(item) => links_of(&item).map(|l| (lent, Some(l))).ok_or_else(invalid),
+        })
+        .and_then(|(lent, links)| Ok((lent, links, stamp_of(body, self.socket)?)));
+        let (lent, links, stamp) = match carried {
+            Ok(carried) => carried,
+            Err(outcome) => return (Err(outcome), None),
         };
-        let links = match body.get("links") {
-            None => None,
-            Some(item) => Some(links_of(&item).ok_or_else(invalid)?),
-        };
-        self.desk.open(call, lent, links);
+        self.desk.open(call, lent, links, stamp);
         let answer = self.answer(body);
-        self.desk.close();
-        answer
+        let cause = self.desk.close();
+        (answer, cause)
     }
 
     /// One call: its answer, from the site or the handle it names.
@@ -900,7 +1018,7 @@ impl Peer<'_> {
                 return;
             }
             let call = frame.call;
-            let answer = self.lent(call, &frame.body);
+            let (answer, cause) = self.lent(call, &frame.body);
             if self.desk.broken() {
                 // A renewal left the connection out of step: closed,
                 // unanswered.
@@ -910,7 +1028,14 @@ impl Peer<'_> {
                 Ok((item, bytes)) => self.stream(call, &bytes).and_then(|()| {
                     self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
                 }),
-                Err(outcome) => self.send(Kind::End, call, end_of(&outcome, None)),
+                Err(outcome) => {
+                    // The upstream path's cause, in the host's own words,
+                    // rides an unavailable end alone (10.7).
+                    let cause = cause
+                        .filter(|_| matches!(outcome, p::Outcome::Unavailable { .. }))
+                        .map(|c| c.to_string());
+                    self.send(Kind::End, call, end_of(&outcome, cause.as_deref()))
+                }
             };
             if sent.is_none() {
                 return;

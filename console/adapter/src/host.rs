@@ -59,7 +59,7 @@ use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
-use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
@@ -118,6 +118,9 @@ impl Wire for NoWire {
     fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
         Err(Fault::Unavailable(Sent::No))
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The gate's way out, whichever wire it is: [`NoWire`] in the host
@@ -128,6 +131,9 @@ struct Way(Box<dyn Wire + Send>);
 impl Wire for Way {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.0.send(out)
+    }
+    fn upstream(&self) -> bool {
+        self.0.upstream()
     }
 }
 
@@ -193,6 +199,9 @@ pub struct Data {
     /// Whether the call in flight began within its margin: none of its
     /// requests leaves, each answers the timeout, sent no (#4493).
     late: bool,
+    /// The upstream path's cause the log told last: a line is written
+    /// only when it changes.
+    told: Option<Cause>,
 }
 
 /// The call an entry begins the gate with where the route table routes
@@ -278,6 +287,7 @@ impl Data {
             call: no_routes(),
             table,
             late: false,
+            told: None,
         })
     }
 
@@ -308,14 +318,14 @@ impl Data {
 /// (10.10). A request the gate refused, held or cut asked nothing of the
 /// wire, and keeps a late call's answer at `sent no`.
 fn left_host(decision: &Decision) -> bool {
-    matches!(
-        decision,
-        Decision::Answered
-            | Decision::RefusedAfterSend(_)
-            | Decision::Failed(
-                Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe) | Fault::TooLarge
-            )
-    )
+    match decision {
+        Decision::Answered | Decision::RefusedAfterSend(_) => true,
+        Decision::Failed(fault) => match fault {
+            Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => *s == Sent::Maybe,
+            Fault::TooLarge => true,
+        },
+        Decision::Refused(_) | Decision::Held => false,
+    }
 }
 
 impl wh::Host for Data {
@@ -336,6 +346,21 @@ impl wh::Host for Data {
             .any(|r| left_host(&r.decision))
         {
             self.asked = true;
+        }
+        // The operator is told the upstream path's cause as it changes,
+        // in the host's own words: the port method and the origin's id,
+        // never a query, a header value or a word the upstream wrote.
+        let mut lines = Vec::new();
+        for r in &self.gate.records()[before..] {
+            if let Decision::Failed(Fault::Upstream(_, cause)) = r.decision {
+                if self.told != Some(cause) {
+                    self.told = Some(cause);
+                    lines.push(format!("{} {}: {cause}", r.call, r.origin));
+                }
+            }
+        }
+        for line in lines {
+            eprintln!("adapter[{}]: {line}", self.instance);
         }
         out
     }
@@ -776,6 +801,45 @@ mod tests {
             headers: Vec::new(),
             body: None,
         }
+    }
+
+    /// A wire that says whether it sends through an upstream, and sends
+    /// nothing.
+    struct Says(bool);
+
+    impl Wire for Says {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            Err(Fault::Unavailable(Sent::No))
+        }
+        fn upstream(&self) -> bool {
+            self.0
+        }
+    }
+
+    /// The gate's way out says what its wire says: a way that said less
+    /// would send the upstream's requests as direct ones.
+    #[test]
+    fn the_way_says_upstream_as_its_wire_does() {
+        for up in [true, false] {
+            assert_eq!(Way(Box::new(Says(up))).upstream(), up);
+            let d = Data::with_wire(
+                "p",
+                "i",
+                Vec::new(),
+                None,
+                Box::new(Says(up)),
+                &[],
+                Desk::new(limits().renew),
+            )
+            .expect("the data starts");
+            assert_eq!(d.gate.wire().upstream(), up);
+        }
+        assert!(!NoWire.upstream());
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        assert!(
+            !d.gate.wire().upstream(),
+            "the host's own wire sends direct"
+        );
     }
 
     /// 10.4: a token is renewed while it has fewer than ten minutes left,

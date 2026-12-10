@@ -37,7 +37,7 @@ use tehas_ports::{
 
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use crate::http::wire::Keys;
+use crate::http::wire::{Cause, Keys, Stamp};
 use crate::typed::{decode, encode};
 
 /// One served connection's token desk: the gate's keys while a call of
@@ -57,6 +57,11 @@ struct Inner {
     watch: Mutex<Vec<Token>>,
     /// The links of the call in flight, where it carried any.
     links: Mutex<Option<CallLinks>>,
+    /// What core sent with the call in flight beside its token, and the
+    /// thread serving the call: the only one it is given to.
+    stamp: Mutex<Option<(ThreadId, Stamp)>>,
+    /// The last cause the call in flight failed for on the upstream path.
+    cause: Mutex<Option<Cause>>,
 }
 
 /// The most rows of links one board call carries: past it the caller
@@ -394,6 +399,8 @@ impl Desk {
                 line: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
                 links: Mutex::new(None),
+                stamp: Mutex::new(None),
+                cause: Mutex::new(None),
             }),
         }
     }
@@ -439,14 +446,23 @@ impl Desk {
         lock(&self.inner.line).as_ref().is_some_and(|l| l.broken)
     }
 
-    /// Call `call` is in flight on this thread, with the handle it lent:
-    /// none where the watch has no room for its token. Its links, where
-    /// it carried any, are the call's whatever its token.
-    pub(crate) fn open(&self, call: u64, lent: Option<(u64, Token)>, links: Option<Book>) {
+    /// Call `call` is in flight on this thread, with the handle it lent,
+    /// none where the watch has no room for its token, and what core sent
+    /// with it beside the token. Its links, where it carried any, are the
+    /// call's whatever its token.
+    pub(crate) fn open(
+        &self,
+        call: u64,
+        lent: Option<(u64, Token)>,
+        links: Option<Book>,
+        stamp: Stamp,
+    ) {
         *lock(&self.inner.links) = links.map(|book| CallLinks {
             thread: std::thread::current().id(),
             table: Table::of(book),
         });
+        *lock(&self.inner.stamp) = Some((std::thread::current().id(), stamp));
+        *lock(&self.inner.cause) = None;
         let lent = lent.filter(|(_, token)| self.watch(token));
         *lock(&self.inner.live) = lent.map(|(id, token)| Live {
             call,
@@ -479,15 +495,27 @@ impl Desk {
         true
     }
 
-    /// The call in flight ended: its handle is dropped, and the answer of
-    /// a renewal it owes is put aside.
-    pub(crate) fn close(&self) {
+    /// The call in flight ended: its handle and its stamp are dropped,
+    /// and the answer of a renewal it owes is put aside. The last cause
+    /// it failed for on the upstream path, if any.
+    pub(crate) fn close(&self) -> Option<Cause> {
         *lock(&self.inner.live) = None;
         *lock(&self.inner.links) = None;
+        *lock(&self.inner.stamp) = None;
+        let cause = lock(&self.inner.cause).take();
         self.line(|line| {
             line.settle();
             Some(())
         });
+        cause
+    }
+
+    /// Whether this thread serves the call in flight.
+    fn serving(&self) -> bool {
+        let me = std::thread::current().id();
+        lock(&self.inner.stamp)
+            .as_ref()
+            .is_some_and(|(thread, _)| *thread == me)
     }
 }
 
@@ -576,6 +604,24 @@ impl Keys for Desk {
         l.id = id;
         l.token = token.clone();
         Some(token)
+    }
+
+    /// What core sent with the call in flight: nothing outside a call and
+    /// on another thread than the call's.
+    fn stamp(&self) -> Stamp {
+        let me = std::thread::current().id();
+        lock(&self.inner.stamp)
+            .as_ref()
+            .filter(|(thread, _)| *thread == me)
+            .map(|(_, stamp)| stamp.clone())
+            .unwrap_or_default()
+    }
+
+    /// Kept as the call's last cause, on the call's own thread alone.
+    fn failed(&mut self, cause: Cause) {
+        if self.serving() {
+            *lock(&self.inner.cause) = Some(cause);
+        }
     }
 
     fn secret_in(&self, bytes: &[u8]) -> bool {
