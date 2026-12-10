@@ -32,7 +32,8 @@ command -v "$CC_x86_64_unknown_linux_musl" >/dev/null || {
   exit 1
 }
 
-while IFS= read -r name; do unset "$name"; done < <(compgen -e | grep -E 'RUSTFLAGS$|^CARGO_PROFILE_RELEASE_|^TEHAS_LAB_BUILD$' || true)
+unset TEHAS_LAB_BUILD
+while IFS= read -r name; do unset "$name"; done < <(compgen -e | grep -E 'RUSTFLAGS$|^CARGO_PROFILE_RELEASE_' || true)
 export CARGO_ENCODED_RUSTFLAGS=
 
 cargo --version

@@ -459,11 +459,13 @@ mod tests {
         let install = include_str!("../../../install.sh");
         assert!(install.contains(&format!("{LAB_VAR}=\"$lab\"")));
         let release = include_str!("../../../.github/workflows/release.yml");
-        let unset = release.find(&format!("unset {LAB_VAR}"));
-        let build = release.find("cargo build --release");
+        assert!(release.contains("scripts/build-programs.sh"));
+        let build = include_str!("../../../scripts/build-programs.sh");
+        let unset = build.find(&format!("unset {LAB_VAR}\n"));
+        let cargo = build.find("cargo build --release");
         assert!(
-            matches!((unset, build), (Some(u), Some(b)) if u < b),
-            "release.yml unsets {LAB_VAR} before it builds"
+            matches!((unset, cargo), (Some(u), Some(b)) if u < b),
+            "scripts/build-programs.sh unsets {LAB_VAR} before it builds"
         );
     }
 
