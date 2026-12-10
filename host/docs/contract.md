@@ -249,7 +249,9 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   `connect-src 'none'`. A
   path is relative to the annex's own API root and never an absolute
   address; the host refuses one that is not, and a refused read ends its
-  stream with `why` `refused`. `request` and `subscribe` count toward the
+  stream with `why` `refused`. The annex's own API root is the root the
+  annex gives this factory, so a relayed path never leaves the factory's
+  scope. `request` and `subscribe` count toward the
   view's `RATE` as every message of the view does, but not toward
   `LOAD_MAX`, so a room open all day is not cut off; a load holds at most
   8 calls in flight and 4 open streams, and one more is answered `busy`; a whole
@@ -1842,16 +1844,28 @@ mechanisms of the 1.x plugin specifications are not promised: a plugin's
 build and container, its settings, the gate, the
 manifest and its grants may change or go in 2.1. What 2.x promises plugins
 is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
-2.1, below. Off by default; `TEHAS_PLUGIN=on` stops every command with exit 78 and says
-`plugins` is still being built.
+2.1, below.
 
-- `tehas api --json` has `"plugins": false` in `flags`, and no word `plugins`
-  in `features`.
-- The settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+Shipped in 2.1, and held off in a release. `api/surface-2.1.txt` freezes the
+word `plugins` of `features`, the field `flags.plugins`, and the seven
+settings `TEHAS_PLUGIN`, `TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`,
+`TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and
+`TEHAS_PLUGIN_GATE_ADDR`. The commands of `tehas plugin`, the two flags of
+`tehas setup` below and the plugin schemas stay open: the open list of
+`console/tests/surface.rs` keeps them off the surface, and they are not
+contract until they leave it. Off by default; a release refuses
+`TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1`, stops every command with exit 78 and
+says `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A person's access to a plugin's view reads the code host's
+`Identity::standing`, and a custom role counts as `read` at most, never
+above.
+
+- `tehas api --json` has `"plugins": false` in `flags`, and the word
+  `plugins` in `features`.
+- The six own settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
   `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_ACCESS` and
-  `TEHAS_PLUGIN_GATE_ADDR`
-  are in `api/settings-rules.json`, but they are not contract: a line that
-  gives one a value stops every command with exit 78 and names `plugins`.
+  `TEHAS_PLUGIN_GATE_ADDR` are checked and inert while a release holds the
+  feature: a malformed line stops every command with exit 78 by its rule,
+  and a good one does nothing.
 - `tehas plugin` and its subcommands exit 78 and read nothing more,
   and `tehas update` fetches and builds no plugin. `tehas plugin check
   <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
@@ -1860,7 +1874,8 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
   `api/plugin-ctx.schema.json`, `api/plugin-test.schema.json` and
   `api/plugin-verdict.schema.json` and
-  their samples are not contract until the release that ships the feature.
+  their samples stay open and are not contract until they leave the open
+  list.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
   the shape is frozen at 2.1.0 and is only added to after it, and its 26
   fields are on the surface list now. Its enums are closed and fail
@@ -1893,8 +1908,8 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu` or the bare v1 word `view`, so
-  a release writes none. Its shape is not contract until the release that
-  ships the feature.
+  a release writes none. Its shape is not contract until a release turns the
+  feature on.
 - `tehas-plugin` and its units are not installed, and no plugin container
   starts.
 - The gate's program `tehas-plugin-gate` and its unit
@@ -1902,9 +1917,9 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   a release installs neither. The edge router sends the names `plugin-*` and
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
-  feature and are not contract until it ships.
+  feature, stay open and are not contract until they leave the open list.
 - `tehasbot github-token --access`, the gate's token, belongs to the
-  feature and is not contract until it ships. Like every token the host
+  feature and is not contract until a release turns the feature on. Like every token the host
   makes from the app, it names one repository and only what its caller
   needs: `TEHAS_REPO` with Metadata read, kept in `state/github-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
@@ -1977,9 +1992,11 @@ The rest is library code that nothing in core calls yet:
 
 ### adapter
 
-Building. Nothing of the adapter is in 2.0 save the fields of its route
-table, which are on the surface list now and ship in 2.1
-([plugins](#plugins)).
+Shipped in 2.1. Nothing of the adapter is in 2.0 save the fields of its
+route table, which are on the surface list now and ship in 2.1
+([plugins](#plugins)). `api/surface-2.1.txt` freezes the setting
+`TEHAS_ADAPTER` and the field `flags.adapter`, which is `true` on every
+release while the selector is unset or empty.
 
 The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
 role: unset or empty runs the adapter the release names as its default,
@@ -1992,9 +2009,9 @@ its meaning. `plugin:<name>@<40 lower hex>` is the planned admin pin, the
 full commit of a blessed plugin: it is not accepted yet, and its form is
 fixed only when its reading and its wiring land, as an addition named then.
 In `api/settings-rules.json` its row has the rule `selector`, no default,
-and `"building": true` until the release that ships the feature.
+and no `building` mark.
 
-- `tehas api --json` has `"adapter": false` in `flags`, and no word
+- `tehas api --json` has `"adapter": true` in `flags`, and the word
   `adapter` in `features`.
 - The adapter's upstream, its egress refusals and each plugin's origin are
   a feature of their own, still being built: [adapter-upstream](#adapter-upstream).
@@ -2002,9 +2019,12 @@ and `"building": true` until the release that ships the feature.
   `api/adapter/shapes-2.0.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
   number of the plugin specification, 2.0.0, through 2.x: it is the
   specification's number, not the release's.
-- No command, no label, no `--json` field of another command, no MCP tool,
-  no unit, no program. What 2.1 builds, and what the adapter's parts
-  promise, will be contract in the release that ships it.
+- A release installs its program `tehas-adapter` beside the console; an
+  install from a checkout leaves it out. The health file's `checks.adapter`
+  is `{on, installed}`, with `reason` when it is not installed. No command,
+  no label, no `--json` field of another command, no MCP tool, no unit.
+  What the adapter's parts promise beyond this is contract when a release
+  names it.
 - `Identity`'s `public` fact, the code host's public view asked of
   identity, is host only for all of 2.x: the world holds no
   `public` export, the adapter host answers it, and no 2.x minor joins it
