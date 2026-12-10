@@ -352,7 +352,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
                 "resolved",
                 names(&[
                     ("up.example", &["192.0.2.7", "::1"]),
-                    ("other.example", &["10.0.0.1", "127.0.0.1"]),
+                    ("other.example", &["198.51.100.4", "127.0.0.1"]),
                 ]),
             ),
         ],
@@ -366,7 +366,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
         ("up.example".to_string(), vec![ip("192.0.2.7"), ip("::1")]),
         (
             "other.example".to_string(),
-            vec![ip("10.0.0.1"), ip("127.0.0.1")],
+            vec![ip("198.51.100.4"), ip("127.0.0.1")],
         ),
     ];
     assert_eq!(
