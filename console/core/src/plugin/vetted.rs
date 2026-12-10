@@ -1247,8 +1247,12 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
     if answer.len() > VOUCHED_MAX {
         return Err(format!("the vouched set is over {VOUCHED_MAX} bytes"));
     }
-    let Pairs(pairs) = serde_json::from_slice(answer)
-        .map_err(|e| format!("the vouched set does not read: {e}"))?;
+    let Pairs(pairs) = serde_json::from_slice(answer).map_err(|e| {
+        format!(
+            "the vouched set does not read: {}",
+            super::shown(&e.to_string(), false)
+        )
+    })?;
     let mut set = BTreeMap::new();
     for (key, entry) in pairs {
         let named = super::manifest::is_annex_name(&key);
