@@ -200,11 +200,22 @@ fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
 /// dispatcher's tests hold the two equal.
 pub const ADAPTER_SOCK_VAR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 
+/// The lookup the callers build over the process's environment for the
+/// adapter branch: reads with `var_os`, so a value set to bytes that are
+/// no text is a set value too, given back with those bytes replaced. The
+/// operator's own check (`tehas_adapter_api::operator::sock_dir`) then
+/// refuses such a value by name: a set value is never read as unset.
+pub fn env_lookup(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
 /// Whether a caller takes the adapter host rather than reading GitHub
 /// directly: not under the gh stub, the adapter on so that install.sh
 /// installs its program, that program in `home`'s libexec, and
-/// [`ADAPTER_SOCK_VAR`] present in `lookup`. Present but empty counts: the
-/// caller's preflight then stops with 78. Only unset is direct.
+/// [`ADAPTER_SOCK_VAR`] present in `lookup`. Present counts whatever its
+/// bytes: the callers look it up with [`env_lookup`], and only unset is
+/// direct. Present but empty counts too: the caller's preflight then stops
+/// with 78.
 pub fn adapter_host_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     let get = |name: &str| lookup(name).unwrap_or_default();
     !gh_stub_in(&get)
@@ -901,6 +912,7 @@ mod tests {
 
     #[test]
     fn the_adapter_host_is_taken_only_installed_and_with_its_socket_directory_named() {
+        use std::os::unix::ffi::OsStrExt;
         let home = std::env::temp_dir().join(format!("fe-{}-home", std::process::id()));
         std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
         std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
@@ -945,6 +957,19 @@ mod tests {
                 "{pairs:?} {at:?}"
             );
         }
+        // Set, not UTF-8: taken. The row goes through the environment
+        // itself with the lookup the callers build, so the tell of a set
+        // value from an unset one is held where it lives: a value set to
+        // bytes that are no text is still a set value.
+        std::env::set_var(ADAPTER_SOCK_VAR, std::ffi::OsStr::from_bytes(b"/run/\xff"));
+        let found = |name: &str| {
+            (name == ADAPTER_SOCK_VAR)
+                .then(|| env_lookup(name))
+                .flatten()
+        };
+        let taken = adapter_host_in(&found, Some(&home));
+        std::env::remove_var(ADAPTER_SOCK_VAR);
+        assert!(taken, "set, not UTF-8: taken");
         let _ = std::fs::remove_dir_all(&home);
     }
 

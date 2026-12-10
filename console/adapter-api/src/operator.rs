@@ -1,8 +1,9 @@
 //! Where a program takes its ports: from the operator, and only from there
 //! (10.6, tehas-factory #3325). Each program names its own caller socket;
 //! the directory the sockets are in is given by the operator in the
-//! program's environment, as [`SOCK_DIR`]. With no directory given, or no
-//! host answering in it, the program's site answers every handle with the
+//! program's environment, as [`SOCK_DIR`]. With no directory given, one set
+//! to bytes that are no text, or no host answering in it, the site answers
+//! every handle with the
 //! ports' own outcome for a host that cannot be reached, so nothing is
 //! read as allow and nothing is written (hard rule 2, 10.7).
 //!
@@ -24,9 +25,17 @@ use crate::sockets::Socket;
 /// for the program it runs.
 pub const SOCK_DIR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 
-/// The socket directory `lookup` gives, or why there is none.
+/// The socket directory `lookup` gives, or why there is none. A value the
+/// lookup read from bytes that are no text comes back lossily, marked by
+/// the replacement character, and is refused by name: never is it taken as
+/// a directory, and never as no value at all.
 pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down> {
     match lookup(SOCK_DIR) {
+        Some(dir) if dir.contains('\u{FFFD}') => Err(Down {
+            why: format!(
+                "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text, or unset it to read GitHub directly"
+            ),
+        }),
         Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
         Some(_) => Err(Down {
             why: format!(
@@ -62,19 +71,26 @@ pub fn connect_with(
     }
 }
 
+/// The value of `name` in the process's environment, read with `var_os`:
+/// a value set to bytes that are no text is set too, given back with those
+/// bytes replaced so that [`sock_dir`] can tell such a value and refuse it.
+fn env(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
 /// [`connect_with`] over the process's environment.
 pub fn connect(
     socket: Socket,
     pin: Result<Option<p::ProjectId>, String>,
 ) -> Result<AdapterSite, Down> {
-    connect_with(&|name| std::env::var(name).ok(), socket, pin, None)
+    connect_with(&env, socket, pin, None)
 }
 
 /// The ports of `socket`'s caller: the operator's site, or, when it cannot
 /// be reached, a site whose every handle answers as a host that cannot be
 /// reached does. This is what each program's wiring takes its `Site` from.
 pub fn site(socket: Socket, pin: Result<Option<p::ProjectId>, String>) -> Arc<dyn p::Site> {
-    site_with(&|name| std::env::var(name).ok(), socket, pin)
+    site_with(&env, socket, pin)
 }
 
 /// [`site`] over `lookup`.

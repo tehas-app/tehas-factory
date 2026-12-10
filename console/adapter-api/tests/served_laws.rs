@@ -330,6 +330,39 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
 }
 
 #[test]
+fn a_value_that_is_no_text_is_refused_with_the_named_reason() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    // The bytes a unit's environment can hold that are no text. The
+    // caller's var_os read gives them lossily, as here, and the
+    // operator's check tells them from a name and refuses: never an
+    // unset read, never a path that goes looking for a host.
+    let bytes = OsStr::from_bytes(b"/run/\xff");
+    let lossy = bytes.to_string_lossy().into_owned();
+    let found = |name: &str| (name == SOCK_DIR).then(|| lossy.clone());
+    let down = operator::sock_dir(&found)
+        .err()
+        .expect("bytes that are no text are no directory");
+    assert!(
+        down.why
+            .contains(&format!("{SOCK_DIR} is not readable as text")),
+        "{}",
+        down.why
+    );
+    // The connect path carries the same reason, so the caller's stop
+    // names the variable too.
+    let down = operator::connect_with(&found, Socket::Dispatch, Ok(None), None)
+        .err()
+        .expect("bytes that are no text connect to no host");
+    assert!(
+        down.why
+            .contains(&format!("{SOCK_DIR} is not readable as text")),
+        "{}",
+        down.why
+    );
+}
+
+#[test]
 fn each_socket_is_made_0660_before_it_is_reachable_and_no_stage_is_left() {
     use std::os::unix::fs::PermissionsExt;
     let at = dir();
