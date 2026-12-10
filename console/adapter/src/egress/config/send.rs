@@ -111,7 +111,9 @@ impl Wire for Upstream {
         };
         let cap = out.answer as usize;
         let mut headers = answered.headers;
-        let body = if answered.gzip {
+        // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
+        // has nothing to inflate: it returns as it came.
+        let body = if answered.gzip && !answered.body.is_empty() {
             let mut inflated = Vec::new();
             MultiGzDecoder::new(answered.body.as_slice())
                 .take(cap as u64 + 1)
