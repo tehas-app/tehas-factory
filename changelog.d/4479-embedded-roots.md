@@ -6,8 +6,9 @@
   plugin's standing. It reads only the folders the set names and never
   follows a link, judging owner, group, mode, type and link count on
   the handle it reads. A folder or file of another owner or another
-  group or writable by group or others, a link, a hard linked file, a device, fifo or
-  socket, a name holding a control or hidden character, anything the layout does not name, a root with no record, a
+  group or writable by group or others, a link, a hard linked file, a
+  device, fifo or socket, a name holding a control or hidden character,
+  anything the layout does not name, a root with no record, a
   missing key, over 1024 files or 64 MiB, an index that differs from
   the files, and a key, repository id, commit or package digest that
   differs from the set each leave the plugin or its annex standing

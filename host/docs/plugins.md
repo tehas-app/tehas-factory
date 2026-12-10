@@ -465,20 +465,22 @@ It reads the version fields of a version 2 manifest too, each optional:
 An annex may carry its own plugins, each in a root `plugin/<name>/` of
 the annex package. Once annex packages are delivered to a factory, such
 plugins will come and go with the annex alone. Such a plugin gets its
-standing from industry, never from its own manifest: tehas will read each
-root of the delivered package, check its index `tehas-package.sha256`
-against every file, and take the sha256 of that index as the plugin's
-package digest. A root's `prototype/` folder is
+standing from industry, never from its own manifest: tehas will read
+each root of the delivered package, check its index
+`tehas-package.sha256` against every file, and take the sha256 of that
+index as the plugin's package digest. A root's `prototype/` folder is
 never read and is in no digest. The plugin stands embedded only when
 industry's vouched set names the annex at the same release tag and
 release key, and a plugin of the same name, repository id, commit and
 package digest. It then holds every grant its manifest asks, the ones an
 admin grants by hand on any other plugin included, and an adapter needs
 no blessing of its own. It never stands with plugins off. Each `tehas
-update` reads the vouched set anew, so the standing changes at the next
-`tehas update`: it stops standing at the first update after industry no
-longer vouches for that release, the annex turned off or removed, a new
-release, or a new release key. A plugin the release names in its
+update` reads the vouched set and the annex folders anew, and `tehas
+plugin` reads them each time it runs, so it shows the standing they
+give at that moment. A plugin stops standing once industry no longer
+vouches for that release, the annex turned off or removed, a new
+release, or a new release key: `tehas plugin` shows it at once, and the
+next `tehas update` says it. A plugin the release names in its
 blessed list keeps that blessing whatever the vouched set says. The
 release its manifest claims in `requires.annex` is the major and minor
 of the release tag, `2.0` for `v2.0.0-rc.2`. The plugin has no version
@@ -491,34 +493,37 @@ folder, as the factory's account, mode 600, and that push is all the
 trust it has. `tehas update` reads it with plugins on and refuses it
 unless it is a regular file owned by this account, of one link and
 writable by neither its group nor others, so no other account can write
-it; a link or a hard link in its place is refused. A refused file is said by the
-update with its reason, leaves no plugin standing embedded, and changes
-nothing else. `tehas plugin --json` shows each plugin's `standing` and
-`standing_why`. A plugin of `TEHAS_PLUGINS` always stands `none`: it is
-installed on its own (tehas-app/tehas-factory#4479).
+it; a link or a hard link in its place is refused. A refused file is
+said by the update with its reason, leaves no plugin standing embedded,
+and changes nothing else. `tehas plugin --json` shows each plugin's
+`standing` and `standing_why`. A plugin of `TEHAS_PLUGINS` always
+stands `none`: it is installed on its own
+(tehas-app/tehas-factory#4479).
 
 Industry pushes each annex it delivers beside `vouched.json`, as
 `annexes/<annex>/` in the instance folder: the release's `key.pub` and
 each plugin root under `plugin/<name>/`, holding only
-`tehas-plugin.json`, `tehas-package.sha256`, `dist/` and `skills/`, all
-as the factory's user and group, folders mode 700 and files mode 600. To turn
-an annex off, industry removes its folder, pushes the set without it and
-runs `tehas update`. The update reads only the folders the set names and
-never follows a link. It refuses an annex whose folders or files are
-another account's, of another group or writable by group or others, that holds a link, a
-hard linked file, a device, fifo or socket, an entry whose name holds a
-control or hidden character, anything the layout does not
-name or a root the set has no record of, that lacks `key.pub`, or that
-holds over 1024 files or 64 MiB under `plugin/`; a path that holds a
-control or hidden character, two paths equal once case folded, an index
-that differs from the files, a half pushed root and a key, repository id, commit or
-package digest that differs from the set leave the plugin standing
-`none` too. Each refusal is a line of the update with its reason, and
-the update's exit does not change. A folder the set does not name is
-said and not read. `tehas plugin` lists each plugin of the set after
-those of `TEHAS_PLUGINS`, with its `annex` and no `url`: `ready` and
-`embedded` while it stands, `refused` and `none` with the reason
-otherwise.
+`tehas-plugin.json`, `tehas-package.sha256`, `dist/` and `skills/`,
+all as the factory's user and group, folders mode 700 and files mode
+600. To turn an annex off, industry removes its folder, pushes the set
+without it and runs `tehas update`. The update reads only the folders
+the set names and never follows a link. It refuses an annex whose
+folders or files are another account's, of another group or writable
+by group or others, that holds a link, a hard linked file, a device,
+fifo or socket, an entry whose name holds a control or hidden
+character, anything the layout does not name or a root the set has no
+record of, that lacks `key.pub`, or that holds over 1024 files or 64
+MiB under `plugin/`. The package reader refuses the whole annex too
+when a path holds a control or hidden character, when two paths are
+equal once case folded, and when an index differs from the files, as
+a half pushed root's does. A key, repository id, commit or package
+digest that differs from the set leaves the plugin standing `none`.
+Each refusal is a line of the update with its reason, and the update's
+exit does not change. A folder the set does not name is said and not
+read. `tehas plugin` lists each plugin of the set after those of
+`TEHAS_PLUGINS`, with its `annex` and no `url`: `ready` and `embedded`
+while it stands, `refused` and `none` with the reason otherwise. It
+reads the set and the folders each time it runs.
 
 ## The reference plugin: Floorplan
 

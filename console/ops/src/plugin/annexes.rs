@@ -10,11 +10,11 @@
 //! never by a path looked up again, and with no link followed, so what is
 //! judged is what is read. Owner, group, mode, type and link count are
 //! judged on that handle: an entry another account or another group owns
-//! or that group or others can write, a link, a hard linked file, and anything that is no regular file
-//! or folder (a device, fifo or socket, never opened for reading) refuse
-//! the annex. So do an entry whose name is not UTF-8 or holds a control
-//! or hidden character, never copied into the reason, a missing key, an
-//! entry the layout does not name, a
+//! or that group or others can write, a link, a hard linked file, and
+//! anything that is no regular file or folder (a device, fifo or socket,
+//! never opened for reading) refuse the annex. So do an entry whose name
+//! is not UTF-8 or holds a control or hidden character, never copied
+//! into the reason, a missing key, an entry the layout does not name, a
 //! plugin root the vouched entry has no record of, and over 1024 files or
 //! 64 MiB under one annex's `plugin/`. What is read goes whole to the
 //! package reader of core, under the vouched tag's release, and each
