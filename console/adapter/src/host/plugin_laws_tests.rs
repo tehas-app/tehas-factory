@@ -1,26 +1,40 @@
 //! The ports' laws and the recorded samples over the GitHub adapter plugin
 //! (#3326): the adapter host serves the plugin's component on its sockets,
-//! the component's `http` import is answered from the plugin's recorded
-//! GitHub exchanges, read only, and every law of `tehas_ports::laws` and
-//! every sample of `console/ports/samples/github` is asked through the
-//! served socket, one test per law group and one per sample file. The
-//! harness is a test module of the host, beside its replay law, so it can
-//! build the host's own data of a pass and still serve it over the host's
-//! sockets, with nothing of the host made public for it.
+//! every request of the component goes through the host's own gate, and
+//! the gate's wire is answered from the plugin's recorded GitHub
+//! exchanges, read only. Every law of `tehas_ports::laws` and every
+//! sample of `console/ports/samples/github` is asked through the served
+//! socket, one test per law group and one per sample file. The harness is
+//! a test module of the host, beside its replay law, so it can build the
+//! host's own data of a pass over a wire of its own and still serve it
+//! over the host's sockets, with nothing of the host made public for it.
 //!
 //! The component is not built here. `TEHAS_PLUGIN_GITHUB_WASM` names it,
-//! and `TEHAS_PLUGIN_GITHUB_RECORDED` names the plugin's `tests` directory,
+//! inside the plugin's release, whose `dist/routes.json` and
+//! `dist/operations.json` the host loads beside it; and
+//! `TEHAS_PLUGIN_GITHUB_RECORDED` names the plugin's `tests` directory,
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
 //! named, each test says so and passes, so the gate needs neither. With
 //! one named, each test prints one `score|` line per law or sample (pass,
 //! fail with what the law saw, or not run with why, and the requests the
 //! component asked) and fails if any law or sample it ran failed.
 //!
-//! A request the recordings hold is answered with the recording; any
-//! other is answered unavailable, nothing sent, and its line is kept as a
-//! miss. Nothing reaches a network. The recordings cannot change, so a
-//! law that moves the site between its reads (a rename, a move, a push)
-//! runs with that step left out.
+//! The table the gate begins each call with is the plugin's own route
+//! table as it ships, with the harness's own `methods` map beside it
+//! (`METHODS`): each read the plugin serves, by the shim's name of its
+//! port method, on the operations of its routes, with no credential, for
+//! the harness lends no token. The plugin's own map is a later release.
+//! One table and one served host stand for each repository a law or a
+//! sample names.
+//!
+//! A request the gate lets out is answered by the exchange of the
+//! recordings it equals whole: origin, method, path, query, and the body
+//! the host sends, its persisted text held to the exchange's sha256 and
+//! set aside. Any other is answered unavailable, nothing sent, and its
+//! line is kept as a miss; a request the gate refuses or holds is kept
+//! with the gate's reason. Nothing reaches a network. The recordings
+//! cannot change, so a law that moves the site between its reads (a
+//! rename, a move, a push) runs with that step left out.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -36,14 +50,18 @@ use tehas_adapter_api::bindings::tehas::adapter::{
     blobs as wb, http as wh, log as wl, outcome as w,
 };
 use tehas_adapter_api::blobs::{Files, Given};
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::{self, Unreached};
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::Adapter;
+use tehas_core::plugin::dist::{operations, routes};
 use tehas_ports::laws::{self, Law};
 use tehas_ports::*;
 use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Engine, ResourceLimiter, Store};
 
+use super::{Data, Table};
 use crate::config::Config;
 use crate::peer::Peer;
 
@@ -55,7 +73,58 @@ const WASM: &str = "TEHAS_PLUGIN_GITHUB_WASM";
 const RECORDED: &str = "TEHAS_PLUGIN_GITHUB_RECORDED";
 
 /// The project the recordings were taken against.
-const PROJECT: (&str, &str) = ("acme", "widget");
+const PROJECT: &str = "acme/widget";
+/// The project of the recorded releases.
+const RELEASES: &str = "tehas-app/tehas-rec-releases";
+
+/// The harness's own `methods` map, set beside the plugin's route table
+/// as it ships: each read the plugin serves at this release (its
+/// `SERVED_READS`), by the shim's name of the port method it answers, on
+/// the operations of its routes. Each asks no credential and makes no
+/// write: the harness lends no token, and a read writes nothing. The
+/// plugin's own map is a later release.
+const METHODS: [(&str, &[&str]); 29] = [
+    ("identity.me", &["Viewer"]),
+    ("tickets.notes", &["tickets.notes"]),
+    ("tickets.history", &["IssueEvents"]),
+    ("tickets.blockers", &["IssueBlockers"]),
+    ("tickets.parts", &["IssueParts"]),
+    ("tickets.recent", &["SearchIssues"]),
+    ("tickets.search", &["SearchIssues"]),
+    ("tickets.closed_since", &["ClosedSince"]),
+    ("tickets.kinds", &["IssueTypes"]),
+    ("tickets.marks", &["LabelsWithIds"]),
+    ("tickets.list", &["IssueList"]),
+    ("tickets.count", &["SearchCount"]),
+    ("tickets.several", &["IssuesWithClosers"]),
+    ("tickets.several_with_closers", &["IssuesWithClosers"]),
+    ("blueprints.search", &["SearchIssues"]),
+    ("blueprints.body_edits", &["BodiesHistory"]),
+    ("blueprints.body_edits_of", &["BodiesHistory"]),
+    ("blueprints.body_edits_together", &["BodiesHistory"]),
+    ("board.open_work", &["OpenWork"]),
+    ("board.as_blockers", &["ItemsWithState"]),
+    ("board.open_changes", &["BoardPulls", "BoardPullsFiles"]),
+    ("code-host.branch", &["Branch"]),
+    ("code-host.resolve_tag", &["OneTag"]),
+    ("code-host.tags", &["Tags"]),
+    ("code-host.branch_checks", &["BranchChecks"]),
+    ("code-host.releases", &["code_host.releases"]),
+    ("code-host.changed_files", &["BoardMoreFiles"]),
+    (
+        "code-host.changes",
+        &[
+            "PullsList",
+            "PullsListViewer",
+            "PullsByNumber",
+            "PullsByNumberViewer",
+        ],
+    ),
+    ("code-host.activity", &["PullEvents"]),
+];
+
+/// The line each set of scores begins with: the map is the harness's own.
+const MAP_LINE: &str = "score|map|the harness's own methods map, credential none (the plugin's own map is a later release)";
 
 // The recordings.
 
@@ -68,19 +137,83 @@ enum Form {
     Http,
 }
 
-/// A request as the recordings name it: origin id, method, filled path,
-/// joined query.
-type Key = (String, String, String, String);
+/// A request as the wire is handed it, keyed whole: the origin's id, the
+/// method, the path and the query as sent, and the body as JSON, with the
+/// sha256 of the persisted text the host sent in it set aside.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    origin: String,
+    method: String,
+    path: String,
+    query: String,
+    body: Option<serde_json::Value>,
+    text: Option<String>,
+}
 
-/// Every request the recordings answer, and where they are.
+impl Asked {
+    /// The key of a request the gate let out.
+    fn of(out: &Outgoing<'_>) -> Asked {
+        let mut text = None;
+        let body = out.body.map(|bytes| {
+            let mut body = serde_json::from_slice(bytes).unwrap_or_else(|_| {
+                serde_json::Value::String(String::from_utf8_lossy(bytes).to_string())
+            });
+            if let Some(serde_json::Value::String(t)) =
+                body.as_object_mut().and_then(|o| o.remove("query"))
+            {
+                text = Some(tehas_core::sum::sha256_hex(t.as_bytes()));
+            }
+            body
+        });
+        Asked {
+            origin: out.origin.to_string(),
+            method: out.method.to_string(),
+            path: out.url.path().to_string(),
+            query: out.url.query().unwrap_or_default().to_string(),
+            body,
+            text,
+        }
+    }
+
+    /// The request as a score line shows it: the body's operation alone,
+    /// or the whole body where `whole`.
+    fn shown(&self, whole: bool) -> String {
+        let mut line = format!("{} {} {}", self.method, self.origin, self.path);
+        if !self.query.is_empty() {
+            let _ = write!(line, "?{}", self.query);
+        }
+        match &self.body {
+            Some(b) if whole => {
+                let _ = write!(line, " {b}");
+            }
+            Some(b) => {
+                let name = b.get("operationName").and_then(|n| n.as_str());
+                let _ = write!(line, " {}", name.unwrap_or("(body)"));
+            }
+            None => {}
+        }
+        line
+    }
+}
+
+/// One exchange of the recordings: the request it answers, and where its
+/// answer is.
+struct Exchange {
+    asked: Asked,
+    recording: String,
+    form: Form,
+}
+
+/// Every exchange the recordings list, and where they are: only the
+/// exchanges of `exchanges.json` answer, each its own request alone.
 struct Book {
     root: Option<PathBuf>,
-    known: BTreeMap<Key, (String, Form)>,
+    exchanges: Vec<Exchange>,
 }
 
 impl Book {
     fn open(tests: Option<PathBuf>) -> Book {
-        let mut known = BTreeMap::new();
+        let mut exchanges = Vec::new();
         if let Some(tests) = &tests {
             let at = tests.join("replay/exchanges.json");
             let text = fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
@@ -92,69 +225,44 @@ impl Book {
                     Some("http") => Form::Http,
                     _ => Form::Body,
                 };
-                known.insert(
-                    (
-                        s(&x["outbound"]["origin"]),
-                        s(&x["outbound"]["method"]),
-                        s(&x["sent"]["path"]),
-                        s(&x["sent"]["query"]),
-                    ),
-                    (s(&x["recording"]), form),
-                );
+                let body = x.get("body").filter(|b| !b.is_null()).cloned();
+                exchanges.push(Exchange {
+                    asked: Asked {
+                        origin: s(&x["outbound"]["origin"]),
+                        method: s(&x["outbound"]["method"]),
+                        path: s(&x["sent"]["path"]),
+                        query: s(&x["sent"]["query"]),
+                        body,
+                        text: x["query_sha256"].as_str().map(str::to_string),
+                    },
+                    recording: s(&x["recording"]),
+                    form,
+                });
             }
         }
         Book {
             root: tests.map(|t| t.join("recorded")),
-            known,
+            exchanges,
         }
     }
 
-    /// The recording of a request: an exchange of `exchanges.json`; else
-    /// a whole recording under `anonymous/` named by its path and query,
-    /// as the plugin's transport names them; else an issue of the
-    /// project, as the factory's runner read `issue-<n>/`.
-    fn find(&self, key: &Key) -> Option<(PathBuf, Form)> {
+    /// The recording of the exchange that equals `asked` whole.
+    fn find(&self, asked: &Asked) -> Option<(PathBuf, Form)> {
         let root = self.root.as_ref()?;
-        if let Some((file, form)) = self.known.get(key) {
-            return Some((root.join(file), *form));
-        }
-        let (origin, method, path, query) = key;
-        if origin != "api" || method != "GET" {
-            return None;
-        }
-        let whole = if query.is_empty() {
-            path.trim_start_matches('/').to_string()
-        } else {
-            format!("{}?{query}", path.trim_start_matches('/'))
-        };
-        let named: String = whole
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let anonymous = root.join("anonymous").join(&named);
-        if anonymous.is_file() {
-            return Some((anonymous, Form::Http));
-        }
-        let issues = format!("/repos/{}/{}/issues/", PROJECT.0, PROJECT.1);
-        let rest = path.strip_prefix(&issues)?;
-        let (n, file) = match rest.split_once('/') {
-            None if query.is_empty() => (rest, "issue.json"),
-            Some((n, "events")) if query == "per_page=100" => (n, "events.json"),
-            _ => return None,
-        };
-        let at = root.join(format!("issue-{n}")).join(file);
-        at.is_file().then_some((at, Form::Body))
+        let x = self.exchanges.iter().find(|x| x.asked == *asked)?;
+        Some((root.join(&x.recording), x.form))
     }
 }
 
-/// The answer a recording holds.
-fn answer_of(at: &Path, form: Form) -> wh::Answer {
+/// The answer a recording holds, as the wire hands it to the gate.
+fn answer_of(at: &Path, form: Form) -> Incoming {
     let bytes = fs::read(at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
     match form {
-        Form::Body => wh::Answer {
+        Form::Body => Incoming {
             status: 200,
             headers: Vec::new(),
             body: bytes,
+            peer: None,
         },
         Form::Http => {
             let split = bytes
@@ -172,146 +280,135 @@ fn answer_of(at: &Path, form: Form) -> wh::Answer {
                 .filter_map(|l| l.split_once(':'))
                 .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_string()))
                 .collect();
-            wh::Answer {
+            Incoming {
                 status,
                 headers,
                 body: bytes.get(split + 4..).unwrap_or_default().to_vec(),
+                peer: None,
             }
         }
     }
 }
 
-// The replaying host.
+// The wire behind the host's gate.
 
-/// What the replay shares with the test: the instance it fills in, and
-/// each request it was asked, as a line.
-#[derive(Clone)]
-struct Shared {
+/// The requests every host of a test asked, in order, as lines: the
+/// wire's sends and the gate's refusals.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+    fn push(&self, line: String) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(line);
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    fn since(&self, from: usize) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())[from..].to_vec()
+    }
+}
+
+/// The gate's wire: a request the recordings hold is answered with the
+/// recording, any other unavailable with nothing sent.
+struct Recorded {
     book: Arc<Book>,
-    instance: Arc<Mutex<(String, String)>>,
-    asked: Arc<Mutex<Vec<String>>>,
+    log: Log,
 }
 
-/// The store's data of one pass: the replay in place of the host's gate.
-struct Replay {
-    shared: Shared,
-    files: Files,
-    limits: StoreLimits,
-    end: Option<At>,
-    made: bool,
-}
-
-impl Replay {
-    /// The filled path, or why it cannot be filled.
-    fn fill(&self, req: &wh::Outbound) -> Result<String, String> {
-        let (owner, repo) = self
-            .shared
-            .instance
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let mut parts = Vec::new();
-        for part in req.path.split('/') {
-            let Some(name) = part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) else {
-                parts.push(part.to_string());
-                continue;
-            };
-            parts.push(match name {
-                "owner" => owner.clone(),
-                "repo" => repo.clone(),
-                _ => req
-                    .args
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.clone())
-                    .ok_or_else(|| format!("{{{name}}} of {} is not filled", req.path))?,
-            });
-        }
-        Ok(parts.join("/"))
-    }
-}
-
-impl wh::Host for Replay {
-    fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
-        self.made = true;
-        let query = req
-            .query
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("&");
-        let (line, found) = match self.fill(&req) {
-            Err(why) => (format!("miss {} {} {why}", req.method, req.origin), None),
-            Ok(path) => {
-                let shown = if query.is_empty() {
-                    path.clone()
-                } else {
-                    format!("{path}?{query}")
-                };
-                let body = if req.body.is_some() { " (body)" } else { "" };
-                let key = (req.origin.clone(), req.method.clone(), path, query);
-                match self.shared.book.find(&key) {
-                    Some(found) if req.body.is_none() => (
-                        format!("hit {} {} {shown}", req.method, req.origin),
-                        Some(found),
-                    ),
-                    _ => (
-                        format!("miss {} {} {shown}{body}", req.method, req.origin),
-                        None,
-                    ),
-                }
+impl Wire for Recorded {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let asked = Asked::of(out);
+        match self.book.find(&asked) {
+            Some((at, form)) => {
+                self.log.push(format!("hit {}", asked.shown(false)));
+                Ok(answer_of(&at, form))
             }
-        };
-        self.shared
-            .asked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(line);
-        match found {
-            Some((at, form)) => Ok(answer_of(&at, form)),
-            None => Err(wh::Error::Unavailable(w::Sent::No)),
+            None => {
+                self.log.push(format!("miss {}", asked.shown(true)));
+                Err(Fault::Unavailable(Sent::No))
+            }
         }
     }
 }
 
-impl wb::Host for Replay {
+/// The store's data of one pass: the host's own, its gate sending through
+/// [`Recorded`], and the log of what the gate refused or held.
+struct Pass {
+    data: Data,
+    log: Log,
+}
+
+impl wh::Host for Pass {
+    fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        let mut named = format!("{} {} {}", req.method, req.origin, req.path);
+        let body = req.body.as_deref();
+        if let Some(b) = body.and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok()) {
+            let op = b.get("operation").and_then(|o| o.as_str());
+            let _ = write!(named, " {}", op.unwrap_or("(body)"));
+        }
+        let before = self.data.gate.records().len();
+        let out = wh::Host::request(&mut self.data, req);
+        let records = &self.data.gate.records()[before..];
+        for r in records {
+            let line = match r.decision {
+                Decision::Refused(rule) => format!("refused {rule:?} {named}"),
+                Decision::RefusedAfterSend(rule) => format!("refused after send {rule:?} {named}"),
+                Decision::Held => format!("held {named}"),
+                Decision::Answered | Decision::Failed(_) => continue,
+            };
+            self.log.push(line);
+        }
+        if let (true, Err(e)) = (records.is_empty(), &out) {
+            self.log.push(format!("unsent {e:?} {named}"));
+        }
+        out
+    }
+}
+
+impl wb::Host for Pass {
     fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
-        wb::Host::read(&mut self.files, file, at, len)
+        wb::Host::read(&mut self.data, file, at, len)
     }
 }
 
-impl wl::Host for Replay {
+impl wl::Host for Pass {
     fn log(&mut self, line: String) {
-        eprintln!("adapter: {line}");
+        wl::Host::log(&mut self.data, line);
     }
 }
 
-impl Given for Replay {
+impl Given for Pass {
     fn files(&mut self) -> &mut Files {
-        &mut self.files
+        self.data.files()
     }
 
-    fn bounded(&mut self, end: At, _call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
-        self.end = Some(end);
-        self.made = false;
+    fn bounded(&mut self, end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+        self.data.bounded(end, call);
     }
 
     fn made_request(&self) -> bool {
-        self.made
+        self.data.made_request()
+    }
+
+    fn remote_hosts(&self) -> Vec<String> {
+        self.data.remote_hosts()
     }
 
     fn ends_by(&self) -> Option<At> {
-        self.end
+        self.data.ends_by()
     }
 }
 
-impl AsMut<dyn ResourceLimiter> for Replay {
+impl AsMut<dyn ResourceLimiter> for Pass {
     fn as_mut(&mut self) -> &mut (dyn ResourceLimiter + 'static) {
-        &mut self.limits
+        self.data.as_mut()
     }
 }
 
-// The served host.
+// The served hosts.
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -344,17 +441,9 @@ fn temp() -> Temp {
     Temp(dir)
 }
 
-/// The adapter host serving the plugin's component, and the caller's site
-/// of the console's socket over it.
-struct Served {
-    _dir: Temp,
-    site: Arc<dyn Site>,
-    shared: Shared,
-}
-
 /// The engine, with its epoch ticker, the component and the linker of the
 /// world's imports: compiled once for every test of the run.
-type Compiled = (Engine, Arc<Component>, Arc<Linker<Replay>>);
+type Compiled = (Engine, Arc<Component>, Arc<Linker<Pass>>);
 
 fn compiled(wasm: &std::ffi::OsStr) -> &'static Compiled {
     static ONCE: OnceLock<Compiled> = OnceLock::new();
@@ -362,6 +451,7 @@ fn compiled(wasm: &std::ffi::OsStr) -> &'static Compiled {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
         config.epoch_interruption(true);
+        config.wasm_custom_page_sizes(false);
         let engine = Engine::new(&config).expect("the engine starts");
         let tick = engine.clone();
         std::thread::spawn(move || loop {
@@ -378,9 +468,56 @@ fn compiled(wasm: &std::ffi::OsStr) -> &'static Compiled {
     })
 }
 
-impl Served {
-    /// The host, or `None` with no component named.
-    fn start() -> Option<Served> {
+/// The plugin's route table as it ships, beside the component, with the
+/// harness's own [`METHODS`] map set in it, loaded by the host for the
+/// instance whose repository is `repository`.
+fn table(dist: &Path, repository: &str) -> Table {
+    let read = |name: &str| fs::read(dist.join(name));
+    let shipped = read(routes::ROUTES).expect("the plugin's route table reads");
+    let operations = read(operations::OPERATIONS).ok();
+    let mut all: serde_json::Value =
+        serde_json::from_slice(&shipped).expect("the plugin's route table is JSON");
+    let top = all.as_object_mut().expect("the route table is one object");
+    assert!(
+        !top.contains_key("methods"),
+        "the plugin's table names its own methods: the harness's map would stand over them"
+    );
+    let methods: serde_json::Map<String, serde_json::Value> = METHODS
+        .iter()
+        .map(|(method, ops)| {
+            let read = serde_json::json!({"credential": "none", "writes": 0, "operations": ops});
+            (method.to_string(), read)
+        })
+        .collect();
+    top.insert("methods".to_string(), methods.into());
+    Table::load(
+        all.to_string().as_bytes(),
+        operations.as_deref(),
+        None,
+        Some(repository),
+    )
+    .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// What every test of a run shares: the component, the plugin's release
+/// it ships in, the recordings, and the log of the test's hosts.
+struct Laws {
+    wasm: std::ffi::OsString,
+    dist: PathBuf,
+    book: Arc<Book>,
+    log: Log,
+}
+
+/// The adapter host serving the plugin's component for one repository,
+/// and the caller's site of the console's socket over it.
+struct Served {
+    _dir: Temp,
+    site: Arc<dyn Site>,
+}
+
+impl Laws {
+    /// The laws' setting, or `None` with no component named.
+    fn start() -> Option<Laws> {
         let Some(wasm) = std::env::var_os(WASM) else {
             eprintln!("skipped: {WASM} names no component");
             return None;
@@ -389,17 +526,29 @@ impl Served {
         if tests.is_none() {
             eprintln!("{RECORDED} is not set: the replay answers no request");
         }
-        let (engine, component, linker) = compiled(&wasm).clone();
-        let shared = Shared {
+        let dist = Path::new(&wasm)
+            .ancestors()
+            .find(|d| d.join(routes::ROUTES).is_file())
+            .unwrap_or_else(|| panic!("no {} beside the component", routes::ROUTES))
+            .to_path_buf();
+        Some(Laws {
+            wasm,
+            dist,
             book: Arc::new(Book::open(tests)),
-            instance: Arc::new(Mutex::new((PROJECT.0.into(), PROJECT.1.into()))),
-            asked: Arc::new(Mutex::new(Vec::new())),
-        };
+            log: Log::default(),
+        })
+    }
+
+    /// The host serving the component for `repository`, `owner/name`: one
+    /// table, one gate per pass sending through the recordings.
+    fn serve(&self, repository: &str) -> Served {
+        let (engine, component, linker) = compiled(&self.wasm).clone();
+        let table = Arc::new(table(&self.dist, repository));
         let dir = temp();
         let cfg = Config {
             id: "plugin".to_string(),
             sock_dir: dir.0.clone(),
-            component: PathBuf::from(&wasm),
+            component: PathBuf::from(&self.wasm),
             run: dir.0.clone(),
             peer: Peer {
                 login_uid: rustix::process::getuid().as_raw(),
@@ -408,19 +557,33 @@ impl Served {
                 group_gid: fs::metadata(&dir.0).expect("the directory").gid(),
             },
             group_text: String::new(),
-            repo: Some(format!("{}/{}", PROJECT.0, PROJECT.1)),
+            repo: Some(repository.to_string()),
         };
-        let made = shared.clone();
-        let _threads = super::bind_and_serve_with(&cfg, move |_: &_| {
-            let data = Replay {
-                shared: made.clone(),
-                files: Files::default(),
-                limits: StoreLimitsBuilder::new().build(),
-                end: None,
-                made: false,
+        let (book, log) = (self.book.clone(), self.log.clone());
+        let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {
+            let wire = Recorded {
+                book: book.clone(),
+                log: log.clone(),
             };
-            let store = Store::new(&engine, data);
-            match Adapter::new(store, &component, &linker, Arc::new(SameItem), None) {
+            let data = Data::with_wire(
+                "github",
+                "plugin",
+                Vec::new(),
+                Some(table.clone()),
+                Box::new(wire),
+                &[],
+                desk.clone(),
+            );
+            let made = data.map_err(|why| why.to_string()).and_then(|data| {
+                let pass = Pass {
+                    data,
+                    log: log.clone(),
+                };
+                let store = Store::new(&engine, pass);
+                Adapter::new(store, &component, &linker, Arc::new(SameItem), None)
+                    .map_err(|why| why.to_string())
+            });
+            match made {
                 Ok(adapter) => Arc::new(adapter) as Arc<dyn Site>,
                 Err(why) => Arc::new(Unreached {
                     why: format!("the component does not answer: {why}"),
@@ -429,31 +592,7 @@ impl Served {
         })
         .expect("the sockets bind");
         let site = operator::site_at(&dir.0, Socket::Console, Ok(None));
-        Some(Served {
-            _dir: dir,
-            site,
-            shared,
-        })
-    }
-
-    fn at(&self, owner: &str, repo: &str) {
-        *self
-            .shared
-            .instance
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = (owner.to_string(), repo.to_string());
-    }
-
-    fn asked(&self) -> usize {
-        self.shared
-            .asked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .len()
-    }
-
-    fn asked_since(&self, from: usize) -> Vec<String> {
-        self.shared.asked.lock().unwrap_or_else(|p| p.into_inner())[from..].to_vec()
+        Served { _dir: dir, site }
     }
 }
 
@@ -462,21 +601,22 @@ impl Served {
 /// One law's or sample's line.
 struct Score<'a> {
     group: &'static str,
-    host: &'a Served,
+    log: &'a Log,
     failed: Vec<String>,
 }
 
 impl<'a> Score<'a> {
-    fn new(group: &'static str, host: &'a Served) -> Self {
+    fn new(group: &'static str, laws: &'a Laws) -> Self {
+        eprintln!("\n{MAP_LINE}");
         Score {
             group,
-            host,
+            log: &laws.log,
             failed: Vec::new(),
         }
     }
 
     fn line(&mut self, name: &str, verdict: &str, what: &str, from: usize) {
-        let asked = self.host.asked_since(from);
+        let asked = self.log.since(from);
         let mut line = format!("score|{}|{name}|{verdict}|{what}|", self.group);
         let _ = write!(line, "asked {}", asked.len());
         for a in &asked {
@@ -492,7 +632,7 @@ impl<'a> Score<'a> {
 
     /// Run one law and keep its line.
     fn law(&mut self, name: &str, run: impl FnOnce() -> Law) {
-        let from = self.host.asked();
+        let from = self.log.len();
         match run() {
             Ok(()) => self.line(name, "pass", "", from),
             Err(e) => {
@@ -504,7 +644,7 @@ impl<'a> Score<'a> {
 
     /// A law this harness cannot run, and why.
     fn not_run(&mut self, name: &str, why: &str) {
-        let from = self.host.asked();
+        let from = self.log.len();
         self.line(name, "not run", why, from);
     }
 
@@ -515,7 +655,7 @@ impl<'a> Score<'a> {
         run: impl FnOnce() -> Got<T>,
         want: &Got<T>,
     ) {
-        let from = self.host.asked();
+        let from = self.log.len();
         let got = run();
         if got == *want {
             self.line(name, "pass", "", from);
@@ -668,9 +808,10 @@ const NO_LEDGER: &str = "(d) the law's subject is the core's Ledger, which no ad
 
 #[test]
 fn tickets_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("tickets", &host);
+    let mut score = Score::new("tickets", &laws);
     let t = || s.tickets(&full(), C);
     let tw = || s.ticket_writes(&full(), C);
     score.law("recent_is_newest_updated_first", || {
@@ -798,9 +939,10 @@ fn tickets_laws() {
 
 #[test]
 fn writes_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("writes", &host);
+    let mut score = Score::new("writes", &laws);
     score.law("a_write_is_idempotent_by_its_inputs", || {
         let mut writer = Writer {
             tickets: open!("writes", s.ticket_writes(&full(), C)),
@@ -820,15 +962,17 @@ fn writes_laws() {
 
 #[test]
 fn code_host_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
+    let releases = laws.serve(RELEASES);
     let s = host.site.as_ref();
-    let mut score = Score::new("code_host", &host);
+    let r = releases.site.as_ref();
+    let mut score = Score::new("code_host", &laws);
     let c = || s.code_host(&full(), C);
     let cw = || s.code_host_writes(&full(), C);
     let at = head();
-    host.at("tehas-app", "tehas-rec-releases");
     score.law("recent_tags_and_releases_are_newest_first", || {
-        let mut h = open!("code_host", c());
+        let mut h = open!("code_host", r.code_host(&full(), C));
         laws::code_host::recent_tags_and_releases_are_newest_first(
             h.as_mut(),
             n32(2),
@@ -837,14 +981,13 @@ fn code_host_laws() {
         )
     });
     score.law("the_marked_release_is_the_latest", || {
-        let mut h = open!("code_host", c());
+        let mut h = open!("code_host", r.code_host(&full(), C));
         laws::code_host::the_marked_release_is_the_latest(h.as_mut(), &tag("v1.1.0"))
     });
     score.law("a_release_gives_its_notes", || {
-        let mut h = open!("code_host", cw());
+        let mut h = open!("code_host", r.code_host_writes(&full(), C));
         laws::code_host::a_release_gives_its_notes(h.as_mut(), &tag("v1.1.0"), &tag("v1.0.0"))
     });
-    host.at(PROJECT.0, PROJECT.1);
     score.law("the_sites_way_merges_and_an_unknown_one_is_refused", || {
         let mut h = open!("code_host", cw());
         laws::code_host::the_sites_way_merges_and_an_unknown_one_is_refused(h.as_mut(), cn(20), &at)
@@ -975,9 +1118,10 @@ fn code_host_laws() {
 
 #[test]
 fn lists_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("lists", &host);
+    let mut score = Score::new("lists", &laws);
     score.law("past_the_bound_is_unread", || {
         let mut h = open!("lists", s.tickets(&full(), C));
         laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 3)
@@ -995,9 +1139,10 @@ fn lists_laws() {
 
 #[test]
 fn board_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("board", &host);
+    let mut score = Score::new("board", &laws);
     score.law("as_blockers_name_each_number", || {
         let mut h = open!("board", s.board(&full(), C));
         let n = |x| NonZeroU64::new(x).unwrap();
@@ -1034,9 +1179,10 @@ fn board_laws() {
 
 #[test]
 fn history_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("history", &host);
+    let mut score = Score::new("history", &laws);
     score.law("oldest_first", || {
         let mut h = open!("history", s.tickets(&full(), C));
         laws::history::oldest_first(h.as_mut(), &k(7))
@@ -1046,9 +1192,10 @@ fn history_laws() {
 
 #[test]
 fn blueprints_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("blueprints", &host);
+    let mut score = Score::new("blueprints", &laws);
     let bl = || s.blueprints(&full(), C);
     let bw = || s.blueprint_writes(&full(), C);
     score.law("attachments_in_a_text_are_the_blueprints", || {
@@ -1111,9 +1258,10 @@ fn blueprints_laws() {
 
 #[test]
 fn cites_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("cites", &host);
+    let mut score = Score::new("cites", &laws);
     score.law("a_link_is_the_items_own", || {
         let mut t = open!("cites", s.tickets(&full(), C));
         let mut bl = open!("cites", s.blueprints(&full(), C));
@@ -1136,9 +1284,10 @@ fn cites_laws() {
 
 #[test]
 fn marks_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("marks", &host);
+    let mut score = Score::new("marks", &laws);
     let ours = [Mark::Project(MarkName::new("bug").unwrap())];
     score.law("prepare_one_makes_the_mark_held", || {
         let mut h = open!("marks", s.ticket_writes(&full(), C));
@@ -1161,9 +1310,10 @@ fn marks_laws() {
 
 #[test]
 fn delta_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("delta", &host);
+    let mut score = Score::new("delta", &laws);
     score.law("a_change_comment_is_in_the_change_delta", || {
         let mut h = open!("delta", s.code_host_writes(&full(), C));
         let mut t = open!("delta", s.tickets(&full(), C));
@@ -1192,9 +1342,10 @@ fn delta_laws() {
 
 #[test]
 fn search_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("search", &host);
+    let mut score = Score::new("search", &laws);
     score.law("first_n_by_relevance", || {
         let mut h = open!("search", s.blueprints(&full(), C));
         laws::search::first_n_by_relevance(|n| h.search("alpha", Within::Titles, None, n), 3)
@@ -1222,9 +1373,10 @@ fn search_laws() {
 #[test]
 fn markers_laws() {
     use laws::markers::{self as m, Text};
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("markers", &host);
+    let mut score = Score::new("markers", &laws);
     let kind = MarkerKind::Blocked;
     macro_rules! body {
         ($name:literal, |$at:ident| $law:expr) => {
@@ -1294,9 +1446,10 @@ fn markers_laws() {
 
 #[test]
 fn scopes_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("scopes", &host);
+    let mut score = Score::new("scopes", &laws);
     let by = |scope| Actor::Ours(scope);
     let head = head();
     score.law("an_agent_makes_no_file_write_and_no_push", || {
@@ -1391,10 +1544,10 @@ fn scopes_laws() {
 
 #[test]
 fn anonymous_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(RELEASES);
     let s = host.site.as_ref();
-    let mut score = Score::new("anonymous", &host);
-    host.at("tehas-app", "tehas-rec-releases");
+    let mut score = Score::new("anonymous", &laws);
     score.law("reads_public_releases_and_writes_nothing", || {
         laws::anonymous::reads_public_releases_and_writes_nothing(
             s,
@@ -1410,9 +1563,10 @@ fn anonymous_laws() {
 
 #[test]
 fn pin_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("pin", &host);
+    let mut score = Score::new("pin", &laws);
     score.law("facts_give_the_projects_id", || {
         let mut h = open!("pin", s.code_host(&full(), C));
         laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("R_widget"))
@@ -1434,9 +1588,10 @@ fn pin_laws() {
 
 #[test]
 fn identity_laws() {
-    let Some(host) = Served::start() else { return };
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    let mut score = Score::new("identity", &host);
+    let mut score = Score::new("identity", &laws);
     score.law("an_accounts_spellings_fold_to_one_login", || {
         let mut h = open!("identity", s.identity(&full(), C));
         laws::identity::an_accounts_spellings_fold_to_one_login(
@@ -1477,8 +1632,8 @@ fn identity_laws() {
 
 #[test]
 fn health_laws() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("health", &host);
+    let Some(laws) = Laws::start() else { return };
+    let mut score = Score::new("health", &laws);
     for name in [
         "held_calls_raise_no_recovered",
         "a_held_read_raises_no_recovered",
@@ -1494,8 +1649,8 @@ fn health_laws() {
 
 #[test]
 fn ledger_laws() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("ledger", &host);
+    let Some(laws) = Laws::start() else { return };
+    let mut score = Score::new("ledger", &laws);
     for name in [
         "a_budget_is_read_back",
         "an_unkept_state_is_healthy",
@@ -1536,16 +1691,27 @@ fn samples<T: for<'de> Deserialize<'de>>(file: &str) -> Vec<T> {
     serde_json::from_value(all).unwrap_or_else(|e| panic!("{}: {e}", at.display()))
 }
 
-/// The instance a sample's project names: `owner/repo`, or a bare name
-/// the factory's runner gave a fixture of its own, kept as the repo.
-fn instance(host: &Served, project: Option<&str>) {
-    match project.and_then(|p| p.split_once('/')) {
-        Some((owner, repo)) => host.at(owner, repo),
-        None => match project {
-            Some(name) => host.at("tehas-sample", name),
-            None => host.at(PROJECT.0, PROJECT.1),
-        },
+/// The repository a sample's project names: `owner/repo`, or a bare name
+/// the factory's runner gave a fixture of its own, under an owner of the
+/// harness's; the recorded project where it names none.
+fn repository(project: Option<&str>) -> String {
+    match project {
+        Some(p) if p.contains('/') => p.to_string(),
+        Some(name) => format!("tehas-sample/{name}"),
+        None => PROJECT.to_string(),
     }
+}
+
+/// One served host for each repository of `all`.
+fn hosts(laws: &Laws, all: impl Iterator<Item = String>) -> BTreeMap<String, Served> {
+    let mut hosts = BTreeMap::new();
+    for repository in all {
+        if let std::collections::btree_map::Entry::Vacant(at) = hosts.entry(repository) {
+            let host = laws.serve(at.key());
+            at.insert(host);
+        }
+    }
+    hosts
 }
 
 #[derive(Deserialize)]
@@ -1560,13 +1726,12 @@ struct Search {
 
 #[test]
 fn samples_blueprints_search() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/blueprints-search", &host);
-    for (i, x) in samples::<Search>("blueprints-search.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, None);
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<Search>("blueprints-search.json");
+    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
+    let mut score = Score::new("samples/blueprints-search", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(None)];
         let got = || {
             host.site
                 .blueprints(&x.actor, C)
@@ -1588,13 +1753,12 @@ struct OpenChanges {
 
 #[test]
 fn samples_board_open_changes() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/board-open-changes", &host);
-    for (i, x) in samples::<OpenChanges>("board-open-changes.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, None);
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<OpenChanges>("board-open-changes.json");
+    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
+    let mut score = Score::new("samples/board-open-changes", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(None)];
         let got = || {
             host.site
                 .board(&x.actor, C)
@@ -1616,13 +1780,12 @@ struct Activity {
 
 #[test]
 fn samples_code_host_activity() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/code-host-activity", &host);
-    for (i, x) in samples::<Activity>("code-host-activity.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, Some(&x.project));
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<Activity>("code-host-activity.json");
+    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
+    let mut score = Score::new("samples/code-host-activity", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(Some(&x.project))];
         let got = || {
             host.site
                 .code_host(&x.actor, C)
@@ -1643,13 +1806,12 @@ struct BranchSample {
 
 #[test]
 fn samples_code_host_branch() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/code-host-branch", &host);
-    for (i, x) in samples::<BranchSample>("code-host-branch.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, Some(&x.project));
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<BranchSample>("code-host-branch.json");
+    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
+    let mut score = Score::new("samples/code-host-branch", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(Some(&x.project))];
         let got = || {
             host.site
                 .code_host(&x.actor, C)
@@ -1671,13 +1833,12 @@ struct Changes {
 
 #[test]
 fn samples_code_host_changes() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/code-host-changes", &host);
-    for (i, x) in samples::<Changes>("code-host-changes.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, Some(&x.project));
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<Changes>("code-host-changes.json");
+    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
+    let mut score = Score::new("samples/code-host-changes", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(Some(&x.project))];
         let got = || {
             host.site
                 .code_host(&x.actor, C)
@@ -1699,13 +1860,12 @@ struct ChecksSample {
 
 #[test]
 fn samples_code_host_checks() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/code-host-checks", &host);
-    for (i, x) in samples::<ChecksSample>("code-host-checks.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, Some(&x.project));
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<ChecksSample>("code-host-checks.json");
+    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
+    let mut score = Score::new("samples/code-host-checks", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(Some(&x.project))];
         let got = || {
             host.site
                 .code_host(&x.actor, C)
@@ -1725,13 +1885,12 @@ struct FactsSample {
 
 #[test]
 fn samples_code_host_facts() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/code-host-facts", &host);
-    for (i, x) in samples::<FactsSample>("code-host-facts.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, Some(&x.project));
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<FactsSample>("code-host-facts.json");
+    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
+    let mut score = Score::new("samples/code-host-facts", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(Some(&x.project))];
         let got = || host.site.code_host(&x.actor, C).and_then(|mut h| h.facts());
         score.sample(&format!("{i} {}", x.project), got, &x.answer);
     }
@@ -1749,13 +1908,12 @@ struct History {
 
 #[test]
 fn samples_tickets_history() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/tickets-history", &host);
-    for (i, x) in samples::<History>("tickets-history.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, None);
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<History>("tickets-history.json");
+    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
+    let mut score = Score::new("samples/tickets-history", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(None)];
         let got = || {
             host.site
                 .tickets(&x.actor, C)
@@ -1775,13 +1933,12 @@ struct Labels {
 
 #[test]
 fn samples_tickets_labels() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/tickets-labels", &host);
-    for (i, x) in samples::<Labels>("tickets-labels.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, None);
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<Labels>("tickets-labels.json");
+    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
+    let mut score = Score::new("samples/tickets-labels", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(None)];
         let got = || {
             host.site.tickets(&x.actor, C).and_then(|mut h| {
                 h.several(std::slice::from_ref(&x.ticket))
@@ -1803,13 +1960,12 @@ struct Marks {
 
 #[test]
 fn samples_tickets_marks() {
-    let Some(host) = Served::start() else { return };
-    let mut score = Score::new("samples/tickets-marks", &host);
-    for (i, x) in samples::<Marks>("tickets-marks.json")
-        .into_iter()
-        .enumerate()
-    {
-        instance(&host, None);
+    let Some(laws) = Laws::start() else { return };
+    let all = samples::<Marks>("tickets-marks.json");
+    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
+    let mut score = Score::new("samples/tickets-marks", &laws);
+    for (i, x) in all.into_iter().enumerate() {
+        let host = &hosts[&repository(None)];
         let got = || {
             host.site.tickets(&x.actor, C).and_then(|mut h| {
                 h.ticket(&x.ticket, Depth::Cut { notes: 0 }, None)
@@ -1821,8 +1977,9 @@ fn samples_tickets_marks() {
     score.end();
 }
 
-/// The replay finds every exchange the plugin's recordings list, and each
-/// answer reads: a law that asks a recorded request is answered by it.
+/// The replay finds every exchange the plugin's recordings list by its
+/// own request whole, and each answer reads: a law that asks a recorded
+/// request is answered by it.
 #[test]
 fn the_replay_answers_every_recorded_exchange() {
     let Some(tests) = std::env::var_os(RECORDED).map(PathBuf::from) else {
@@ -1830,9 +1987,13 @@ fn the_replay_answers_every_recorded_exchange() {
         return;
     };
     let book = Book::open(Some(tests));
-    assert!(!book.known.is_empty(), "the recordings list no exchange");
-    for (key, (file, _)) in &book.known {
-        let (at, form) = book.find(key).unwrap_or_else(|| panic!("{key:?}"));
+    assert!(
+        !book.exchanges.is_empty(),
+        "the recordings list no exchange"
+    );
+    for x in &book.exchanges {
+        let file = &x.recording;
+        let (at, form) = book.find(&x.asked).unwrap_or_else(|| panic!("{file}"));
         let answer = answer_of(&at, form);
         assert!(
             (200..300).contains(&answer.status),
