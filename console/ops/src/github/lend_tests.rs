@@ -191,6 +191,47 @@ fn a_slow_mint_does_not_hold_up_a_lend_of_the_kept_token() {
     assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_b");
 }
 
+/// Of two mints that race, the token that lasts longer is kept, whichever
+/// answers last: a slow older mint's answer does not replace it. Each lend
+/// gets the token its own mint gave.
+#[test]
+fn of_two_racing_mints_the_longer_lived_token_is_kept() {
+    let (asked, first_asked) = mpsc::channel();
+    let asked = Mutex::new(asked);
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let calls = Arc::new(AtomicU32::new(0));
+    let n = calls.clone();
+    let narrowing = Narrowing::of("acme/widget", Caller::AdapterRead, false).unwrap();
+    let minted = Arc::new(Minted::new(
+        narrowing,
+        Box::new(move |_: &Narrowing| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                asked.lock().unwrap().send(()).unwrap();
+                released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the newer mint answered");
+                return answer("ghs_old", 660).map(String::into_bytes);
+            }
+            answer("ghs_new", 3600).map(String::into_bytes)
+        }),
+    ));
+    let slow = {
+        let minted = minted.clone();
+        thread::spawn(move || minted.lend())
+    };
+    first_asked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the older mint was asked");
+    assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_new");
+    release.send(()).unwrap();
+    assert_eq!(slow.join().unwrap().unwrap().secret.expose(), "ghs_old");
+    assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_new");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 /// A lender with no settings to mint from is none: the program then
 /// connects lending nothing, and no request needs a token it lacks.
 #[test]
