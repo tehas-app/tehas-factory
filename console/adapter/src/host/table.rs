@@ -28,6 +28,10 @@ const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
 /// the host sets it.
 const PERSISTED_BODY: u32 = 20480;
 
+/// The GraphQL endpoint: a graphql route is a POST to it alone, so the
+/// operation and the instance's variables are all a request can carry.
+const ENDPOINT: &str = "/graphql";
+
 /// A port call's typed values by name: one value, or none for a null,
 /// for an argument or a field of the intent; every value for a list.
 type Values<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
@@ -428,8 +432,8 @@ fn account_key(key: &str) -> bool {
 /// account (`account_key`) is refused: the adapter gives its value. On
 /// every kind of route the first segment is a plain literal. A rest route
 /// is under `/repos/` of the instance's repository alone (`under_repos`);
-/// a graphql route's path is all literal; a sink's path is held by
-/// `sink_path`.
+/// a graphql route is a POST to the endpoint alone, its path compared
+/// exactly; a sink's path is held by `sink_path`.
 fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
     let path = r.path.as_deref().unwrap_or_default();
     let segments: Vec<&str> = path.split('/').collect();
@@ -473,9 +477,9 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
             true => Ok(()),
             false => refused("a rest path is under /repos/ of the instance's repository alone, each place its own word"),
         },
-        routes::RouteKind::Graphql => match segments.iter().all(|s| plain(s)) {
+        routes::RouteKind::Graphql => match r.method == Some(routes::Method::Post) && path == ENDPOINT {
             true => Ok(()),
-            false => refused("a persisted route's path is all literal, so the instance's repository is all it can name"),
+            false => refused("a persisted route is a POST to the endpoint alone, so the instance's repository is all it can name"),
         },
         routes::RouteKind::Sink => sink_path(&segments, repository, &instance)
             .map_or(Ok(()), refused),
