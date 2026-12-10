@@ -1,11 +1,23 @@
 //! The laws of the client toward an upstream: its settings and
-//! credentials, read at start and failing closed, and the client it
-//! builds, read back.
+//! credentials, read at start and failing closed, the client it builds,
+//! read back, and the wire against a fake upstream on loopback.
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{DistinguishedName, HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
+use tehas_adapter_api::bindings::tehas::adapter::http::{Error as WError, Host as _, Outbound};
+use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
+use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
+use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire};
+use tehas_adapter_api::http::Gate;
+use tehas_ports::{At, Secret, Sent, Token};
 
 use super::*;
 
@@ -443,4 +455,887 @@ fn a_client_certificate_outside_its_dates_loads() {
 /// past their dates and the long lived ones within them.
 fn year_2200() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(7_258_118_400)
+}
+
+
+/// The upstream's name in the laws, as the setting and core both write it.
+const NAME: &str = "upstream.test";
+
+/// The answers the laws' upstream gives, by name: a status is never
+/// written as a number in a law.
+const FINE: u16 = 200;
+const FOUND: u16 = 302;
+const FORM: u16 = 400;
+const DESTINATION: u16 = 403;
+const GATEWAY: u16 = 502;
+const UNSERVED: u16 = 503;
+const LATE: u16 = 504;
+const GOING: u16 = 100;
+const SWITCH: u16 = 101;
+
+/// The loopback address the fake upstream listens on.
+const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+/// A fixture's pin, as the verifier keeps it.
+fn pin(name: &str) -> [u8; 32] {
+    pins(&spki(name)).expect("a fixture's pin reads")[0]
+}
+
+/// A clock that reads today.
+fn today() -> SystemTime {
+    SystemTime::now()
+}
+
+/// The upstream of the laws: `NAME` on `port`, pinning the keys of the
+/// fixtures `pinned`, the factory's client certificate the fixture
+/// `client`, its dates read by `clock`.
+fn upstream_on(port: u16, pinned: &[&str], client: &str, clock: fn() -> SystemTime) -> Upstream {
+    build(
+        NAME.to_string(),
+        port,
+        pinned.iter().map(|p| pin(p)).collect(),
+        &fixture(&format!("{client}.pem")),
+        &fixture(&format!("{client}-key.pem")),
+        clock,
+    )
+    .expect("the laws' upstream builds")
+}
+
+/// A test only verifier of the factory's client certificate, in the
+/// upstream's own shape: one of the pinned keys, or the handshake fails.
+#[derive(Debug)]
+struct ClientPins(Vec<[u8; 32]>, WebPkiSupportedAlgorithms);
+
+impl ClientCertVerifier for ClientPins {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        match leaf_of(end_entity) {
+            Some((pin, _)) if self.0.contains(&pin) => Ok(ClientCertVerified::assertion()),
+            _ => Err(Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            )),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.1)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.1)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.1.supported_schemes()
+    }
+}
+
+/// How the fake upstream's TLS is set.
+#[derive(Clone, Copy)]
+struct Side {
+    /// The fixture of its certificate and key.
+    cert: &'static str,
+    /// TLS 1.2 alone, or 1.3 and 1.2.
+    tls12_only: bool,
+    /// Whether it picks `http/1.1`.
+    alpn: bool,
+    /// Whether it issues tickets and takes early data.
+    tickets: bool,
+}
+
+/// The upstream on key a, as it is set.
+const A: Side = Side {
+    cert: "upstream-a",
+    tls12_only: false,
+    alpn: true,
+    tickets: false,
+};
+
+fn server_tls(side: Side) -> Arc<ServerConfig> {
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let versions: &[&'static rustls::SupportedProtocolVersion] = if side.tls12_only {
+        &[&rustls::version::TLS12]
+    } else {
+        &[&rustls::version::TLS13, &rustls::version::TLS12]
+    };
+    let chain = CertificateDer::pem_slice_iter(&fixture(&format!("{}.pem", side.cert)))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("a certificate");
+    let key = PrivateKeyDer::from_pem_slice(&fixture(&format!("{}-key.pem", side.cert)))
+        .expect("a key");
+    let clients = Arc::new(ClientPins(
+        vec![pin("client-long"), pin("client-short")],
+        provider.signature_verification_algorithms,
+    ));
+    let mut tls = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
+        .expect("the versions")
+        .with_client_cert_verifier(clients)
+        .with_single_cert(chain, key)
+        .expect("the server's certificate");
+    if side.alpn {
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    }
+    if side.tickets {
+        tls.ticketer = aws_lc_rs::Ticketer::new().expect("a ticketer");
+        tls.send_tls13_tickets = 2;
+        tls.max_early_data_size = 16 << 10;
+    }
+    Arc::new(tls)
+}
+
+/// What the fake upstream does once it has read a request.
+#[derive(Clone)]
+enum Act {
+    /// Answers these bytes and closes.
+    Answer(Vec<u8>),
+    /// Answers these bytes one at a time, this far apart.
+    Slow(Vec<u8>, Duration),
+    /// Resets the connection.
+    Reset,
+}
+
+/// One connection the fake upstream took: the bytes it read off the
+/// socket, the ClientHello first; the request it decrypted; and the kind
+/// of its handshake, where one finished.
+#[derive(Clone, Default)]
+struct Conn {
+    raw: Vec<u8>,
+    plain: Vec<u8>,
+    kind: Option<HandshakeKind>,
+}
+
+/// The fake upstream: a loopback listener, and what it saw.
+struct Fake {
+    port: u16,
+    accepts: Arc<AtomicU32>,
+    conns: Arc<Mutex<Vec<Arc<Mutex<Conn>>>>>,
+}
+
+impl Fake {
+    fn accepts(&self) -> u32 {
+        self.accepts.load(Ordering::SeqCst)
+    }
+
+    /// The connections it took, as each stands now.
+    fn conns(&self) -> Vec<Conn> {
+        // A connection's thread may still be closing: wait for it a little.
+        std::thread::sleep(Duration::from_millis(100));
+        self.conns
+            .lock()
+            .expect("one lock")
+            .iter()
+            .map(|c| c.lock().expect("one lock").clone())
+            .collect()
+    }
+
+    /// The application bytes it read, over every connection.
+    fn plain(&self) -> Vec<u8> {
+        self.conns().into_iter().flat_map(|c| c.plain).collect()
+    }
+}
+
+/// A socket that keeps every byte read off it.
+struct Tap {
+    tcp: TcpStream,
+    conn: Arc<Mutex<Conn>>,
+}
+
+impl Read for Tap {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.tcp.read(buf)?;
+        self.conn
+            .lock()
+            .expect("one lock")
+            .raw
+            .extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+}
+
+impl Write for Tap {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+/// The end of a request's head in `bytes`, and the length of its body.
+fn request_end(bytes: &[u8]) -> Option<usize> {
+    let end = bytes.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some(end + length)
+}
+
+/// A fake upstream on `HERE` and a port of its own, set as `side`, that
+/// takes one connection per act and answers each by it.
+fn fake(side: Side, acts: Vec<Act>) -> Fake {
+    let listener = TcpListener::bind((HERE, 0)).expect("a loopback port");
+    fake_on(listener, side, acts)
+}
+
+fn fake_on(listener: TcpListener, side: Side, acts: Vec<Act>) -> Fake {
+    let port = listener.local_addr().expect("an address").port();
+    let tls = server_tls(side);
+    let accepts = Arc::new(AtomicU32::new(0));
+    let conns: Arc<Mutex<Vec<Arc<Mutex<Conn>>>>> = Arc::new(Mutex::new(Vec::new()));
+    let (counted, kept) = (accepts.clone(), conns.clone());
+    std::thread::spawn(move || {
+        for act in acts {
+            let Ok((tcp, _)) = listener.accept() else {
+                return;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            let conn = Arc::new(Mutex::new(Conn::default()));
+            kept.lock().expect("one lock").push(conn.clone());
+            let tls = tls.clone();
+            std::thread::spawn(move || serve(tcp, tls, act, conn));
+        }
+    });
+    Fake {
+        port,
+        accepts,
+        conns,
+    }
+}
+
+fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>>) {
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
+    let Ok(server) = ServerConnection::new(tls) else {
+        return;
+    };
+    let mut stream = StreamOwned::new(
+        server,
+        Tap {
+            tcp,
+            conn: conn.clone(),
+        },
+    );
+    let mut plain: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 16 << 10];
+    loop {
+        if request_end(&plain).is_some_and(|end| plain.len() >= end) {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                plain.extend_from_slice(&buf[..n]);
+                conn.lock().expect("one lock").plain = plain.clone();
+            }
+        }
+    }
+    conn.lock().expect("one lock").kind = stream.conn.handshake_kind();
+    match act {
+        Act::Answer(bytes) => {
+            let _ = stream.write_all(&bytes);
+            stream.conn.send_close_notify();
+            let _ = stream.flush();
+        }
+        Act::Slow(bytes, gap) => {
+            for b in bytes {
+                if stream.write_all(&[b]).and_then(|()| stream.flush()).is_err() {
+                    return;
+                }
+                std::thread::sleep(gap);
+            }
+        }
+        Act::Reset => {
+            let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
+        }
+    }
+}
+
+/// An answer of `status` with `headers` and `body`, framed by its length.
+fn answer_bytes(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 {status} x\r\n").into_bytes();
+    for (k, v) in headers {
+        out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("content-length: {}\r\n\r\n", body.len()).as_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// A plain answer of `FINE`.
+fn fine() -> Act {
+    Act::Answer(answer_bytes(FINE, &[("content-type", "text/plain")], b"fine"))
+}
+
+/// One request as a law writes it; the wire's `Outgoing` is made of it.
+#[derive(Clone)]
+struct Spec {
+    method: &'static str,
+    url: String,
+    headers: Vec<(String, String)>,
+    /// The person's token, in the class `Person`.
+    token: Option<String>,
+    body: Option<Vec<u8>>,
+    /// How long the wire may take.
+    wait: Duration,
+    answer: u32,
+    class: Credential,
+    call: String,
+    /// The wall clock deadline; `wait` from now where None.
+    until: Option<SystemTime>,
+    request: Option<[u8; 16]>,
+    bound: Option<Vec<(String, String)>>,
+    resolved: Vec<(String, Vec<IpAddr>)>,
+}
+
+/// A GET of no credential, resolved to the fake upstream on `HERE`.
+fn spec() -> Spec {
+    Spec {
+        method: "GET",
+        url: "https://api.example.com/items".to_string(),
+        headers: Vec::new(),
+        token: None,
+        body: None,
+        wait: Duration::from_secs(10),
+        answer: 1 << 20,
+        class: Credential::None,
+        call: "tickets.list".to_string(),
+        until: None,
+        request: Some(std::array::from_fn(|i| i as u8)),
+        bound: None,
+        resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
+    }
+}
+
+/// `spec` sent through `up`.
+fn send(up: &mut Upstream, spec: &Spec) -> Result<Incoming, Fault> {
+    let url = spec.url.parse().expect("the law's URL parses");
+    let token = spec
+        .token
+        .as_ref()
+        .map(|t| Token::new(Secret::new(t.as_str()), At::new(i64::MAX / 2)));
+    let out = Outgoing {
+        origin: "api",
+        method: spec.method,
+        url: &url,
+        headers: &spec.headers,
+        credential: token.as_ref(),
+        body: spec.body.as_deref(),
+        deadline: Instant::now() + spec.wait,
+        answer: spec.answer,
+        class: spec.class,
+        call: &spec.call,
+        until: spec.until.unwrap_or_else(|| SystemTime::now() + spec.wait),
+        request: spec.request.as_ref(),
+        bound: spec.bound.as_deref(),
+        resolved: &spec.resolved,
+    };
+    up.send(&out)
+}
+
+/// What came back, its body as text.
+fn body_of(got: &Incoming) -> String {
+    String::from_utf8_lossy(&got.body).into_owned()
+}
+
+/// Keys that give the call a stamp, and keep every cause they are told.
+struct FakeKeys {
+    stamp: Stamp,
+    failed: Vec<Cause>,
+}
+
+impl Keys for FakeKeys {
+    fn factory(&mut self, _call: &str, _by: Instant) -> Option<Token> {
+        None
+    }
+    fn secret_in(&self, _bytes: &[u8]) -> bool {
+        false
+    }
+    fn stamp(&self) -> Stamp {
+        self.stamp.clone()
+    }
+    fn failed(&mut self, cause: Cause) {
+        self.failed.push(cause);
+    }
+}
+
+/// A gate on `up`, with a call of no credential begun whose stamp
+/// resolves the upstream's name to `HERE`: a GET of `/items` and a write
+/// of `/items` on `https://api.example.com`.
+fn gate_on(up: Upstream) -> Gate<Upstream, FakeKeys> {
+    let grant = Grant::new(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            false,
+            &["GET", "POST"],
+            Body::Bounded(4096),
+        )
+        .expect("an exact origin")],
+        &[],
+        &[],
+    )
+    .expect("the grant is kept");
+    let route = |method: &str, write: bool| Route {
+        origin: "api".to_string(),
+        method: method.to_string(),
+        path: "/items".to_string(),
+        vars: Vec::new(),
+        query: Vec::new(),
+        body: write.then_some(1024),
+        write,
+        idempotent: !write,
+        persisted: None,
+    };
+    let keys = FakeKeys {
+        stamp: Stamp {
+            request: Some([7; 16]),
+            bound: None,
+            resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
+        },
+        failed: Vec::new(),
+    };
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-test",
+        None,
+        grant,
+        Limits::default(),
+        up,
+        keys,
+    );
+    g.begin(
+        Call {
+            method: "tickets.list".to_string(),
+            credential: Credential::None,
+            routes: vec![route("GET", false), route("POST", true)],
+            writes: 2,
+        },
+        Instant::now() + Duration::from_secs(30),
+        None,
+    )
+    .expect("the call begins");
+    g
+}
+
+fn outbound(method: &str) -> Outbound {
+    Outbound {
+        origin: "api".to_string(),
+        method: method.to_string(),
+        path: "/items".to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: (method == "POST").then(|| b"{}".to_vec()),
+    }
+}
+
+fn last(g: &Gate<Upstream, FakeKeys>) -> Decision {
+    g.records().last().expect("a record").decision
+}
+
+/// 5.2: either pin of a rotation's set is taken: the upstream on its
+/// current key answers, and on its next key answers too.
+#[test]
+fn either_pin_of_the_set_is_taken() {
+    for cert in ["upstream-a", "upstream-b"] {
+        let f = fake(Side { cert, ..A }, vec![fine()]);
+        let mut up = upstream_on(f.port, &["upstream-a", "upstream-b"], "client-long", today);
+        let got = send(&mut up, &spec()).unwrap_or_else(|e| panic!("{cert} answers: {e:?}"));
+        assert_eq!(got.status, FINE, "{cert}");
+        assert_eq!(body_of(&got), "fine");
+        assert_eq!(got.peer, Some(IpAddr::V4(HERE)));
+    }
+}
+
+/// 5.2: an upstream that moved to its next key before the set named it
+/// is held: the step came out of order.
+#[test]
+fn a_step_out_of_rotation_order_holds() {
+    let f = fake(Side { cert: "upstream-b", ..A }, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)));
+    assert!(f.plain().is_empty(), "no byte of the request left");
+}
+
+/// 5.2: a key in no pinned set holds the call before its first byte,
+/// and through the gate the adapter is told unavailable, sent no, the
+/// record says why and core is told the cause.
+#[test]
+fn a_wrong_pin_is_key_mismatch_sent_no() {
+    let f = fake(Side { cert: "upstream-c", ..A }, vec![fine(), fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a", "upstream-b"], "client-long", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)));
+    let mut g = gate_on(up);
+    let got = g.request(outbound("GET")).map(|_| ());
+    assert_eq!(got, Err(WError::Unavailable(WSent::No)));
+    assert_eq!(
+        last(&g),
+        Decision::Failed(Fault::Upstream(Sent::No, Cause::KeyMismatch))
+    );
+    assert_eq!(g.keys().failed, vec![Cause::KeyMismatch]);
+    assert!(f.plain().is_empty(), "no application byte left");
+}
+
+/// A pinned key on a certificate for another name is refused: the pin
+/// and the name are both the upstream's.
+#[test]
+fn a_pinned_key_for_another_name_is_refused() {
+    let f = fake(Side { cert: "upstream-elsewhere", ..A }, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-elsewhere"], "client-long", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)));
+    assert!(f.plain().is_empty());
+}
+
+/// The upstream's certificate past its dates is refused, though its key
+/// is pinned.
+#[test]
+fn an_upstream_certificate_out_of_its_dates_is_refused() {
+    let f = fake(Side { cert: "upstream-short", ..A }, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-short"], "client-long", year_2200);
+    // The deadline on the same clock: an hour past 2200.
+    let s = Spec {
+        until: Some(year_2200() + Duration::from_secs(3600)),
+        ..spec()
+    };
+    let got = send(&mut up, &s).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)));
+    assert!(f.plain().is_empty());
+}
+
+/// 10.7: the factory's client certificate past its dates holds every
+/// call before a connection is opened.
+#[test]
+fn an_expired_client_certificate_holds_before_connect() {
+    let f = fake(A, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-short", year_2200);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(
+        got,
+        Err(Fault::Upstream(Sent::No, Cause::CertificateExpired))
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(f.accepts(), 0, "no connection was opened");
+}
+
+/// A client certificate the upstream does not pin is refused: under TLS
+/// 1.3 the upstream says so after the client's last handshake message,
+/// when the request may have left, and under TLS 1.2 before it.
+#[test]
+fn a_client_the_upstream_does_not_pin_is_refused() {
+    let f = fake(A, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-other", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(
+        got,
+        Err(Fault::Upstream(Sent::Maybe, Cause::CertificateRefused))
+    );
+    let f = fake(
+        Side {
+            tls12_only: true,
+            ..A
+        },
+        vec![fine()],
+    );
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-other", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::CertificateRefused)));
+}
+
+/// The extensions of a ClientHello, by type, from the first record of a
+/// connection.
+fn hello_of(raw: &[u8]) -> (Vec<u16>, Vec<(u16, Vec<u8>)>) {
+    let take = |at: &mut usize, n: usize| {
+        let out = raw[*at..*at + n].to_vec();
+        *at += n;
+        out
+    };
+    let u16_at = |b: &[u8]| u16::from_be_bytes([b[0], b[1]]);
+    assert_eq!(raw[0], 0x16, "a handshake record");
+    let mut at = 5 + 4 + 2 + 32;
+    let session = take(&mut at, 1)[0] as usize;
+    at += session;
+    let n = u16_at(&take(&mut at, 2)) as usize;
+    let suites = take(&mut at, n).chunks(2).map(u16_at).collect();
+    let n = take(&mut at, 1)[0] as usize;
+    at += n;
+    let end = u16_at(&take(&mut at, 2)) as usize + at;
+    let mut extensions = Vec::new();
+    while at < end {
+        let kind = u16_at(&take(&mut at, 2));
+        let n = u16_at(&take(&mut at, 2)) as usize;
+        extensions.push((kind, take(&mut at, n)));
+    }
+    (suites, extensions)
+}
+
+/// The client offers TLS 1.3 and 1.2 with the AEAD suites alone,
+/// `http/1.1` alone, and the upstream's name; no early data and no key
+/// of a session to resume.
+#[test]
+fn the_client_hello_offers_tls13_and_12_aead_and_http11_alone() {
+    let f = fake(A, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    send(&mut up, &spec()).expect("answered");
+    let conns = f.conns();
+    let (suites, extensions) = hello_of(&conns[0].raw);
+    let offered: [u16; 10] = [
+        0x1302, 0x1301, 0x1303, 0xc02c, 0xc02b, 0xcca9, 0xc030, 0xc02f, 0xcca8, 0x00ff,
+    ];
+    assert!(
+        suites.iter().all(|s| offered.contains(s)),
+        "only the nine AEAD suites: {suites:04x?}"
+    );
+    let ext = |kind: u16| {
+        extensions
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, d)| d.clone())
+    };
+    assert_eq!(ext(43), Some(vec![4, 3, 4, 3, 3]), "TLS 1.3 and 1.2 alone");
+    let mut alpn = vec![0, 9, 8];
+    alpn.extend_from_slice(b"http/1.1");
+    assert_eq!(ext(16), Some(alpn), "http/1.1 alone");
+    let sni = ext(0).expect("the upstream's name");
+    assert!(sni.ends_with(NAME.as_bytes()), "{sni:?}");
+    assert_eq!(ext(42), None, "no early data");
+    assert_eq!(ext(41), None, "no session's key");
+}
+
+/// No session is resumed, though the upstream issues tickets and takes
+/// early data: the second handshake is as full as the first, and its
+/// ClientHello offers no key of the first.
+#[test]
+fn no_session_is_resumed_and_no_early_data_is_sent() {
+    let f = fake(
+        Side {
+            tickets: true,
+            ..A
+        },
+        vec![fine(), fine()],
+    );
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    send(&mut up, &spec()).expect("the first is answered");
+    send(&mut up, &spec()).expect("the second is answered");
+    let conns = f.conns();
+    assert_eq!(conns.len(), 2);
+    for conn in &conns {
+        assert_eq!(conn.kind, Some(HandshakeKind::Full));
+        let (_, extensions) = hello_of(&conn.raw);
+        assert!(extensions.iter().all(|(k, _)| *k != 41 && *k != 42));
+    }
+}
+
+/// A raw TCP upstream that reads the ClientHello and answers `reply`.
+fn raw_upstream(reply: Vec<u8>) -> u16 {
+    let listener = TcpListener::bind((HERE, 0)).expect("a loopback port");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        if let Ok((mut tcp, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = tcp.read(&mut buf);
+            let _ = tcp.write_all(&reply);
+            let _ = tcp.read(&mut buf);
+        }
+    });
+    port
+}
+
+/// A ServerHello record of `version` choosing `suite`.
+fn server_hello(version: u16, suite: u16) -> Vec<u8> {
+    let mut body = version.to_be_bytes().to_vec();
+    body.extend_from_slice(&[0x42; 32]);
+    body.push(0);
+    body.extend_from_slice(&suite.to_be_bytes());
+    body.push(0);
+    let mut hs = vec![2, 0, 0, body.len() as u8];
+    hs.extend_from_slice(&body);
+    let mut record = vec![0x16];
+    record.extend_from_slice(&version.to_be_bytes());
+    record.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+    record.extend_from_slice(&hs);
+    record
+}
+
+/// An upstream that speaks TLS 1.1 is refused, the upstream down.
+#[test]
+fn a_tls11_server_is_refused() {
+    let port = raw_upstream(server_hello(0x0302, 0xc013));
+    let mut up = upstream_on(port, &["upstream-a"], "client-long", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::Down)));
+}
+
+/// An upstream that picks a CBC suite of TLS 1.2 is refused: it is none
+/// the client offered.
+#[test]
+fn a_tls12_cbc_suite_is_refused() {
+    let port = raw_upstream(server_hello(0x0303, 0xc013));
+    let mut up = upstream_on(port, &["upstream-a"], "client-long", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::Down)));
+}
+
+/// An upstream that picks no application protocol is refused before a
+/// byte of the request leaves.
+#[test]
+fn a_server_that_picks_no_alpn_is_refused_before_a_byte() {
+    let f = fake(Side { alpn: false, ..A }, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::Down)));
+    assert!(f.plain().is_empty(), "no byte of the request left");
+}
+
+/// A listener that counts the connections it is offered and closes each.
+fn counter(listener: TcpListener) -> Arc<AtomicU32> {
+    let count = Arc::new(AtomicU32::new(0));
+    let counted = count.clone();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming() {
+            drop(tcp);
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    count
+}
+
+/// 5.2: the wire dials an address core resolved for the upstream's own
+/// name, on the setting's port, in core's order: never the URL's host,
+/// never another name's address, never another port.
+#[test]
+fn no_fallback_to_direct_or_another_address() {
+    let f = fake(A, vec![fine()]);
+    let other: IpAddr = "127.0.0.3".parse().expect("an address");
+    let elsewhere = counter(TcpListener::bind((other, f.port)).expect("the same port"));
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let s = Spec {
+        resolved: vec![
+            ("api.example.com".to_string(), vec![other]),
+            (
+                NAME.to_string(),
+                vec!["127.0.0.2".parse().expect("an address"), IpAddr::V4(HERE)],
+            ),
+            ("other.test".to_string(), vec![other]),
+        ],
+        ..spec()
+    };
+    let got = send(&mut up, &s).expect("answered");
+    assert_eq!(got.peer, Some(IpAddr::V4(HERE)));
+    assert_eq!(f.accepts(), 1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(elsewhere.load(Ordering::SeqCst), 0, "no other name was dialled");
+}
+
+/// No entry for the upstream's name, or one of no address the wire can
+/// dial, holds the call: no address.
+#[test]
+fn no_entry_for_the_upstreams_name_is_no_address() {
+    let f = fake(A, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let here = IpAddr::V4(HERE);
+    for resolved in [
+        vec![],
+        vec![("api.example.com".to_string(), vec![here])],
+        vec![("Upstream.test".to_string(), vec![here])],
+        vec![(NAME.to_string(), vec![])],
+        vec![(
+            NAME.to_string(),
+            vec![
+                "0.0.0.0".parse().expect("an address"),
+                "224.0.0.1".parse().expect("an address"),
+                "255.255.255.255".parse().expect("an address"),
+                "::ffff:0.0.0.0".parse().expect("an address"),
+                "::".parse().expect("an address"),
+            ],
+        )],
+    ] {
+        let s = Spec {
+            resolved: resolved.clone(),
+            ..spec()
+        };
+        let got = send(&mut up, &s).map(|_| ());
+        assert_eq!(
+            got,
+            Err(Fault::Upstream(Sent::No, Cause::NoAddress)),
+            "{resolved:?}"
+        );
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(f.accepts(), 0);
+}
+
+/// An upstream that takes no connection is down, and nothing was sent.
+#[test]
+fn a_down_upstream_is_down_unsent() {
+    let port = TcpListener::bind((HERE, 0))
+        .expect("a loopback port")
+        .local_addr()
+        .expect("an address")
+        .port();
+    let mut up = upstream_on(port, &["upstream-a"], "client-long", today);
+    let got = send(&mut up, &spec()).map(|_| ());
+    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::Down)));
+}
+
+/// An upstream that takes the connection and never speaks ends at the
+/// deadline, and nothing was sent.
+#[test]
+fn a_silent_upstream_times_out_unsent() {
+    let listener = TcpListener::bind((HERE, 0)).expect("a loopback port");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        let held = listener.accept();
+        std::thread::sleep(Duration::from_secs(5));
+        drop(held);
+    });
+    let mut up = upstream_on(port, &["upstream-a"], "client-long", today);
+    let s = Spec {
+        wait: Duration::from_millis(500),
+        ..spec()
+    };
+    let began = Instant::now();
+    let got = send(&mut up, &s).map(|_| ());
+    assert_eq!(got, Err(Fault::Timeout(Sent::No)));
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+}
+
+/// The host looks up no name: core resolves the upstream's, and the
+/// egress source holds no resolver.
+#[test]
+fn the_egress_source_resolves_no_name() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for file in ["egress.rs", "egress/config.rs", "egress/config/send.rs"] {
+        let text = fs::read_to_string(src.join(file)).expect("the source reads");
+        for word in [
+            ["lookup", "_host"].concat(),
+            ["ToSocket", "Addrs"].concat(),
+            ["to_socket", "_addrs"].concat(),
+        ] {
+            assert!(!text.contains(&word), "{file} names {word}");
+        }
+    }
 }
