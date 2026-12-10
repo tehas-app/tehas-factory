@@ -5,6 +5,13 @@
 //! fetches a commit and reads it for a person to grant. `test` runs a
 //! plugin's built tests on the operator against the fakes (test.rs).
 
+mod annexes;
+// The laws of the annex folders, declared here rather than inside annexes
+// so that the listing's and the update's laws reach the world they build
+// with no module made wider than this one.
+#[cfg(test)]
+#[path = "plugin/annexes/tests.rs"]
+mod annexes_tests;
 mod check;
 pub mod exec;
 pub mod narrow;
@@ -15,6 +22,7 @@ pub mod runs;
 mod skills;
 mod test;
 mod vet;
+mod vouched;
 pub use test::OPERATOR;
 pub mod update;
 
@@ -24,6 +32,7 @@ use std::path::{Path, PathBuf};
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::vetted::Blessing;
 use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
@@ -175,7 +184,19 @@ pub struct Row {
     /// keeps. The listing says off with it, whatever state.json holds: the
     /// host serves nothing of the plugin. None: not named there.
     off: Option<String>,
+    /// The annex a delivered plugin came in. None: a plugin of
+    /// TEHAS_PLUGINS, installed on its own.
+    annex: Option<String>,
+    /// Why the plugin does not stand embedded. None: it stands embedded.
+    standing_why: Option<String>,
 }
+
+/// Why a plugin of TEHAS_PLUGINS has no embedded standing (2.2, "The
+/// embedded standing"): it is installed on its own, and only a plugin an
+/// annex package delivered can stand embedded, whatever its manifest
+/// says.
+const ON_ITS_OWN: &str =
+    "installed on its own: only a plugin an annex package delivered stands embedded";
 
 /// What the store's runs of a plugin come to: its last run and today's tokens.
 pub type Runs<'a> = &'a dyn Fn(&str) -> (Option<Value>, u64);
@@ -222,6 +243,8 @@ pub fn rows(
                     package_sha256: None,
                     vetted_serial: None,
                     off,
+                    annex: None,
+                    standing_why: Some(ON_ITS_OWN.to_string()),
                 },
                 g => Row {
                     state: state(&pin.name)
@@ -234,10 +257,75 @@ pub fn rows(
                     package_sha256: None,
                     vetted_serial: None,
                     off,
+                    annex: None,
+                    standing_why: Some(ON_ITS_OWN.to_string()),
                 },
             }
         })
         .collect()
+}
+
+/// The plugins the annex folders of `instance` deliver, read as `tehas
+/// update` reads them (2.2, "The embedded standing"): one row for each
+/// plugin of industry's vouched set, after those of TEHAS_PLUGINS. No set,
+/// or a refused one, vouches for nothing and lists none. `uid` and `gid`
+/// are this account's.
+fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
+    let (blessing, _) = vouched::held(instance, &named(), uid);
+    annexes::read(instance, &blessing, uid, gid)
+        .plugins
+        .into_iter()
+        .map(|d| {
+            let pin = Pin {
+                name: d.name,
+                url: String::new(),
+                commit: d.commit,
+            };
+            // No grants line: while it stands it holds every grant its
+            // manifest asks, which its standing gives.
+            let (state, package_sha256, standing_why) = match d.standing {
+                Ok(held) => {
+                    let mut state = State::new(Word::Ready, &pin.commit);
+                    state.manifest_sha256 = Some(held.manifest_sha256);
+                    (state, Some(held.package_sha256), None)
+                }
+                Err(why) => (State::refused(&pin.commit, why.clone()), None, Some(why)),
+            };
+            Row {
+                pin,
+                grants: Vec::new(),
+                state,
+                last: None,
+                tokens_today: 0,
+                package_sha256,
+                vetted_serial: None,
+                off: None,
+                annex: Some(d.annex),
+                standing_why,
+            }
+        })
+        .collect()
+}
+
+/// Whether a file of the instance folder industry pushes is held by
+/// exactly one link: a hard link to another file of the account, or a
+/// file unlinked while it is read, is refused. Judged on the handle that
+/// is read, by the vouched set's reader and the annex folders' reader
+/// alike.
+fn one_link(nlink: u64) -> bool {
+    nlink == 1
+}
+
+/// The blessing source of the release this program is built from: its
+/// `api/plugins-blessed`, read at build time.
+fn named() -> Blessing {
+    blessed(include_str!("../../../api/plugins-blessed"))
+}
+
+/// The named list `text` as a blessing source; a list that does not parse
+/// blesses nobody.
+fn blessed(text: &str) -> Blessing {
+    Blessing::from_list(text).unwrap_or_else(|_| Blessing::none())
 }
 
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
@@ -292,9 +380,19 @@ pub fn json(rows: &[Row]) -> J {
     let plugins = rows
         .iter()
         .map(|r| {
-            obj(vec![
-                ("name", J::str(&r.pin.name)),
-                ("url", J::str(&r.pin.url)),
+            let mut fields = vec![("name", J::str(&r.pin.name))];
+            // A delivered plugin: its annex, and no URL of its own.
+            if let Some(annex) = &r.annex {
+                fields.push(("annex", J::str(annex)));
+            }
+            fields.extend(vec![
+                (
+                    "url",
+                    match &r.annex {
+                        Some(_) => J::Null,
+                        None => J::str(&r.pin.url),
+                    },
+                ),
                 ("commit", J::str(&r.pin.commit)),
                 (
                     "grants",
@@ -317,9 +415,18 @@ pub fn json(rows: &[Row]) -> J {
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
                 ("package_sha256", text_or_null(&r.package_sha256)),
                 ("vetted_serial", r.vetted_serial.map_or(J::Null, J::int)),
+                (
+                    "standing",
+                    J::str(match &r.standing_why {
+                        Some(_) => "none",
+                        None => "embedded",
+                    }),
+                ),
+                ("standing_why", text_or_null(&r.standing_why)),
                 ("last_run", r.last.as_ref().map_or(J::Null, last_json)),
                 ("tokens_today", J::int(r.tokens_today as i64)),
-            ])
+            ]);
+            obj(fields)
         })
         .collect();
     obj(vec![("api", J::int(1)), ("plugins", J::Arr(plugins))])
@@ -342,6 +449,16 @@ pub fn text(rows: &[Row]) -> Vec<String> {
                 (None, Some(why)) => format!("{}: {why}", r.state.state.word()),
                 (None, None) => r.state.state.word().to_string(),
             };
+            if let Some(annex) = &r.annex {
+                let standing = match r.standing_why {
+                    Some(_) => "none",
+                    None => "embedded",
+                };
+                return format!(
+                    "{}\tannex {annex}@{}\t{state}\tstanding: {standing}",
+                    r.pin.name, r.pin.commit
+                );
+            }
             let last = match &r.last {
                 None => "last run: none".to_string(),
                 Some(l) => format!(
@@ -468,12 +585,18 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
     };
     match asked {
         Words::List { json: json_out } => {
-            let rows = rows(
+            let mut rows = rows(
                 &get,
                 &|name| prepare::read_state(&home, name),
                 &|name| store_runs(&home, name),
                 &|name| prepare::read_enablement(&home, name),
             );
+            let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+            rows.extend(delivered(
+                Path::new(&instance),
+                crate::account::uid(),
+                crate::account::gid(),
+            ));
             if json_out {
                 outln!("{}", json(&rows).dump());
             } else {
@@ -509,16 +632,91 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
 }
 
 /// The plugins' step of `tehas update`, on the host.
+/// The instance folder is where industry's push leaves the vouched set.
 pub fn update_step(home: &Path) -> update::Said {
     let get = |name: &str| env::var(name).unwrap_or_default();
-    update::step(&mut exec::Host, home, &get)
+    let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+    update::step(&mut exec::Host, home, Path::new(&instance), &get)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    /// The plugins the annex folders deliver are listed after those of
+    /// TEHAS_PLUGINS, each with its annex and no URL of its own: embedded
+    /// and ready while it stands, none and refused with the reason when
+    /// it does not (tehas-app/tehas-factory#4479).
+    #[test]
+    fn a_delivered_plugin_is_listed_with_its_annex_and_standing() {
+        let instance = annexes_tests::world("plugin-list-annexes");
+        let meta = std::fs::metadata(&instance).unwrap();
+        let (uid, gid) = (Some(meta.uid()), Some(meta.gid()));
+        let listed = |rows: &[Row]| -> serde_json::Value {
+            serde_json::from_str(&json(rows).dump()).unwrap()
+        };
+        let rows = delivered(&instance, uid, gid);
+        let all = listed(&rows);
+        let plugins = all["plugins"].as_array().unwrap();
+        let names: Vec<(&str, &str)> = plugins
+            .iter()
+            .map(|p| (p["annex"].as_str().unwrap(), p["name"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [("kanban", "cards"), ("obeya", "panel"), ("obeya", "board")]
+        );
+        for p in plugins {
+            assert_eq!(p["url"], serde_json::Value::Null);
+            assert_eq!(p["commit"], PIN);
+            assert_eq!(p["grants"], serde_json::json!([]));
+            assert_eq!(p["state"], "ready");
+            assert_eq!(p["refusal"], serde_json::Value::Null);
+            assert_eq!(p["standing"], "embedded");
+            assert_eq!(p["standing_why"], serde_json::Value::Null);
+            assert!(p["manifest_sha256"].as_str().unwrap().len() == 64);
+            assert!(p["package_sha256"].as_str().unwrap().len() == 64);
+        }
+        assert_eq!(
+            text(&rows)[1],
+            format!("panel\tannex obeya@{PIN}\tready\tstanding: embedded")
+        );
+        // The annex refused: each of its plugins none, with the reason.
+        let key = instance.join("annexes/obeya/key.pub");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let rows = delivered(&instance, uid, gid);
+        let all = listed(&rows);
+        let why = "annexes/obeya/key.pub is writable by group or others";
+        for p in &all["plugins"].as_array().unwrap()[1..] {
+            assert_eq!(p["standing"], "none");
+            assert_eq!(p["standing_why"], why);
+            assert_eq!(p["state"], "refused");
+            assert_eq!(p["refusal"], why);
+            assert_eq!(p["package_sha256"], serde_json::Value::Null);
+        }
+        assert_eq!(all["plugins"][0]["standing"], "embedded");
+        assert_eq!(
+            text(&rows)[1],
+            format!("panel\tannex obeya@{PIN}\trefused: {why}\tstanding: none")
+        );
+        // Not vouched for at all: nothing listed.
+        std::fs::remove_file(instance.join("vouched.json")).unwrap();
+        assert!(delivered(&instance, uid, gid).is_empty());
+    }
+
+    #[test]
+    fn the_releases_named_list_parses_and_one_that_does_not_blesses_nobody() {
+        assert!(Blessing::from_list(include_str!("../../../api/plugins-blessed")).is_ok());
+        assert_eq!(
+            named(),
+            blessed(include_str!("../../../api/plugins-blessed"))
+        );
+        assert!(blessed("R_kgDOH3xk7c\n").names("R_kgDOH3xk7c"));
+        assert_eq!(blessed("R_kgDOH3xk7c\nnot an id\n"), Blessing::none());
+    }
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
     const URL: &str = "https://github.com/tehas-app/tehas-plugin-floorplan";
@@ -818,9 +1016,11 @@ mod tests {
             package_sha256: Some("a".repeat(64)),
             vetted_serial: Some(7),
             off: None,
+            annex: None,
+            standing_why: Some(ON_ITS_OWN.to_string()),
         };
         let want = format!(
-            r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"last_run":null,"tokens_today":0}}]}}"#,
+            r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
             "a".repeat(64)
         );
         assert_eq!(json(std::slice::from_ref(&r)), J::parse(&want).unwrap());
@@ -857,7 +1057,7 @@ mod tests {
                 format!("\"{refusal}\"")
             };
             format!(
-                r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"last_run":null,"tokens_today":0}}]}}"#,
+                r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
                 "c".repeat(64)
             )
         };

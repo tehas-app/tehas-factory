@@ -56,6 +56,9 @@ impl Wire for Answering {
             peer: None,
         })
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The host's data of a pass under `table`, its wire keeping what it is

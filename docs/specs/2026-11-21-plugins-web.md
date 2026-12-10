@@ -64,9 +64,12 @@ a page, served under the installed version's path (`/_v/<version>/` or
 `/_kit/_v/<version>/`, see "Paths"), carries
 `Cache-Control: private, max-age=31536000, immutable` in place of
 `private, no-store`; a kit file does only when its bytes are those its
-`MANIFEST` lists. That is what the gate sends: whether a browser reuses
-such a file inside the sandboxed frame of a 2.x view, whose origin is
-opaque, has not yet been seen. A request to upgrade the connection
+`MANIFEST` lists. A second: an answer to a `GET` or `HEAD` under those
+two paths needs no session (see "Paths") and carries
+`Access-Control-Allow-Origin: *`, never
+`Access-Control-Allow-Credentials`, and `Cross-Origin-Resource-Policy:
+cross-origin` in place of `same-origin`, without `Vary: Cookie`, so a
+view's opaque frame can load its modules and the kit's Solid. A request to upgrade the connection
 (`Upgrade:`) is 404 until a revision adds the one WebSocket path (1.1.0's
 relay). `OPTIONS` is 403 with no session
 lookup. A test asserts no answer lacks these.
@@ -78,7 +81,11 @@ A preview, `uat-<pr>.<domain>`, is the same site as a plugin's name, so
 
 - A request that is not a top-level navigation (`Sec-Fetch-Mode` other than
   `navigate`, or missing) needs `Sec-Fetch-Site: same-origin`. So does every
-  `POST`.
+  `POST`. A `GET` or `HEAD` under a version's path, `/_v/<version>/` or
+  `/_kit/_v/<version>/` as it was sent, or of a file of a view with no
+  version at its plain path, is the one exception: a view's opaque frame
+  fetches its modules from origin `null`, so the gate answers it whatever
+  `Sec-Fetch-Site` says (see "Paths").
 - Every request but `GET` and `HEAD` needs `Origin` equal to the plugin's own
   name, and a missing `Sec-Fetch-Site` is refused.
 - A navigation from another site gets the page, never runs an action.
@@ -93,7 +100,7 @@ A preview, `uat-<pr>.<domain>`, is the same site as a plugin's name, so
 | `/_v/<version>/_kit/<file>` | A view's relative address of the kit (`./_kit/island.js` from a page under the version): a redirect (303) to `/_kit/_v/<kit version>/<file>` when the kit's `MANIFEST` lists `<file>`, else 404. Any other path under a version that starts `/_` is 404 |
 | `/_actions/<id>` | A press, see "Actions" |
 | `/_hooks/<pr>` | The findings of the plugin's last hook on that pull request, in a page the gate makes, every text escaped: a finding may quote names the model wrote. From 1.6.0 the hook's report, `report.md`, is shown under the findings as safe Markdown: raw HTML as text, no link, no image loaded, no script (`2026-11-22-plugins-1.6.md`) |
-| `/_session` | `GET`: 200 `{"signed": true}` or 401, for a frame to poll |
+| `/_session` | `GET`: 200 `{"signed": true}` or 401, for the sign-in page to poll at the top level. In a view's opaque frame the page polls nothing: it could send no cookie |
 | `/_signout` | `POST`, see "The session" |
 | `/_auth/ask`, `/_auth/take` | The plugin name's two steps of the hand-off, see "The sign-in" |
 | anything else | A file of `view/`, `index.html` for a directory, served only when `view` is granted at the pin, the manifest asks for `view`, the plugin's state is ready at the pin, and the view was made at the pin: a refresh writes the commit it ran at into `view/_tehas/commit` before it swaps the view in, and the gate reads it on each request. A view from another commit is 404 until a refresh at the pin, and `tehas update` removes it when the pin moves |
@@ -104,7 +111,31 @@ path that leaves `view/` is 404. So `/_v/<version>/../x` is `/_v/x`, which
 names no version, and is 404.
 
 A request without a good session: a navigation gets the sign-in page; any
-other request 401 with no body. Never a file.
+other request 401 with no body. Never a file, but under a version's path.
+
+A view runs in an opaque frame (`sandbox allow-scripts`), and a module
+script of an opaque origin is a CORS fetch of origin `null` that sends no
+cookie. So a `GET` or `HEAD` of a path under `/_v/<version>/` or
+`/_kit/_v/<version>/` needs no session, and the gate answers it whatever
+`Sec-Fetch-Site` says: those files are public bytes. The answer carries
+`Access-Control-Allow-Origin: *`, never `Access-Control-Allow-Credentials`,
+and `Cross-Origin-Resource-Policy: cross-origin`. An answer that serves
+nothing, an error such as 404, carries neither, as any other path's. The gate decides it on
+the path as it was sent: each segment must be its normalised text, or that
+text percent-encoded as the gate encodes it. A path that names a version
+only once it is normalised, `/_v/<version>/../x`, `/%5Fv/<version>/x`,
+`//_v/...`, a `.` or an empty segment, and a path the gate cannot
+normalise, is not exempt: it needs a session, and its answer carries no
+`Access-Control-*` header and `same-origin`.
+
+A view with no version (see "The view's version") is served at its plain
+paths, so its page's relative files are fetched there from the opaque
+frame. A `GET` or `HEAD` of such a file is answered the same way, with no
+session and the same headers, but `private, no-store`: a file of `view/`
+the view covers, as it was sent, that is not a page, a folder or a link,
+and not a path of the gate's (`/_...`). A page keeps the session: a
+navigation is not a fetch. Every other path keeps the session check
+before it is routed.
 
 ### The view's version
 
@@ -121,10 +152,11 @@ files, and changes with any byte of a file and with any path. A refresh
 that leaves the same bytes keeps the version. A view with no
 `_tehas/version`, put in place by an earlier tehas, has no version: the
 gate serves it at its plain paths with `private, no-store` and sends no
-navigation on, until the next refresh writes one. The gate reads the
-version once to check a path's version and again after it opens the file,
-and answers 404 if they differ, so a view swapped in between is never
-served under the version of the one before.
+navigation on, until the next refresh writes one. Its files there,
+though not its pages, are read the same way, with no session (see
+"Paths"). The gate reads the version once to check a path's version and
+again after it opens the file, and answers 404 if they differ, so a view
+swapped in between is never served under the version of the one before.
 
 A navigation with a session to a path of `view/` (the "anything else" row)
 is a redirect (303) to the same path and query under `/_v/<version>/`, so a
@@ -132,7 +164,11 @@ page's relative URLs resolve under its version. A page's own address, and
 so `location.pathname`, then starts `/_v/<version>/`: code of a view that
 reads the path must allow for that prefix. The gate injects no
 `<base>`: the policy keeps `base-uri 'none'`. A root path (`/app.js`) is
-not versioned and stays `private, no-store`. A page under the version is
+not versioned and stays `private, no-store`, and it needs a session: a
+page in a view's opaque frame that names one gets 403, since its fetch is
+of another site and carries no cookie. A view names its own files by
+relative URLs (`app.js`, `./style.css`), which resolve under the
+version. A page under the version is
 `private, no-store` too, with no ETag: its import map names the kit's
 version and is made on each request. A `back` of the sign-in under a
 version comes back as its plain path, so a sign-in lands on the version
@@ -214,20 +250,24 @@ link opens it in a tab.
 ## The browser's policy
 
 Every page of a plugin's name has a `Content-Security-Policy` that tehas makes
-for that document:
+for that document. A page of the view gets:
 
 ```
 default-src 'none'; script-src 'self' <script hashes>;
 style-src 'self' <style hashes>; style-src-attr 'unsafe-inline';
-img-src 'self' data:; font-src 'self' data:; connect-src 'self';
+img-src 'self' data:; font-src 'self' data:; connect-src 'none';
 frame-src 'self'; frame-ancestors 'self' <dashboard origin>;
 form-action 'self'; base-uri 'none'; object-src 'none';
-worker-src 'none'; manifest-src 'none'
+worker-src 'none'; manifest-src 'none'; sandbox allow-scripts
 ```
 
 with `Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(),
 payment=(), clipboard-read=()` and `Cross-Origin-Opener-Policy:
 same-origin-allow-popups`.
+
+The gate's own pages, the sign-in, a refusal, "This version is gone" and a
+hook's findings, get the same directives with `connect-src 'self'` and no
+`sandbox`: the sign-in polls its session at the top level.
 
 - **Hashes.** When a good refresh is swapped in, tehas reads each HTML file's
   inline `<script>` and `<style>` blocks and works out their sha256. Each
@@ -251,8 +291,9 @@ same-origin-allow-popups`.
   `<meta http-equiv="refresh">` and inline event handlers (`onclick=`) are
   refused at the swap, failing the run, and again when served, with 500.
 
-What the policy does not stop: a page can navigate the frame or open a tab
-with data in the address. So `view` with `product` means a plugin's page can
+What the policy does not stop: a page can navigate its own frame with data
+in the address, and load its own images, scripts and imports, which carry
+no cookie. Its sandbox lets it open no tab. So `view` with `product` means a plugin's page can
 send what it shows to a site of its author's choosing when a signed-in person
 opens it. `tehas plugin review` says so for that pair.
 
@@ -261,7 +302,8 @@ opens it. `tehas plugin review` says so for that pair.
 With `"ui": {"kit": 1}`, the gate answers `/_kit/<file>` for each file the
 installed tehas's `host/fun/kit/MANIFEST` lists and install puts there, read
 from `~/tehas/fun/kit/`, behind the same sign-in and with the same headers,
-and at `/_kit/_v/<version>/<file>` while `<version>` is the installed kit's.
+and at `/_kit/_v/<version>/<file>` while `<version>` is the installed kit's,
+which needs no sign-in and is shared with any origin (see "Paths").
 The import map of a 2.x page names the kit at its version; the policy kept
 for a page names the hash of the plain map, and the gate swaps it for the
 hash of the map it places.

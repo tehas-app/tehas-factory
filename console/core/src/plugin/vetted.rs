@@ -22,6 +22,8 @@ use crate::time;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "mask")]
+pub mod embedded;
 #[cfg(feature = "vetted-list")]
 pub mod verify;
 
@@ -1134,17 +1136,219 @@ fn is_repository_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// The one answer to "is this plugin's repository blessed" (part 4: the
-/// host takes a vetted entry's blessed mark only for a repository the
-/// release names in `api/plugins-blessed`, by its immutable id). The
-/// source holds the immutable ids named; exactly one feeder fills it
-/// today, the reader of `api/plugins-blessed`. It is a set, so a second
-/// feeder can add ids to the same answer without changing what this
-/// answers. An absent file blesses nobody: `none` is what a host with
-/// no file holds, and no mark of the list is ever enough by itself.
+/// The most bytes of industry's vouched set answer read.
+const VOUCHED_MAX: usize = 1 << 20;
+
+/// One annex's entry of the vouched set (std4 §11, the agreed format of
+/// tehas-app/tehas-industry#2527 as amended): the annex, the release tag
+/// industry pinned, the sha256 of the release public key it verified the
+/// package with (over the 42 decoded key bytes), and one record per
+/// plugin root of the package. A field it does not know, a field given
+/// twice or a field missing refuses the answer whole: the entry carries
+/// no release of its own, which is always the tag's ([`release_of`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Vouched {
+    annex: String,
+    tag: String,
+    key_sha256: String,
+    plugins: Vec<VouchedPlugin>,
+}
+
+/// One plugin record of a vouched entry: the root's name, the
+/// repository's immutable id, the commit and the package digest of the
+/// whole root, prototype excluded.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VouchedPlugin {
+    name: String,
+    repo_id: String,
+    commit: String,
+    package_sha256: String,
+}
+
+/// The answer's top, a map of annex name to entry kept in the order the
+/// bytes give it, so a name given twice is seen and refused instead of
+/// one entry quietly hiding the other.
+struct Pairs(Vec<(String, Vouched)>);
+
+impl<'de> Deserialize<'de> for Pairs {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Pairs, D::Error> {
+        struct Seen;
+        impl<'de> serde::de::Visitor<'de> for Seen {
+            type Value = Pairs;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a map of annex name to its vouched entry")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Pairs, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some(pair) = map.next_entry::<String, Vouched>()? {
+                    pairs.push(pair);
+                }
+                Ok(Pairs(pairs))
+            }
+        }
+        d.deserialize_map(Seen)
+    }
+}
+
+/// Lowercase hexadecimal of exactly `len` digits.
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The release an annex release tag stands for, `<major>.<minor>`, or
+/// None for a tag of any other shape: the tag is `vX.Y.Z` with an
+/// optional `-alpha.N`, `-beta.N` or `-rc.N`, every number written with
+/// no leading zero. The same rule as industry's (decision 527,
+/// tehas-app/tehas-industry#2549), so the two read one release from one
+/// tag.
+fn release_of(tag: &str) -> Option<String> {
+    let number = |n: &str| {
+        !n.is_empty()
+            && n.len() <= 9
+            && n.bytes().all(|b| b.is_ascii_digit())
+            && (n == "0" || !n.starts_with('0'))
+    };
+    let rest = tag.strip_prefix('v')?;
+    let (version, pre) = match rest.split_once('-') {
+        Some((v, p)) => (v, Some(p)),
+        None => (rest, None),
+    };
+    if let Some(pre) = pre {
+        let (word, n) = pre.split_once('.')?;
+        if !matches!(word, "alpha" | "beta" | "rc") || !number(n) {
+            return None;
+        }
+    }
+    let parts: Vec<&str> = version.split('.').collect();
+    (parts.len() == 3 && parts.iter().all(|p| number(p)))
+        .then(|| format!("{}.{}", parts[0], parts[1]))
+}
+
+/// Industry's vouched set read whole, or the first fault named (std4
+/// §11). Every entry is held to the format: its key an annex name by the
+/// grammar and equal to its `annex`, its tag a release tag
+/// ([`release_of`]), whose major and minor is the release the plugins'
+/// manifests claim,
+/// its key digest a
+/// sha256, and each plugin record a plugin name given once, an immutable
+/// repository id, a commit of 40 lowercase hex digits and a package
+/// digest. One entry is one package built from one repository at one
+/// commit, so records that name two repositories or two commits refuse
+/// the answer too. An entry with no records is an annex package without
+/// plugins and vouches for nothing.
+fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
+    if answer.len() > VOUCHED_MAX {
+        return Err(format!("the vouched set is over {VOUCHED_MAX} bytes"));
+    }
+    let Pairs(pairs) = serde_json::from_slice(answer).map_err(|e| {
+        format!(
+            "the vouched set does not read: {}",
+            super::shown(&e.to_string(), false)
+        )
+    })?;
+    let mut set = BTreeMap::new();
+    for (key, entry) in pairs {
+        let named = super::manifest::is_annex_name(&key);
+        let at = |why: String| {
+            format!(
+                "the vouched set's entry {}: {why}",
+                super::shown(&key, named)
+            )
+        };
+        if !named {
+            return Err(at("not an annex name".to_string()));
+        }
+        if super::manifest::PARTS.contains(&key.as_str()) {
+            return Err(at("a fixed part, not an annex".to_string()));
+        }
+        if entry.annex != key {
+            return Err(at(format!(
+                "names the annex {}",
+                super::shown(&entry.annex, super::manifest::is_annex_name(&entry.annex))
+            )));
+        }
+        if release_of(&entry.tag).is_none() {
+            return Err(at(format!(
+                "the tag {} is no release tag: vX.Y.Z, with an optional -alpha.N, \
+                 -beta.N or -rc.N",
+                super::shown(&entry.tag, false)
+            )));
+        }
+        if !is_hex(&entry.key_sha256, 64) {
+            return Err(at("key_sha256 is not a sha256".to_string()));
+        }
+        let mut names = BTreeSet::new();
+        for p in &entry.plugins {
+            if !super::is_name(&p.name) || !names.insert(p.name.as_str()) {
+                return Err(at(format!(
+                    "the plugin {} is no name or is there twice",
+                    super::shown(&p.name, super::is_name(&p.name))
+                )));
+            }
+            if !is_repository_id(&p.repo_id) {
+                return Err(at(format!(
+                    "the plugin {}'s repo_id is no repository id",
+                    p.name
+                )));
+            }
+            if !is_hex(&p.commit, 40) {
+                return Err(at(format!(
+                    "the plugin {}'s commit is not 40 hex digits",
+                    p.name
+                )));
+            }
+            if !is_hex(&p.package_sha256, 64) {
+                return Err(at(format!(
+                    "the plugin {}'s package_sha256 is not a sha256",
+                    p.name
+                )));
+            }
+        }
+        if let Some(first) = entry.plugins.first() {
+            if entry
+                .plugins
+                .iter()
+                .any(|p| p.repo_id != first.repo_id || p.commit != first.commit)
+            {
+                return Err(at(
+                    "its plugins name two repositories or two commits, and one package is \
+                     built from one"
+                        .to_string(),
+                ));
+            }
+        }
+        if set.insert(key.clone(), entry).is_some() {
+            return Err(at("given twice".to_string()));
+        }
+    }
+    Ok(set)
+}
+
+/// The one answer to "is this plugin blessed" (part 4: the host takes a
+/// vetted entry's blessed mark only for a repository the release names
+/// in `api/plugins-blessed`, by its immutable id; 2.2: an embedded annex
+/// plugin is blessed with its annex). Two feeders fill it, each into its
+/// own part, so neither widens what the other answers. The reader of
+/// `api/plugins-blessed` fills the immutable ids, which [`Blessing::names`]
+/// answers. Industry's vouched set fills the vouched annex releases
+/// ([`Blessing::with_vouched`]), which only the embedded standing reads
+/// (`embedded`): a vouched repository id is never a named one, so a
+/// plugin that did not come in a delivered annex package gets nothing of
+/// a vouch. An absent file blesses nobody and an absent set vouches for
+/// nothing: `none` is what a host with neither holds, and no mark of the
+/// list and no claim of a manifest is ever enough by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blessing {
     ids: BTreeSet<String>,
+    /// The vouched set, by annex name, as industry last answered it.
+    vouched: BTreeMap<String, Vouched>,
 }
 
 impl Blessing {
@@ -1154,6 +1358,7 @@ impl Blessing {
     pub fn none() -> Blessing {
         Blessing {
             ids: BTreeSet::new(),
+            vouched: BTreeMap::new(),
         }
     }
 
@@ -1184,13 +1389,67 @@ impl Blessing {
             }
             ids.insert(line.to_string());
         }
-        Ok(Blessing { ids })
+        Ok(Blessing {
+            ids,
+            vouched: BTreeMap::new(),
+        })
+    }
+
+    /// The second feeder: the same named ids with industry's vouched set
+    /// `answer` in place of the one held before (2.2, std4 §11). The
+    /// answer is the one industry serves this host, read only from
+    /// industry over the channel the host takes industry's files on,
+    /// never from an annex and never from a manifest. It replaces the
+    /// held set whole, so an annex industry no longer names, turned off
+    /// or removed, and an annex whose tag or key changed, loses its vouch
+    /// with this call. The answer fails closed: any fault refuses it
+    /// whole, named, and the caller keeps a source that vouches for
+    /// nothing rather than part of an answer.
+    pub fn with_vouched(&self, answer: &[u8]) -> Result<Blessing, String> {
+        Ok(Blessing {
+            ids: self.ids.clone(),
+            vouched: vouched_set(answer)?,
+        })
     }
 
     /// Whether the source names this immutable repository id.
     pub fn names(&self, repository_id: &str) -> bool {
         self.ids.contains(repository_id)
     }
+
+    /// The annexes the held vouched set names, by annex name: what the
+    /// reader of the annex folders industry pushes needs to find each
+    /// folder, read it under its tag's release and show each record.
+    pub fn vouched_annexes(&self) -> Vec<VouchedAnnex<'_>> {
+        self.vouched
+            .values()
+            .map(|v| VouchedAnnex {
+                annex: &v.annex,
+                tag: &v.tag,
+                // The set holds no entry whose tag is no release tag; an
+                // empty release would refuse every package read under it.
+                release: release_of(&v.tag).unwrap_or_default(),
+                plugins: v
+                    .plugins
+                    .iter()
+                    .map(|p| (p.name.as_str(), p.commit.as_str()))
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// One annex of the held vouched set, as [`Blessing::vouched_annexes`]
+/// lists it: its name, the release tag industry pinned, the release that
+/// tag stands for ([`release_of`]), and each plugin record's name and
+/// commit in the order the set gives them. It vouches for nothing by
+/// itself: only [`Blessing`]'s embedded standing reads a vouch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VouchedAnnex<'a> {
+    pub annex: &'a str,
+    pub tag: &'a str,
+    pub release: String,
+    pub plugins: Vec<(&'a str, &'a str)>,
 }
 
 /// Which entry runs (4.1, the one rule, in this function alone): a commit
