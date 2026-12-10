@@ -541,7 +541,9 @@ const NAME: &str = "upstream.test";
 /// The answers the laws' upstream gives, by name: a status is never
 /// written as a number in a law.
 const FINE: u16 = 200;
+const EMPTY: u16 = 204;
 const FOUND: u16 = 302;
+const UNCHANGED: u16 = 304;
 const FORM: u16 = 400;
 const DESTINATION: u16 = 403;
 const GATEWAY: u16 = 502;
@@ -1888,6 +1890,42 @@ fn a_gzip_answer_is_inflated_and_its_framing_dropped() {
     assert_eq!(
         got.headers,
         vec![("content-type".to_string(), "text/plain".to_string())]
+    );
+}
+
+/// An answer marked gzip with no body returns as it came, with its empty
+/// body: a HEAD, a 204, a 304 and an empty 200 have no bytes to inflate,
+/// and none of them is the upstream's fault.
+#[test]
+fn a_gzip_answer_with_no_body_returns_empty() {
+    let head =
+        format!("HTTP/1.1 {FINE} x\r\ncontent-encoding: gzip\r\ncontent-length: 1234\r\n\r\n");
+    let empty = format!("HTTP/1.1 {EMPTY} x\r\ncontent-encoding: gzip\r\n\r\n");
+    let unchanged = format!("HTTP/1.1 {UNCHANGED} x\r\ncontent-encoding: gzip\r\n\r\n");
+    let nothing = answer_bytes(FINE, &[("content-encoding", "gzip")], b"");
+    for (method, bytes, status) in [
+        ("HEAD", head.into_bytes(), FINE),
+        ("GET", empty.into_bytes(), EMPTY),
+        ("GET", unchanged.into_bytes(), UNCHANGED),
+        ("GET", nothing, FINE),
+    ] {
+        let f = fake(A, vec![Act::Answer(bytes)]);
+        let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+        let got = send(&mut up, &Spec { method, ..spec() })
+            .unwrap_or_else(|e| panic!("{method} {status} answers: {e:?}"));
+        assert_eq!(got.status, status, "{method}");
+        assert!(got.body.is_empty(), "{method} {status}");
+    }
+    // A body that is there and is no gzip is still the upstream's fault.
+    let act = Act::Answer(answer_bytes(
+        FINE,
+        &[("content-encoding", "gzip")],
+        b"no gzip",
+    ));
+    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::Upstream(Sent::Maybe, Cause::Other))
     );
 }
 
