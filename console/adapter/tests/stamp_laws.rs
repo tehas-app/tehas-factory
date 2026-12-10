@@ -32,6 +32,14 @@ use tehas_ports::{self as p, At, Site};
 
 use common::{full, temp, test_config, C};
 
+/// What one request carried to the wire: the call's request id, the
+/// bound and the addresses.
+type Carried = (
+    Option<[u8; 16]>,
+    Option<Vec<(String, String)>>,
+    Vec<(String, Vec<IpAddr>)>,
+);
+
 /// What one call of a law does in the probe.
 #[derive(Clone, Copy, Debug, Default)]
 struct Turn {
@@ -50,11 +58,7 @@ struct Look {
     /// The desk's stamp, asked on another thread during the call.
     elsewhere: Stamp,
     /// What the gate's one request carried to the wire, if it went.
-    wire: Vec<(
-        Option<[u8; 16]>,
-        Option<Vec<(String, String)>>,
-        Vec<(String, Vec<IpAddr>)>,
-    )>,
+    wire: Vec<Carried>,
     /// The gate's answer to it.
     sent: Result<(), Error>,
 }
@@ -63,11 +67,7 @@ struct Look {
 /// byte, and keeps what each request carried.
 struct Up {
     fails: bool,
-    seen: Vec<(
-        Option<[u8; 16]>,
-        Option<Vec<(String, String)>>,
-        Vec<(String, Vec<IpAddr>)>,
-    )>,
+    seen: Vec<Carried>,
 }
 
 impl Wire for Up {
