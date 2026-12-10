@@ -805,7 +805,7 @@ fn a_mapped_address_reads_as_its_v4_form() {
 /// such. A call whose earlier request failed on the upstream path ends
 /// with that cause, its last.
 #[test]
-fn a_timeout_end_carries_no_cause() {
+fn a_timeout_end_names_no_cause_of_its_own() {
     let rig = Rig::start();
     let mut conn = rig.connect(Socket::Dispatch);
     rig.turn(Turn {
