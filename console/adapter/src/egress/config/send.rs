@@ -18,22 +18,57 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
-use hyper::header::HeaderValue;
+use hyper::header::{HeaderName, HeaderValue};
 use hyper::{Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
 use rustls::AlertDescription;
 use tehas_adapter_api::http::grant::Credential;
-use tehas_adapter_api::http::wire::{Cause, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{dns_name, Cause, Fault, Incoming, Outgoing, Wire};
 use tehas_ports::Sent;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX};
+use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_MAX};
+
+/// The `User-Agent` of a request whose adapter named none: the upstream
+/// forwards the one it is given and adds none, and a supplier may refuse
+/// a request without one.
+const AGENT: &str = "tehas-adapter";
+
+/// The longest port method the upstream is told of.
+const CALL_MAX: usize = 128;
+
+/// The longest permission name of a bound.
+const PERMISSION_MAX: usize = 40;
+
+/// The adapter header names the wire never sends: the request's framing,
+/// its upgrade, the upstream's own words, a credential and what names a
+/// hop. The prefixes below are refused too.
+const REFUSED: &[&str] = &[
+    "host",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "http2-settings",
+    "expect",
+    "content-length",
+    "accept-encoding",
+    "authorization",
+    "cookie",
+    "idempotency-key",
+    "forwarded",
+];
+
+/// The adapter header name prefixes the wire never sends.
+const REFUSED_PREFIXES: &[&str] = &["proxy-", "tehas-", "x-forwarded-"];
 
 /// What came back: its status, headers and body, and the address it
 /// came from.
@@ -255,38 +290,157 @@ fn broke(wrote: &AtomicBool, e: &hyper::Error) -> Fault {
     Fault::Upstream(sent, cause)
 }
 
-/// The request as the upstream takes it: the upstream's path of the
-/// class and the supplier's URL, and the upstream's name as its host.
-fn head(inner: &Inner, out: &Outgoing<'_>, _now: SystemTime) -> Result<Request<Full<Bytes>>, Fault> {
+/// The request as the upstream takes it, every part checked before a
+/// socket opens: a refusal is the request unformed, and a deadline
+/// already gone is a timeout, both `Sent::No`.
+fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
+    let method = match out.method {
+        "GET" => Method::GET,
+        "HEAD" => Method::HEAD,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "PATCH" => Method::PATCH,
+        "DELETE" => Method::DELETE,
+        _ => return Err(unformed()),
+    };
+    let url = out.url;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.port().is_some()
+    {
+        return Err(unformed());
+    }
+    let host = url
+        .host_str()
+        .filter(|h| dns_name(h) && h.split('.').count() >= 2 && h.parse::<IpAddr>().is_err())
+        .ok_or_else(unformed)?;
+    let path = url.path();
+    if !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(unformed());
+    }
     let class = match out.class {
         Credential::Factory => "adapter",
         Credential::Person => "person",
         Credential::None => "none",
     };
-    let host = out.url.host_str().ok_or_else(unformed)?;
-    let mut target = format!("/v1/{class}/{host}{}", out.url.path());
-    if let Some(query) = out.url.query() {
+    let mut target = format!("/v1/{class}/{host}{path}");
+    if let Some(query) = url.query() {
         target.push('?');
         target.push_str(query);
     }
     let uri: Uri = target.parse().map_err(|_| unformed())?;
-    let method = Method::from_bytes(out.method.as_bytes()).map_err(|_| unformed())?;
+    if out.credential.is_some() != (out.class == Credential::Person) {
+        return Err(unformed());
+    }
+    let id = out.request.ok_or_else(unformed)?;
     let body = out.body.unwrap_or_default();
+    if body.len() > REQUEST_MAX {
+        return Err(unformed());
+    }
+    let secs = out
+        .until
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| unformed())?
+        .as_secs();
+    if UNIX_EPOCH + std::time::Duration::from_secs(secs) <= now {
+        return Err(Fault::Timeout(Sent::No));
+    }
+    let call = out.call;
+    if call.is_empty() || call.len() > CALL_MAX || !call.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(unformed());
+    }
     let mut request = Request::builder()
-        .method(method)
+        .method(method.clone())
         .uri(uri)
         .version(Version::HTTP_11)
         .body(Full::new(Bytes::copy_from_slice(body)))
         .map_err(|_| unformed())?;
+    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
+    let mut own: Vec<(&'static str, HeaderValue)> = vec![
+        ("host", value(&inner.authority)?),
+        ("tehas-request-id", value(&super::hex(id))?),
+        ("tehas-deadline", value(&tehas_core::time::iso(secs as i64))?),
+        ("tehas-port-method", value(call)?),
+    ];
+    if out.class == Credential::Factory {
+        let bound = permissions(out.bound).ok_or_else(unformed)?;
+        own.push(("tehas-permissions", value(&bound)?));
+    }
+    if let Some(token) = out.credential {
+        let token = token.secret.expose();
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(unformed());
+        }
+        let mut bearer = value(&format!("Bearer {token}"))?;
+        bearer.set_sensitive(true);
+        own.push(("authorization", bearer));
+    }
     let headers = request.headers_mut();
-    let host = HeaderValue::from_str(&inner.authority).map_err(|_| unformed())?;
-    headers.append(hyper::header::HOST, host);
+    for (name, v) in own {
+        headers.append(HeaderName::from_static(name), v);
+    }
+    let mut agent = false;
+    for (name, text) in out.headers {
+        let name = adapter_header(name).ok_or_else(unformed)?;
+        if text.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0 | 0x7f)) {
+            return Err(unformed());
+        }
+        agent |= name == hyper::header::USER_AGENT;
+        let text = HeaderValue::from_str(text).map_err(|_| unformed())?;
+        headers.append(name, text);
+    }
+    if !agent {
+        headers.append(hyper::header::USER_AGENT, HeaderValue::from_static(AGENT));
+    }
+    headers.append(hyper::header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
     headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
-    if let Some(body) = out.body {
-        headers.append(hyper::header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    let length = match out.body {
+        Some(body) => Some(body.len()),
+        None if matches!(method, Method::POST | Method::PUT | Method::PATCH) => Some(0),
+        None => None,
+    };
+    if let Some(n) = length {
+        headers.append(hyper::header::CONTENT_LENGTH, HeaderValue::from(n));
     }
     Ok(request)
+}
+
+/// The `Tehas-Permissions` of an adapter's request: the bound core sent,
+/// `name:level` pairs split by one space in core's order, each name of
+/// lower case letters and underscores once, each level read or write.
+fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
+    let bound = bound.filter(|b| !b.is_empty())?;
+    let mut pairs: Vec<String> = Vec::with_capacity(bound.len());
+    for (at, (name, level)) in bound.iter().enumerate() {
+        let named = (1..=PERMISSION_MAX).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let twice = bound[..at].iter().any(|(n, _)| n == name);
+        if !named || twice || !matches!(level.as_str(), "read" | "write") {
+            return None;
+        }
+        pairs.push(format!("{name}:{level}"));
+    }
+    Some(pairs.join(" "))
+}
+
+/// An adapter header's name, as the wire sends it: an RFC 9110 token,
+/// and none of the names the wire keeps for itself.
+fn adapter_header(name: &str) -> Option<HeaderName> {
+    let token = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    if !token {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if REFUSED.contains(&lower.as_str()) || REFUSED_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return None;
+    }
+    HeaderName::from_bytes(lower.as_bytes()).ok()
 }
 
 /// The TLS stream of a request, marking the first byte of the request
