@@ -303,9 +303,31 @@
       "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/networks/victim/secret", "pools": ["calls"], "credential": "none", "variables": []}
     },
     {
+      "case": "a repository named past the instance's own repository, its repos word percent encoded",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/%72epos/victim/secret", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a repository's network named past the instance's own repository, its networks word percent encoded",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/%6eetworks/victim/secret", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
       "case": "a path of an account by a percent encoded id",
       "loads": false,
       "route": {"operation": "accounts.get", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/%35%38%33", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a query key named name under the instance's own repository",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/issues", "keys": [["name", "label"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a query key that starts account under the instance's own repository",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/issues", "keys": [["account_id", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
     }
   ]
 }

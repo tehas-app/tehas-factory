@@ -560,7 +560,7 @@ fn locators(law: Option<&str>) -> usize {
 /// keys and a sink's object name load.
 #[test]
 fn a_rest_locator_from_the_adapter_is_refused_at_load() {
-    assert_eq!(locators(None), 57);
+    assert_eq!(locators(None), 61);
 }
 
 /// Under `/repos/` the owner's place takes the instance's owner alone and
@@ -584,7 +584,7 @@ fn a_first_segment_that_is_a_variable_is_refused() {
 /// star or the instance's own repository, is refused.
 #[test]
 fn a_repository_named_past_the_first_segment_is_refused() {
-    assert_eq!(locators(Some("past")), 7);
+    assert_eq!(locators(Some("past")), 9);
 }
 
 /// A variable of the instance needs the instance's repository: a host that
