@@ -2045,6 +2045,45 @@ fn an_encoding_other_than_gzip_or_identity_is_refused() {
     );
 }
 
+/// RFC 9112 6.3: an answer framed both by its length and as chunked is
+/// one the host cannot read, sent maybe, whichever header came first and
+/// after an interim answer too; each framing alone is read.
+#[test]
+fn an_answer_framed_both_ways_is_refused() {
+    let interim = format!("HTTP/1.1 {GOING} x\r\ncontent-length: 0\r\n\r\n");
+    let fin = format!("HTTP/1.1 {FINE} x\r\n");
+    let chunks = "\r\n5\r\nhello\r\n0\r\n\r\n";
+    for both in [
+        format!("{fin}content-length: 3\r\ntransfer-encoding: chunked\r\n{chunks}"),
+        format!("{fin}Transfer-Encoding: chunked\r\nContent-Length: 5\r\n{chunks}"),
+        format!("{interim}{fin}content-length: 3\r\ntransfer-encoding: chunked\r\n{chunks}"),
+    ] {
+        let (got, _) = answered_by(
+            Act::Answer(both.clone().into_bytes()),
+            1 << 20,
+            Duration::from_secs(10),
+        );
+        assert_eq!(
+            got.map(|_| ()),
+            Err(Fault::Upstream(Sent::Maybe, Cause::Other)),
+            "{both:?}"
+        );
+    }
+    for one in [
+        format!("{fin}transfer-encoding: chunked\r\n{chunks}"),
+        format!("{interim}{fin}transfer-encoding: chunked\r\n{chunks}"),
+        format!("{fin}content-length: 5\r\n\r\nhello"),
+    ] {
+        let (got, _) = answered_by(
+            Act::Answer(one.clone().into_bytes()),
+            1 << 20,
+            Duration::from_secs(10),
+        );
+        let got = got.unwrap_or_else(|e| panic!("{one:?}: {e:?}"));
+        assert_eq!(body_of(&got), "hello", "{one:?}");
+    }
+}
+
 /// The cap of the answer's body holds its compressed bytes too: many
 /// members that inflate to nothing are cut as they come.
 #[test]
