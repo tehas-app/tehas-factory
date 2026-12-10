@@ -59,7 +59,7 @@ use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
-use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
@@ -199,6 +199,9 @@ pub struct Data {
     /// Whether the call in flight began within its margin: none of its
     /// requests leaves, each answers the timeout, sent no (#4493).
     late: bool,
+    /// The upstream path's cause the log told last: a line is written
+    /// only when it changes.
+    told: Option<Cause>,
 }
 
 /// The call an entry begins the gate with where the route table routes
@@ -284,6 +287,7 @@ impl Data {
             call: no_routes(),
             table,
             late: false,
+            told: None,
         })
     }
 
@@ -342,6 +346,21 @@ impl wh::Host for Data {
             .any(|r| left_host(&r.decision))
         {
             self.asked = true;
+        }
+        // The operator is told the upstream path's cause as it changes,
+        // in the host's own words: the port method and the origin's id,
+        // never a query, a header value or a word the upstream wrote.
+        let mut lines = Vec::new();
+        for r in &self.gate.records()[before..] {
+            if let Decision::Failed(Fault::Upstream(_, cause)) = r.decision {
+                if self.told != Some(cause) {
+                    self.told = Some(cause);
+                    lines.push(format!("{} {}: {cause}", r.call, r.origin));
+                }
+            }
+        }
+        for line in lines {
+            eprintln!("adapter[{}]: {line}", self.instance);
         }
         out
     }

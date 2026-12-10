@@ -33,7 +33,7 @@ use tehas_ports as p;
 use crate::caller::{end_of, CALL_WAIT};
 use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
-use crate::http::wire::Stamp;
+use crate::http::wire::{Cause, Stamp};
 use crate::lend::{handle_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
@@ -835,19 +835,26 @@ impl Peer<'_> {
     }
 
     /// One call with the token it lent, if any, and what core sent beside
-    /// it, live on the desk while it runs and dropped when it ends. A
-    /// token or stamp entry that does not read refuses the call before
-    /// anything runs.
-    fn lent(&mut self, call: u64, body: &Body) -> Answer {
-        let lent = match body.get("token") {
-            None => None,
-            Some(item) => Some(handle_of(&item).ok_or(p::Outcome::Refused(p::Refusal::Invalid))?),
+    /// it, live on the desk while it runs and dropped when it ends, and
+    /// the last cause the call failed for on the upstream path. A token
+    /// or stamp entry that does not read refuses the call before anything
+    /// runs.
+    fn lent(&mut self, call: u64, body: &Body) -> (Answer, Option<Cause>) {
+        let carried = match body.get("token") {
+            None => Ok(None),
+            Some(item) => handle_of(&item)
+                .map(Some)
+                .ok_or(p::Outcome::Refused(p::Refusal::Invalid)),
+        }
+        .and_then(|lent| Ok((lent, stamp_of(body, self.socket)?)));
+        let (lent, stamp) = match carried {
+            Ok(carried) => carried,
+            Err(outcome) => return (Err(outcome), None),
         };
-        let stamp = stamp_of(body, self.socket)?;
         self.desk.open(call, lent, stamp);
         let answer = self.answer(body);
-        let _cause = self.desk.close();
-        answer
+        let cause = self.desk.close();
+        (answer, cause)
     }
 
     /// One call: its answer, from the site or the handle it names.
@@ -1007,7 +1014,7 @@ impl Peer<'_> {
                 return;
             }
             let call = frame.call;
-            let answer = self.lent(call, &frame.body);
+            let (answer, cause) = self.lent(call, &frame.body);
             if self.desk.broken() {
                 // A renewal left the connection out of step: closed,
                 // unanswered.
@@ -1017,7 +1024,14 @@ impl Peer<'_> {
                 Ok((item, bytes)) => self.stream(call, &bytes).and_then(|()| {
                     self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
                 }),
-                Err(outcome) => self.send(Kind::End, call, end_of(&outcome, None)),
+                Err(outcome) => {
+                    // The upstream path's cause, in the host's own words,
+                    // rides an unavailable end alone (10.7).
+                    let cause = cause
+                        .filter(|_| matches!(outcome, p::Outcome::Unavailable { .. }))
+                        .map(|c| c.to_string());
+                    self.send(Kind::End, call, end_of(&outcome, cause.as_deref()))
+                }
             };
             if sent.is_none() {
                 return;
