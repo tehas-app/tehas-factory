@@ -18,7 +18,7 @@ use tehas_ports::{
 };
 
 use super::loaded_tests::{data, Seen};
-use super::sent_tests::common::{bound, full, shim, Kind, C};
+use super::sent_tests::common::{bound, full, shim, Kind, C, GRAPHQL};
 use super::Table;
 
 /// The plugin's files, copied byte for byte (the fixture's README).
@@ -41,9 +41,6 @@ const COPIED: [(&str, &str); 3] = [
         "0ecdefaa550c2ca78d05ac19d4fa2621fbf0247f233821c5d8acb05e3f1e9ede",
     ),
 ];
-
-/// The URL every graphql request of the plugin is sent to.
-const ENDPOINT: &str = "https://api.github.com/graphql";
 
 /// The port methods of the replayed reads, each with the operations the
 /// plugin serves it by (its `ServedRead` list). Each asks no credential:
@@ -366,12 +363,14 @@ fn every_graphql_exchange_of_the_plugin_is_the_body_the_gate_sends() {
     }
     let all = json(EXCHANGES, tehas_core::call::store_failed);
     let exchanges = all["exchanges"].as_array().expect("a list of exchanges");
-    let graphql: Vec<_> = exchanges
+    let reads: Vec<_> = exchanges
         .iter()
         .filter(|x| x.get("body").is_some())
         .collect();
+    let routes = json(ROUTES, tehas_core::call::store_failed);
+    let origins = routes["origins"].as_array().expect("a list of origins");
     let calls = calls();
-    let mut asked: Vec<&str> = graphql
+    let mut asked: Vec<&str> = reads
         .iter()
         .filter_map(|x| x["recording"].as_str())
         .collect();
@@ -379,7 +378,7 @@ fn every_graphql_exchange_of_the_plugin_is_the_body_the_gate_sends() {
     asked.sort_unstable();
     replayed.sort_unstable();
     assert_eq!(asked, replayed, "each exchange is asked by one call");
-    for x in graphql {
+    for x in reads {
         let recording = x["recording"].as_str().expect("a recording");
         let (_, op, port) = calls
             .iter()
@@ -393,7 +392,16 @@ fn every_graphql_exchange_of_the_plugin_is_the_body_the_gate_sends() {
         );
         let sent = sent(&repository, op, *port);
         assert_eq!(sent.len(), 1, "{recording}: one request is sent");
-        assert_eq!(sent[0].0, ENDPOINT, "{recording}");
+        let origin = origins
+            .iter()
+            .find(|o| o["id"] == x["outbound"]["origin"])
+            .expect("the exchange's origin");
+        let url = format!(
+            "https://{}{}",
+            origin["host"].as_str().expect("a host"),
+            x["sent"]["path"].as_str().expect("a path")
+        );
+        assert_eq!(sent[0].0, url, "{recording}: the exchange's URL");
         let text = String::from_utf8(sent[0].1.clone()).expect("the body is text");
         let mut body = json(&text, tehas_core::call::store_failed);
         let query = body
@@ -497,7 +505,7 @@ fn a_held_call_names_its_reason() {
     let asks = |name: &str| wh::Outbound {
         origin: "api".to_string(),
         method: "POST".to_string(),
-        path: "/graphql".to_string(),
+        path: GRAPHQL.to_string(),
         args: Vec::new(),
         query: Vec::new(),
         headers: Vec::new(),
