@@ -246,9 +246,11 @@ signs in again.
 Every page gets a policy that lets it load only the view's own files and the
 inline blocks tehas saw when the view was swapped in. A refresh works the
 policy of each page out once, when it swaps its view in, and keeps it in
-the view's `_tehas/policy/`, named by the sha256 of the page's bytes; a
-run that left anything at `_tehas` in its out is refused, and the view
-before stays. It reads a page of at most
+the view's `_tehas/policy/`, named by the sha256 of the page's bytes.
+tehas leaves the run's `/out/_tehas` out of the view it builds, and the
+step that keeps the policies refuses any `_tehas` already in that view;
+the view is swapped in only with the `_tehas` that step made, and a
+refused refresh leaves the view before in place. It reads a page of at most
 512 KiB, and a larger page is not read and the gate answers 404 for it;
 it reads at most 16 MiB of pages in all, in the order of their names,
 each file once, and once the next page would pass that, it and the rest
@@ -297,9 +299,9 @@ path under `/_v/<version>/`, where the version is a digest of the view's
 contents, 16 lower-case hex digits. A refresh makes it when it puts a new
 view in place: the sha256 of one line
 `<path> NUL <sha256 of its bytes> LF` for each file the gate serves,
-sorted by path, its first 16 hex digits. A file of the out that has
-another name too (a hard link), or an entry that is not a file, a
-directory or a link, refuses the refresh.
+sorted by path, its first 16 hex digits. Of the files the gate serves,
+one that has another name too (a hard link), or an entry that is not a
+file, a directory or a link, refuses the refresh.
 It writes it in the view's `_tehas/version`, beside `_tehas/commit`, before
 the view's rename, so a refresh that changes any file changes the version,
 and one that leaves the same bytes keeps it. A view put in place by an

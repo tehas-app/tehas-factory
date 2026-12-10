@@ -435,6 +435,9 @@ pub fn keep(view: &Path, map: &str) -> std::io::Result<BTreeMap<String, Option<S
 /// `view` is a refresh's out, which the plugin wrote: a `_tehas` of any
 /// kind already in it is refused before anything is written. keep makes
 /// `_tehas` and every file in it new, and reads no page through a link.
+/// A keep refused part way can leave a part of `_tehas` in `view`, which
+/// a keep after refuses: a refresh builds a fresh out each time and never
+/// runs keep again on an out a failed run left.
 pub fn keep_within(
     view: &Path,
     map: &str,
