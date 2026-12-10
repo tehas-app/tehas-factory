@@ -14,8 +14,7 @@
 //!
 //! The poll's ports come from the operator's adapter only where the adapter
 //! host is installed and the host's own units give the poll its socket
-//! directory:
-//! the adapter is on and $TEHAS_HOME's libexec directory holds
+//! directory: the adapter is on and $TEHAS_HOME's libexec directory holds
 //! `tehas-adapter`, where install.sh puts it. This release's units give it
 //! none, so the poll reads GitHub directly, as in 2.0. Where they do, the
 //! ports come over the dispatcher's own caller socket
@@ -526,26 +525,27 @@ mod tests {
     fn the_adapter_is_taken_only_where_its_host_is_installed() {
         // The truth table in this (test) build. The adapter is taken only
         // when it is on, so install.sh installs its program, the program
-        // is in the home, and the operator names its socket directory;
-        // never under the gh stub. The adapter is on by default; a
-        // checkout installs no program for it, and so takes the direct
-        // path, as does an install whose operator names no directory.
+        // is in the home, and the host's own units give it its socket
+        // directory; never under the gh stub. The adapter is on by
+        // default; a checkout installs no program for it, and so takes
+        // the direct path, as does an install whose units give it none,
+        // as in this release.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
         let (home, bare) = (installed(), no_home());
         let cases: &[Case] = &[
             // On by default, its program in the home and its directory
-            // named: installed.
+            // given: installed.
             (&[sock], &home, true),
             (&[("TEHAS_ADAPTER", ""), sock], &home, true),
             (&[(named, "adapter-upstream"), sock], &home, true),
-            // Installed, but the operator names no directory: direct.
+            // Installed, but the units give no directory: direct.
             (&[], &home, false),
             (&[("TEHAS_ADAPTER", "")], &home, false),
             (&[(named, "adapter-upstream")], &home, false),
             (&[(named, "adapter")], &home, false),
-            // Named but empty: taken, and the preflight stops on it.
+            // Given but empty: taken, and the preflight stops on it.
             (&[(SOCK_DIR, "")], &home, true),
             (&[(named, "adapter"), (SOCK_DIR, "")], &home, true),
             // On by default, but its program is not in the home.
@@ -598,8 +598,8 @@ mod tests {
         // The direct path needs no socket directory and keeps no site.
         preflight(&lookup(&[]), &no_home()).expect("by default, no program, the direct path");
         preflight(&lookup(&[named]), &no_home()).expect("no program, the direct path");
-        // Installed, and the operator names no socket directory: direct,
-        // as in a release that sets it nowhere.
+        // Installed, and the host's own units give no socket directory:
+        // direct, as every install is in this release.
         preflight(&lookup(&[]), &home).expect("installed, unset, the direct path");
         preflight(&lookup(&[named]), &home).expect("installed, unset, the direct path");
         // Installed and named empty: a stop with its own reason.

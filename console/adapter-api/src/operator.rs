@@ -28,7 +28,9 @@ pub const SOCK_DIR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 /// The socket directory `lookup` gives, or why there is none. A value the
 /// lookup read from bytes that are no text comes back lossily, marked by
 /// the replacement character, and is refused by name: never is it taken as
-/// a directory, and never as no value at all.
+/// a directory, and never as no value at all. A value that is valid text
+/// holding U+FFFD is refused the same way, with the same reason: it cannot
+/// be told from a lossy read.
 pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down> {
     match lookup(SOCK_DIR) {
         Some(dir) if dir.contains('\u{FFFD}') => Err(Down {

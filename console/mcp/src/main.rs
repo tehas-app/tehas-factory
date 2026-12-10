@@ -321,11 +321,11 @@ fn adapter_site(
 /// The links' maker the server is served with: the operator's site over the
 /// server's own socket where the adapter host is installed in `home` and
 /// its socket directory given, and `built_in` of the repository on the
-/// direct path. On the adapter branch the
-/// operator's site is preflighted and kept for the maker above, and the
-/// direct maker is never installed, so no site of a repository and no runner
-/// of gh is made at all. `lookup` and `home` are parameters so that a test
-/// hands the maker the directory of a host it serves itself.
+/// direct path. On the adapter branch the operator's site is preflighted
+/// and kept for the maker above, and the direct maker is never installed,
+/// so no site of a repository and no runner of gh is made at all. `lookup`
+/// and `home` are parameters so that a test hands the maker the directory
+/// of a host it serves itself.
 fn links_of(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
@@ -557,10 +557,11 @@ mod tests {
     fn the_adapter_is_taken_only_where_its_host_is_installed() {
         // The truth table in this (test) build. The adapter is taken only
         // when it is on, so install.sh installs its program, the program
-        // is in the home, and the operator names its socket directory;
-        // never under the gh stub. The adapter is on by default; a
-        // checkout installs no program for it, and so takes the direct
-        // path, as does an install whose operator names no directory.
+        // is in the home, and the host's own units give it its socket
+        // directory; never under the gh stub. The adapter is on by
+        // default; a checkout installs no program for it, and so takes
+        // the direct path, as does an install whose units give it none,
+        // as in this release.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -568,16 +569,16 @@ mod tests {
         let (home, bare) = (Some(home.as_path()), Some(bare.as_path()));
         let cases: &[Case] = &[
             // On by default, its program in the home and its directory
-            // named: installed.
+            // given: installed.
             (&[sock], home, true),
             (&[("TEHAS_ADAPTER", ""), sock], home, true),
             (&[(named, "adapter-upstream"), sock], home, true),
-            // Installed, but the operator names no directory: direct.
+            // Installed, but the units give no directory: direct.
             (&[], home, false),
             (&[("TEHAS_ADAPTER", "")], home, false),
             (&[(named, "adapter-upstream")], home, false),
             (&[NAMED], home, false),
-            // Named but empty: taken, and the preflight stops on it.
+            // Given but empty: taken, and the preflight stops on it.
             (&[(SOCK_DIR, "")], home, true),
             (&[NAMED, (SOCK_DIR, "")], home, true),
             // On by default, but its program is not in the home.
@@ -621,8 +622,8 @@ mod tests {
         let found = lookup(&[NAMED, stub, (SOCK_DIR, "")]);
         let links = links_of(&found, Some(&home), github_site).expect("the gh stub");
         assert!(direct(links));
-        // Installed, and the operator names no socket directory: direct,
-        // as in a release that sets it nowhere.
+        // Installed, and the host's own units give no socket directory:
+        // direct, as every install is in this release.
         let links = links_of(&lookup(&[]), Some(&home), github_site).expect("installed, unset");
         assert!(direct(links));
         let links = links_of(&lookup(&[NAMED]), Some(&home), github_site).expect("unset");
