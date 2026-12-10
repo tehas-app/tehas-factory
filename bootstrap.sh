@@ -698,7 +698,7 @@ plugin_plan() { # <user>
     fi
     for i in "${!rec_ids[@]}"; do
       [ -e "${rec_paths[$i]}" ] ||
-        die "the instance ${rec_ids[$i]} was at ${rec_paths[$i]}, which is gone. If $path is that directory moved, run: sudo ./bootstrap.sh root $user --move ${rec_ids[$i]} $path (or remove $plugin_records/${rec_ids[$i]} when that instance is gone for good); nothing was changed"
+        die "the instance ${rec_ids[$i]} was at ${rec_paths[$i]}, which is gone. If $path is that directory moved, run: sudo ./bootstrap.sh root $user --move ${rec_ids[$i]} $path (or clear that instance as host/docs/bootstrap.md gives when it is gone for good); nothing was changed"
     done
     plug_id=$(plugin_id_of "$path")
     [ ! -e "$plugin_records/$plug_id" ] ||
@@ -712,13 +712,17 @@ plugin_plan() { # <user>
   if [ -e "$path" ] && ! runuser -u "$user" -- test -O "$path"; then
     die "$path is not $user's, so it is not the instance of $user; nothing was changed"
   fi
-  # A recorded instance whose directory is gone is taken only by the user it
-  # was made for: its rule names that user, or its view is that user's.
-  if [ ! -e "$path" ]; then
+  # A recorded instance is taken only by the user it was made for: its rule
+  # names that user, or its view is that user's. With the directory there, a
+  # view of another user's is refused below; with no view, a directory made
+  # again by another user is no proof, so root clears the record first.
+  if [ "$plug_new" = 0 ] && [ "$(plugin_rule_user "$plug_id")" != "$user" ]; then
     o=$(owner_of "$plugin_var/$plug_id/view")
-    if [ "$(plugin_rule_user "$plug_id")" != "$user" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
-      die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user; nothing was changed"
+    if [ ! -e "$path" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
+      die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
     fi
+    [ -n "$o" ] ||
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -778,17 +782,28 @@ plugin_plan() { # <user>
   done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
 }
 
-# Runs the system manager on units of the instance, for three asks only:
-# is-enabled --quiet, enable --now and try-restart.
+# Runs the system manager on units of the instance plug_id, for three asks
+# only: is-enabled --quiet, enable --now and try-restart, each on one or more
+# of the instance's own units and nothing else.
 plugin_units_do() {
-  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "try-restart "?*) ;; *) return 2 ;; esac
+  local words=1 unit name
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  # The id has the shape every instance id has, so no glob or empty id makes
+  # a unit name that matches units of other instances.
+  [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
+  for unit in "${@:words+1}"; do
+    for name in "${plugin_unit_names[@]}"; do
+      [ "$unit" != "tehas-${name%%.*}-$plug_id.${name#*.}" ] || continue 2
+    done
+    return 2
+  done
   systemctl "$@" >/dev/null 2>&1
 }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
 # in place, so a second run changes nothing.
 plugin_apply() { # <user>
-  local user=$1 id=$plug_id role d owner group mode o uid gid want tmp unit changed=0 restart=() units
+  local user=$1 id=$plug_id role d owner group mode o uid gid want tmp unit changed=0 restart=() units members=()
   if [ -z "$id" ]; then
     [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
     return 0
@@ -807,6 +822,20 @@ plugin_apply() { # <user>
     [ -n "$(passwd_of "tehas-$role-$id")" ] ||
       useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
         --comment "tehas $role $id" "tehas-$role-$id" || die "could not make the user tehas-$role-$id"
+  done
+  # The group is the login user's alone: every other member leaves it, such as
+  # a user the instance was made for before it moved to this one. The members
+  # are split on commas only, so none is a pattern, and an empty one is skipped.
+  IFS=, read -ra members <<<"$(group_of "tehas-$id" | cut -d: -f4)"
+  for o in "${members[@]}"; do
+    [ -n "$o" ] && [ "$o" != "$user" ] || continue
+    gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
+    uid=$(passwd_of "$o" | cut -d: -f3)
+    if [ -n "$uid" ]; then
+      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$id -perm -2000 -user $o -print); bootstrap ends none of them"
+    else
+      echo "bootstrap: $o is no longer in the group tehas-$id"
+    fi
   done
   case ",$(group_of "tehas-$id" | cut -d: -f4)," in
     *",$user,"*) ;;

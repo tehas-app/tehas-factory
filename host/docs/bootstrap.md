@@ -123,8 +123,9 @@ hex digits of the SHA-256 of the instance directory's path. The id is taken
 the first time and kept in `/etc/tehas/instances/<id>`, which holds the path.
 From then on the record counts, not the hash. For each instance it makes:
 
-- the group `tehas-<id>`, with `<user>` in it. The services of `<user>` get
-  the group once its user manager starts again: after a reboot, or with
+- the group `tehas-<id>`, with `<user>` alone in it: every other member is
+  taken out on each run. The services of `<user>` get the group once its user
+  manager starts again: after a reboot, or with
   `sudo systemctl restart user@<uid>.service`;
 - the users `tehas-ad-<id>` and `tehas-op-<id>`, each with a group of its own
   name, no home and no login shell;
@@ -159,7 +160,11 @@ or a directory it did not make for this instance); a record is malformed or
 two records name one path; another account than root can write
 `/var/lib/tehas/<id>` or a directory above it; or a plugin user could write
 `~/tehas/libexec` or a directory above it; or another account than root can
-change the unit templates in `host/plugins` or a directory above them. Run
+change the unit templates in `host/plugins` or a directory above them; or
+the instance is recorded, its view is gone and its sudo rule does not name
+`<user>` (or there is no rule), whether the instance directory is there or
+not. A directory made again is no proof the instance is `<user>`'s, so root
+clears the instance first, as below. Run
 again, it changes nothing, but for what it mends: a unit that is not enabled
 is enabled again, and a unit whose text changed is restarted if it runs.
 The units run the programs in `~/tehas/libexec` only; `install.sh` with
@@ -168,9 +173,59 @@ The units run the programs in `~/tehas/libexec` only; `install.sh` with
 A moved instance directory is refused: a path with no record, while a
 record names a path that is gone, stops the run. Record the move with
 `sudo ./bootstrap.sh plugins <user> --move <id> <path>`, which keeps the id,
-or remove the record when that instance is gone for good. The move is the
+or clear the instance as below when it is gone for good. The move is the
 instance of `<user>`'s, and its record is written only once every other check
-holds.
+holds. When the instance moves to another login user, the user it was made
+for before leaves the group `tehas-<id>` at once in `/etc/group`, and
+bootstrap says so. Its programs that run now keep the group `tehas-<id>`
+until they end, and until then they still reach the instance's `fetch` and
+`staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them.
+`loginctl terminate-user <user>` ends its user manager and every session it
+has open. The programs of its login sessions (ssh, console, tmux or screen,
+nohup) run in session scopes, not under its user manager, so stopping
+`user@<uid>.service` alone ends none of them. Its cron and at jobs run outside
+its sessions, so `terminate-user` does not end them; a reboot does. A set group
+ID file of the group `tehas-<id>` that it made while it was a member gives the
+group to whoever runs it, past both: root finds those with
+`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print` and
+removes them.
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status` names a program
+that it finds still holding the group; a run that prints nothing does not
+prove that none does, since a program that keeps starting a copy of itself can
+fall out of the glob.
+They do not reach the adapter host's sockets once the run has restarted the
+units: the units carry the login user's uid, they are written again for the
+new user and restarted if they run, and the adapter host closes a connection
+from any other uid.
+
+To clear an instance that is gone for good, as root, with `<id>` its id and
+`<gid>` the number of its group (`getent group tehas-<id>`): first remove the
+rule `/etc/sudoers.d/tehas-<id>`, so no user can start a unit again;
+`systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
+tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
+`/etc/systemd/system` and run `systemctl daemon-reload`;
+`rm -rf /var/lib/tehas/<id>`; take every member out of the group,
+`gpasswd -M '' tehas-<id>`, so no new login gets it;
+`userdel tehas-ad-<id>` and `userdel tehas-op-<id>`; end every program that
+still holds the group: `loginctl terminate-user <user>` for each user that was
+in it, and their cron and at jobs, or reboot; remove each set group ID file of
+the group
+(`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print`);
+check that
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
+prints nothing; if it prints anything, a file name or an error, end what it
+names and run the find and this check again. A run that prints nothing does
+not prove that no program holds the group, since a program that keeps starting
+a copy of itself can fall out of the glob, so keep the group `tehas-<id>`,
+with no members, instead of running `groupdel`: a group that stays is never
+handed to a new group, and its gid then reaches nothing once
+`/var/lib/tehas/<id>` is gone; and last remove the record
+`/etc/tehas/instances/<id>`. The id of an instance comes from its path, so
+with the group kept, bootstrap refuses a new instance at the same path. To use
+that path again, root renames the kept group,
+`groupmod -n tehas-<id>-gone tehas-<id>`, which keeps its gid taken so it is
+never handed on, then runs bootstrap; or the user makes the instance at
+another path.
 
 ### `slice`
 
