@@ -1247,25 +1247,38 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
     if answer.len() > VOUCHED_MAX {
         return Err(format!("the vouched set is over {VOUCHED_MAX} bytes"));
     }
-    let Pairs(pairs) = serde_json::from_slice(answer)
-        .map_err(|e| format!("the vouched set does not read: {e}"))?;
+    let Pairs(pairs) = serde_json::from_slice(answer).map_err(|e| {
+        format!(
+            "the vouched set does not read: {}",
+            super::shown(&e.to_string(), false)
+        )
+    })?;
     let mut set = BTreeMap::new();
     for (key, entry) in pairs {
-        let at = |why: String| format!("the vouched set's entry {key}: {why}");
-        if !super::manifest::is_annex_name(&key) {
+        let named = super::manifest::is_annex_name(&key);
+        let at = |why: String| {
+            format!(
+                "the vouched set's entry {}: {why}",
+                super::shown(&key, named)
+            )
+        };
+        if !named {
             return Err(at("not an annex name".to_string()));
         }
         if super::manifest::PARTS.contains(&key.as_str()) {
             return Err(at("a fixed part, not an annex".to_string()));
         }
         if entry.annex != key {
-            return Err(at(format!("names the annex {}", entry.annex)));
+            return Err(at(format!(
+                "names the annex {}",
+                super::shown(&entry.annex, super::manifest::is_annex_name(&entry.annex))
+            )));
         }
         if release_of(&entry.tag).is_none() {
             return Err(at(format!(
                 "the tag {} is no release tag: vX.Y.Z, with an optional -alpha.N, \
                  -beta.N or -rc.N",
-                entry.tag
+                super::shown(&entry.tag, false)
             )));
         }
         if !is_hex(&entry.key_sha256, 64) {
@@ -1276,7 +1289,7 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
             if !super::is_name(&p.name) || !names.insert(p.name.as_str()) {
                 return Err(at(format!(
                     "the plugin {} is no name or is there twice",
-                    p.name
+                    super::shown(&p.name, super::is_name(&p.name))
                 )));
             }
             if !is_repository_id(&p.repo_id) {
@@ -1403,6 +1416,40 @@ impl Blessing {
     pub fn names(&self, repository_id: &str) -> bool {
         self.ids.contains(repository_id)
     }
+
+    /// The annexes the held vouched set names, by annex name: what the
+    /// reader of the annex folders industry pushes needs to find each
+    /// folder, read it under its tag's release and show each record.
+    pub fn vouched_annexes(&self) -> Vec<VouchedAnnex<'_>> {
+        self.vouched
+            .values()
+            .map(|v| VouchedAnnex {
+                annex: &v.annex,
+                tag: &v.tag,
+                // The set holds no entry whose tag is no release tag; an
+                // empty release would refuse every package read under it.
+                release: release_of(&v.tag).unwrap_or_default(),
+                plugins: v
+                    .plugins
+                    .iter()
+                    .map(|p| (p.name.as_str(), p.commit.as_str()))
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// One annex of the held vouched set, as [`Blessing::vouched_annexes`]
+/// lists it: its name, the release tag industry pinned, the release that
+/// tag stands for ([`release_of`]), and each plugin record's name and
+/// commit in the order the set gives them. It vouches for nothing by
+/// itself: only [`Blessing`]'s embedded standing reads a vouch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VouchedAnnex<'a> {
+    pub annex: &'a str,
+    pub tag: &'a str,
+    pub release: String,
+    pub plugins: Vec<(&'a str, &'a str)>,
 }
 
 /// Which entry runs (4.1, the one rule, in this function alone): a commit

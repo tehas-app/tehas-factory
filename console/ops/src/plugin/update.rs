@@ -102,11 +102,13 @@ fn second_weighing<'a>(
 pub const GATE: &str = "tehas-plugin-gate.service";
 
 /// With the feature on, the step also reads industry's vouched set from
-/// the instance folder `instance` (2.2, "The embedded standing"): a
-/// refused file is a finding with its reason, and refuses no plugin, so
-/// the update's exit is unchanged. No annex package is delivered to the
-/// factory yet, so the set gives no plugin of TEHAS_PLUGINS a standing:
-/// each is installed on its own. With the feature off it is not read.
+/// the instance folder `instance` (2.2, "The embedded standing"), and the
+/// annex folders industry pushes beside it, `annexes/<annex>/`: each
+/// vouched plugin's standing is said, embedded or none with the reason,
+/// and a refused file or folder is a finding with its reason. None of it
+/// refuses a plugin of TEHAS_PLUGINS, so the update's exit is unchanged;
+/// each of those is installed on its own and stands none. With the
+/// feature off nothing of it is read.
 pub fn step(x: &mut dyn Exec, home: &Path, instance: &Path, get: &dyn Fn(&str) -> String) -> Said {
     let mut said = Said::default();
     if !tehas_core::features::on_in("plugins", get) {
@@ -114,8 +116,11 @@ pub fn step(x: &mut dyn Exec, home: &Path, instance: &Path, get: &dyn Fn(&str) -
         return said;
     }
     plugins(x, home, get, &mut said);
-    let (_, finding) = super::vouched::held(instance, crate::account::uid(), crate::account::gid());
+    let (uid, gid) = (crate::account::uid(), crate::account::gid());
+    let (blessing, finding) = super::vouched::held(instance, &super::named(), uid);
     said.lines.extend(finding);
+    said.lines
+        .extend(super::annexes::read(instance, &blessing, uid, gid).lines);
     let args = ["--user", "try-restart", GATE];
     let d = x.run(&Cmd::new(
         "systemctl",
@@ -342,6 +347,7 @@ mod tests {
     use super::super::prepare::tests::{commit_files, good, manifest, C, URL};
     use super::*;
     use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
     use tehas_core::testdir::TestDir;
     use tehas_core::testing::SYSTEMCTL_BIN;
 
@@ -381,6 +387,47 @@ mod tests {
             "{:?}",
             said.lines
         );
+        let mut x = Fake::new();
+        assert_eq!(step(&mut x, &home, &instance, &vars(&[])), Said::default());
+    }
+
+    /// The annex folders industry pushes: each vouched plugin's standing
+    /// said, a refused annex a finding with its reason, and neither a
+    /// refusal of the update. With the feature off nothing is read.
+    #[test]
+    fn the_step_says_each_delivered_plugins_standing_and_refuses_nothing() {
+        let home = TestDir::new("plugin-update-annexes");
+        let instance = super::super::annexes_tests::world("plugin-update-annexes-instance");
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let said = step(&mut x, &home, &instance, &on(&[]));
+        assert!(!said.refused);
+        for line in [
+            "plugin board of the annex obeya: stands embedded",
+            "plugin panel of the annex obeya: stands embedded",
+            "plugin cards of the annex kanban: stands embedded",
+        ] {
+            assert!(
+                said.lines.iter().any(|l| l == line),
+                "{line}: {:?}",
+                said.lines
+            );
+        }
+        let key = instance.join("annexes/obeya/key.pub");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o666)).unwrap();
+        let said = step(&mut x, &home, &instance, &on(&[]));
+        assert!(!said.refused);
+        assert!(
+            said.lines.iter().any(|l| l
+                == "plugins: the annex obeya is refused, so none of its plugins stands \
+                    embedded: annexes/obeya/key.pub is writable by group or others"),
+            "{:?}",
+            said.lines
+        );
+        assert!(said
+            .lines
+            .iter()
+            .any(|l| l == "plugin cards of the annex kanban: stands embedded"));
         let mut x = Fake::new();
         assert_eq!(step(&mut x, &home, &instance, &vars(&[])), Said::default());
     }
