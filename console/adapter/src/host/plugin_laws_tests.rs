@@ -3,7 +3,10 @@
 //! the component's `http` import is answered from the plugin's recorded
 //! GitHub exchanges, read only, and every law of `tehas_ports::laws` and
 //! every sample of `console/ports/samples/github` is asked through the
-//! served socket, one test per law group and one per sample file.
+//! served socket, one test per law group and one per sample file. The
+//! harness is a test module of the host, beside its replay law, so it can
+//! build the host's own data of a pass and still serve it over the host's
+//! sockets, with nothing of the host made public for it.
 //!
 //! The component is not built here. `TEHAS_PLUGIN_GITHUB_WASM` names it,
 //! and `TEHAS_PLUGIN_GITHUB_RECORDED` names the plugin's `tests` directory,
@@ -29,9 +32,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Deserialize;
-use tehas_adapter::config::Config;
-use tehas_adapter::host;
-use tehas_adapter::peer::Peer;
 use tehas_adapter_api::bindings::tehas::adapter::{
     blobs as wb, http as wh, log as wl, outcome as w,
 };
@@ -43,6 +43,9 @@ use tehas_ports::laws::{self, Law};
 use tehas_ports::*;
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
+
+use crate::config::Config;
+use crate::peer::Peer;
 
 const C: Caller = Caller::new("test.plugin");
 
@@ -408,7 +411,7 @@ impl Served {
             repo: Some(format!("{}/{}", PROJECT.0, PROJECT.1)),
         };
         let made = shared.clone();
-        let _threads = host::bind_and_serve_with(&cfg, move |_: &_| {
+        let _threads = super::bind_and_serve_with(&cfg, move |_: &_| {
             let data = Replay {
                 shared: made.clone(),
                 files: Files::default(),

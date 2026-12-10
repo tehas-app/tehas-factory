@@ -272,7 +272,7 @@ allowed = [
   # the adapter fills it from the read it makes for the marks
   "console/github/**",
   # only shows a digest's names in a display sample of the plugin's laws (#3326); a decision read must not hide behind this
-  "console/adapter/tests/plugin_github_laws.rs",
+  "console/adapter/src/host/plugin_laws_tests.rs",
 ]
 comment = "//"
 max = 0
