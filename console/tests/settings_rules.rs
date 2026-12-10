@@ -100,12 +100,19 @@ fn the_schema_refuses_a_row_whose_building_is_false() {
     let mut doc: Value = serde_json::from_str(&text).expect("api/settings-rules.json");
     let mut marked = false;
     for row in doc["settings"].as_array_mut().unwrap() {
-        if row["name"] == json!("TEHAS_PLUGIN") {
+        if row["name"] == json!("TEHAS_LEAN") {
+            assert_eq!(row["building"], json!(true), "TEHAS_LEAN is building");
             row["building"] = json!(false);
             marked = true;
         }
+        // Plugins and the adapter have shipped: their rows are not marked.
+        for name in ["TEHAS_PLUGIN", "TEHAS_PLUGINS", "TEHAS_ADAPTER"] {
+            if row["name"] == json!(name) {
+                assert!(row.get("building").is_none(), "{name} is marked building");
+            }
+        }
     }
-    assert!(marked, "no TEHAS_PLUGIN row in api/settings-rules.json");
+    assert!(marked, "no TEHAS_LEAN row in api/settings-rules.json");
     let errors = schema_errors("settings-rules", &doc.to_string());
     has(&errors, ".building");
 }
@@ -185,7 +192,7 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     has(&section, "`TEHAS_ADAPTER` is its selector");
     has(
         &section,
-        "unset or empty runs the adapter the release names as its default",
+        "unset or empty selects the adapter the release names as its",
     );
     // Each value the contract names as refused, the load refuses, with a
     // reason.

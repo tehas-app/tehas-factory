@@ -854,7 +854,9 @@ boundary.
     fullwidth dot or a byte order mark. The page's relay must still decode
     the path once and refuse it when the decoded path holds a dot or dot
     dot segment (with a `;` parameter too), a backslash, a colon before the
-    query, or a control character (tehas-app/tehas-factory#4518).
+    query, or a control character (tehas-app/tehas-factory#4518). The
+    annex's own API root is the root the annex gives this factory, so a
+    relayed path never leaves the factory's scope.
   - The person on a relayed call. The page, not the view, calls the part's
     API, with its own credentials: for an annex, the annex key and the
     host's session header for the signed-in person, over the door it uses

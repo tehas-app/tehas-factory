@@ -443,7 +443,7 @@ fn scan(text: &[u8], file: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The test variables turn on a feature still being built, or keep the
+/// The test variables turn on a feature still being built or held, or keep the
 /// callers on the gh stub. A test sets them in the environment it starts a
 /// program with; a factory's files may not.
 fn test_only(vars: &Vars, host: &dyn Host, instance: &[u8], file: &str) -> Result<(), String> {
@@ -1571,33 +1571,94 @@ mod tests {
     }
 
     #[test]
-    fn plugins_set_on_or_set_up_stop_a_release_load() {
-        assert_eq!(
-            refused(&["TEHAS_PLUGIN=on"]),
-            format!("TEHAS_PLUGIN is on and plugins is still being built in this release: set it to off or take the line out (see {FILE})")
-        );
-        let line = plugins_line();
-        assert_eq!(
-            refused(&[&line]),
-            format!("TEHAS_PLUGINS is set and plugins is still being built in this release: take the line out (see {FILE})")
-        );
-        let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product");
-        assert_eq!(
-            refused(&[&grants]),
-            format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN is set and plugins is still being built in this release: take the line out (see {FILE})")
-        );
-        assert_eq!(
-            refused(&["TEHAS_PLUGIN_ACCESS=write"]),
-            format!("TEHAS_PLUGIN_ACCESS is set and plugins is still being built in this release: take the line out (see {FILE})")
-        );
-        // Off, with its figures at the defaults, and an empty grants line.
+    fn plugins_set_on_stops_a_release_load_with_the_held_reason() {
+        for value in ["on", "1"] {
+            assert_eq!(
+                refused(&[&format!("TEHAS_PLUGIN={value}")]),
+                format!("TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out (see {FILE})")
+            );
+        }
+        for value in ["off", "0", ""] {
+            let vars = loads(&[&format!("TEHAS_PLUGIN={value}")]);
+            assert_eq!(vars.text("TEHAS_PLUGIN"), "0", "{value}");
+        }
+        assert_eq!(loads(&[]).text("TEHAS_PLUGIN"), "0");
+        // Off, with an empty grants line: it loads, and the line is unset.
         let vars = loads(&["TEHAS_PLUGIN=off", "TEHAS_PLUGIN_GRANTS_X="]);
         assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
         assert!(!vars.is_set("TEHAS_PLUGIN_GRANTS_X"));
-        // A malformed line is named as such before the feature.
+        // A malformed grants line alone is refused by its rule.
         assert!(refused(&["TEHAS_PLUGIN_GRANTS_X=view"])
             .starts_with("TEHAS_PLUGIN_GRANTS_X is not valid: expected the plugin's whole commit"));
-        assert!(refused(&["TEHAS_PLUGINS=x"]).starts_with("TEHAS_PLUGINS is not valid"));
+    }
+
+    /// Each own setting of plugins, a well formed line and a malformed one.
+    fn plugin_lines() -> [(&'static str, String, &'static str); 6] {
+        [
+            ("TEHAS_PLUGINS", plugins_line(), "x"),
+            ("TEHAS_PLUGINS_MAX", "TEHAS_PLUGINS_MAX=5".into(), "five"),
+            (
+                "TEHAS_PLUGINS_OFF",
+                "TEHAS_PLUGINS_OFF=floorplan".into(),
+                "Floor Plan",
+            ),
+            (
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
+                format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product"),
+                "view",
+            ),
+            (
+                "TEHAS_PLUGIN_ACCESS",
+                "TEHAS_PLUGIN_ACCESS=write".into(),
+                "owner",
+            ),
+            (
+                "TEHAS_PLUGIN_GATE_ADDR",
+                "TEHAS_PLUGIN_GATE_ADDR=127.0.0.1:8611".into(),
+                "not an address",
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_release_refuses_a_malformed_plugin_setting_by_its_rule() {
+        for (name, _, bad) in plugin_lines() {
+            let why = rules::check(name, bad).expect_err(name);
+            let line = format!("{name}={bad}");
+            // A line of the pins beside it, so only the malformed one is wrong.
+            let pins = plugins_line();
+            let extra: Vec<&str> = if name == "TEHAS_PLUGINS" {
+                vec![&line]
+            } else {
+                vec![&pins, &line]
+            };
+            assert_eq!(
+                refused(&extra),
+                format!("{name} is not valid: {why} (see {FILE})"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_loads_a_well_formed_plugin_setting_and_it_turns_nothing_on() {
+        let lines = plugin_lines();
+        let pins = plugins_line();
+        for (name, line, _) in &lines {
+            let (vars, got) = run(&mut Fake::with(&[&pins, line]));
+            assert_eq!(got, Ok(()), "{name}");
+            assert!(
+                !crate::features::on_in("plugins", &|n| vars.text(n)),
+                "{name}"
+            );
+        }
+        let all: Vec<&str> = lines.iter().map(|(_, l, _)| l.as_str()).collect();
+        let (vars, got) = run(&mut Fake::with(&all));
+        assert_eq!(got, Ok(()));
+        assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
+        let get = |n: &str| vars.text(n);
+        assert!(!crate::features::on_in("plugins", &get));
+        assert_eq!(crate::features::installs_in(&get).1.len(), 0);
     }
 
     #[test]
