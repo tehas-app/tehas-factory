@@ -75,6 +75,9 @@ pub struct Config {
     /// where it is not given; the host then holds an adapter whose route
     /// table is installed (`host::Runtime::open`).
     pub repo: Option<String>,
+    /// The upstream every request leaves through, as its settings name it;
+    /// None on the direct path.
+    pub upstream: Option<crate::egress::config::Upstream>,
 }
 
 /// The user of the uid `uid`, as `/etc/passwd` text gives it: the name
@@ -194,6 +197,7 @@ pub fn load(
     let repo = lookup(REPO)
         .map(|r| r.trim().to_string())
         .filter(|r| !r.is_empty());
+    let upstream = crate::egress::config::load(lookup)?;
     Ok(Config {
         id,
         sock_dir,
@@ -202,6 +206,7 @@ pub fn load(
         peer,
         group_text: group.to_string(),
         repo,
+        upstream,
     })
 }
 

@@ -33,7 +33,7 @@ use tehas_ports as p;
 use crate::caller::{end_of, CALL_WAIT};
 use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
-use crate::http::wire::{Cause, Stamp};
+use crate::http::wire::{self, Cause, Stamp};
 use crate::lend::{handle_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
@@ -64,9 +64,6 @@ const BOUND_ENTRIES: usize = 16;
 /// addresses of one name.
 const RESOLVED_NAMES: usize = 8;
 const NAME_ADDRESSES: usize = 16;
-
-/// The longest name a call's addresses are given for.
-const NAME_LEN: usize = 253;
 
 /// What core sent with a call beside its token, read from its frame: the
 /// call's request id, 16 bytes; the calling socket's permission bound, a
@@ -137,12 +134,8 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
     }
     let mut out: Vec<(String, Vec<IpAddr>)> = Vec::new();
     for (name, list) in entries {
-        let named = (1..=NAME_LEN).contains(&name.len())
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
         let list = list.list()?;
-        if !named
+        if !wire::dns_name(name)
             || out.iter().any(|(n, _)| n == name)
             || list.is_empty()
             || list.len() > NAME_ADDRESSES

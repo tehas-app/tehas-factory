@@ -24,6 +24,7 @@
 extern crate self as tehas_adapter;
 
 pub mod config;
+pub mod egress;
 pub mod fetch;
 pub mod host;
 pub mod peer;

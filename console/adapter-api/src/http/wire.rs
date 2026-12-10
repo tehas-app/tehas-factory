@@ -61,6 +61,17 @@ pub struct Stamp {
     pub resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
+/// Whether `name` is a host name as the upstream path takes one: the
+/// name core resolves an address under, and the name of the upstream the
+/// host is set to, so the two can never disagree. 1 to 253 bytes of lower
+/// case letters, digits, dots and hyphens.
+pub fn dns_name(name: &str) -> bool {
+    (1..=253).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+}
+
 /// What came back on the wire.
 pub struct Incoming {
     pub status: u16,

@@ -69,6 +69,7 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::config::Config;
+use crate::egress::config::Upstream;
 use crate::peer;
 
 include!("host/table.rs");
@@ -226,18 +227,15 @@ impl Data {
         table: Option<Arc<Table>>,
         site_hosts: &[String],
         desk: Desk,
+        upstream: Option<&Upstream>,
     ) -> Result<Data, String> {
         // The table's origins are granted, and the wire sends nothing yet:
         // the egress connection comes with the adapter's upstream settings.
-        Data::with_wire(
-            plugin,
-            instance,
-            Vec::new(),
-            table,
-            Box::new(NoWire),
-            site_hosts,
-            desk,
-        )
+        let wire = upstream.map_or_else(
+            || Box::new(NoWire) as Box<dyn Wire + Send>,
+            |u| Box::new(u.clone()),
+        );
+        Data::with_wire(plugin, instance, Vec::new(), table, wire, site_hosts, desk)
     }
 
     /// As [`Data::new`], with the gate granted `origins` beside the
@@ -656,7 +654,11 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 
 /// One pass's instance of the adapter: its store, its imports linked, the
 /// host's links for the board the adapter leaves to the host.
-pub fn instance(rt: &Runtime, desk: &Desk) -> Result<Adapter<Data>, String> {
+pub fn instance(
+    rt: &Runtime,
+    desk: &Desk,
+    upstream: Option<&Upstream>,
+) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
         .as_ref()
@@ -671,6 +673,7 @@ pub fn instance(rt: &Runtime, desk: &Desk) -> Result<Adapter<Data>, String> {
             rt.table.clone(),
             &rt.site_hosts,
             desk.clone(),
+            upstream,
         )?,
     );
     // The adapter host reads no state store; the caller holds the pin over
@@ -724,11 +727,14 @@ pub fn bind_and_serve_with(
 /// adapter per connection, or, where the adapter is held, a site that
 /// answers as a host that cannot be reached (10.7).
 pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
-    bind_and_serve_with(cfg, move |desk| match instance(&rt, desk) {
-        Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
-        Err(why) => Arc::new(Unreached {
-            why: format!("the adapter is held: {why}"),
-        }) as Arc<dyn p::Site>,
+    let upstream = cfg.upstream.clone();
+    bind_and_serve_with(cfg, move |desk| {
+        match instance(&rt, desk, upstream.as_ref()) {
+            Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
+            Err(why) => Arc::new(Unreached {
+                why: format!("the adapter is held: {why}"),
+            }) as Arc<dyn p::Site>,
+        }
     })
 }
 
@@ -834,7 +840,8 @@ mod tests {
             assert_eq!(d.gate.wire().upstream(), up);
         }
         assert!(!NoWire.upstream());
-        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
         assert!(
             !d.gate.wire().upstream(),
             "the host's own wire sends direct"
@@ -864,8 +871,8 @@ mod tests {
     /// its own rules.
     #[test]
     fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
-        let mut d =
-            Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
         // One second to its end: the margin each hop keeps, so a call
         // this short of its deadline sends nothing. The count is written
         // here, not from the constant, so the law moves when the margin
@@ -893,8 +900,8 @@ mod tests {
     /// call made.
     #[test]
     fn a_failed_growth_takes_back_its_own_bytes_alone() {
-        let mut d =
-            Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
         let page = 64 << 10;
         assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
         assert_eq!(d.mem_bytes, 10 * page);
@@ -921,8 +928,8 @@ mod tests {
     /// clean as each call enters.
     #[test]
     fn the_count_of_requests_is_the_calls_own() {
-        let mut d =
-            Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
         d.bounded(At::new(now_secs() + 30), None);
         assert!(wh::Host::request(&mut d, outbound()).is_err());
         assert!(!d.made_request(), "the gate refused; the host sent nothing");

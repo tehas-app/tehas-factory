@@ -106,6 +106,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         },
         group_text: String::new(),
         repo: None,
+        upstream: None,
     }
 }
 
@@ -298,8 +299,10 @@ fn the_load_never_reads_the_login_users_home() {
     };
     let passwd = system("tehas-ad-0a1b2c3d");
     config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
-    // `TEHAS_REPO` is the instance's repository, the one setting the
-    // host reads, from the environment its unit gives it.
+    // `TEHAS_REPO` is the instance's repository, and the upstream and its
+    // pinned keys are the instance's settings of the upstream path, each
+    // from the environment its unit gives it; the credentials' directory
+    // is where systemd puts the client certificate and its key.
     let allowed = [
         SOCK_DIR,
         INSTANCE_RECORD,
@@ -307,6 +310,9 @@ fn the_load_never_reads_the_login_users_home() {
         COMPONENT,
         LOGIN_UID,
         "TEHAS_REPO",
+        "TEHAS_ADAPTER_UPSTREAM",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "CREDENTIALS_DIRECTORY",
     ];
     let asked = asked.borrow();
     for name in asked.iter() {
@@ -910,6 +916,7 @@ fn run_config(run: &Path) -> Config {
         peer: want(),
         group_text: String::new(),
         repo: None,
+        upstream: None,
     }
 }
 
