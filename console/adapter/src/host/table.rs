@@ -475,7 +475,7 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
         },
         routes::RouteKind::Graphql => match segments.iter().all(|s| plain(s)) {
             true => Ok(()),
-            false => refused("a graphql path is all literal, so the instance's repository is all it can name"),
+            false => refused("a persisted route's path is all literal, so the instance's repository is all it can name"),
         },
         routes::RouteKind::Sink => sink_path(&segments, repository, &instance)
             .map_or(Ok(()), refused),

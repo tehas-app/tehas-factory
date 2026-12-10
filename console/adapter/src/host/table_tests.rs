@@ -410,19 +410,18 @@ fn a_variable_of_no_source_or_a_source_of_no_variable_is_refused_at_load() {
     );
     let rest = |vars: &str| {
         let route = format!(
-            "{{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/repos/{{owner}}/{{repo}}/items/{{item}}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
+            "{{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/repos/acme/{{repo}}/items/{{item}}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
         );
         table_file(&[route], &[("tickets.item", &["items.get"])])
     };
-    let owner = "{\"name\": \"owner\", \"ty\": \"login\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"label\", \"source\": \"instance\"}";
+    let repo = "{\"name\": \"repo\", \"ty\": \"label\", \"source\": \"instance\"}";
     let item = "{\"name\": \"item\", \"ty\": \"number\", \"source\": \"argument\"}";
     let other = "{\"name\": \"other\", \"ty\": \"number\", \"source\": \"argument\"}";
     let no_ops = |t: &str| Table::load(t.as_bytes(), None, None, Some(REPO));
-    assert!(no_ops(&rest(&format!("{owner}, {item}"))).is_ok());
-    let why = no_ops(&rest(owner)).expect_err("the path's item has no source");
+    assert!(no_ops(&rest(&format!("{repo}, {item}"))).is_ok());
+    let why = no_ops(&rest(repo)).expect_err("the path's item has no source");
     assert!(why.contains("item has no source"), "{why}");
-    let why =
-        no_ops(&rest(&format!("{owner}, {item}, {other}"))).expect_err("other is no variable");
+    let why = no_ops(&rest(&format!("{repo}, {item}, {other}"))).expect_err("other is no variable");
     assert!(why.contains("a source of no variable"), "{why}");
 }
 
@@ -509,7 +508,8 @@ const LOCATORS: &str = include_str!("../../tests/fixtures/route-locators.json");
 
 /// The cases of the locator law of `law`, or every case for none: each
 /// loads, or is refused for naming more than the instance's repository,
-/// as it says. Gives how many cases it held.
+/// as it says, with the corpus's operation of its name where the corpus
+/// names one, so core's read takes it. Gives how many cases it held.
 fn locators(law: Option<&str>) -> usize {
     let all = super::replay_tests::json(LOCATORS, tehas_core::call::store_failed);
     let repository = all["repository"].as_str().expect("a repository");
@@ -523,10 +523,13 @@ fn locators(law: Option<&str>) -> usize {
         held += 1;
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
-        let ops = (c["route"]["kind"] == "graphql").then(|| {
-            let op = c["route"]["operation"].as_str().expect("an operation");
-            operations_file(&[Op::of(op)])
-        });
+        let op = c["route"]["operation"].as_str().expect("an operation");
+        let named = operations::read(CORPUS)
+            .expect("the corpus reads")
+            .operations
+            .iter()
+            .any(|o| o.name == op);
+        let ops = named.then(|| operations_file(&[Op::of(op)]));
         let got = Table::load(
             table.as_bytes(),
             ops.as_deref().map(str::as_bytes),
