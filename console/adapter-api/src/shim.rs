@@ -53,7 +53,7 @@
 //! Each entry of a port method names the method to the store's data, by
 //! its name in the route table (`tickets.what_is`), with the call's typed
 //! values (`Entry`), so the gate of the call begins that method's call
-//! (#4569); an entry of no port method, a handle's making or release, a
+//! (tehas-app/tehas-factory#4569); an entry of no port method, a handle's making or release, a
 //! cite, the reports, names none. An argument of a shape of its own gives
 //! the route words the GitHub adapter's fill makes of it (`words`), and
 //! one that narrows a read where no word carries the narrowing holds the
@@ -379,7 +379,8 @@ fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) 
 
 /// The port method a call of a handle enters, by its name in the route
 /// table, the world's resource and the ports' method (`tickets.what_is`),
-/// and the call's typed values by the names of its arguments (#4569): a
+/// and the call's typed values by the names of its arguments
+/// (tehas-app/tehas-factory#4569): a
 /// number, a key or an id as its text, a time as RFC 3339 in UTC, a list
 /// as each of its values, and none for an absent one. An argument of a
 /// shape of its own gives the route words `words` makes of it (`with`);
@@ -1315,7 +1316,8 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
-        let entry = Entry::of("tickets.recent", vec![("first", as_number(first.get()))]);
+        let entry = Entry::of("tickets.recent", vec![("first", as_number(first.get()))])
+            .with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1343,7 +1345,7 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn count(&mut self, filter: &Filter) -> Got<u64> {
-        let entry = Entry::of("tickets.count", vec![]);
+        let entry = Entry::of("tickets.count", vec![]).with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1485,7 +1487,8 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
                 ("since", as_datetime(since)),
                 ("bound", as_number(bound.get())),
             ],
-        );
+        )
+        .with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -3878,7 +3881,8 @@ impl<T: Given + Send + 'static> Reports for BoardHandle<T> {
 
 impl<T: Given + Send + 'static> Board for BoardHandle<T> {
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
-        let entry = Entry::of("board.open_work", vec![("bound", as_number(bound.get()))]);
+        let entry = Entry::of("board.open_work", vec![("bound", as_number(bound.get()))])
+            .with(words::board_ask(ask));
         let held = ask;
         let ask = to::board_ask(ask);
         self.0.ask(
@@ -3894,7 +3898,8 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
     }
 
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
-        let entry = Entry::of("board.work_item", vec![("key", as_key(key))]);
+        let entry =
+            Entry::of("board.work_item", vec![("key", as_key(key))]).with(words::board_ask(ask));
         let held = ask;
         let key = to::ticket_key(key);
         let ask = to::board_ask(ask);
@@ -3921,7 +3926,8 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
                 ("since", as_datetime(since)),
                 ("bound", as_number(bound.get())),
             ],
-        );
+        )
+        .with(words::board_ask(ask));
         let held = ask;
         let ask = to::board_ask(ask);
         self.0.ask(

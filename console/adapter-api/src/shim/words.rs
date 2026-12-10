@@ -1,5 +1,5 @@
 //! The route words of a port call's arguments that have a shape of their
-//! own (#4569): what the GitHub adapter's route table says the host fills
+//! own (tehas-app/tehas-factory#4569): what the GitHub adapter's route table says the host fills
 //! "from the typed arguments of the port call in flight", made as that
 //! adapter's own fill makes them (the replay of its `adapter_export.rs`
 //! over its `tests/recorded_transport`). Each word is a value of the
@@ -8,7 +8,9 @@
 //! read where no word carries the narrowing holds the call (`None`): its
 //! routes would otherwise send a null, and answer more than was asked.
 
-use tehas_ports::{Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, TagName};
+use tehas_ports::{
+    BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, TagName,
+};
 
 /// One call's words: each route variable's name and its values.
 pub(super) type Words = Vec<(&'static str, Vec<String>)>;
@@ -77,9 +79,17 @@ pub(super) fn tag_ref(name: &TagName) -> Words {
 
 /// A ticket filter's words: none, for a filter that narrows nothing. One
 /// that narrows holds the call: the list's `states`, `labels` and
-/// `milestone` are no words the adapter's fill makes.
+/// `milestone` are no words the adapter's fill makes, and no other read of
+/// tickets takes a word of it.
 pub(super) fn filter(f: &Filter) -> Option<Words> {
     (*f == Filter::default()).then(Vec::new)
+}
+
+/// A board's ask's words: none, for an ask whose ticket filter narrows
+/// nothing. One that narrows holds the call, as a ticket filter does: no
+/// read of the board takes a word of it.
+pub(super) fn board_ask(a: &BoardAsk) -> Option<Words> {
+    filter(&a.filter)
 }
 
 /// A change filter's words. For numbers, each alias `nk` the k-th number
