@@ -68,6 +68,7 @@ pub fn code_of(text: &str) -> &'static str {
         ("it carries both", code::DRIVER),
         ("block for the lean driver to read", code::SPEC),
         ("the lean driver", code::DRIVER),
+        ("asks for the classic driver", code::DRIVER),
         ("tehas does not guess the driver", code::DRIVER),
         ("TEHAS_DRIVER=lean", code::DRIVER),
         ("attachment", code::ATTACHMENT),
@@ -114,6 +115,13 @@ mod tests {
             ),
             (
                 "skip #8: it carries both tehas:lean and tehas:classic; tehas does not guess the driver, so nothing starts until one comes off",
+                code::DRIVER,
+            ),
+            (
+                &format!(
+                    "skip #8: {} asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off",
+                    tehas_core::driver::Driver::Classic.label()
+                ),
                 code::DRIVER,
             ),
             ("skip #8: something a later rule says", code::OTHER),

@@ -55,14 +55,16 @@ pub(crate) fn named_blockers_of(nodes: &[Comment]) -> Vec<u64> {
 /// The label that chooses the lean driver for one issue.
 pub(crate) const LEAN: &str = Driver::Lean.label();
 
-/// The label that chooses the classic driver for one issue, where
-/// `TEHAS_DRIVER=lean` makes lean the default.
+/// The label that names the classic driver, kept as an inert name through
+/// 2.x: the poll reads it only to refuse it, so that `tehas labels` leaves it
+/// alone and a live issue carrying it says why nothing starts.
 pub(crate) const CLASSIC: &str = Driver::Classic.label();
 
 /// The driver labels `Poll::driver` asks the applier of. Under the classic
 /// default `tehas:classic` agrees with it and chooses nothing; under
-/// `TEHAS_DRIVER=lean` either label is a choice, since with neither the text
-/// decides.
+/// `TEHAS_DRIVER=lean` the poll reads either label, and only `tehas:lean`
+/// chooses: `tehas:classic` is refused with the line, since with neither the
+/// text decides.
 pub(crate) fn driver_labels(default: Driver) -> &'static [&'static str] {
     match default {
         Driver::Lean => &[CLASSIC, LEAN],
@@ -218,7 +220,9 @@ enum Planned {
 /// `TEHAS_LEAN` off: nobody's choice is wrong, but nothing starts and classic
 /// does not run in its place. The poll refuses that setting before GitHub
 /// ([`crate::Settings::refused`]), so this choice is the guard of a run that
-/// reads the settings without the load before it.
+/// reads the settings without the load before it. With `classic`, an allowed
+/// account applied `tehas:classic`: the label keeps its name through 2.x and
+/// starts nothing, and the issue says why.
 struct Stranger {
     who: String,
     off: bool,
@@ -226,6 +230,7 @@ struct Stranger {
     both: bool,
     building: bool,
     lean_default: bool,
+    classic: bool,
 }
 
 impl Stranger {
@@ -238,6 +243,7 @@ impl Stranger {
             both: true,
             building: false,
             lean_default: false,
+            classic: false,
         }
     }
 
@@ -250,6 +256,22 @@ impl Stranger {
             both: false,
             building: true,
             lean_default: false,
+            classic: false,
+        }
+    }
+
+    /// An allowed account applied `tehas:classic`, which asks for the classic
+    /// driver: refused since 2.2, the label staying on so the issue says why
+    /// nothing starts.
+    fn classic_asked() -> Stranger {
+        Stranger {
+            who: String::new(),
+            off: false,
+            label: CLASSIC,
+            both: false,
+            building: false,
+            lean_default: false,
+            classic: true,
         }
     }
 
@@ -272,6 +294,9 @@ impl Stranger {
         if self.both {
             return format!("it carries both `{LEAN}` and `{CLASSIC}`, and tehas does not guess which driver to run. An account named in `TEHAS_ALLOWED_LABELERS` takes one of them off");
         }
+        if self.classic {
+            return format!("`{CLASSIC}` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `{CLASSIC}` off");
+        }
         let (label, other) = (self.label, self.default_name());
         let (what, rest) = if self.off {
             ("taken off", format!("and takes it off for {other}"))
@@ -287,6 +312,8 @@ impl Stranger {
             format!("{LEAN} asks for lean, which TEHAS_LEAN is off for")
         } else if self.both {
             format!("it carries both {LEAN} and {CLASSIC}")
+        } else if self.classic {
+            format!("{CLASSIC} asks for the classic driver, which has been refused since 2.2")
         } else {
             format!("{} is not an allowed account's", self.label)
         }
@@ -1851,11 +1878,28 @@ impl<'a> Poll<'a> {
         let chosen = match self.label_choice(n, labels)? {
             None => return Ok(self.default_driver(n)),
             Some(Choice::Run(d, _)) => Choice::Run(d, By::Label),
+            // `tehas:classic` starts nothing on its own. A tick or a refresh
+            // follows the record of the start it stands on, and a record
+            // that names the classic driver is the way to classic: the
+            // standing label does not hold such a follow. With no start on
+            // record, this one is the first, and the label is refused.
+            Some(Choice::Stranger(s)) if s.classic && retry => {
+                return self.follow_record(n, Choice::Stranger(Stranger::classic_asked()), true);
+            }
             Some(c) => return Ok(c),
         };
         if !retry {
             return Ok(chosen);
         }
+        self.follow_record(n, chosen, false)
+    }
+
+    /// follow_record: what a start that follows says, as the record of the
+    /// start it follows answers. `first` is the choice for the case with no
+    /// start on record to follow, and `under_classic` says the issue carries
+    /// a standing `tehas:classic`: such a label is no choice of lean, so a
+    /// default-chosen lean record keeps saying it was the default.
+    fn follow_record(&mut self, n: u64, first: Choice, under_classic: bool) -> Step<Choice> {
         match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
             None => {
                 self.need("approval");
@@ -1866,14 +1910,14 @@ impl<'a> Poll<'a> {
                 Ok(Choice::Wait)
             }
             // No start on record to follow: this one is the first.
-            Some(Ok(None)) => Ok(chosen),
+            Some(Ok(None)) => Ok(first),
             // A record that names lean runs lean, and so does an old one that
             // names none. A record that names classic, or a word this tehas
             // does not know, runs classic. A standing `tehas:lean` chose it;
             // under `tehas:classic` it is chosen as the record says.
             Some(Ok(Some(r))) if r.driver == Some(Driver::Lean) => Ok(Choice::Run(
                 Driver::Lean,
-                if r.driver_by_default && matches!(chosen, Choice::Run(Driver::Classic, _)) {
+                if r.driver_by_default && under_classic {
                     By::Default
                 } else {
                     By::Label
@@ -1900,6 +1944,7 @@ impl<'a> Poll<'a> {
                 both: false,
                 building: false,
                 lean_default,
+                classic: false,
             })
         };
         // A label the events say was taken off is off, though the issue's
@@ -1935,12 +1980,14 @@ impl<'a> Poll<'a> {
             ));
             return Ok(Some(Choice::Wait));
         }
-        let driver = if label == CLASSIC {
-            Driver::Classic
-        } else {
-            Driver::Lean
-        };
-        Ok(Some(Choice::Run(driver, By::Label)))
+        // `tehas:classic` is kept as an inert name: it stays on the issue,
+        // says why nothing starts, and no start runs on it. A classic-era
+        // record that names the driver is the way to classic, in
+        // `chosen_driver`.
+        if label == CLASSIC {
+            return Ok(Some(Choice::Stranger(Stranger::classic_asked())));
+        }
+        Ok(Some(Choice::Run(Driver::Lean, By::Label)))
     }
 
     /// default_driver: the driver of a start no label chose. Classic while
@@ -2060,6 +2107,8 @@ impl<'a> Poll<'a> {
             self.log(format!("skip #{n}: {LEAN} asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"));
         } else if s.both {
             self.log(format!("skip #{n}: it carries both {LEAN} and {CLASSIC}; tehas does not guess the driver, so nothing starts until one comes off"));
+        } else if s.classic {
+            self.log(format!("skip #{n}: {CLASSIC} asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"));
         } else if s.off {
             let (who, label) = (&s.who, s.label);
             self.log(format!(

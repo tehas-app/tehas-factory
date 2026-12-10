@@ -751,6 +751,14 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
             "--restart" => g.restart = true,
             "--driver" => {
                 let word = it.next().unwrap_or_else(|| wrong(args));
+                // The word stays in the usage as an inert name, and asking
+                // for it at the flag is what the operator sees.
+                if *word == Driver::Classic.word() {
+                    eprintln!(
+                        "tehas work: --driver is classic and lean has been the only driver since 2.2: take --driver out or pass --driver lean"
+                    );
+                    std::process::exit(64)
+                }
                 g.driver = Some(Driver::named(word).unwrap_or_else(|| {
                     eprintln!("tehas work: --driver takes lean or classic, not {word}");
                     std::process::exit(64)

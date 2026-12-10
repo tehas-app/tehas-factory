@@ -1141,6 +1141,9 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     renamed(vars, host, &file)?;
     app_login(vars, host);
     let gave = given(vars);
+    // Whether the instance named a driver at all: the load's default fills
+    // the setting in either way, and only a line of it is a request.
+    let driver_said = has(vars, "TEHAS_DRIVER");
     // Asked before the defaults fill the feature's settings in; said after the
     // values are checked, so a malformed one is named as such first.
     let set = |name: &str| match name.strip_suffix(rules::FAMILY) {
@@ -1162,6 +1165,13 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     if rules::switch(&vars.text("TEHAS_LEAN")) == Some(false) {
         return Err(format!(
             "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on (see {file})"
+        ));
+    }
+    // Classic keeps its name in the rules file as an inert word, and a line
+    // that asks for it is what the operator sees, like a line of `off`.
+    if driver_said && vars.text("TEHAS_DRIVER") == "classic" {
+        return Err(format!(
+            "TEHAS_DRIVER is classic and lean has been the only driver since 2.2: take the line out or set it to lean (see {file})"
         ));
     }
     together(vars, &file)?;
@@ -1479,7 +1489,6 @@ mod tests {
         assert_eq!(loads(&[]).text("TEHAS_LEAN"), "1");
         assert_eq!(loads(&["TEHAS_LEAN=on"]).text("TEHAS_LEAN"), "1");
         assert_eq!(loads(&["TEHAS_LEAN=1"]).text("TEHAS_LEAN"), "1");
-        assert_eq!(loads(&["TEHAS_DRIVER=classic"]).text("TEHAS_LEAN"), "1");
         assert_eq!(loads(&["TEHAS_DRIVER=lean"]).text("TEHAS_LEAN"), "1");
         let off = format!("TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on (see {FILE})");
         for line in ["TEHAS_LEAN=off", "TEHAS_LEAN=0"] {
@@ -1982,12 +1991,17 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_is_classic_unless_the_instance_says_lean() {
+    fn the_driver_default_is_classic_and_a_line_of_classic_is_refused() {
         assert_eq!(loads(&[]).text("TEHAS_DRIVER"), "classic");
         assert_eq!(loads(&["TEHAS_DRIVER="]).text("TEHAS_DRIVER"), "classic");
+        assert_eq!(loads(&["TEHAS_DRIVER=lean"]).text("TEHAS_DRIVER"), "lean");
+        // The word stays in the rules file as an inert name, and a line that
+        // asks for it is refused the way a line of `TEHAS_LEAN=off` is.
         assert_eq!(
-            loads(&["TEHAS_DRIVER=classic"]).text("TEHAS_DRIVER"),
-            "classic"
+            refused(&["TEHAS_DRIVER=classic"]),
+            format!(
+                "TEHAS_DRIVER is classic and lean has been the only driver since 2.2: take the line out or set it to lean (see {FILE})"
+            )
         );
         for bad in ["Lean", "work-lean", "both"] {
             assert_eq!(

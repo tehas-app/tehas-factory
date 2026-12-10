@@ -487,13 +487,14 @@ impl Poll<'_> {
                 continue;
             }
             // The park of a lean start tehas work refused: the same start
-            // would be refused again. The tick stays, and starts classic once
-            // the label is off, or under a lean default once `tehas:classic`
-            // is on. That label is then a person's new choice, read as one
-            // and not against the record of the refused lean start.
+            // would be refused again, and the lean driver is the only driver
+            // since 2.2, so no answer of the box starts it. With
+            // `tehas:classic` on the issue the tick is refused as a choice
+            // of the label, which starts nothing; with it off the tick just
+            // stays.
             let lean_refused = q.reason.as_deref() == Some(tehas_core::question::LEAN_REFUSED);
             if lean_refused && (self.c.driver_default == Driver::Lean) && !has(&have, CLASSIC) {
-                self.log(format!("wait #{n}: a retry was answered on the park of a lean start this tehas cannot run; apply {CLASSIC} first, and the answer then starts it on classic"));
+                self.log(format!("wait #{n}: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"));
                 continue;
             }
             if lean_refused && !(self.c.driver_default == Driver::Lean) && has(&have, LEAN) {
