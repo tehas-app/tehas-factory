@@ -1003,8 +1003,7 @@ fn records_of_two_repositories_under_one_commit_refuse_the_set() {
     a[ANNEX]["plugins"].as_array_mut().unwrap().push(p);
     let err = Blessing::none()
         .with_vouched(a.to_string().as_bytes())
-        .err()
-        .expect("refused");
+        .expect_err("refused");
     assert!(err.contains("two repositories"), "{err}");
 }
 
