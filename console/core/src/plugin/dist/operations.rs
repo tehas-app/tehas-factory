@@ -8,33 +8,45 @@
 //! schema's words and patterns; a test holds this reader and the schema to
 //! the same samples. A `null` is refused in every field, as the schema
 //! refuses it.
+//!
+//! [`read`] runs every check vetting runs on the file and gives the list
+//! back as typed data, and [`refused`] is its refusal. The host reads the
+//! list through [`super::read_adapter`], beside the route table that
+//! names its operations.
 
 use serde::Deserialize;
 
 /// Where an adapter's release carries its persisted operations.
 pub const OPERATIONS: &str = "dist/operations.json";
 
-#[derive(Deserialize)]
+/// A list of persisted operations [`read`] took. Only [`read`] makes one.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct List {
-    corpus: u8,
-    operations: Vec<Operation>,
+#[non_exhaustive]
+pub struct Operations {
+    pub corpus: u8,
+    pub operations: Vec<Operation>,
 }
 
-#[derive(Deserialize)]
+/// One persisted operation as the plugin's file holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Operation {
-    name: String,
+#[non_exhaustive]
+pub struct Operation {
+    pub name: String,
     #[serde(rename = "type")]
-    _type: OperationType,
-    sha256: String,
-    text: String,
+    pub op_type: OperationType,
+    /// The sha256 the plugin wrote beside its text. The host takes an
+    /// operation's sha256 from the signed vetted entry or its own corpus,
+    /// never from this field: a plugin writes the text and this together.
+    pub sha256: String,
+    pub text: String,
 }
 
 /// A document's operation type. A subscription is no word of it.
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum OperationType {
+pub enum OperationType {
     Query,
     Mutation,
 }
@@ -54,16 +66,17 @@ fn sha256(s: &str) -> bool {
 /// Why `bytes` is not a list of persisted operations of corpus 1, or None
 /// when it is.
 pub fn refused(bytes: &[u8]) -> Option<String> {
-    let l: List = match serde_json::from_slice(bytes) {
-        Ok(l) => l,
-        Err(e) => {
-            return Some(format!(
-                "not the operations api/adapter-operations.schema.json describes: {e}"
-            ))
-        }
-    };
+    read(bytes).err()
+}
+
+/// The persisted operations `bytes` holds, held to every check vetting
+/// runs on the file alone, or why it is not a list of corpus 1.
+pub fn read(bytes: &[u8]) -> Result<Operations, String> {
+    let l: Operations = serde_json::from_slice(bytes).map_err(|e| {
+        format!("not the operations api/adapter-operations.schema.json describes: {e}")
+    })?;
     let say = |why: &str| {
-        Some(format!(
+        Err(format!(
             "{why}, as api/adapter-operations.schema.json has it"
         ))
     };
@@ -84,14 +97,51 @@ pub fn refused(bytes: &[u8]) -> Option<String> {
             return say("an operation's text is not empty");
         }
     }
-    None
+    Ok(l)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::refused;
+    use super::{read, OperationType};
     use crate::plugin::schema::{api, closed, fits};
     use serde_json::{json, Value};
+
+    /// Every list of these tests goes through both readers: `read`
+    /// refuses what `refused` refuses, in the same words, and takes the
+    /// rest.
+    fn refused(bytes: &[u8]) -> Option<String> {
+        let said = super::refused(bytes);
+        assert_eq!(
+            read(bytes).err(),
+            said,
+            "{}",
+            String::from_utf8_lossy(bytes)
+        );
+        said
+    }
+
+    /// A read of the schema's sample gives back each operation's name,
+    /// type, sha256 and text.
+    #[test]
+    fn a_read_gives_back_the_list_s_values() {
+        let sample = api("adapter-operations.sample.json");
+        let l = read(sample.to_string().as_bytes()).unwrap();
+        assert_eq!(l.corpus, 1);
+        assert_eq!(l.operations.len(), 2);
+        for (o, want) in l
+            .operations
+            .iter()
+            .zip(sample["operations"].as_array().unwrap())
+        {
+            assert_eq!(o.name, want["name"].as_str().unwrap());
+            assert_eq!(o.sha256, want["sha256"].as_str().unwrap());
+            assert_eq!(o.text, want["text"].as_str().unwrap());
+        }
+        assert_eq!(l.operations[0].name, "TicketExtras");
+        assert_eq!(l.operations[0].op_type, OperationType::Query);
+        assert_eq!(l.operations[1].name, "LabelAdd");
+        assert_eq!(l.operations[1].op_type, OperationType::Mutation);
+    }
 
     /// The sample of api/ fits the schema and the reader, and each change
     /// the schema refuses, the reader refuses too.

@@ -7,8 +7,8 @@
 
 mod js;
 pub mod kit;
-mod operations;
-mod routes;
+pub mod operations;
+pub mod routes;
 mod web;
 
 #[cfg(test)]
@@ -18,6 +18,8 @@ use super::grant::is_model_budget;
 use super::manifest::{self, Kind, Manifest, Upstream};
 use super::page;
 use crate::sum::sha256_hex;
+use operations::{OperationType, Operations};
+use routes::{RouteKind, RouteTable};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a plugin's deployable code is.
@@ -90,6 +92,55 @@ const VIEW: &str = "dist/view/";
 const VIEW_WASM: &str = "dist/view/wasm/";
 const VENDOR: &str = "dist/vendor/";
 const WASM: &str = "dist/wasm/";
+
+/// An adapter's route table and its persisted operations, read together
+/// and held to each other as vetting holds them. Only [`read_adapter`]
+/// makes one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Adapter {
+    pub routes: RouteTable,
+    /// None for an adapter whose release carries no `dist/operations.json`.
+    pub operations: Option<Operations>,
+}
+
+/// An adapter's `dist/routes.json` and its `dist/operations.json`, if its
+/// release carries one, each held to what vetting holds it to and then to
+/// each other, or the first refusal vetting gives the two, `<path>: <why>`.
+/// The host reads an adapter's routes and operations through this alone.
+/// An operation's sha256 here is the plugin's: the host takes it from the
+/// signed vetted entry or its own corpus.
+pub fn read_adapter(routes: &[u8], operations: Option<&[u8]>) -> Result<Adapter, String> {
+    let operations = operations
+        .map(operations::read)
+        .transpose()
+        .map_err(|why| format!("{}: {why}", operations::OPERATIONS))?;
+    let routes = routes::read(routes).map_err(|why| format!("{}: {why}", routes::ROUTES))?;
+    if let Some(why) = paired(&routes, operations.as_ref()) {
+        return Err(format!("{}: {why}", routes::ROUTES));
+    }
+    Ok(Adapter { routes, operations })
+}
+
+/// Why a route table and the operations beside it do not hold to each
+/// other: each route of kind GraphQL names an operation of the list, of
+/// the route's type, a query when the route leaves it out.
+fn paired(t: &RouteTable, ops: Option<&Operations>) -> Option<String> {
+    let say = |why: &str| Some(format!("{why}, as api/adapter-routes.schema.json has it"));
+    for r in t.routes.iter().filter(|r| r.kind == RouteKind::Graphql) {
+        let Some(o) = ops
+            .into_iter()
+            .flat_map(|l| &l.operations)
+            .find(|o| o.name == r.operation)
+        else {
+            return say("a route of kind GraphQL names an operation of dist/operations.json");
+        };
+        if r.op_type.unwrap_or(OperationType::Query) != o.op_type {
+            return say("a route of kind GraphQL has its operation's type, a query when left out");
+        }
+    }
+    None
+}
 
 /// What vetting found of a `dist/`.
 #[derive(Debug, PartialEq, Eq)]
@@ -255,6 +306,10 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
     let mut reached: BTreeSet<String> = BTreeSet::new();
     // What every page of the plugin may still build, one bound for all.
     let budget = page::Budget::default();
+    // An adapter's two files as read, held to each other after the loop.
+    let mut table: Option<RouteTable> = None;
+    let mut ops: Option<Operations> = None;
+    let mut ops_refused = false;
     let mut sorted: Vec<_> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, bytes) in sorted {
@@ -290,7 +345,7 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         }
         if path == routes::ROUTES {
             let why = match m.kind {
-                Kind::Adapter => routes::refused(bytes),
+                Kind::Adapter => routes::read(bytes).map(|t| table = Some(t)).err(),
                 Kind::Plugin => Some("an adapter's route table, and this is a plugin".to_string()),
             };
             out.extend(why.map(|w| format!("{path}: {w}")));
@@ -298,11 +353,12 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         }
         if path == operations::OPERATIONS {
             let why = match m.kind {
-                Kind::Adapter => operations::refused(bytes),
+                Kind::Adapter => operations::read(bytes).map(|l| ops = Some(l)).err(),
                 Kind::Plugin => {
                     Some("an adapter's persisted operations, and this is a plugin".to_string())
                 }
             };
+            ops_refused = why.is_some();
             out.extend(why.map(|w| format!("{path}: {w}")));
             continue;
         }
@@ -336,6 +392,12 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
                 "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"
             )),
         }
+    }
+    // As read_adapter: a refused operations file leaves nothing to hold the
+    // table to.
+    if let Some(t) = table.filter(|_| !ops_refused) {
+        let why = paired(&t, ops.as_ref());
+        out.extend(why.map(|w| format!("{}: {w}", routes::ROUTES)));
     }
     // A listed file no import or load of the plugin's reaches (a library's
     // own tools) runs in no driver and no view: its sha256 is held, not the
@@ -1015,6 +1077,116 @@ mod tests {
             refused(&m, &got),
             ["dist/view/operations.json: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"]
         );
+    }
+
+    const SAMPLE_ROUTES: &str = include_str!("../../../../api/adapter-routes.sample.json");
+    const SAMPLE_OPS: &str = include_str!("../../../../api/adapter-operations.sample.json");
+    const UNNAMED: &str = "dist/routes.json: a route of kind GraphQL names an operation of dist/operations.json, as api/adapter-routes.schema.json has it";
+    const RETYPED: &str = "dist/routes.json: a route of kind GraphQL has its operation's type, a query when left out, as api/adapter-routes.schema.json has it";
+
+    /// What vetting says of an adapter's two files, and only of them.
+    fn vetted_pair(routes: &str, ops: Option<&str>) -> Vec<String> {
+        let m = manifest::read(
+            include_bytes!("../../../../api/fixtures/manifest/valid/adapter.json"),
+            "relay",
+        )
+        .unwrap();
+        let mut got = files(&[("dist/wasm/relay.wasm", ""), ("dist/routes.json", routes)]);
+        got.extend(ops.map(|o| ("dist/operations.json".to_string(), o.as_bytes().to_vec())));
+        vet(&m, &got)
+            .refusals
+            .into_iter()
+            .filter(|w| {
+                w.starts_with("dist/routes.json: ") || w.starts_with("dist/operations.json: ")
+            })
+            .collect()
+    }
+
+    /// The sample's route table with its route of kind GraphQL bent, and
+    /// the port method that sends it naming its new operation.
+    fn graphql_route(field: &str, v: Value) -> String {
+        let mut t: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
+        if field == "operation" {
+            t["methods"]["tickets.extras"]["operations"][1] = v.clone();
+        }
+        t["routes"][2][field] = v;
+        t.to_string()
+    }
+
+    /// The pair read gives the table and the operations back whole.
+    #[test]
+    fn the_pair_read_gives_back_both_files() {
+        let a = read_adapter(SAMPLE_ROUTES.as_bytes(), Some(SAMPLE_OPS.as_bytes())).unwrap();
+        assert_eq!(a.routes, routes::read(SAMPLE_ROUTES.as_bytes()).unwrap());
+        assert_eq!(
+            a.operations,
+            Some(operations::read(SAMPLE_OPS.as_bytes()).unwrap())
+        );
+    }
+
+    /// A route of kind GraphQL names an operation the list holds, of its
+    /// type: the pair read refuses a name the list lacks, a list that is
+    /// not there and a type that differs.
+    #[test]
+    fn a_graphql_route_names_an_operation_of_the_list() {
+        let missing = graphql_route("operation", json!("TicketNotes"));
+        let refused =
+            |r: &str, o: Option<&str>| read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
+        assert_eq!(
+            refused(&missing, Some(SAMPLE_OPS)).as_deref(),
+            Some(UNNAMED)
+        );
+        assert_eq!(refused(SAMPLE_ROUTES, None).as_deref(), Some(UNNAMED));
+        let mutation = graphql_route("type", json!("mutation"));
+        assert_eq!(
+            refused(&mutation, Some(SAMPLE_OPS)).as_deref(),
+            Some(RETYPED)
+        );
+        // A route of no type is a query, and so is the sample's operation.
+        let mut untyped: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
+        untyped["routes"][2].as_object_mut().unwrap().remove("type");
+        assert_eq!(refused(&untyped.to_string(), Some(SAMPLE_OPS)), None);
+        let label_add = graphql_route("operation", json!("LabelAdd"));
+        assert_eq!(
+            refused(&label_add, Some(SAMPLE_OPS)).as_deref(),
+            Some(RETYPED)
+        );
+    }
+
+    /// Vetting and the pair read agree on the two files: both accept, or
+    /// both refuse, the pair read with vetting's first word of the two.
+    #[test]
+    fn vetting_and_the_pair_read_agree() {
+        let rest_only = r#"{"mapping": 1,
+            "origins": [{"id": "api", "host": "api.example.com", "credential": "factory"}],
+            "routes": [{"operation": "issues.get", "kind": "rest", "origin": "api",
+                "pools": ["calls"], "credential": "factory"}]}"#;
+        let bad_routes = SAMPLE_ROUTES.replace("\"mapping\": 1", "\"mapping\": 2");
+        let bad_ops = SAMPLE_OPS.replace("\"corpus\": 1", "\"corpus\": 2");
+        let missing = graphql_route("operation", json!("TicketNotes"));
+        let mutation = graphql_route("type", json!("mutation"));
+        let cases: [(&str, Option<&str>, Option<&str>); 10] = [
+            (SAMPLE_ROUTES, Some(SAMPLE_OPS), None),
+            (rest_only, None, None),
+            (rest_only, Some(SAMPLE_OPS), None),
+            (SAMPLE_ROUTES, None, Some(UNNAMED)),
+            (&missing, Some(SAMPLE_OPS), Some(UNNAMED)),
+            (&mutation, Some(SAMPLE_OPS), Some(RETYPED)),
+            (&bad_routes, Some(SAMPLE_OPS), Some("dist/routes.json: mapping is 1, as api/adapter-routes.schema.json has it")),
+            (SAMPLE_ROUTES, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+            (&missing, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+            (&bad_routes, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+        ];
+        for (n, (r, o, want)) in cases.into_iter().enumerate() {
+            let read = read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
+            let vetted = vetted_pair(r, o);
+            assert_eq!(read.as_deref(), want, "case {n}: the pair read");
+            assert_eq!(
+                vetted.first().map(String::as_str),
+                want,
+                "case {n}: vetting"
+            );
+        }
     }
 
     #[test]
