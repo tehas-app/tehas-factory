@@ -28,7 +28,7 @@ use tehas_ports::{At, Secret, Token};
 
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use crate::http::wire::Keys;
+use crate::http::wire::{Cause, Keys, Stamp};
 
 /// One served connection's token desk: the gate's keys while a call of
 /// the connection is in flight, and nothing outside one.
@@ -45,6 +45,11 @@ struct Inner {
     /// The tokens lent on the connection, each until it expires: an
     /// answer that carries one is refused.
     watch: Mutex<Vec<Token>>,
+    /// What core sent with the call in flight beside its token, and the
+    /// thread serving the call: the only one it is given to.
+    stamp: Mutex<Option<(ThreadId, Stamp)>>,
+    /// The last cause the call in flight failed for on the upstream path.
+    cause: Mutex<Option<Cause>>,
 }
 
 /// The most tokens the desk watches for at once. Past it a call is lent
@@ -269,6 +274,8 @@ impl Desk {
                 live: Mutex::new(None),
                 line: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
+                stamp: Mutex::new(None),
+                cause: Mutex::new(None),
             }),
         }
     }
@@ -314,9 +321,12 @@ impl Desk {
         lock(&self.inner.line).as_ref().is_some_and(|l| l.broken)
     }
 
-    /// Call `call` is in flight on this thread, with the handle it lent:
-    /// none where the watch has no room for its token.
-    pub(crate) fn open(&self, call: u64, lent: Option<(u64, Token)>) {
+    /// Call `call` is in flight on this thread, with the handle it lent,
+    /// none where the watch has no room for its token, and what core sent
+    /// with it beside the token.
+    pub(crate) fn open(&self, call: u64, lent: Option<(u64, Token)>, stamp: Stamp) {
+        *lock(&self.inner.stamp) = Some((std::thread::current().id(), stamp));
+        *lock(&self.inner.cause) = None;
         let lent = lent.filter(|(_, token)| self.watch(token));
         *lock(&self.inner.live) = lent.map(|(id, token)| Live {
             call,
@@ -349,14 +359,26 @@ impl Desk {
         true
     }
 
-    /// The call in flight ended: its handle is dropped, and the answer of
-    /// a renewal it owes is put aside.
-    pub(crate) fn close(&self) {
+    /// The call in flight ended: its handle and its stamp are dropped,
+    /// and the answer of a renewal it owes is put aside. The last cause
+    /// it failed for on the upstream path, if any.
+    pub(crate) fn close(&self) -> Option<Cause> {
         *lock(&self.inner.live) = None;
+        *lock(&self.inner.stamp) = None;
+        let cause = lock(&self.inner.cause).take();
         self.line(|line| {
             line.settle();
             Some(())
         });
+        cause
+    }
+
+    /// Whether this thread serves the call in flight.
+    fn serving(&self) -> bool {
+        let me = std::thread::current().id();
+        lock(&self.inner.stamp)
+            .as_ref()
+            .is_some_and(|(thread, _)| *thread == me)
     }
 }
 
@@ -403,6 +425,24 @@ impl Keys for Desk {
         l.id = id;
         l.token = token.clone();
         Some(token)
+    }
+
+    /// What core sent with the call in flight: nothing outside a call and
+    /// on another thread than the call's.
+    fn stamp(&self) -> Stamp {
+        let me = std::thread::current().id();
+        lock(&self.inner.stamp)
+            .as_ref()
+            .filter(|(thread, _)| *thread == me)
+            .map(|(_, stamp)| stamp.clone())
+            .unwrap_or_default()
+    }
+
+    /// Kept as the call's last cause, on the call's own thread alone.
+    fn failed(&mut self, cause: Cause) {
+        if self.serving() {
+            *lock(&self.inner.cause) = Some(cause);
+        }
     }
 
     fn secret_in(&self, bytes: &[u8]) -> bool {

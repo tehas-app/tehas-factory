@@ -53,6 +53,9 @@ impl Wire for FakeWire {
         std::thread::sleep(self.pause);
         self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// Keys that mint a token when asked and keep it while it has the

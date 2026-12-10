@@ -61,7 +61,7 @@ part's policy allows: `script-src 'self'`. A view's action buttons post to
 `/_actions/<id>` from such a script.)
 
 The dashboard's feeds are files in `~/tehas/live/`, public on the docs
-server. A view cannot read them: its policy is `connect-src 'self'`.
+server. A view cannot read them: its policy is `connect-src 'none'` (#4619).
 
 - The ask and the grant are the same word, `live:<feed>`. The feed is one
   of a closed list: `status`, `running`, `analytics`, `plugins`. A feed a

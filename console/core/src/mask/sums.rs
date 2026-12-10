@@ -11,9 +11,13 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 const SALT_BYTES: usize = 16;
-// More values than a host has settings and model keys; the line stays short.
+// More values than a host has settings and model keys. line writes every
+// value, and parse refuses a line of more, so the program it is given to
+// does not start.
 const MOST_SUMS: usize = 512;
-const LONGEST_VALUE: usize = 4096;
+// The kernel's bound on one environment string (MAX_ARG_STRLEN): no setting
+// is longer.
+const LONGEST_VALUE: usize = 131_072;
 
 pub struct Sums {
     salt: Vec<u8>,
@@ -73,16 +77,13 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The line of the values for a program that must not hold them. A value over
-/// the longest is left out, as is any past the most.
+/// The line of the values for a program that must not hold them. Every value
+/// is written: a value over the longest, or more values than the most, make
+/// a line that parse refuses, and a program refused its line does not start.
 pub fn line(values: &[String], salt: &[u8]) -> String {
     let base = base_of(salt);
     let mut words = vec![hex(salt)];
-    for v in values
-        .iter()
-        .filter(|v| !v.is_empty() && v.len() <= LONGEST_VALUE)
-        .take(MOST_SUMS)
-    {
+    for v in values.iter().filter(|v| !v.is_empty()) {
         let b = v.as_bytes();
         words.push(format!(
             "{}:{:04x}:{}",
@@ -149,7 +150,9 @@ pub fn parse(line: &str) -> Result<Sums, String> {
 }
 
 impl Sums {
-    /// The text with every value whose sum it was given as `***`.
+    /// The text with every value whose sum it was given as `***`. The text
+    /// must have its format characters stripped first, as mask_with does:
+    /// a value is summed without them.
     pub fn hide(&self, text: &str) -> String {
         let mut text = text.to_string();
         for l in &self.lengths {
@@ -259,12 +262,47 @@ mod tests {
             "16:zzzz:00".to_string(),
             format!("0{}", &word[2..]),
             format!("{word}:1"),
-            format!("99999:{}", word.split_once(':').unwrap().1),
+            format!("131073:{}", word.split_once(':').unwrap().1),
         ] {
             let said = parse(&format!("{salt} {bad}")).map(|_| ()).unwrap_err();
             assert_eq!(said, "value 1 is not <bytes>:<filter>:<sum>");
         }
         let many = vec![word; 513].join(" ");
         assert!(parse(&format!("{salt} {many}")).is_err());
+    }
+
+    // A value of `n` bytes, the first ones its own.
+    fn value(n: usize, own: usize) -> String {
+        format!("{own:06}{}", "Kd7Wq2Lm9Xs4".repeat(n / 12 + 1))[..n].to_string()
+    }
+
+    #[test]
+    fn a_value_up_to_the_longest_is_sent_and_hidden() {
+        for n in [10_000, 131_072] {
+            let v = value(n, 1);
+            let sums = parse(&line(std::slice::from_ref(&v), &SALT)).unwrap();
+            assert_eq!(sums.hide(&format!("<{v}>")), "<***>", "{n}");
+        }
+    }
+
+    #[test]
+    fn more_values_than_the_most_are_all_written_and_refused() {
+        let many: Vec<String> = (0..600).map(|n| value(40, n)).collect();
+        let given = line(&many, &SALT);
+        assert_eq!(given.split(' ').count(), 601);
+        assert_eq!(
+            parse(&given).map(|_| ()).unwrap_err(),
+            "more than 512 values"
+        );
+    }
+
+    #[test]
+    fn a_value_over_the_longest_is_written_and_refused() {
+        let given = line(&[value(131_073, 1)], &SALT);
+        assert_eq!(given.split(' ').count(), 2);
+        assert_eq!(
+            parse(&given).map(|_| ()).unwrap_err(),
+            "value 1 is not <bytes>:<filter>:<sum>"
+        );
     }
 }
