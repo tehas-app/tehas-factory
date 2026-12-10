@@ -456,6 +456,11 @@ mod tests {
             ),
             adapter
         );
+        // A release holds plugins off: its switch on with no test variable
+        // installs no gate, and the adapter stays.
+        assert_eq!(featured(root, &get(&[("TEHAS_PLUGIN", "on")])), adapter);
+        // The adapter's selector given a value turns it off: nothing for it.
+        assert!(featured(root, &get(&[("TEHAS_ADAPTER", "on")])).is_empty());
         // On, the gate's program and unit are installed.
         assert_eq!(
             featured(

@@ -1583,6 +1583,13 @@ mod tests {
             assert_eq!(vars.text("TEHAS_PLUGIN"), "0", "{value}");
         }
         assert_eq!(loads(&[]).text("TEHAS_PLUGIN"), "0");
+        // Off, with an empty grants line: it loads, and the line is unset.
+        let vars = loads(&["TEHAS_PLUGIN=off", "TEHAS_PLUGIN_GRANTS_X="]);
+        assert_eq!(vars.text("TEHAS_PLUGIN"), "0");
+        assert!(!vars.is_set("TEHAS_PLUGIN_GRANTS_X"));
+        // A malformed grants line alone is refused by its rule.
+        assert!(refused(&["TEHAS_PLUGIN_GRANTS_X=view"])
+            .starts_with("TEHAS_PLUGIN_GRANTS_X is not valid: expected the plugin's whole commit"));
     }
 
     /// Each own setting of plugins, a well formed line and a malformed one.

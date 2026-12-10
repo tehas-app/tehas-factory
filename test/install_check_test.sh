@@ -106,7 +106,7 @@ t_case "a second run changes nothing"
 t_run "$install"
 t_contains "$t_out" "tehas is up to date"
 
-t_case "--check on a matching install reports six lines and exits 0"
+t_case "--check on a matching install says the adapter is left out, reports its lines and exits 0"
 # The follow-ups of the install above are taken as done, which is what running
 # tehas update does to the record. A host that still owes one is another case.
 rm -f "$th/state/update-pending"
