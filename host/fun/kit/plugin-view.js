@@ -78,15 +78,20 @@ const AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 const PATH = /^[A-Za-z0-9][^\u0000-\u001F\u007F-\u009F\s:*\\#]*$/;
-const DOTS = /(^|[/?])\.\.?([/?]|$)/;
-// What a reader of the path could take for another path once it decodes it:
-// an empty segment, a percent-encoded dot, slash or backslash, a fullwidth
-// dot and a byte order mark. The page's relay checks the decoded path too.
-const BENT = /\/\/|%2e|%2f|%5c|\uFF0E|\uFEFF/i;
+// A dot or dot dot segment, with a `;` parameter too. The schemas' `not`
+// holds the same two patterns.
+const DOTS = /(^|[/?])\.\.?([/?;]|$)/;
+// What a reader of the path, before its query, could take for another path
+// once it decodes it: an empty segment; a percent-encoded dot, slash,
+// backslash or percent; the bytes of a fullwidth or look-alike dot, slash or
+// backslash, or of a byte order mark, raw or encoded; an overlong byte. The
+// page's relay checks the decoded path too.
+const BENT = /^[^?]*(\/\/|%2[eEfF]|%5[cC]|%25|%[cC][01]|%[eE][fF]%[bB][cC]%(8[eEfF]|[bB][cC])|%[eE]2%80%[aA]4|%[eE]2%88%95|%[eE][fF]%[bB]9%92|%[eE][fF]%[bB][bB]%[bB][fF]|\uFF0E|\uFF0F|\uFF3C|\u2215|\u2024|\uFE52|\uFEFF)/;
 const EVENT = /^[A-Za-z0-9._-]{1,64}$/;
 const WHY = /^[a-z][a-z-]{0,31}$/;
-// The context's words, by api/plugin-view-context.schema.json. A value the
-// page gave outside its grammar is sent as null.
+// The context's words, by api/plugin-view-context.schema.json. A view, theme
+// or locale the page gave outside its grammar is sent as null; a part outside
+// its grammar loads no view, since null would say industry shows it.
 const PART = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const VIEW = /^[a-z-]{1,16}$/;
 const THEME = /^[a-z][a-z0-9-]{0,31}$/;
@@ -284,7 +289,7 @@ export function decode(data, ports = []) {
   // malformed call among them, is held to MESSAGE_MAX.
   const bytes = measure(data, relayed(data) ? RELAY_MAX : MESSAGE_MAX);
   if (bytes < 0) return { type: "refused", code: "malformed" };
-  if (bytes > RELAY_MAX) return { type: "refused", code: "too-large" };
+  if (bytes > RELAY_MAX || (bytes > MESSAGE_MAX && !relayed(data))) return { type: "refused", code: "too-large" };
   const m = read(data);
   if (bytes > MESSAGE_MAX && m.type !== "request" && m.type !== "subscribe") return { type: "refused", code: "too-large" };
   return m;
@@ -427,6 +432,21 @@ function word(value, grammar) {
 }
 
 /**
+ * Whether two addresses are on one origin; an address that is none is on no
+ * origin.
+ * @param {string} a
+ * @param {string | null} b
+ * @returns {boolean}
+ */
+function sameOrigin(a, b) {
+  try {
+    return b !== null && new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The version of a frame's `/_v/<version>/` address, or null.
  * @param {string} src
  * @returns {string | null}
@@ -484,15 +504,19 @@ class PluginView extends HTMLElement {
   // A press in flight, on any load: a view that loads its frame again
   // cannot press until the run ends.
   #flight = false;
-  // The time of the last event a confirm heard or move of its box, and of the
-  // last cancel or discard: a confirm takes a click only CONFIRM_MS after both.
-  #pointer = -Infinity;
+  // The time of the last cancel or discard: a confirm takes a click only
+  // CONFIRM_MS after it.
   #cancelled = -Infinity;
-  // The relayed calls in flight on any load, counted until the page's relay
-  // settles them: a view that loads its frame again cannot pile up more.
-  #calls = 0;
-  // While the reload press tells the page, a new `src` is the same plugin's.
-  #reloading = false;
+  // Each relay's calls in flight on any load, counted until it settles them:
+  // a view that loads its frame again cannot pile up more. Another plugin's
+  // relay has a count of its own.
+  /** @type {WeakMap<Relay, number>} */
+  #inflight = new WeakMap();
+  // The `src` the reload press was made at, until the page sets the next
+  // `src`, which is the same plugin's when it is on the same origin. Another
+  // name or part, or leaving the page, ends it.
+  /** @type {string | null} */
+  #reloading = null;
   // The reload note's guard of the window, while the note shows.
   /** @type {(() => void) | null} */
   #unguard = null;
@@ -518,6 +542,7 @@ class PluginView extends HTMLElement {
 
   disconnectedCallback() {
     this.#connected = false;
+    this.#reloading = null;
     this.#close();
     PluginView.#views.delete(this);
   }
@@ -542,10 +567,17 @@ class PluginView extends HTMLElement {
   attributeChangedCallback(attr, before, after) {
     if (before === after) return;
     // Another plugin, or another factory, in this element gets nothing of the
-    // one before it. A new `src` set while the reload press tells the page is
-    // the same plugin at its current version.
-    const same = attr === "off" || (attr === "src" && this.#reloading);
-    if (!same && before !== null) {
+    // one before it. The first `src` the page sets after a reload press, on
+    // the same origin, is the same plugin at its current version. For `part`
+    // a null before is a scope too, industry's.
+    let same = attr === "off";
+    if (attr === "src" && this.#reloading !== null) {
+      same = sameOrigin(this.#reloading, after);
+      this.#reloading = null;
+    }
+    if (attr === "name" || attr === "part") this.#reloading = null;
+    const scoped = attr === "part" ? this.#connected : before !== null;
+    if (!same && scoped) {
       this.#output = { run: null, files: {} };
       this.driver = null;
       this.relay = null;
@@ -643,12 +675,14 @@ class PluginView extends HTMLElement {
     }
     if (m.type === "request" || m.type === "subscribe") {
       if (load.calls.has(m.id) || load.streams.has(m.id)) return this.#refuse(load, "malformed");
+      const relay = this.relay;
+      if (!relay) return this.#send(load, { type: "end", v: VERSION, id: m.id, why: "no-relay" });
       if (m.type === "request") {
-        if (this.#calls >= RELAY_CALLS) return this.#refuse(load, "busy");
-        return this.#request(load, m);
+        if ((this.#inflight.get(relay) ?? 0) >= RELAY_CALLS) return this.#refuse(load, "busy");
+        return this.#request(load, m, relay);
       }
       if (load.streams.size >= RELAY_STREAMS) return this.#refuse(load, "busy");
-      return this.#subscribe(load, m);
+      return this.#subscribe(load, m, relay);
     }
     if (this.#flight) return this.#refuse(load, "busy");
     if (load.nonce === null || m.nonce !== load.nonce) return this.#refuse(load, "nonce");
@@ -813,9 +847,12 @@ class PluginView extends HTMLElement {
    */
   #guard(box, shown) {
     // Whether the gesture under way began after a quiet CONFIRM_MS: set by its
-    // pointerdown, or by its click when no pointerdown came (a key).
+    // pointerdown, or by its click when no pointerdown came (a key). The time
+    // of the last event this guard heard or move of its box is its own, so a
+    // confirm and the reload note can show together.
     let quiet = false;
     let down = false;
+    let pointer = -Infinity;
     /** @type {DOMRect | null} */
     let place = null;
     // Whether the box moved since its place was last read.
@@ -828,17 +865,17 @@ class PluginView extends HTMLElement {
     const hear = (e) => {
       if (!e.isTrusted) return;
       const now = Date.now();
-      if (moved()) this.#pointer = now;
+      if (moved()) pointer = now;
       if (e.type === "pointerdown" || (e.type === "click" && !down)) {
-        quiet = now - Math.max(shown, this.#pointer, this.#cancelled) >= CONFIRM_MS;
+        quiet = now - Math.max(shown, pointer, this.#cancelled) >= CONFIRM_MS;
       }
       if (e.type === "pointerdown") down = true;
       if (e.type === "click") down = false;
-      this.#pointer = now;
+      pointer = now;
     };
     let drawing = 0;
     const draw = () => {
-      if (moved()) this.#pointer = Date.now();
+      if (moved()) pointer = Date.now();
       drawing = requestAnimationFrame(draw);
     };
     for (const type of HEARD) globalThis.addEventListener(type, hear, true);
@@ -875,12 +912,11 @@ class PluginView extends HTMLElement {
   /**
    * @param {Load} load
    * @param {{ id: string, method: string, path: string, body?: unknown }} m
+   * @param {Relay} relay
    */
-  async #request(load, m) {
-    const relay = this.relay;
-    if (!relay) return this.#send(load, { type: "end", v: VERSION, id: m.id, why: "no-relay" });
+  async #request(load, m, relay) {
     load.calls.add(m.id);
-    this.#calls += 1;
+    this.#inflight.set(relay, (this.#inflight.get(relay) ?? 0) + 1);
     /** @type {Call} */
     const call = { method: m.method, path: m.path, framed: this.#framed };
     if (Object.hasOwn(m, "body")) call.body = m.body;
@@ -891,7 +927,7 @@ class PluginView extends HTMLElement {
     } catch {
       reply = null;
     } finally {
-      this.#calls -= 1;
+      this.#inflight.set(relay, (this.#inflight.get(relay) ?? 1) - 1);
     }
     if (this.#load !== load) return;
     load.calls.delete(m.id);
@@ -903,10 +939,9 @@ class PluginView extends HTMLElement {
   /**
    * @param {Load} load
    * @param {{ id: string, path: string }} m
+   * @param {Relay} relay
    */
-  #subscribe(load, m) {
-    const relay = this.relay;
-    if (!relay) return this.#send(load, { type: "end", v: VERSION, id: m.id, why: "no-relay" });
+  #subscribe(load, m, relay) {
     let open = true;
     /** @type {() => void} */
     let stop = () => {};
@@ -960,7 +995,9 @@ class PluginView extends HTMLElement {
   }
 
   // "A newer version is ready", drawn by the element in this page. Its press
-  // tells the page, which may set a new `src`, and builds the frame again.
+  // tells the page, which sets the `src` of the current version, in the event
+  // or later after calling preventDefault; with no preventDefault the element
+  // builds the frame again at the `src` it then has.
   #offerReload() {
     if (this.#reload) return;
     const box = document.createElement("div");
@@ -980,12 +1017,11 @@ class PluginView extends HTMLElement {
       if (!guard.takes(e)) return;
       const src = this.getAttribute("src");
       this.#dropReload();
-      this.#reloading = true;
-      try {
-        this.dispatchEvent(new CustomEvent("tehas-plugin-view:reload", { bubbles: true, detail: { framed: this.#framed } }));
-      } finally {
-        this.#reloading = false;
-      }
+      this.#reloading = src;
+      const event = new CustomEvent("tehas-plugin-view:reload", { bubbles: true, cancelable: true, detail: { framed: this.#framed } });
+      // A page that called preventDefault sets the new `src` itself, later.
+      if (!this.dispatchEvent(event)) return;
+      this.#reloading = null;
       if (this.#connected && this.getAttribute("src") === src) this.#show();
     });
   }
