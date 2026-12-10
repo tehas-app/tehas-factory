@@ -470,11 +470,12 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   (#3327).
 - The dispatcher, the cycle supervisor, the MCP server and the plugins' gate
   take their ports from the adapter host only where it is installed and the
-  operator names its socket directory in `TEHAS_ADAPTER_SOCK_DIR`;
-  otherwise they read GitHub directly. A release installs the adapter host
-  and sets the directory nowhere; a checkout installs none. A directory
-  named empty, or an adapter host there that cannot be reached, stops them
-  with 78 and says why (#3327).
+  host's own units give them its socket directory; this release's units
+  give none, so they read GitHub directly, as in 2.0. A release installs
+  the adapter host; a checkout installs none. A later release's units name
+  that directory; once it is given, a directory that is empty or not
+  readable as text, or an adapter host there that cannot be reached, stops
+  them with 78 and says why (#3327).
 - `tehas github check` and `tehas github writes` keep their names and exit
   statuses; status 1 also says the adapter cannot run now. From 2.1
   `tehas github writes` refuses with 1 and a reason in plain words, and its
