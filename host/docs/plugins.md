@@ -460,8 +460,9 @@ another account's, of another group or writable by group or others, that holds a
 hard linked file, a device, fifo or socket, an entry whose name holds a
 control or hidden character, anything the layout does not
 name or a root the set has no record of, that lacks `key.pub`, or that
-holds over 1024 files or 64 MiB under `plugin/`; an index that differs
-from the files, a half pushed root and a key, repository id, commit or
+holds over 1024 files or 64 MiB under `plugin/`; a path that holds a
+control or hidden character, two paths equal once case folded, an index
+that differs from the files, a half pushed root and a key, repository id, commit or
 package digest that differs from the set leave the plugin standing
 `none` too. Each refusal is a line of the update with its reason, and
 the update's exit does not change. A folder the set does not name is

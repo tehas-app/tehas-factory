@@ -916,3 +916,61 @@ fn the_held_set_lists_its_annexes_with_their_release() {
     );
     assert!(b.with_vouched(b"{}").unwrap().vouched_annexes().is_empty());
 }
+
+#[test]
+fn a_path_off_the_printable_set_is_refused_and_shown_escaped() {
+    let good = panel(b"app", b"# Guide\n");
+    for (path, shown) in [
+        ("plugin/panel/dist/a\0b", r#""plugin/panel/dist/a\0b""#),
+        (
+            "plugin/panel/dist/a\u{1b}[31m\nb",
+            r#""plugin/panel/dist/a\u{1b}[31m\nb""#,
+        ),
+        (
+            "plugin/panel/dist/a\u{7f}",
+            r#""plugin/panel/dist/a\u{7f}""#,
+        ),
+        (
+            "plugin/panel/dist/a\u{85}",
+            r#""plugin/panel/dist/a\u{85}""#,
+        ),
+        (
+            "plugin/panel/dist/\u{202e}sj",
+            r#""plugin/panel/dist/\u{202e}sj""#,
+        ),
+    ] {
+        let mut f = good.clone();
+        f.push((path.to_string(), b"x".to_vec()));
+        let err = Package::read(ANNEX, TAG, RELEASE, &key(), &f)
+            .err()
+            .expect("refused");
+        assert!(
+            err.iter()
+                .any(|e| e.contains(shown) && e.contains("not a plain path")),
+            "{err:?}"
+        );
+        assert!(
+            err.iter().all(|e| !e.chars().any(char::is_control)),
+            "{err:?}"
+        );
+    }
+    // A space and the letters of other scripts are printable.
+    let m = manifest("panel", &["product"], &json!({}).to_string());
+    let f = root_files("panel", &[(MANIFEST, &m), ("dist/a b ä.js", b"app")]);
+    assert!(Package::read(ANNEX, TAG, RELEASE, &key(), &f).is_ok());
+}
+
+#[test]
+fn two_paths_equal_once_case_folded_refuse_the_package() {
+    let m = manifest("panel", &["product"], &json!({}).to_string());
+    for (one, two) in [("dist/app.js", "dist/App.js"), ("dist/x/a", "dist/X/b")] {
+        let f = root_files("panel", &[(MANIFEST, &m), (one, b"one"), (two, b"two")]);
+        let err = Package::read(ANNEX, TAG, RELEASE, &key(), &f)
+            .err()
+            .expect("refused");
+        assert!(
+            err.iter().any(|e| e.contains("equal once case folded")),
+            "{one} {two}: {err:?}"
+        );
+    }
+}

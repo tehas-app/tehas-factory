@@ -24,3 +24,5 @@
 - A refusal of `vouched.json` or of an annex package shows the text it
   copies from the file quoted, with every character that does not print
   escaped, as the manifest reader does.
+- An annex package is refused when a path in it holds a control or
+  hidden character, or when two of its paths are equal once case folded.

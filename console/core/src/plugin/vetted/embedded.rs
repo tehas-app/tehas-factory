@@ -28,6 +28,7 @@ use super::{Blessing, Vouched};
 use crate::plugin::manifest::{self, Manifest};
 use crate::plugin::{grant, is_name, shown};
 use crate::sum::sha256_hex;
+use crate::text::hidden;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The top level folder of an annex package that holds its embedded
@@ -122,8 +123,9 @@ impl Package {
     /// package and its bytes), with `key` the text of the release public
     /// key the package was checked against. Files outside `plugin/` are
     /// the annex's own and are not read. Any fault refuses the package
-    /// whole, every reason said: a path that is not plain or is given
-    /// twice, a file directly under `plugin/`, a root whose name is no
+    /// whole, every reason said: a path that is not plain (relative and
+    /// printable), is given twice or equals another once case folded, a
+    /// file directly under `plugin/`, a root whose name is no
     /// plugin name, a root holding anything but its manifest, its index,
     /// `dist/` and `skills/`, an index that does not match the root's
     /// files, a manifest the embedded read refuses or that carries no
@@ -359,14 +361,34 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A path that stays where it is put: relative, `/` between parts, no
-/// empty, `.` or `..` part, no backslash.
+/// A path that stays where it is put and prints as it is: relative, `/`
+/// between parts, no empty, `.` or `..` part, no backslash. The printable
+/// set: no control character (C0, DEL and C1, NUL among them) and none
+/// that [`hidden`] names; a space and the letters of any script are in it.
 fn is_plain(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
+        && !path.chars().any(|c| c.is_control() || hidden(c))
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The first two paths of `paths`, or of the folders that hold them, that
+/// differ and are equal once case folded (`to_lowercase` of the whole
+/// path): on a disk that folds case one would take the other's place.
+fn folded_twice<'a>(paths: impl Iterator<Item = &'a str>) -> Option<(&'a str, &'a str)> {
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for path in paths {
+        let folders = path.match_indices('/').map(|(i, _)| &path[..i]);
+        for p in folders.chain([path]) {
+            match seen.insert(p.to_lowercase(), p) {
+                Some(other) if other != p => return Some((other, p)),
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// The files of each root by the root's name, each by its path within the
@@ -411,6 +433,9 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
             ));
         }
         at.push((inner, body.as_slice()));
+    }
+    if let Some((one, two)) = folded_twice(seen.iter().copied()) {
+        return Err(format!("{one} and {two}: two paths equal once case folded"));
     }
     Ok(held)
 }
