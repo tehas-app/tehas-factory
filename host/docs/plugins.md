@@ -13,17 +13,27 @@ the container each run had, is gone ([What a run gets](#what-a-run-gets)).
 
 ## Not in a release yet
 
-`plugins` is a feature still being built. A release refuses
-`TEHAS_PLUGIN=on`, and any line of the other `TEHAS_PLUGIN*` settings, with
-exit 78. `tehas plugin` exits 78 too, except `tehas plugin check`. No release
+`plugins` has shipped, and a release holds it off. Its word is in
+`features`, `flags.plugins` is `false`, and its settings are public. A
+release refuses `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1` with exit 78 and says
+`TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. The feature's six own settings, `TEHAS_PLUGINS`,
+`TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+`TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`, are checked by their
+rules and against each other, and otherwise inert: a malformed line stops
+every command with 78, and a good one does nothing.
+`TEHAS_PLUGIN_ORIGINS_<NAME>` is not one of them: it belongs to
+`adapter-upstream`, which is still being built, and a line of it stops
+every command with 78.
+`tehas plugin` exits 78 too, except `tehas plugin check`. No release
 installs the gate or its unit, and no plugin is fetched on a host. There is
 no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
 what has been seen working.
 
 What this means for you now:
 
-- There is nothing to turn on. Leave every `TEHAS_PLUGIN*` line out of
-  `instance.env`.
+- There is nothing to turn on. A line of one of the six own settings
+  above may stay in `instance.env` if it is well formed; it does nothing
+  yet. Take out any `TEHAS_PLUGIN_ORIGINS_<NAME>` line.
 - A plugin's author can check a folder on any machine with
   `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
   its manifest, and its `dist/` by the rules that vet the code before it
@@ -68,9 +78,10 @@ each setting.
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. A custom
-   role counts as `read` at most, whatever it allows, as it does for the
-   dispatcher. On a public repository every GitHub account has `read`, so
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate
+   reads the person's standing as the code host port's `Identity::standing`
+   gives it. A custom role counts as `read` at most, never above, whatever
+   it allows, as it does for the dispatcher. On a public repository every GitHub account has `read`, so
    the gate lets no one in with `read` or `triage` while the repository is
    public.
 5. **Bound it.** `model:<tokens>` is the most one run may spend.

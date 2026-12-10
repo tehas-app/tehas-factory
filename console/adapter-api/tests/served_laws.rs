@@ -308,11 +308,56 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
     assert_eq!(site.ticket_writes(&full(), C).err(), Some(unreached));
     let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None);
     assert!(down.err().is_some_and(|d| d.why.contains(SOCK_DIR)));
+    // Set but empty or blank has its own reason, which names the variable.
+    for blank in ["", " "] {
+        let down = operator::connect_with(
+            &|name| (name == SOCK_DIR).then(|| blank.to_string()),
+            Socket::Dispatch,
+            Ok(None),
+            None,
+        );
+        let why = down.err().expect("a blank directory is down").why;
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
+    }
     // A directory with no host in it is the same.
     let empty = dir();
     assert!(AdapterSite::connect(&empty, Socket::Dispatch, Ok(None)).is_err());
     let _ = std::fs::remove_dir(&empty);
     let _: &dyn Site = &Unreached { why: String::new() };
+}
+
+#[test]
+fn a_value_that_is_no_text_is_refused_with_the_named_reason() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    // The bytes a unit's environment can hold that are no text. The
+    // caller's var_os read gives them lossily, as here, and the
+    // operator's check tells them from a name and refuses: never an
+    // unset read, never a path that goes looking for a host.
+    let bytes = OsStr::from_bytes(b"/run/\xff");
+    let lossy = bytes.to_string_lossy().into_owned();
+    let found = |name: &str| (name == SOCK_DIR).then(|| lossy.clone());
+    let down = operator::sock_dir(&found).expect_err("bytes that are no text are no directory");
+    assert!(
+        down.why
+            .contains(&format!("{SOCK_DIR} is not readable as text")),
+        "{}",
+        down.why
+    );
+    // The connect path carries the same reason, so the caller's stop
+    // names the variable too.
+    let down = operator::connect_with(&found, Socket::Dispatch, Ok(None), None)
+        .err()
+        .expect("bytes that are no text connect to no host");
+    assert!(
+        down.why
+            .contains(&format!("{SOCK_DIR} is not readable as text")),
+        "{}",
+        down.why
+    );
 }
 
 #[test]

@@ -416,6 +416,14 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
             ),
         });
     }
+    // The reason is this release's own, never the file's words.
+    if let J::Bool(installed) = checks.get("adapter").get("installed") {
+        lines.push(if *installed {
+            "adapter   on".to_string()
+        } else {
+            format!("adapter   {}", tehas_core::features::ADAPTER_LEFT_OUT)
+        });
+    }
     let limit = checks.get("limit");
     if limit.truthy() && limit.get("state").as_str() != Some("none") {
         lines.push(limit_line(limit));
@@ -2002,6 +2010,30 @@ mod tests {
                 .as_deref(),
             Some(r#"[{"issue":7,"how":"cycle"}]"#)
         );
+    }
+
+    #[test]
+    fn the_adapter_is_said_on_or_on_and_not_installed_with_the_reason() {
+        let with = |check: &str| {
+            let text = format!(
+                r#"{{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z","checks":{{"adapter":{check}}}}}"#
+            );
+            state_lines(&h(&text), NOW, false, "")
+        };
+        let reason = tehas_core::features::ADAPTER_LEFT_OUT;
+        let out = with(&format!(
+            r#"{{"on":true,"installed":false,"reason":"{reason}"}}"#
+        ));
+        assert!(out.contains(&format!("adapter   {reason}")), "{out:?}");
+        // The reason is the release's own, not the file's.
+        let out = with(r#"{"on":true,"installed":false,"reason":"\u001b[2Jx"}"#);
+        assert!(out.contains(&format!("adapter   {reason}")), "{out:?}");
+        let out = with(r#"{"on":true,"installed":true}"#);
+        assert!(out.contains(&"adapter   on".to_string()), "{out:?}");
+        for other in ["null", r#"{"on":"yes"}"#] {
+            let out = with(other);
+            assert!(!out.iter().any(|l| l.starts_with("adapter")), "{out:?}");
+        }
     }
 
     #[test]
