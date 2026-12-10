@@ -1012,6 +1012,17 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether TEHAS_ADAPTER_UPSTREAM names an upstream: not unset, empty or
+/// the word its rule holds for none.
+fn names_upstream(vars: &Vars) -> bool {
+    let value = vars.text("TEHAS_ADAPTER_UPSTREAM");
+    !value.is_empty()
+        && !TABLE.iter().any(|s| {
+            s.name == "TEHAS_ADAPTER_UPSTREAM"
+                && matches!(s.rule, rules::Rule::Upstream(none) if none == value)
+        })
+}
+
 fn number(vars: &Vars, name: &str) -> u64 {
     vars.text(name).parse().unwrap_or(0)
 }
@@ -1030,6 +1041,11 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
     if some("TEHAS_SITE_ANALYTICS_SRC") && !some("TEHAS_SITE_ANALYTICS_NAME") {
         return Err(format!(
             "TEHAS_SITE_ANALYTICS_NAME is not set and TEHAS_SITE_ANALYTICS_SRC is (see {file})"
+        ));
+    }
+    if names_upstream(vars) && !some("TEHAS_ADAPTER_UPSTREAM_SPKI") {
+        return Err(format!(
+            "TEHAS_ADAPTER_UPSTREAM names an upstream and TEHAS_ADAPTER_UPSTREAM_SPKI is not set: give one or two sha256 pins of the upstream's server key (see {file})"
         ));
     }
     // One axis of parallelism: several cycles of one workstream, or one cycle
@@ -1764,6 +1780,56 @@ mod tests {
             assert_eq!(got, format!("{name} is not valid: {why} (see {FILE})"));
             assert!(!got.contains(value), "{got}");
         }
+    }
+
+    /// A load where a test turns adapter-upstream on, so the rules of its
+    /// settings are reached past the building refusal.
+    fn upstream_load(lines: &[&str]) -> Result<(), String> {
+        let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream")]);
+        load(&mut vars, &mut Fake::with(lines), "1000")
+    }
+
+    #[test]
+    fn an_upstream_without_its_pins_stops_the_load_naming_both() {
+        let why = format!("TEHAS_ADAPTER_UPSTREAM names an upstream and TEHAS_ADAPTER_UPSTREAM_SPKI is not set: give one or two sha256 pins of the upstream's server key (see {FILE})");
+        let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org";
+        assert_eq!(upstream_load(&[url]), Err(why.clone()));
+        assert_eq!(
+            upstream_load(&[url, "TEHAS_ADAPTER_UPSTREAM_SPKI="]),
+            Err(why)
+        );
+        let pins = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
+        assert_eq!(upstream_load(&[url, &pins]), Ok(()));
+        // No upstream asks for no pins.
+        for none in ["", "direct"] {
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={none}");
+            assert_eq!(upstream_load(&[&line]), Ok(()), "{line}");
+        }
+        assert_eq!(upstream_load(&[]), Ok(()));
+    }
+
+    /// While adapter-upstream is building, what a release says first: a
+    /// malformed value by its shape, then the building refusal, which
+    /// comes before the pair rule.
+    #[test]
+    fn a_release_names_a_malformed_upstream_first_and_then_the_building_feature() {
+        let building = format!("TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see {FILE})");
+        let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org";
+        let pins = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
+        // A malformed upstream, with its pins or without.
+        let bad = "TEHAS_ADAPTER_UPSTREAM=adapter.example.org:8443";
+        for lines in [vec![bad], vec![bad, pins.as_str()]] {
+            assert!(
+                refused(&lines).starts_with("TEHAS_ADAPTER_UPSTREAM is not valid: "),
+                "{lines:?}"
+            );
+        }
+        // A well formed upstream with malformed pins.
+        assert!(refused(&[url, "TEHAS_ADAPTER_UPSTREAM_SPKI=x"])
+            .starts_with("TEHAS_ADAPTER_UPSTREAM_SPKI is not valid: "),);
+        // A well formed upstream with no pins, and a well formed pair.
+        assert_eq!(refused(&[url]), building);
+        assert_eq!(refused(&[url, &pins]), building);
     }
 
     #[test]
