@@ -274,7 +274,7 @@ impl GitHub {
     /// Ask gh, keeping the reason a failed call gave. `args` are the words
     /// after gh; `call` is what a [`ForgeError`] names.
     pub(crate) fn call(&mut self, call: &str, args: &[&str]) -> Result<String, ForgeError> {
-        if let Some(why) = crate::corpus::refused(args) {
+        if let Some(why) = crate::corpus::refused(args, &self.repo) {
             return Err(ForgeError::new(call, why));
         }
         match self.runner.run(args) {
@@ -466,7 +466,7 @@ impl GitHub {
         args: &[&str],
         input: &str,
     ) -> Result<String, ForgeError> {
-        if let Some(why) = crate::corpus::refused(args) {
+        if let Some(why) = crate::corpus::refused(args, &self.repo) {
             return Err(ForgeError::new(call, why));
         }
         self.runner
@@ -482,7 +482,7 @@ impl GitHub {
         call: &str,
         args: &[&str],
     ) -> Result<String, (ForgeError, Option<String>)> {
-        if let Some(why) = crate::corpus::refused(args) {
+        if let Some(why) = crate::corpus::refused(args, &self.repo) {
             return Err((ForgeError::new(call, why), None));
         }
         match self.runner.run_answer(args) {

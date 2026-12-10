@@ -1692,7 +1692,7 @@ build made, or onto the instance's layer above it, the build smoke-runs that
 image: one `work-classic` turn started inside it, in a container with no network
 (`--network none`), no token and no model, small memory and pids bounds of its
 own, and at most 40 seconds. A good image prints a `step-started` line within a
-few seconds, the run ends there, and the tag moves; an image that prints no
+few seconds, bare or, from pi-rukas 1.0, inside a `log` line, the run ends there, and the tag moves; an image that prints no
 such line, or a result that says its runner crashed, is refused and the build
 exits 1. A refused platform image leaves the uid tag where it was. A refused
 instance layer, like a layer that does not build, leaves it on this build's

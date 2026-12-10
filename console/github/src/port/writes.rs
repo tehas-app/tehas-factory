@@ -96,19 +96,22 @@ impl TicketWrites for GitHub {
     }
 
     /// `gh label create --force`: made, or its colour and text put back.
+    /// The repository, colour and text are each joined to their flag, so a
+    /// text that starts with a dash is no flag of its own.
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
         let name = spec.name.as_str();
         if !table::is_label(name) {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
-        let repo = self.repo.clone();
-        let mut args = vec!["label", "create", name, "--repo", &repo];
-        if let Some(c) = &spec.colour {
-            args.extend(["--color", c.as_str()]);
-        }
-        if let Some(about) = &spec.about {
-            args.extend(["--description", about]);
-        }
+        let repo = format!("--repo={}", self.repo);
+        let colour = spec
+            .colour
+            .as_ref()
+            .map(|c| format!("--color={}", c.as_str()));
+        let about = spec.about.as_ref().map(|a| format!("--description={a}"));
+        let mut args = vec!["label", "create", name, &repo];
+        args.extend(colour.as_deref());
+        args.extend(about.as_deref());
         args.push("--force");
         self.confirm_here()?;
         self.call("the label", &args)
