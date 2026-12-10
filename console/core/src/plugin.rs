@@ -120,14 +120,32 @@ fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
 
 /// One character as a refusal prints it: escaped when it does not print
 /// (controls, C1 controls, line and paragraph separators, format
-/// characters such as bidi overrides, and the zero width space and joiners
-/// [`crate::text::hidden`] lets through), else as it is.
+/// characters such as bidi overrides, a combining mark, and what [`blank`]
+/// names), else as it is.
 fn printed(c: char) -> String {
-    if !c.is_ascii() && (crate::text::hidden(c) || matches!(c, '\u{200b}'..='\u{200d}')) {
+    if !c.is_ascii() && (crate::text::hidden(c) || blank(c)) {
         c.escape_unicode().to_string()
     } else {
         c.escape_debug().to_string()
     }
+}
+
+/// A character std may take for printable that prints blank: a space
+/// other than U+0020, the zero width space and joiners, the Hangul
+/// fillers, the Mongolian vowel separator and the braille blank.
+fn blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{200b}'
+                ..='\u{200d}'
+                    | '\u{115f}'
+                    | '\u{1160}'
+                    | '\u{3164}'
+                    | '\u{ffa0}'
+                    | '\u{180e}'
+                    | '\u{2800}'
+        )
 }
 
 /// The front of the grants settings, one per plugin:
@@ -1169,6 +1187,10 @@ mod tests {
             (n("\u{202e}", 60), format!("{}…", n(r"\u{202e}", 5))),
             (n("\u{10ffff}", 200), format!("{}…", n(r"\u{10ffff}", 4))),
             (n("\u{200b}", 64), format!("{}…", n(r"\u{200b}", 5))),
+            (
+                "a\u{2800}\u{3164}\u{a0}\u{2003}b".into(),
+                r"a\u{2800}\u{3164}\u{a0}\u{2003}b".into(),
+            ),
         ]
     }
 
@@ -1229,5 +1251,22 @@ mod tests {
             .map(|(got, want)| format!("{got}, not {want}"))
             .collect();
         assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// The characters that print blank or stack on the one before them
+    /// are escaped too: spaces other than U+0020, the Hangul fillers, the
+    /// braille blank, and a combining mark.
+    #[test]
+    fn a_blank_looking_character_is_shown_escaped() {
+        let got: Vec<String> = [
+            '\u{a0}', '\u{1680}', '\u{2000}', '\u{2007}', '\u{200a}', '\u{202f}', '\u{205f}',
+            '\u{3000}', '\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}', '\u{2800}', '\u{180e}',
+            '\u{336}',
+        ]
+        .into_iter()
+        .filter(|c| shown(&format!("a{c}b"), false) != format!("\"a{}b\"", c.escape_unicode()))
+        .map(|c| format!("{}", c.escape_unicode()))
+        .collect();
+        assert!(got.is_empty(), "raw: {got:?}");
     }
 }

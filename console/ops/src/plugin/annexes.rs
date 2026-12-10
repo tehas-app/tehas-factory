@@ -459,11 +459,29 @@ fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
 /// One character as a reason prints it: escaped when it does not print,
 /// else as it is.
 fn printed(c: char) -> String {
-    if !c.is_ascii() && (hidden(c) || matches!(c, '\u{200b}'..='\u{200d}')) {
+    if !c.is_ascii() && (hidden(c) || blank(c)) {
         c.escape_unicode().to_string()
     } else {
         c.escape_debug().to_string()
     }
+}
+
+/// A character std may take for printable that prints blank: a space
+/// other than U+0020, the zero width space and joiners, the Hangul
+/// fillers, the Mongolian vowel separator and the braille blank.
+fn blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{200b}'
+                ..='\u{200d}'
+                    | '\u{115f}'
+                    | '\u{1160}'
+                    | '\u{3164}'
+                    | '\u{ffa0}'
+                    | '\u{180e}'
+                    | '\u{2800}'
+        )
 }
 
 /// One vouched annex's folder read, its package read under the tag's
@@ -643,6 +661,10 @@ mod tests {
             (n("\u{202e}", 60), format!("{}…", n(r"\u{202e}", 5))),
             (n("\u{10ffff}", 200), format!("{}…", n(r"\u{10ffff}", 4))),
             (n("\u{200b}", 64), format!("{}…", n(r"\u{200b}", 5))),
+            (
+                "a\u{2800}\u{3164}\u{a0}\u{2003}b".into(),
+                r"a\u{2800}\u{3164}\u{a0}\u{2003}b".into(),
+            ),
         ]
     }
 

@@ -937,3 +937,11 @@ fn a_long_path_keeps_the_entry_at_fault() {
     }
     assert!(got.is_empty(), "{got:#?}");
 }
+
+#[test]
+fn a_blank_looking_name_is_shown_escaped() {
+    let instance = world("annexes-blank");
+    file(&at(&instance, "obeya/plugin/panel/a\u{2800}b"), b"more\n");
+    let d = delivered(&instance);
+    refused(&d, OBEYA, r#"holds "a\u{2800}b""#);
+}
