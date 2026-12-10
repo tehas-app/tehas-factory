@@ -18,6 +18,7 @@
 use std::io::Read as _;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -27,6 +28,7 @@ use tehas_ports as p;
 
 use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
+use crate::lend::handle_item;
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -43,6 +45,18 @@ struct Inner {
     /// The project's id on record the caller's writes are held to
     /// (#3437), as `connect` was given it.
     pin: Result<Option<p::ProjectId>, String>,
+    /// Where the tokens this caller lends come from; None lends none.
+    keys: Option<Arc<dyn Lender>>,
+    /// The id of the next handle lent.
+    lent: AtomicU64,
+}
+
+impl Inner {
+    /// A fresh handle of a token from the lender, or None.
+    fn lend(&self) -> Option<(u64, p::Token)> {
+        let token = self.keys.as_ref()?.lend()?;
+        Some((self.lent.fetch_add(1, Ordering::Relaxed), token))
+    }
 }
 
 /// The connection the calls ride, and which one it is. A call that leaves
@@ -83,10 +97,7 @@ struct SiteView {
 
 impl SiteView {
     /// One `call` frame out and its `end` back, with the bytes of any
-    /// stream that came before the end. The caller mints no tokens while
-    /// the keyring stays core's (10.4): the host's renewal question is
-    /// answered refused, and the call ends `SignedOut` (10.2), never with
-    /// a request sent again behind a stale handle.
+    /// stream that came before the end.
     fn exchange(
         &self,
         port: Port,
@@ -125,13 +136,30 @@ impl SiteView {
                 sent: p::Sent::No,
             });
         };
-        let mut refused = |_id: u64| None;
+        // A port call lends a token handle with it (10.4), and the host's
+        // renewal is answered for that handle alone, while the call is in
+        // flight; any other handle is refused. The site's own questions
+        // reach no port and lend nothing.
+        let mut args = args;
+        let lent = (port != Port::Site).then(|| self.inner.lend()).flatten();
+        let mut current = lent.as_ref().map(|(id, _)| *id);
+        if let Some((id, token)) = &lent {
+            args.push(("token".to_string(), handle_item(*id, token)));
+        }
+        let mut renew = |asked: u64| {
+            if current != Some(asked) {
+                return None;
+            }
+            let (id, token) = self.inner.lend()?;
+            current = Some(id);
+            Some(handle_item(id, &token))
+        };
         let got = conn.stream(
             port,
             method,
             args,
             (self.until, self.until),
-            &mut refused,
+            &mut renew,
             max_bytes,
         );
         // Stamped when the answer ends, not before the call: a long call
@@ -318,6 +346,16 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     Some(rows)
 }
 
+/// Where a caller takes the token it lends the host with each port call,
+/// and the fresh one the host's renewal asks for (10.4). A program that
+/// connects with none lends nothing, and the host then sends nothing that
+/// needs the factory's token.
+pub trait Lender: Send + Sync {
+    /// A token for one port call, with its expiry; None when core has none
+    /// to give, and the call carries none.
+    fn lend(&self) -> Option<p::Token>;
+}
+
 /// One caller's site over the adapter host's socket: what the programs
 /// take their ports from.
 pub struct AdapterSite {
@@ -325,6 +363,18 @@ pub struct AdapterSite {
 }
 
 impl AdapterSite {
+    /// As [`AdapterSite::connect`], lending a token from `keys` with each
+    /// port call, and answering the host's renewal of that call's token
+    /// from it too.
+    pub fn connect_lending(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Arc<dyn Lender>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_with(sock_dir, socket, pin, Some(keys))
+    }
+
     /// Connect to `socket` in `sock_dir` and ask the site its realms
     /// (10.6): no listener, a silent host or a realm answer that does not
     /// read is the `Down` a caller answers with before any write (hard
@@ -340,6 +390,15 @@ impl AdapterSite {
         sock_dir: &Path,
         socket: Socket,
         pin: Result<Option<p::ProjectId>, String>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_with(sock_dir, socket, pin, None)
+    }
+
+    fn connect_with(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
     ) -> Result<AdapterSite, Down> {
         // The realm question is the preflight, asked on the bare
         // connection before any handle opens and before the command
@@ -394,6 +453,8 @@ impl AdapterSite {
                     }),
                     realms,
                     pin,
+                    keys,
+                    lent: AtomicU64::new(0),
                 }),
                 until: None,
             }),
