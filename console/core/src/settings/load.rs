@@ -1741,6 +1741,31 @@ mod tests {
         ]);
     }
 
+    /// A malformed upstream or pin is refused by its rule before the
+    /// feature is asked, naming the setting and never the value.
+    #[test]
+    fn a_malformed_upstream_setting_is_named_by_its_rule_and_not_shown() {
+        let other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let equal = format!("{SPKI} {SPKI}");
+        for (name, value) in [
+            ("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443"),
+            ("TEHAS_ADAPTER_UPSTREAM", "http://adapter.example.org"),
+            ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org/"),
+            (
+                "TEHAS_ADAPTER_UPSTREAM",
+                "https://adapter.example.org:08443",
+            ),
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", "d6iRzK+9Y8kUY2zPp0a2rw=="),
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", equal.as_str()),
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", &other[1..]),
+        ] {
+            let why = rules::check(name, value).expect_err(value);
+            let got = refused(&[&format!("{name}={value}")]);
+            assert_eq!(got, format!("{name} is not valid: {why} (see {FILE})"));
+            assert!(!got.contains(value), "{got}");
+        }
+    }
+
     #[test]
     fn the_adapter_upstream_settings_load_where_a_test_turns_the_feature_on() {
         let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream")]);
