@@ -3,7 +3,8 @@
 //! `tehas plugin` reads of the state store's `plugin_runs`.
 //!
 //! - `view/`: the last good refresh's files, with `view/_tehas/commit` the
-//!   plugin's commit it ran at.
+//!   plugin's commit it ran at and `view/_tehas/version` the digest of its
+//!   files.
 //! - `hooks/<pr>.verdict.json`: a hook's end, its verdict read.
 
 use super::prepare;
@@ -20,6 +21,105 @@ pub fn view(home: &Path, name: &str) -> PathBuf {
 /// ran at, put in with the view's rename. The gate serves no path of `/_`.
 pub fn view_commit(view: &Path) -> PathBuf {
     view.join("_tehas").join("commit")
+}
+
+/// `_tehas/version` in a view: [`digest`] of its files, put in with the
+/// view's rename.
+fn view_version_file(view: &Path) -> PathBuf {
+    view.join("_tehas").join("version")
+}
+
+/// The hex digits of a view's version.
+const VERSION_LEN: usize = 16;
+
+/// The version of the files of the view at `view` the gate serves, every
+/// regular file whose first segment does not start with `_`: the sha256 of
+/// one line `<path> NUL <sha256 of its bytes> LF` for each, sorted by the
+/// bytes of its path, `/` between segments, its first [`VERSION_LEN`]
+/// lower-case hex digits. A link is not served, so not counted.
+fn digest(view: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut files = Vec::new();
+    let mut todo = vec![(view.to_path_buf(), Vec::new())];
+    while let Some((dir, rel)) = todo.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.as_encoded_bytes();
+            if rel.is_empty() && name.starts_with(b"_") {
+                continue;
+            }
+            let mut path = rel.clone();
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend_from_slice(name);
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                todo.push((entry.path(), path));
+            } else if kind.is_file() {
+                let mut sum = Sha256::new();
+                std::io::copy(&mut std::fs::File::open(entry.path())?, &mut sum)?;
+                let hex = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                files.push((path, hex));
+            }
+        }
+    }
+    Ok(digest_of(files))
+}
+
+/// [`digest`] of the files' paths and the sha256 of each one's bytes.
+fn digest_of(mut files: Vec<(Vec<u8>, String)>) -> String {
+    use sha2::{Digest, Sha256};
+    files.sort();
+    let mut sum = Sha256::new();
+    for (path, hex) in &files {
+        sum.update(path);
+        sum.update([0]);
+        sum.update(hex.as_bytes());
+        sum.update(b"\n");
+    }
+    let hex: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    hex[..VERSION_LEN].to_string()
+}
+
+/// The refresh's last step: writes `_tehas/commit` and `_tehas/version`
+/// into `made`, the new view, and renames it to `view/` in place of the
+/// one before. `made` is beside `view/`, on the same file system. Returns
+/// the version.
+pub fn put_view(home: &Path, name: &str, made: &Path, commit: &str) -> std::io::Result<String> {
+    let version = digest(made)?;
+    let own = made.join("_tehas");
+    std::fs::create_dir_all(&own)?;
+    if !std::fs::symlink_metadata(&own)?.is_dir() {
+        return Err(std::io::Error::other("_tehas is not a directory"));
+    }
+    std::fs::write(view_commit(made), format!("{commit}\n"))?;
+    std::fs::write(view_version_file(made), format!("{version}\n"))?;
+    let view = view(home, name);
+    if std::fs::symlink_metadata(&view).is_ok() {
+        let old = view.with_file_name("view.old");
+        if std::fs::symlink_metadata(&old).is_ok() {
+            std::fs::remove_dir_all(&old)?;
+        }
+        std::fs::rename(&view, &old)?;
+        std::fs::rename(made, &view)?;
+        std::fs::remove_dir_all(&old)?;
+    } else {
+        std::fs::rename(made, &view)?;
+    }
+    Ok(version)
+}
+
+/// The version `view/` says, if it says one.
+pub fn view_version(home: &Path, name: &str) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(view_version_file(&view(home, name))).ok()?;
+    let mut text = String::new();
+    file.take(64).read_to_string(&mut text).ok()?;
+    let v = text.trim_end_matches('\n');
+    let hex = v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (v.len() == VERSION_LEN && hex).then(|| v.to_string())
 }
 
 /// The commit `view/` was made at, if it says one.
@@ -90,5 +190,90 @@ mod tests {
         );
         assert_eq!(today, 35);
         assert_eq!(last_and_today(&[], 0), (None, 0));
+    }
+
+    fn write(dir: &Path, files: &[(&str, &[u8])]) {
+        for (path, bytes) in files {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_digest_is_of_every_served_path_and_its_bytes() {
+        let t = tehas_core::testdir::TestDir::new("runs-digest");
+        let files: [(&str, &[u8]); 4] = [
+            ("index.html", b"<p>map</p>"),
+            ("map/app.js", b"console.log(1)"),
+            ("map/a b.css", b"p{}"),
+            ("img/x.png", &[0, 255, 1]),
+        ];
+        let (a, b) = (t.join("a"), t.join("b"));
+        write(&a, &files);
+        let mut back = files;
+        back.reverse();
+        write(&b, &back);
+        let v = digest(&a).unwrap();
+        assert_eq!(v.len(), 16);
+        assert!(
+            v.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
+            "{v}"
+        );
+        assert_eq!(digest(&a).unwrap(), v);
+        assert_eq!(digest(&b).unwrap(), v);
+        // The order the files are listed in does not count.
+        let mut lines = vec![
+            (b"b".to_vec(), "2".to_string()),
+            (b"a".to_vec(), "1".to_string()),
+        ];
+        let one = digest_of(lines.clone());
+        lines.reverse();
+        assert_eq!(digest_of(lines), one);
+        // What the gate does not serve does not count.
+        write(&a, &[("_tehas/commit", b"c\n"), ("_kit/island.js", b"i()")]);
+        assert_eq!(digest(&a).unwrap(), v);
+        // Any byte does, and any path.
+        write(&a, &[("map/app.js", b"console.log(2)")]);
+        assert_ne!(digest(&a).unwrap(), v);
+        write(&a, &[("map/app.js", b"console.log(1)")]);
+        assert_eq!(digest(&a).unwrap(), v);
+        std::fs::rename(a.join("map/app.js"), a.join("map/app2.js")).unwrap();
+        assert_ne!(digest(&a).unwrap(), v);
+        std::fs::rename(a.join("map/app2.js"), a.join("app.js")).unwrap();
+        assert_ne!(digest(&a).unwrap(), v);
+        // An empty file is a file.
+        write(&b, &[("empty", b"")]);
+        assert_ne!(digest(&b).unwrap(), v);
+    }
+
+    #[test]
+    fn a_view_is_put_in_place_with_its_commit_and_version() {
+        let home = tehas_core::testdir::TestDir::new("runs-put");
+        let made = prepare::dir(&home, "floorplan").join("view.made");
+        write(&made, &[("index.html", b"<p>1</p>")]);
+        let v1 = put_view(&home, "floorplan", &made, "c1").unwrap();
+        assert!(!made.exists());
+        assert_eq!(
+            view_version(&home, "floorplan").as_deref(),
+            Some(v1.as_str())
+        );
+        assert_eq!(digest(&view(&home, "floorplan")).unwrap(), v1);
+        let commit = std::fs::read_to_string(view_commit(&view(&home, "floorplan"))).unwrap();
+        assert_eq!(commit, "c1\n");
+        write(&made, &[("index.html", b"<p>2</p>")]);
+        let v2 = put_view(&home, "floorplan", &made, "c1").unwrap();
+        assert_ne!(v1, v2);
+        assert_eq!(
+            view_version(&home, "floorplan").as_deref(),
+            Some(v2.as_str())
+        );
+        let read = std::fs::read(view(&home, "floorplan").join("index.html")).unwrap();
+        assert_eq!(read, b"<p>2</p>");
+        // A version that does not read as one is none.
+        std::fs::write(view(&home, "floorplan").join("_tehas/version"), "ABC\n").unwrap();
+        assert_eq!(view_version(&home, "floorplan"), None);
+        std::fs::remove_file(view(&home, "floorplan").join("_tehas/version")).unwrap();
+        assert_eq!(view_version(&home, "floorplan"), None);
     }
 }
