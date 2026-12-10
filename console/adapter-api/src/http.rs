@@ -27,8 +27,17 @@
 //! - `rules`: the path, value and header rules, pure.
 //! - `wire`: the gate's edges, the wire and the keys, and its records.
 //!
-//! What the gate leaves to its callers: the egress connection, its address
-//! checks and core's name resolution (10.5, 5.2); the route table read
+//! Through an upstream (10.4) the gate asks core for no token. A request
+//! of the factory's class leaves with the calling socket's bound in its
+//! place, a person's with the person's token, and every request with the
+//! call's request id and the addresses core resolved; a request that
+//! lacks what the upstream needs is held before the wire. An answer that
+//! names the upstream's own error is a fault, never success and never
+//! followed, and a redirect keeps the rules of 10.3 and 10.4.
+//!
+//! What the gate leaves to its callers: the egress connection and its
+//! address checks (10.5); the addresses come with the call, as core
+//! resolved them (5.2), and the gate never picks one; the route table read
 //! from `routes.json` and the signed entry, `dist/operations.json` among
 //! them; streamed downloads; the records' store.
 
