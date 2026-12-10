@@ -616,6 +616,14 @@ pub struct World {
     env: RefCell<Vec<(String, String)>>,
     always: RefCell<Vec<(String, String)>>,
     instance_on: Cell<bool>,
+    /// Set by the classic door: every approval the case puts on record then
+    /// names driver classic in its input, the way to classic since the
+    /// request words are refused.
+    classic_pin: Cell<bool>,
+    /// Set when a case leaves the driver unnamed in the instance file: the
+    /// load gives the setting its rule default, and a record that names no
+    /// driver follows it.
+    no_driver_line: Cell<bool>,
     record: RefCell<Value>,
 }
 
@@ -667,6 +675,8 @@ impl World {
             env: RefCell::new(vec![]),
             always: RefCell::new(vec![]),
             instance_on: Cell::new(false),
+            classic_pin: Cell::new(false),
+            no_driver_line: Cell::new(false),
             record: RefCell::new(Value::Null),
         };
         for name in tehas_core::testing::DENIED {
@@ -1120,11 +1130,13 @@ impl World {
             .filter(|l| !l.starts_with("TEHAS_DRIVER="))
             .collect();
         let mut text = kept.join("\n");
-        if !kept.is_empty() {
+        if let Some(line) = self.driver_line() {
+            if !kept.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&line);
             text.push('\n');
         }
-        text.push_str(&self.driver_line());
-        text.push('\n');
         fs::write(dir.join("instance.env"), text).unwrap();
         self.instance_on.set(true);
         if !Home::new(&self.home).state(State::BotLogin).exists() {
@@ -1177,14 +1189,18 @@ impl World {
     }
 
     /// The driver of the runs, as the instance file states it: the lean
-    /// default of the harness, or classic for a case that pinned it.
-    fn driver_line(&self) -> String {
+    /// default of the harness. None when the case leaves the driver unnamed
+    /// and lets the load's rule default answer.
+    fn driver_line(&self) -> Option<String> {
+        if self.no_driver_line.get() {
+            return None;
+        }
         let held = self.env.borrow();
         let word = held
             .iter()
             .find(|(n, _)| n == "TEHAS_DRIVER")
             .map_or("lean", |(_, v)| v.as_str());
-        format!("TEHAS_DRIVER={word}")
+        Some(format!("TEHAS_DRIVER={word}"))
     }
 
     /// The instance file, its driver line replaced by the runs' present one.
@@ -1198,12 +1214,23 @@ impl World {
             .filter(|l| !l.starts_with("TEHAS_DRIVER="))
             .collect();
         let mut next = kept.join("\n");
-        if !kept.is_empty() {
+        if let Some(line) = self.driver_line() {
+            if !kept.is_empty() {
+                next.push('\n');
+            }
+            next.push_str(&line);
             next.push('\n');
         }
-        next.push_str(&self.driver_line());
-        next.push('\n');
         fs::write(&file, next).unwrap();
+    }
+
+    /// The instance leaves the driver unnamed: the load gives the setting
+    /// its rule default, which is how a record that names no driver still
+    /// reaches the classic runner while the default holds.
+    pub fn instance_default_driver(&self) {
+        self.no_driver_line.set(true);
+        self.env_unset("TEHAS_DRIVER");
+        self.rewrite_driver();
     }
 
     /// A variable of the runs taken away.
@@ -1223,11 +1250,36 @@ impl World {
     }
 
     /// The whole classic arrangement for a case whose point is classic
-    /// behaviour: the caps table of the classic runner and the environment
-    /// that names it.
+    /// behaviour: the caps table of the classic runner and an approval
+    /// whose record names driver classic. The instance keeps the harness's
+    /// lean default: a line of `TEHAS_DRIVER=classic` stops the load with
+    /// 78 since 2.2, and naming the driver in the record is the way left
+    /// to classic until its code goes.
     pub fn classic(&self) {
-        self.env("TEHAS_DRIVER", "classic");
         self.caps_classic();
+        self.classic_record();
+    }
+
+    /// The record door alone, for a case that asks the image its own
+    /// question: an approval of #7 whose record names driver classic, and
+    /// every later approval of the case names it too. The stub answers the
+    /// issue with the body the approval holds the hash of, so the read of
+    /// the text holds its words to the record.
+    pub fn classic_record(&self) {
+        self.classic_pin.set(true);
+        if !Home::new(&self.home).state_dir().join("tehas.db").exists() {
+            self.store_db();
+        }
+        // The row rests on a label event whose actor carries the id the
+        // account file records, the way an approved start reads it.
+        self.labelled_by("alice");
+        self.issue_is("Words.", "", "");
+        let at = 1_700_000_000 + self.attempt(7) as i64;
+        self.approve(7, "alice", "approved", at, &[]);
+        // The dispatcher claims the row off the record before the unit's
+        // start reads it: a start follows an approval that has run, and an
+        // unused row leaves the driver to the environment.
+        self.started(7, &[]);
     }
 
     /// A variable of every run, whatever env says (T_ENV_ALWAYS).
@@ -1685,6 +1737,17 @@ impl World {
     /// body hash of "Words." unless `extra` gives one, tehas:ready for a
     /// label and a millwright (t_approve).
     pub fn approve(&self, n: u64, by: &str, how: &str, at: i64, extra: &[&str]) {
+        // The record door: while a case pins classic, the row names the
+        // driver in its input, the way every 2.2 start's row names one. An
+        // input file given by the case is rewritten in place; without one
+        // the row gets a file of its own.
+        let pin_path = if self.classic_pin.get() && !extra.contains(&"--input-file") {
+            let file = self.t.join("classic-input.json");
+            fs::write(&file, json!({"links": [], "driver": "classic"}).to_string()).unwrap();
+            Some(file.to_string_lossy().into_owned())
+        } else {
+            None
+        };
         let (ns, ats) = (n.to_string(), at.to_string());
         let mut a = vec![
             "approval-record",
@@ -1716,6 +1779,21 @@ impl World {
             a.extend(["--rests-issue-at", &root]);
         }
         a.extend_from_slice(extra);
+        if let Some(p) = &pin_path {
+            a.extend(["--input-file", p.as_str()]);
+        } else if self.classic_pin.get() {
+            let i = extra
+                .iter()
+                .position(|x| *x == "--input-file")
+                .unwrap_or_default();
+            let p = Path::new(extra[i + 1]);
+            let mut v: Value = fs::read_to_string(p)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_else(|| json!({"links": []}));
+            v["driver"] = json!("classic");
+            fs::write(p, v.to_string()).unwrap();
+        }
         self.store_ok(&a);
     }
 
@@ -1857,6 +1935,9 @@ impl World {
             if let Some(v) = j.get(k) {
                 input[k] = v.clone();
             }
+        }
+        if self.classic_pin.get() {
+            input["driver"] = json!("classic");
         }
         if how == "refresh" {
             input["refresh_of"] = j.get("refresh_of").cloned().unwrap_or(Value::Null);

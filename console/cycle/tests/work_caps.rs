@@ -550,6 +550,8 @@ fn a_flag_the_runner_does_not_take_stops_the_cycle_and_only_when_it_is_passed() 
     caps_refused(&w, &r);
     has(&r.out, "the flag --restart");
     caps_fresh(&w);
+    // The wipe took the record with it: the case pins the door once more.
+    w.classic_record();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
 }

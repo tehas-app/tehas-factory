@@ -2911,7 +2911,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: tehas:classic from an allowed account gives a start on classic that names its driver",
+   "case": "TEHAS_DRIVER=lean: tehas:classic from an allowed account starts nothing and says why, taking the ask off so it says so once",
    "settings": {
     "TEHAS_DRIVER": "lean"
    },
@@ -2928,19 +2928,27 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
+    "picked": [],
+    "log": [
+     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"
     ],
     "actions": [
      {
-      "start": 7,
-      "given": "approved",
-      "driver": "classic"
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
      {
-      "driver": "lean"
+      "start": 7
+     },
+     {
+      "remove": [
+       "tehas:classic"
+      ]
      }
     ]
    }
@@ -3794,7 +3802,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: a retry tick on the park of a refused lean start waits until tehas:classic is applied, and the tick stays",
+   "case": "TEHAS_DRIVER=lean: a retry tick on the park of a refused lean start waits, and the tick stays",
    "world": "parked",
    "park_q": [
     "x",
@@ -3807,7 +3815,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; apply tehas:classic first, and the answer then starts it on classic"
+     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
     ]
    },
    "after": {
@@ -3846,7 +3854,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: a retry tick on the park of a refused lean start runs classic once an allowed account applied tehas:classic",
+   "case": "TEHAS_DRIVER=lean: a retry tick on the park of a refused lean start over an allowed account's tehas:classic starts nothing, says why, and unticks once",
    "world": "parked",
    "park_q": [
     "x",
@@ -3856,21 +3864,27 @@
    ],
    "expect": {
     "exit": 0,
-    "picked": [
-     7
+    "picked": [],
+    "log": [
+     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"
     ],
     "actions": [
      {
-      "start": 7,
-      "given": "reply",
-      "remove": [
-       "tehas:question"
-      ]
+      "issue": 7,
+      "markers": [
+       {
+        "type": "Declined",
+        "value": {
+         "question": "4001"
+        }
+       }
+      ],
+      "say": "Retry was asked for and nothing was started: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then answers retry again."
      }
     ],
     "no_actions": [
      {
-      "driver": "lean"
+      "start": 7
      }
     ],
     "log_lacks": [
@@ -4305,7 +4319,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: tehas:classic from an allowed account over a pi-spec v1 block is classic",
+   "case": "TEHAS_DRIVER=lean: tehas:classic from an allowed account over a pi-spec v1 block starts nothing and says why",
    "settings": {
     "TEHAS_DRIVER": "lean"
    },
@@ -4322,21 +4336,28 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
+    "picked": [],
+    "log": [
+     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"
     ],
     "actions": [
      {
-      "start": 7
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
      {
-      "driver": "lean"
+      "start": 7
+     },
+     {
+      "remove": [
+       "tehas:classic"
+      ]
      }
-    ],
-    "log_lacks": [
-     "start #7 on"
     ]
    }
   },

@@ -1510,10 +1510,13 @@ fn tehas_lean_off_stops_a_classic_start_too_before_anything_runs() {
 }
 
 #[test]
-fn with_lean_off_driver_classic_and_a_record_with_no_driver_run_classic_work() {
-    let w = driver("lean-off-classic");
+fn an_approval_that_names_driver_classic_runs_work_classic() {
+    // The record door: since the request words for classic are refused, the
+    // way to classic names the driver in the approval, as a 2.2 start does.
+    let w = driver("classic-record");
     caps_lean(&w);
-    let r = w.work(&["7", "--driver", "classic"]);
+    w.classic_record();
+    let r = w.work7();
     ok2(&r);
     assert_eq!(verb_line(&w), classic(&w, ""));
 }
@@ -1521,9 +1524,10 @@ fn with_lean_off_driver_classic_and_a_record_with_no_driver_run_classic_work() {
 #[test]
 fn a_record_with_no_driver_runs_classic_work() {
     let w = lean_on("lean-none");
-    // The record's meaning stands while the environment says classic: with a
-    // lean environment such a record answers the environment, not classic.
-    w.env("TEHAS_DRIVER", "classic");
+    // The record's meaning stands while the instance leaves the driver
+    // unnamed and the setting keeps its rule default of classic: with a
+    // line of `TEHAS_DRIVER=lean` such a record answers lean, not classic.
+    w.instance_default_driver();
     caps_lean(&w);
     w.record_is("alice", "Words only.", &[]);
     let r = w.work7();
@@ -1553,16 +1557,29 @@ fn a_record_that_says_driver_lean_runs_work_lean_bounded_by_the_same_limit_and_d
 }
 
 #[test]
-fn driver_lean_by_hand_runs_work_lean_and_driver_classic_runs_work() {
+fn driver_lean_by_hand_runs_work_lean_and_a_record_that_names_classic_runs_work_classic() {
     let w = lean_on("lean-hand");
     caps_lean(&w);
     let r = w.work(&["7", "--driver", "lean"]);
     ok2(&r);
     assert_eq!(verb_line(&w), lean(&w));
     lean_fresh(&w);
-    lean_record(&w);
-    w.work(&["7", "--driver", "classic"]);
+    w.classic_record();
+    let r = w.work7();
+    ok2(&r);
     assert_eq!(verb_line(&w), classic(&w, ""));
+}
+
+#[test]
+fn driver_classic_is_64_and_starts_nothing() {
+    let w = lean_on("driver-classic-refused");
+    let r = w.work(&["7", "--driver", "classic"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(
+        &r.out,
+        "--driver is classic and lean has been the only driver since 2.2: take --driver out or pass --driver lean",
+    );
+    assert_eq!(w.calls(DOCKER_BIN), "");
 }
 
 #[test]
@@ -1620,10 +1637,12 @@ fn a_lean_start_on_a_pi_rukas_before_the_lean_floor_parks_as_lean_refused() {
 
 #[test]
 fn a_classic_start_on_a_pi_rukas_before_the_lean_floor_runs_work() {
+    // The floor is lean's: a classic-era record starts on a runner below it.
     let w = lean_on("classic-floor");
     caps_lean(&w);
     w.caps_edit(|v| v["version"] = json!("0.15.13"));
-    let r = w.work(&["7", "--driver", "classic"]);
+    w.classic_record();
+    let r = w.work7();
     ok2(&r);
     assert_eq!(verb_line(&w), classic(&w, ""));
 }
@@ -1642,9 +1661,12 @@ fn a_lean_restart_runs_work_lean_without_restart_every_cycle_is_a_fresh_clone_so
 
 #[test]
 fn a_classic_restart_still_passes_restart() {
+    // --restart keeps its treatment: it reaches the verb check, and the
+    // classic runner takes it. The driver comes from the record.
     let w = lean_on("classic-restart");
     caps_lean(&w);
-    let r = w.work(&["7", "--driver", "classic", "--restart"]);
+    w.classic_record();
+    let r = w.work(&["7", "--restart"]);
     ok2(&r);
     assert_eq!(verb_line(&w), classic(&w, "--restart "));
 }

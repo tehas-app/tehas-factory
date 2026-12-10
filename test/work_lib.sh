@@ -291,18 +291,23 @@ t_stub systemctl 'cat "$T/slice.show"'
 t_stub journalctl 'cat "$T/kernel.log"'
 slice_good
 env_ok=("TEHAS_CGROUP_ROOT=$T_CGROUP" "TEHAS_DRIVER=lean")
-# The variables of a case that pins the classic driver.
-env_classic=("TEHAS_CGROUP_ROOT=$T_CGROUP" "TEHAS_DRIVER=classic")
 # The load gives TEHAS_DRIVER its default from the instance file: the file,
 # not the environment, says the driver of a run. The default instance names
-# lean; a case whose point is the classic runner calls pin_classic.
+# lean, and a line of classic is refused. The way to classic since 2.2 is a
+# record that names the driver; a case whose point is the classic runner
+# calls pin_classic.
 T_MINIMAL+=("TEHAS_DRIVER=lean")
-instance_driver() {
-  local f=${TEHAS_INSTANCE_DIR:-$T/instance}/instance.env
-  [ -e "$f" ] || return 0
-  { grep -v '^TEHAS_DRIVER=' "$f" || true; printf 'TEHAS_DRIVER=%s\n' "$1"; } >"$f.new" && mv "$f.new" "$f"
+# classic_record <home> <issue>: an approval whose input names driver
+# classic, and the issue body its hash was taken of.
+classic_record() {
+  printf '{"links": [], "driver": "classic"}' >"$T/classic-input.json"
+  printf '{"number":7,"html_url":"https://github.com/acme/widget/issues/7","title":"Issue 7","state":"open","state_reason":null,"body":"Words.","user":{"login":"alice","id":101,"type":"User"},"author_association":"OWNER","labels":[],"assignees":[],"milestone":null,"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":null}\n' >"$T/issue.json"
+  t_approve "$1" "$2" alice approved 1760000000 --input-file "$T/classic-input.json"
+  # A start follows an approval that has run: the row is claimed first, the
+  # way the dispatcher claims it before the unit's start reads it.
+  t_started "$1" "$2"
 }
-pin_classic() { T_ENV=("${env_classic[@]}"); caps_classic; instance_driver classic; }
+pin_classic() { caps_classic; classic_record "$T/home/tehas" 7; }
 
 runner=/opt/pi-rukas/bin/pi-rukas-headless
 # The arguments of the docker call that starts the cycle.

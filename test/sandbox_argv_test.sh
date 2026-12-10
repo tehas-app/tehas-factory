@@ -41,7 +41,7 @@ t_front "$shim"
 t_cycle || t_bad "no tehas-cycle: $t_cycle_why"
 cp "$T_CYCLE" "$shim/libexec/tehas-cycle"
 
-# The goldens hold the classic cycle's call: the cases here pin that driver.
+# The goldens hold the classic cycle's call, pinned through a record.
 pin_classic
 # What an image answers that can do all a command here asks of it.
 jq '. + {contract: "0.14.0"}
@@ -91,7 +91,7 @@ case " $* " in
     echo "{\"project\":\"p\",\"status\":\"indexed\",\"nodes\":5,\"edges\":7}" ;;
 esac'
 # Only what the runs here ask of GitHub, so that no run reaches the real one.
-t_stub gh 'case "$1 $2" in "issue list") echo "[]" ;; esac'
+t_stub gh 'case "$1 $2" in "issue list") echo "[]" ;; "api repos/acme/widget/issues/7") cat "$T/issue.json" ;; esac'
 
 mkdir -p "$fx"
 echo '{"subcommand":"plan","mode":"turn","exitCode":11,"status":"question","session":{"id":"abc-123","turn":1},"text":"One question.","questions":[{"id":"q1","question":"Which store?","options":[],"resolution":"SQLite"}]}' >"$fx/turn.json"
@@ -107,8 +107,8 @@ clean() {
   fresh
   rm -f "$T/docker.n"
   t_instance "${all[@]}"
-  instance_driver classic
-  T_ENV=("${env_classic[@]}" TEHAS_INDEX_LOCK_WAIT=1 TEHAS_MODEL_KEY_MAIN=main-secret TEHAS_MODEL_KEY_FLEET=fleet-secret)
+  T_ENV=("${env_ok[@]}" TEHAS_INDEX_LOCK_WAIT=1 TEHAS_MODEL_KEY_MAIN=main-secret TEHAS_MODEL_KEY_FLEET=fleet-secret)
+  classic_record "$T/home/tehas" 7
   slice_good
 }
 
@@ -164,7 +164,6 @@ compare work
 t_case "a cycle with TEHAS_EGRESS=1: the proxy is started, then the cycle on the internal network"
 clean
 t_instance "${all[@]}" TEHAS_EGRESS=1 'TEHAS_EGRESS_HOSTS="pypi.org models.example:8443"'
-instance_driver classic
 mkdir -p "$T/home/tehas/libexec"
 printf "#!/bin/sh\n" >"$T/home/tehas/libexec/tehas-mcp"
 chmod +x "$T/home/tehas/libexec/tehas-mcp"

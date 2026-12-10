@@ -641,8 +641,8 @@ t_contains "$t_out" "tehas: TEHAS_DESIGN is not valid: expected beesknees26 or p
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
-t_case "the default driver is classic unless the instance says lean"
-for pair in "|classic" "TEHAS_DRIVER=|classic" "TEHAS_DRIVER=classic|classic"; do
+t_case "the default driver is classic, lean loads, and a line of classic is refused"
+for pair in "|classic" "TEHAS_DRIVER=|classic"; do
   t_instance "${T_MINIMAL[@]}" "${pair%%|*}"
   t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER]\""
   t_eq "$t_out" "rc=0 [${pair#*|}]"
@@ -651,7 +651,11 @@ done
 t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=lean
 t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER] [\${TEHAS_LEAN:-unset}]\""
 t_eq "$t_out" "rc=0 [lean] [1]"
-t_instance "${T_MINIMAL[@]}"
+# A line of classic is refused: the word stays as an inert name.
+t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=classic
+t_run "$load; echo rc=\$?"
+t_contains "$t_out" "tehas: TEHAS_DRIVER is classic and lean has been the only driver since 2.2: take the line out or set it to lean"
+t_contains "$t_out" "rc=78"
 
 t_case "lean is on with the line left out, and only a line of off stops every command"
 t_instance "${T_MINIMAL[@]}" TEHAS_LEAN=on

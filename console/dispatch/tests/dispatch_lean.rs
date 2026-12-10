@@ -273,15 +273,44 @@ fn a_fresh_ready_after_a_lean_cycle_starts_on_lean_again() {
 }
 
 #[test]
-fn a_fresh_ready_after_a_classic_cycle_under_a_lean_default_starts_on_classic_again() {
+fn a_fresh_ready_under_a_lean_default_over_a_standing_tehas_classic_starts_nothing_and_says_why() {
+    // `tehas:classic` is kept as an inert name: the poll reads it only to
+    // refuse it, the ask comes off so the line is said once, and the label
+    // stays on the issue.
     let w = World::new("lean");
     w.slots(1, &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
-    started_once(&w, classic());
+    w.fx_json(
+        "ready.json",
+        &json!([{"number": 7, "labels": [{"name": READY}, {"name": classic()}]}]),
+    );
+    w.label_events(7, &[format!("{}=alice", classic()).as_str()]);
+    w.fx("issue-7.json", BLOCK_BODY);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    lacks(&r.out, &spent_line(classic()));
-    assert_eq!(w.started(), "7 ");
-    assert_eq!(w.approval(".driver", 7), "classic");
+    assert_eq!(w.started(), "");
+    has(
+        &r.out,
+        &format!(
+            "skip #7: {c} asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off",
+            c = classic()
+        ),
+    );
+    assert!(w.off(7, Mark::Act(Act::Approve)), "{:?}", w.writes_of(7));
+    assert!(
+        w.said_on(
+            7,
+            &format!(
+                "Tehas took `{READY}` off this issue and started nothing: `{c}` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `{c}` off, then applies `{READY}`.",
+                c = classic()
+            )
+        ),
+        "{:?}",
+        w.said(7)
+    );
+    lacks(
+        &w.gh(),
+        &format!("remove-label {}", Driver::Classic.label()),
+    );
 }
 
 /// lean_parked, but the start on record used up every label event of #7
