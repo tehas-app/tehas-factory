@@ -45,8 +45,38 @@ pub const NO_PLUGIN: &str = "No plugin is set at this address.\n";
 /// helpers from `@solidjs/web` and the author's names from `solid-js`, and
 /// both are the kit's one library (docs/specs/2026-11-25-plugins-operator-floating.md,
 /// part 6, "JSX").
+/// A refresh keeps a page's policy with this map; the gate serves the
+/// page with [`kit_map`] of the kit's version in its place.
 pub const KIT_MAP: &str =
     r#"{"imports":{"@solidjs/web":"/_kit/vendor/solid.js","solid-js":"/_kit/vendor/solid.js"}}"#;
+
+/// The import map of a 2.x view's pages with the kit at `version`, so a
+/// factory's update that changes the kit changes its paths too.
+pub fn kit_map(version: &str) -> String {
+    KIT_MAP.replace("/_kit/", &format!("/_kit/_v/{version}/"))
+}
+
+/// `Cache-Control` of a file under a version's path: its bytes never
+/// change at that path. Private, as every answer of the gate is a
+/// signed-in person's.
+pub const IMMUTABLE: &str = "private, max-age=31536000, immutable";
+
+/// The version of a path of a plugin installed at `commit`: the start of
+/// the pinned commit, which names the view's files whole. None for a
+/// commit that is not hex.
+pub fn version_of(commit: &str) -> Option<String> {
+    commit
+        .get(..path::VERSION_LEN)
+        .map(str::to_ascii_lowercase)
+        .filter(|v| path::is_version(v))
+}
+
+/// The version of the kit whose MANIFEST reads `manifest`: the start of
+/// its sha256. The MANIFEST names each file's sha256, so it changes when
+/// any file of the kit does.
+pub fn kit_version(manifest: &[u8]) -> String {
+    tehas_core::sum::sha256_hex(manifest)[..path::VERSION_LEN].to_string()
+}
 /// The edge name of the sign-in.
 const SIGNIN: &str = "plugins";
 
@@ -116,10 +146,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The headers of every answer, and never an `Access-Control-*` one.
+/// `Cache-Control` is `private, no-store` but for a file of a version's
+/// path, which its route set to [`IMMUTABLE`].
 pub fn base(r: &mut Response, dashboard: &str) {
     r.headers
         .retain(|(k, _)| !k.to_ascii_lowercase().starts_with("access-control-"));
-    r.set("Cache-Control", "private, no-store");
+    if r.header("Cache-Control") != Some(IMMUTABLE) {
+        r.set("Cache-Control", "private, no-store");
+    }
     r.set("Vary", "Cookie");
     r.set("Cross-Origin-Resource-Policy", "same-origin");
     r.set("X-Content-Type-Options", "nosniff");
@@ -177,6 +211,32 @@ fn document(status: u16, bytes: Vec<u8>, policy: &str) -> Response {
     let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
     r.set("Content-Security-Policy", policy);
     r.set("Cross-Origin-Opener-Policy", csp::OPENER);
+    r
+}
+
+/// The answer to a path of a version that is not the installed one: never
+/// another version's bytes, so a page loaded before an update fails where
+/// it can be seen.
+fn gone() -> Response {
+    Response::with(
+        404,
+        "text/html; charset=utf-8",
+        page::refusal(
+            "This version is gone",
+            "The page asked for a file of a version that is no longer installed. Reload the page.",
+        ),
+    )
+}
+
+/// A file served at a version's path: kept for good, but a page, whose
+/// import map and policy the gate makes on each request.
+fn immutable(mut r: Response) -> Response {
+    let page = r
+        .header("Content-Type")
+        .is_some_and(|k| k.starts_with("text/html"));
+    if r.status == 200 && !page {
+        r.set("Cache-Control", IMMUTABLE);
+    }
     r
 }
 
@@ -636,9 +696,26 @@ impl Gate {
         };
         match (route, get) {
             (Route::File(segs), true) if facts.view && catalog::covered(&facts.paths, &segs) => {
-                self.file(name, &segs, catalog::spec_2(&facts.paths, &segs))
+                match (&facts.version, fetch.navigation()) {
+                    (Some(v), true) => self.to_version(req, name, v),
+                    _ => self.file(name, &segs, catalog::spec_2(&facts.paths, &segs)),
+                }
+            }
+            (Route::Versioned(v, segs), true)
+                if facts.view && catalog::covered(&facts.paths, &segs) =>
+            {
+                if facts.version.as_deref() != Some(v.as_str()) {
+                    return gone();
+                }
+                immutable(self.file(name, &segs, catalog::spec_2(&facts.paths, &segs)))
             }
             (Route::Kit(file), true) if catalog::serves_kit(&facts) => self.kit(&file),
+            (Route::KitAt(v, file), true) if catalog::serves_kit(&facts) => {
+                if self.kit_at().as_deref() != Some(v.as_str()) {
+                    return gone();
+                }
+                immutable(self.kit(&file))
+            }
             (Route::Frame(segs), true) if facts.keep => frame::serve(
                 &self.settings.home,
                 name,
@@ -660,6 +737,23 @@ impl Gate {
             | (Route::Actions | Route::Session, false) => Response::empty(405),
             _ => Response::empty(404),
         }
+    }
+
+    /// A navigation to a path of the view goes to the same path at the
+    /// installed version, so the page's relative URLs are of that version
+    /// too.
+    fn to_version(&self, req: &Request, name: &str, version: &str) -> Response {
+        let (raw, query) = match req.target.split_once('?') {
+            Some((p, q)) => (p, format!("?{q}")),
+            None => (req.target.as_str(), String::new()),
+        };
+        let Some(back) = path::back(raw) else {
+            return Response::empty(404);
+        };
+        see(&format!(
+            "https://{}/_v/{version}{back}{query}",
+            self.plugin_host(name)
+        ))
     }
 
     /// `/_auth/ask?back=<path>`: sets the ask's nonce here and sends the
@@ -843,7 +937,19 @@ impl Gate {
             return document(200, bytes, &csp::strictest(&dashboard));
         };
         let (sources, bytes) = if map {
-            (kept.mapped, csp::placed(&bytes, kept.at, KIT_MAP))
+            // The kept sources name the hash of [`KIT_MAP`]; the page gets
+            // the map of the kit's version, and the policy its hash.
+            let (sources, placed) = match self.kit_at() {
+                Some(v) => {
+                    let m = kit_map(&v);
+                    let sources = kept.mapped.map(|s| {
+                        s.replace(&csp::hash(KIT_MAP.as_bytes()), &csp::hash(m.as_bytes()))
+                    });
+                    (sources, m)
+                }
+                None => (kept.mapped, KIT_MAP.to_string()),
+            };
+            (sources, csp::placed(&bytes, kept.at, &placed))
         } else {
             (kept.plain, bytes)
         };
@@ -851,6 +957,18 @@ impl Gate {
             Ok(sources) => document(200, bytes, &csp::around(&sources, &dashboard)),
             Err(why) => refused(&why),
         }
+    }
+
+    /// The version of the installed kit, read from its MANIFEST on each
+    /// ask, so a kit swapped in place is never served under the version of
+    /// the one before. None: no MANIFEST.
+    fn kit_at(&self) -> Option<String> {
+        let at = self.settings.home.join("fun/kit/MANIFEST");
+        let meta = std::fs::symlink_metadata(&at).ok()?;
+        if !meta.is_file() || meta.len() > PAGE_MAX {
+            return None;
+        }
+        std::fs::read(at).ok().map(|m| kit_version(&m))
     }
 
     /// A file of the installed kit's MANIFEST.

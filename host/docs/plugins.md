@@ -276,9 +276,31 @@ a page of 8 MiB is not read, and a view of 16 MiB of the slowest of those
 pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, at the place
 kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
-Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
+Solid at `/_kit/_v/<kit version>/vendor/solid.js`, so a view written in Solid JSX and
 compiled by its builder runs on the kit. The gate serves the kit to a plugin
-with a 2.x view granted, and to a v1 plugin that asks for it. Every answer of the
+with a 2.x view granted, and to a v1 plugin that asks for it.
+
+A view's files are served at two paths: their plain path, and the same
+path under `/_v/<version>/`, where the version is the first 16 hex digits
+of the commit the plugin is pinned at, the commit the view was made at. A
+navigation to a plain path of the view (a link, the menu, the address bar)
+is sent on with a redirect (303) to its path under the version, so the
+page's relative URLs (`app.js`, `./style.css`, `../img/a.png`) load the
+files of that version. A file under the installed version is served with
+`Cache-Control: private, max-age=31536000, immutable`, and a browser keeps
+it until the version changes. A page there is not kept (`private,
+no-store`), since its import map and its policy are made on each request.
+A path under any other version is 404 with the page "This version is
+gone", never the bytes of another version: a page left open across a
+plugin's update fails where it can be seen, and a reload gets the new
+version. The kit is served the same way at `/_kit/_v/<kit version>/`,
+where the kit's version is the first 16 hex digits of the sha256 of its
+`MANIFEST`, read on each request, so an update of tehas that changes the
+kit changes the import map's paths too. A root path such as `/app.js` is
+not versioned: it is served as it always was, with `private, no-store`,
+and loads again on every page. A plugin's author writes relative URLs to
+get the caching; no build step is needed. An ETag on a page is not given:
+a page under `no-store` is not kept, so there is nothing to revalidate. Every answer of the
 gate, a page, a file, an error or a redirect, denies the camera, the
 microphone, geolocation, USB, payment and reading the clipboard. A page that
 names another site loads nothing from it. No address carries a secret: the

@@ -27,6 +27,9 @@ pub struct Facts {
     /// Kept files to frame at `/_frame/`. `keep:` is not a capability yet,
     /// so no plugin has any.
     pub keep: bool,
+    /// The version of the view's paths `/_v/<version>/`, with a view to
+    /// serve. None: the view is served at its plain paths only.
+    pub version: Option<String>,
 }
 
 pub trait Catalog: Send + Sync {
@@ -63,6 +66,7 @@ pub fn facts_of(
             .collect(),
         paths: Vec::new(),
         keep: false,
+        version: None,
     }
 }
 
@@ -190,6 +194,7 @@ impl Catalog for Installed {
         // Read on each request: a refresh swaps a view in without touching
         // state.json.
         f.view &= made_at(&self.home, name, &pin.commit);
+        f.version = f.view.then(|| super::version_of(&pin.commit)).flatten();
         // Read on each request too: the host turns a plugin off without
         // touching its other files, and only a record that reads as enabled
         // serves. A file dropped to nothing readable holds the plugin.

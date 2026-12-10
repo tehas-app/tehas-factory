@@ -59,7 +59,11 @@ Referrer-Policy: no-referrer
 Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=(), clipboard-read=()
 ```
 
-and never an `Access-Control-*` header. A request to upgrade the connection
+and never an `Access-Control-*` header. One exception: a file that is not
+a page, served under the installed version's path (`/_v/<version>/` or
+`/_kit/_v/<version>/`, see "Paths"), carries
+`Cache-Control: private, max-age=31536000, immutable` in place of
+`private, no-store`. A request to upgrade the connection
 (`Upgrade:`) is 404 until a revision adds the one WebSocket path (1.1.0's
 relay). `OPTIONS` is 403 with no session
 lookup. A test asserts no answer lacks these.
@@ -81,6 +85,8 @@ A preview, `uat-<pr>.<domain>`, is the same site as a plugin's name, so
 | Path | What it is |
 | --- | --- |
 | `/_kit/<file>` | A file of the installed tehas's `host/fun/kit/MANIFEST`, when the manifest has `ui.kit` |
+| `/_kit/_v/<version>/<file>` | The same file, when `<version>` is the installed kit's: the first 16 hex digits of the sha256 of its `MANIFEST`. Another version is 404, "This version is gone" |
+| `/_v/<version>/<path>` | A file of `view/` as "anything else" serves it, when `<version>` is the plugin's: the first 16 hex digits of its pinned commit. Another version is 404, "This version is gone", never another version's bytes. A path under it that starts `/_` is 404 |
 | `/_actions/<id>` | A press, see "Actions" |
 | `/_hooks/<pr>` | The findings of the plugin's last hook on that pull request, in a page the gate makes, every text escaped: a finding may quote names the model wrote. From 1.6.0 the hook's report, `report.md`, is shown under the findings as safe Markdown: raw HTML as text, no link, no image loaded, no script (`2026-11-22-plugins-1.6.md`) |
 | `/_session` | `GET`: 200 `{"signed": true}` or 401, for a frame to poll |
@@ -90,7 +96,18 @@ A preview, `uat-<pr>.<domain>`, is the same site as a plugin's name, so
 
 Paths starting `/_` are the gate's, whatever `/out` holds. A path is
 normalised (`..`, `%2e`, `//`, encoded slashes) before it is matched, and a
-path that leaves `view/` is 404.
+path that leaves `view/` is 404. So `/_v/<version>/../x` is `/_v/x`, which
+names no version, and is 404.
+
+A navigation with a session to a path of `view/` (the "anything else" row)
+is a redirect (303) to the same path and query under `/_v/<version>/`, so a
+page's relative URLs resolve under its version. The gate injects no
+`<base>`: the policy keeps `base-uri 'none'`. A root path (`/app.js`) is
+not versioned and stays `private, no-store`. A page under the version is
+`private, no-store` too, with no ETag: its import map names the kit's
+version and is made on each request. A `back` of the sign-in under a
+version comes back as its plain path, so a sign-in lands on the version
+installed then.
 
 A request without a good session: a navigation gets the sign-in page; any
 other request 401 with no body. Never a file.
@@ -217,7 +234,11 @@ opens it. `tehas plugin review` says so for that pair.
 
 With `"ui": {"kit": 1}`, the gate answers `/_kit/<file>` for each file the
 installed tehas's `host/fun/kit/MANIFEST` lists and install puts there, read
-from `~/tehas/fun/kit/`, behind the same sign-in and with the same headers.
+from `~/tehas/fun/kit/`, behind the same sign-in and with the same headers,
+and at `/_kit/_v/<version>/<file>` while `<version>` is the installed kit's.
+The import map of a 2.x page names the kit at its version; the policy kept
+for a page names the hash of the plain map, and the gate swaps it for the
+hash of the map it places.
 The `.d.ts` files the MANIFEST lists are for a plugin's author and are not
 installed, so they are 404 at the gate.
 The view follows the island contract of `host/docs/frontend.md`. A tehas whose
