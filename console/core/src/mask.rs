@@ -79,11 +79,23 @@ pub fn is_format(c: char) -> bool {
     crate::textcheck::invisible(c)
 }
 
+// The text as the mask reads it, and a secret value as the mask holds it.
+fn without_format(s: &str) -> String {
+    s.chars().filter(|c| !is_format(*c)).collect()
+}
+
 pub fn mask(s: &str) -> String {
-    let s: String = s.chars().filter(|c| !is_format(*c)).collect();
-    let s = match ENV_SECRETS.as_ref() {
-        Some(values) => values.replace_all(&s, "***").into_owned(),
-        None => s,
+    mask_with(&ENV_SECRETS, s)
+}
+
+// What mask() answers when the secret values could not be made into a mask:
+// the whole text goes, not the text with fewer values hidden.
+const UNBUILT: &str = "*** (the mask could not be built)";
+
+fn mask_with(values: &Values, s: &str) -> String {
+    let s = without_format(s);
+    let Some(s) = values.hide(&s) else {
+        return UNBUILT.to_string();
     };
     let s = match SUMS.get() {
         Some(sums) => sums.hide(&s),
@@ -210,10 +222,11 @@ pub fn mask_lines(lines: &[String]) -> (Vec<String>, Option<usize>) {
 // literal key is in no setting, so it is read from the file, once for the run.
 // Nothing here may panic: a LazyLock that panicked is poisoned, and every
 // later mask() call in the process would panic with it. The read of the file
-// and the parse of the text are both infallible, and so is the pattern: see
-// secret_values. The environment is read with vars_os, so no variable's
-// bytes panic it: see secret_env_vars.
-static ENV_SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+// and the parse of the text cannot panic: a failure adds nothing. Nor can the
+// build of the patterns: a build that fails leaves the mask unbuilt, and
+// mask() then hides the whole text, see secret_values. The environment is
+// read with vars_os, so no variable's bytes panic it: see secret_env_vars.
+static ENV_SECRETS: LazyLock<Values> = LazyLock::new(|| {
     let models = model_values();
     secret_values(secret_env_vars().into_iter(), &models)
 });
@@ -284,16 +297,17 @@ fn host_text() -> &'static String {
 // Set by host_text, the first time the mask is asked for a value.
 static HOST_TEXT: OnceLock<String> = OnceLock::new();
 
-// Past these the file is no longer a provider list, and the pattern of the
-// mask would grow with it: one alternation, once per run.
+// Past these the file is no longer a provider list, and the patterns of the
+// mask would grow with it, once per run.
 const MOST_KEYS: usize = 64;
 const LONGEST_KEY: usize = 512;
 
 /// The apiKey and backupApiKey written as literals in the models.json text:
 /// a value that starts with `$` names a variable, whose value the environment
-/// already gives, and one that holds white space or a format character is a
-/// value the mask could never match in the whole, since it strips those
-/// characters first and the MCP server masks a log line by line. models::keys_ok
+/// already gives, and one that holds white space is a value the mask could
+/// never match in the whole, since the MCP server masks a log line by line.
+/// A literal is held without its format characters, as the mask reads the
+/// text, so a key pasted with one is kept and hidden. models::keys_ok
 /// refuses a value that holds `$` or `!` at the load of the commands that check
 /// it; this is the net for the programs that do not, and it keeps only the `$`
 /// half, because a short word such as "unused" is a supported literal.
@@ -311,14 +325,14 @@ fn model_key_values(text: &str) -> Vec<String> {
             if values.len() == MOST_KEYS {
                 break 'providers;
             }
-            if let Some(literal) = provider
-                .get(name)
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|v| !v.starts_with('$'))
-                .filter(|v| !v.chars().any(char::is_whitespace) && !v.chars().any(is_format))
-                .filter(|v| v.chars().count() >= SHORTEST_SECRET)
-                .filter(|v| v.chars().count() <= LONGEST_KEY)
+            let Some(literal) = provider.get(name).and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let literal = without_format(literal);
+            let literal = literal.trim();
+            if !literal.starts_with('$')
+                && !literal.chars().any(char::is_whitespace)
+                && (SHORTEST_SECRET..=LONGEST_KEY).contains(&literal.chars().count())
             {
                 values.push(literal.to_string());
             }
@@ -330,43 +344,130 @@ fn model_key_values(text: &str) -> Vec<String> {
 // A shorter value would mask ordinary words.
 const SHORTEST_SECRET: usize = 8;
 
+// The dashes of a key's header and footer. A word of a list that holds them
+// is a piece of a marker, not a secret: held, it would hide the marker of
+// every other key from the shape rule.
+const ARMOR_DASHES: &str = "-----";
+
 /// The secret values: those of the environment whose names say they are
 /// secret, and the literals of models.json, which name themselves. Both are
 /// trimmed and measured here, by the one bound, so a list a caller brings is no
 /// different from one read from the environment. The longest first, so a value
 /// that holds another is hidden whole. A setting whose name ends in KEYS is a
 /// list split at white space, as TEHAS_MCP_KEYS is, and each of its words is a
-/// value of its own too.
+/// value of its own too, unless it holds the dashes of a key's marker. A
+/// value is held without its format characters, as the mask reads the text,
+/// so one pasted with such a character is hidden.
 fn secret_list(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Vec<String> {
     let mut values: Vec<String> = vars
         .filter(|(name, _)| secret_name(name))
         .flat_map(|(name, value)| {
             let words: Vec<String> = if name.to_ascii_uppercase().ends_with("KEYS") {
-                value.split_whitespace().map(str::to_string).collect()
+                value
+                    .split_whitespace()
+                    .filter(|word| !without_format(word).contains(ARMOR_DASHES))
+                    .map(str::to_string)
+                    .collect()
             } else {
                 Vec::new()
             };
             std::iter::once(value).chain(words)
         })
         .chain(models.iter().cloned())
-        .map(|value| value.trim().to_string())
+        .map(|value| without_format(&value).trim().to_string())
         .filter(|v| v.chars().count() >= SHORTEST_SECRET)
         .collect();
-    values.sort_by_key(|v| Reverse(v.len()));
+    // Equal values sit together, so dedup leaves each once.
+    values.sort_by(|a, b| {
+        Reverse(a.len())
+            .cmp(&Reverse(b.len()))
+            .then_with(|| a.cmp(b))
+    });
     values.dedup();
     values
 }
 
-/// One pattern of the secret values. None when no value is kept, and none when
-/// the file is so full of values that no pattern of them fits the regex
-/// crate's own limit.
-fn secret_values(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Option<Regex> {
-    let values = secret_list(vars, models);
-    if values.is_empty() {
-        return None;
+// The regex crate's own default size limit of a compiled pattern, written
+// here so the bound below is measured against it.
+const PATTERN_LIMIT: usize = 10 * (1 << 20);
+// The escaped bytes of one pattern: a compiled literal takes some tens of
+// bytes per byte, so a pattern of this many stays well under the limit. A
+// value longer than this alone is hidden as plain text.
+const GROUP_BYTES: usize = 32 * 1024;
+
+/// The secret values as the mask hides them, the longest first, so a value
+/// that holds another is hidden whole: alternations bounded by GROUP_BYTES,
+/// and as plain text a value too long for one. Unbuilt when a pattern could
+/// not be built, and then the mask hides the whole text.
+enum Values {
+    Steps(Vec<Step>),
+    Unbuilt,
+}
+
+enum Step {
+    Pattern(Regex),
+    Text(String),
+}
+
+impl Values {
+    /// The text with every value as `***`; None when the mask was not built.
+    fn hide(&self, s: &str) -> Option<String> {
+        let Values::Steps(steps) = self else {
+            return None;
+        };
+        let mut s = s.to_string();
+        for step in steps {
+            s = match step {
+                Step::Pattern(p) => p.replace_all(&s, "***").into_owned(),
+                Step::Text(v) => s.replace(v.as_str(), "***"),
+            };
+        }
+        Some(s)
     }
-    let alternation: Vec<String> = values.iter().map(|v| regex::escape(v)).collect();
-    Regex::new(&alternation.join("|")).ok()
+}
+
+fn secret_values(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Values {
+    secret_values_by(vars, models, &|alternation| {
+        regex::RegexBuilder::new(alternation)
+            .size_limit(PATTERN_LIMIT)
+            .build()
+            .ok()
+    })
+}
+
+/// secret_values with the build of each pattern given.
+fn secret_values_by(
+    vars: impl Iterator<Item = (String, String)>,
+    models: &[String],
+    build: &dyn Fn(&str) -> Option<Regex>,
+) -> Values {
+    let mut steps = Vec::new();
+    let mut group: Vec<String> = Vec::new();
+    let mut bytes = 0;
+    for value in secret_list(vars, models) {
+        let escaped = regex::escape(&value);
+        if bytes + escaped.len() > GROUP_BYTES && !group.is_empty() {
+            let Some(p) = build(&group.join("|")) else {
+                return Values::Unbuilt;
+            };
+            steps.push(Step::Pattern(p));
+            group.clear();
+            bytes = 0;
+        }
+        if escaped.len() > GROUP_BYTES {
+            steps.push(Step::Text(value));
+        } else {
+            bytes += escaped.len();
+            group.push(escaped);
+        }
+    }
+    if !group.is_empty() {
+        let Some(p) = build(&group.join("|")) else {
+            return Values::Unbuilt;
+        };
+        steps.push(Step::Pattern(p));
+    }
+    Values::Steps(steps)
 }
 
 /// The secret values this process masks, as a line of their salted sums for a
@@ -1078,35 +1179,127 @@ mod tests {
             ("SOME_TOKEN".to_string(), "short".to_string()),
             ("PATH".to_string(), "/usr/bin:/bin".to_string()),
         ];
-        let values = secret_values(vars.into_iter(), &[]).expect("one value is kept");
-        let out = values.replace_all("got Zq9xLm2Pw8Rt back, PATH=/usr/bin:/bin", "***");
+        let values = secret_values(vars.into_iter(), &[]);
+        let out = hidden(&values, "got Zq9xLm2Pw8Rt back, PATH=/usr/bin:/bin");
         assert_eq!(out, "got *** back, PATH=/usr/bin:/bin");
-        assert!(values.find("short").is_none());
-        assert!(secret_values(std::iter::empty(), &[]).is_none());
+        assert_eq!(hidden(&values, "short"), "short");
+        assert!(no_values(&secret_values(std::iter::empty(), &[])));
         // A value the caller brings goes through the same bound as one of the
         // environment: trimmed, and kept only at the shortest secret or longer.
         let (kept, short) = (key(9), key(7));
         let given = [format!(" {kept} "), short.clone()];
-        let values = secret_values(std::iter::empty(), &given).expect("one value is kept");
+        let values = secret_values(std::iter::empty(), &given);
         assert_eq!(
-            values.replace_all(&format!("{kept} and {short}"), "***"),
+            hidden(&values, &format!("{kept} and {short}")),
             format!("*** and {short}")
         );
+    }
+
+    // The text as mask() masks it with the secret values of `vars`.
+    fn masked(vars: &[(&str, &str)], text: &str) -> String {
+        let vars = vars.iter().map(|(n, v)| (n.to_string(), v.to_string()));
+        super::mask_with(&super::secret_values(vars, &[]), text)
+    }
+
+    // The text with the secret values of a list hidden, and only those.
+    fn hidden(values: &super::Values, text: &str) -> String {
+        values.hide(text).expect("the mask is built")
+    }
+
+    fn no_values(values: &super::Values) -> bool {
+        matches!(values, super::Values::Steps(steps) if steps.is_empty())
+    }
+
+    #[test]
+    fn a_group_at_its_bound_builds_within_the_limit() {
+        // The worst escape and characters of several bytes, one group full.
+        let unit = "a.*+?()[]{}|^$\\é€𝄞";
+        let mut value = String::new();
+        while regex::escape(&format!("{value}{unit}")).len() <= super::GROUP_BYTES {
+            value.push_str(unit);
+        }
+        let values = [value.clone(), format!("{}x", &value[1..])];
+        let built = super::secret_values(std::iter::empty(), &values);
+        let super::Values::Steps(steps) = &built else {
+            panic!("the mask is not built");
+        };
+        assert_eq!(steps.len(), 2);
+        assert!(steps.iter().all(|s| matches!(s, super::Step::Pattern(_))));
+        assert_eq!(hidden(&built, &format!("<{value}>")), "<***>");
+    }
+
+    #[test]
+    fn many_values_keep_every_value_masked() {
+        let values: Vec<String> = (0..10_000).map(|n| format!("Vq{n:06}Hx{n:06}")).collect();
+        let built = super::secret_values(std::iter::empty(), &values);
+        let super::Values::Steps(steps) = &built else {
+            panic!("the mask is not built");
+        };
+        assert!(steps.len() > 1, "{}", steps.len());
+        let text: Vec<&str> = values.iter().map(String::as_str).collect();
+        let out = hidden(&built, &text.join(" "));
+        assert_eq!(out, vec!["***"; values.len()].join(" "));
+    }
+
+    // A value of `n` bytes cycled from `seed`.
+    fn long(seed: &str, n: usize) -> String {
+        seed.chars().cycle().take(n).collect()
+    }
+
+    #[test]
+    fn large_values_keep_every_value_masked() {
+        let (a, b) = (
+            long("Mv6Ht2Wq8Pj4Xz1Kc9Rb5Ns3Ld7", 131_000),
+            long("Gf3Yd8Sx1Tn6Ce4Bu9Ha2Ok7Ej5", 131_000),
+        );
+        let short = "Rk4Wm9Qs2Vx7Tz3Np";
+        let vars = [("A_TOKEN", a.as_str()), ("B_SECRET", b.as_str())];
+        let vars = [&vars[..], &[("GH_TOKEN", short)]].concat();
+        let out = masked(&vars, &format!("x {a} y {b} z {short} w"));
+        assert_eq!(out, "x *** y *** z *** w");
+    }
+
+    #[test]
+    fn a_value_that_holds_another_is_hidden_whole() {
+        let short = "Jt5Lr8Dw2Fy6Mb3Kq";
+        let holder = format!(
+            "{}{short}{}",
+            long("Mv6Ht2Wq8Pj4Xz1Kc9Rb5Ns3Ld7", 70_000),
+            long("Pb7Ns2Xq5Lw9Hd3", 61_000)
+        );
+        let other = long("Gf3Yd8Sx1Tn6Ce4Bu9Ha2Ok7Ej5", 131_000);
+        let vars = [
+            ("A_TOKEN", holder.as_str()),
+            ("B_SECRET", other.as_str()),
+            ("C_TOKEN", short),
+        ];
+        let out = masked(&vars, &format!("<{holder}> <{short}> <{other}>"));
+        assert_eq!(out, "<***> <***> <***>");
+    }
+
+    #[test]
+    fn a_mask_that_cannot_be_built_answers_a_fixed_text() {
+        let (one, two) = ("Wd3Nq8Lx5Hs2Tk9Bv", "Cy7Pm4Rz1Gf6Uj3Ae");
+        let vars = [("A_TOKEN", one), ("B_SECRET", two)];
+        let vars = vars.iter().map(|(n, v)| (n.to_string(), v.to_string()));
+        let unbuilt = super::secret_values_by(vars, &[], &|_| None);
+        let out = super::mask_with(&unbuilt, &format!("said {one} and {two}"));
+        assert_eq!(out, "*** (the mask could not be built)");
     }
 
     #[test]
     fn each_key_of_a_list_setting_is_hidden_alone() {
         let (one, two) = (key(32), format!("{}x", key(32)));
         let vars = vec![("TEHAS_MCP_KEYS".to_string(), format!("{one}\t{two}\n"))];
-        let values = secret_values(vars.into_iter(), &[]).expect("values are kept");
+        let values = secret_values(vars.into_iter(), &[]);
         assert_eq!(
-            values.replace_all(&format!("a {two} b {one} c"), "***"),
+            hidden(&values, &format!("a {two} b {one} c")),
             "a *** b *** c"
         );
         // Any other setting is one value: a word of it alone is no secret.
         let vars = vec![("SOME_TOKEN".to_string(), format!("{one} {two}"))];
-        let values = secret_values(vars.into_iter(), &[]).expect("one value is kept");
-        assert_eq!(values.replace_all(&one, "***"), one);
+        let values = secret_values(vars.into_iter(), &[]);
+        assert_eq!(hidden(&values, &one), one);
     }
 
     #[test]
@@ -1119,6 +1312,264 @@ mod tests {
         super::set_sums(&line).unwrap();
         assert_eq!(mask(&format!("said {value}\n")), "said ***\n");
         assert!(super::set_sums("not a line").is_err());
+    }
+
+    #[test]
+    fn a_value_that_holds_a_format_character_is_hidden_as_the_mask_sees_it() {
+        // A key pasted with a byte order mark, and one with a zero width
+        // space inside: the mask strips both from the text it reads.
+        let (lead, inside) = ("\u{feff}9f3a7c21b6e04d58", "Rk4Wm9Qs\u{200b}2Vx7Tz3Np");
+        let vars = [("API_SECRET", lead), ("GH_TOKEN", inside)];
+        for value in [lead, inside] {
+            let seen: String = value.chars().filter(|c| !super::is_format(*c)).collect();
+            for text in [value, seen.as_str()] {
+                assert_eq!(masked(&vars, &format!("got {text} end")), "got *** end");
+            }
+            let line = super::sums_line_of(&[value.to_string()], &[3; 16]);
+            let sums = super::sums::parse(&line).expect("one value is taken");
+            assert_eq!(sums.hide(&format!("got {seen} end")), "got *** end");
+        }
+    }
+
+    #[test]
+    fn a_value_that_holds_a_format_character_is_summed_as_the_mask_sees_it() {
+        let mut out = Vec::new();
+        for value in ["\u{feff}9f3a7c21b6e04d58", "Rk4Wm9Qs\u{200b}2Vx7Tz3Np"] {
+            let line = super::sums_line_of(&[value.to_string()], &[9; 16]);
+            let sums = super::sums::parse(&line).expect("one value is taken");
+            let seen = super::without_format(value);
+            out.push(sums.hide(&format!("got {seen} end")));
+        }
+        assert_eq!(out, ["got *** end"; 2]);
+    }
+
+    #[test]
+    fn a_value_of_several_lines_is_hidden_whole() {
+        let whole = "Zq9xLm2Pw8RtYb4K\nWn3Hd7Fs1Gc5Jv8T";
+        let vars = [("A_SECRET", whole)];
+        assert_eq!(masked(&vars, &format!("got {whole} end")), "got *** end");
+        let sums = super::sums::parse(&super::sums_line_of(&[whole.to_string()], &[4; 16]))
+            .expect("the value is taken");
+        assert_eq!(sums.hide(&format!("got {whole} end")), "got *** end");
+    }
+
+    // A key of the given type words and body lines, as a file holds it.
+    fn armored(words: &str, body: &[&str]) -> String {
+        format!(
+            "-----BEGIN {words}-----\n{}\n-----END {words}-----",
+            body.join("\n")
+        )
+    }
+
+    // A key under a secret name and another key in the text: the first must
+    // not hide the markers the shape rule opens the second by.
+    fn rsa_keys() -> (String, String, [&'static str; 2]) {
+        let held = armored(
+            "RSA PRIVATE KEY",
+            &[
+                "MIIEowIBAAKCAQEAq7Zt5Qp8Wm2Lx7Rk4NdF3Hs9",
+                "Vb2Gc6Jw1Ty8Pe4Uo0Ia5Sd7Fg3Hj9Kl2Zx6Cv1",
+            ],
+        );
+        let body = [
+            "MIIEpAIBAAKCAQEAzQ7xWn3Hd7Fs1Gc5Jv8TLm2P",
+            "T8rN5vM2cL9kQw4Er6Ty1Ui3Op7As0Df5Gh2Jk8",
+        ];
+        (held, armored("RSA PRIVATE KEY", &body), body)
+    }
+
+    fn pgp_keys() -> (String, String, [&'static str; 2]) {
+        let held = armored(
+            "PGP PRIVATE KEY BLOCK",
+            &[
+                "",
+                "lQOYBGVa7Zt5Qp8Wm2Lx7Rk4NdF3Hs9Vb2Gc6Jw1",
+                "Ty8Pe4Uo0Ia5Sd7Fg3Hj9Kl2Zx6Cv1Bn4Mq8We3R",
+                "=Xy3Q",
+            ],
+        );
+        let body = [
+            "lQOYBGVb9Wn3Hd7Fs1Gc5Jv8TLm2PT8rN5vM2cL9",
+            "kQw4Er6Ty1Ui3Op7As0Df5Gh2Jk8Zq9xRt4Yb6Nm",
+        ];
+        let other = armored("PGP PRIVATE KEY BLOCK", &["", body[0], body[1], "=Pk7L"]);
+        (held, other, body)
+    }
+
+    fn shows_none(out: &str, body: &[&str]) {
+        for line in body {
+            assert!(!out.contains(line), "{out}");
+        }
+    }
+
+    // The console mask, with the key held as a value and with it unset.
+    fn the_console_mask_finds_another_key(
+        name: &str,
+        (held, other, body): (String, String, [&str; 2]),
+    ) {
+        let text = format!("log: {other}\nafter");
+        let alone = masked(&[], &text);
+        let with = masked(&[(name, &held)], &text);
+        shows_none(&alone, &body);
+        shows_none(&with, &body);
+        assert_eq!(with, alone);
+    }
+
+    // The MCP server's mask: the sums, then the shape rule, as mask_with
+    // runs them.
+    fn the_sums_mask_finds_another_key((held, other, body): (String, String, [&str; 2])) {
+        let text = format!("log: {other}\nafter");
+        let line = super::sums_line_of(&[held], &[6; 16]);
+        let sums = super::sums::parse(&line).expect("the value is taken");
+        let out = crate::secret::hide(&sums.hide(&text));
+        shows_none(&out, &body);
+        assert_eq!(out, crate::secret::hide(&text));
+    }
+
+    #[test]
+    fn a_pem_key_under_a_secret_name_leaves_another_key_to_the_shape_rule() {
+        let keys = rsa_keys();
+        let text = format!("log: {}\nafter", keys.1);
+        assert_eq!(
+            masked(&[("DEPLOY_KEY", &keys.0)], &text),
+            "log: -----BEGIN RSA PRIVATE KEY-----***\nafter"
+        );
+        the_console_mask_finds_another_key("DEPLOY_KEY", keys);
+    }
+
+    #[test]
+    fn a_pem_key_given_as_sums_leaves_another_key_to_the_shape_rule() {
+        the_sums_mask_finds_another_key(rsa_keys());
+    }
+
+    #[test]
+    fn a_pgp_key_under_a_secret_name_leaves_another_key_to_the_shape_rule() {
+        the_console_mask_finds_another_key("SIGNING_KEY", pgp_keys());
+    }
+
+    #[test]
+    fn a_literal_key_pasted_with_a_byte_order_mark_is_hidden() {
+        let value = "Zt5Qp8Wm2Lx7Rk4N";
+        let text = models_with(&format!("{{\"p\": {{\"apiKey\": \"\\ufeff{value}\"}}}}"));
+        let models = model_key_values(&text);
+        let values = secret_values(std::iter::empty(), &models);
+        let sums = super::sums::parse(&super::sums_line_of(&models, &[8; 16]))
+            .expect("one value is taken");
+        let mut out = Vec::new();
+        for shown in [format!("\u{feff}{value}"), value.to_string()] {
+            let said = format!("got {shown} end");
+            out.push(super::mask_with(&values, &said));
+            let seen: String = said.chars().filter(|c| !super::is_format(*c)).collect();
+            out.push(sums.hide(&seen));
+        }
+        assert_eq!(out, ["got *** end"; 4]);
+    }
+
+    #[test]
+    fn a_pgp_key_given_as_sums_leaves_another_key_to_the_shape_rule() {
+        the_sums_mask_finds_another_key(pgp_keys());
+    }
+
+    // The first body line of every unencrypted ed25519 key in OpenSSH format.
+    const OPENSSH_FIRST: &str =
+        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW";
+
+    // An OpenSSH key held under a secret name, and the body of another.
+    fn openssh_keys() -> (String, [&'static str; 4]) {
+        let held = armored(
+            "OPENSSH PRIVATE KEY",
+            &[
+                OPENSSH_FIRST,
+                "QyNTUxOQAAACBq7Zt5Qp8Wm2Lx7Rk4NdF3Hs9Vb2Gc6Jw1Ty8Pe4Uo0Ia5AAAAJhLm2Pw8",
+                "Rt9xZq4KbYWn3Hd7Fs1Gc5Jv8TLm2PT8rN5vM2cL9kQw4Er6Ty1Ui3Op7As0Df5Gh2Jk8Zq9",
+                "AAAEDq7Zt5Qp8Wm2Lx7Rk4NdF3Hs9Vb2Gc6Jw1Ty8Pe4Uo0Ia5==",
+            ],
+        );
+        let body = [
+            OPENSSH_FIRST,
+            "QyNTUxOQAAACDzQ7xWn3Hd7Fs1Gc5Jv8TLm2PT8rN5vM2cL9kQw4Er6Ty1AAAAJhXs4Kd7",
+            "Wq2Lm9Pb7Ns2Xq5Lw9Hd3Mv6Ht2Wq8Pj4Xz1Kc9Rb5Ns3Ld7Gf3Yd8Sx1Tn6Ce4Bu9Ha2",
+            "AAAEDzQ7xWn3Hd7Fs1Gc5Jv8TLm2PT8rN5vM2cL9kQw4Er6Ty1==",
+        ];
+        (held, body)
+    }
+
+    // The other key printed with its newlines removed, `gap` between its
+    // header and its body.
+    fn openssh_on_one_line(body: &[&str], gap: &str) -> String {
+        format!(
+            "log: -----BEGIN OPENSSH PRIVATE KEY-----{gap}{}-----END OPENSSH PRIVATE KEY----- after",
+            body.concat()
+        )
+    }
+
+    const OPENSSH_HIDDEN: &str = "log: -----BEGIN OPENSSH PRIVATE KEY-----*** after";
+
+    // The MCP server's mask of a text: stripped, the sums, then the shape rule.
+    fn sums_masked(line: &str, text: &str) -> String {
+        let sums = super::sums::parse(line).expect("the values are taken");
+        crate::secret::hide(&sums.hide(&super::without_format(text)))
+    }
+
+    #[test]
+    fn a_key_under_a_secret_name_leaves_another_key_on_one_line_to_the_shape_rule() {
+        let (held, body) = openssh_keys();
+        let out = masked(&[("DEPLOY_KEY", &held)], &openssh_on_one_line(&body, ""));
+        shows_none(&out, &body);
+        assert_eq!(out, OPENSSH_HIDDEN);
+    }
+
+    #[test]
+    fn a_key_given_as_sums_leaves_another_key_on_one_line_to_the_shape_rule() {
+        let (held, body) = openssh_keys();
+        let line = super::sums_line_of(&[held], &[6; 16]);
+        let out = sums_masked(&line, &openssh_on_one_line(&body, ""));
+        shows_none(&out, &body);
+        assert_eq!(out, OPENSSH_HIDDEN);
+    }
+
+    #[test]
+    fn a_format_character_between_the_header_and_body_of_another_key_hides_nothing() {
+        let (held, body) = openssh_keys();
+        let text = openssh_on_one_line(&body, "\u{200b}");
+        let line = super::sums_line_of(std::slice::from_ref(&held), &[6; 16]);
+        let out = [
+            masked(&[("DEPLOY_KEY", &held)], &text),
+            sums_masked(&line, &text),
+        ];
+        for o in &out {
+            shows_none(o, &body);
+        }
+        assert_eq!(out, [OPENSSH_HIDDEN; 2]);
+    }
+
+    #[test]
+    fn a_key_in_a_list_setting_leaves_another_key_to_the_shape_rule() {
+        let (held, other, body) = rsa_keys();
+        let text = format!("log: {other}\nafter");
+        let vars = [("DEPLOY_KEYS".to_string(), held.clone())];
+        let line = super::sums::line(&super::secret_list(vars.into_iter(), &[]), &[6; 16]);
+        let out = [
+            masked(&[("DEPLOY_KEYS", &held)], &text),
+            sums_masked(&line, &text),
+        ];
+        for o in &out {
+            shows_none(o, &body);
+        }
+        assert_eq!(out, ["log: -----BEGIN RSA PRIVATE KEY-----***\nafter"; 2]);
+    }
+
+    #[test]
+    fn a_short_value_beside_many_long_ones_stays_masked() {
+        let short = key(20);
+        let mut values: Vec<String> = (0..511)
+            .map(|n| format!("{n:04}{}", "Tq8Rv3Lz6Hn1".repeat(417)))
+            .collect();
+        values.push(short.clone());
+        let line = super::sums_line_of(&values, &[5; 16]);
+        let sums = super::sums::parse(&line).expect("512 values are taken");
+        assert_eq!(sums.hide(&format!("<{short}>")), "<***>");
+        assert_eq!(sums.hide(&format!("<{}>", values[0])), "<***>");
     }
 
     // models.json of the host that runs this test would join the mask too, so
@@ -1157,9 +1608,9 @@ mod tests {
         .unwrap();
         let read = read_models_of_home(&home).expect("the file of the host is read");
         let values = model_key_values(&read);
-        let pattern = secret_values(std::iter::empty(), &values).expect("the keys are kept");
+        let pattern = secret_values(std::iter::empty(), &values);
         assert_eq!(
-            pattern.replace_all(&format!("printed: {main} {backup} {kept}"), "***"),
+            hidden(&pattern, &format!("printed: {main} {backup} {kept}")),
             "printed: *** *** ***"
         );
         // No file at all is no error, and hides nothing beyond the environment.
@@ -1228,9 +1679,12 @@ mod tests {
         ));
         let values = model_key_values(&text);
         assert_eq!(values, [main.clone(), backup.clone(), spare.clone()]);
-        let values = secret_values(std::iter::empty(), &values).expect("a value is kept");
+        let values = secret_values(std::iter::empty(), &values);
         assert_eq!(
-            values.replace_all(&format!("got {main} and {backup} and {spare} back"), "***"),
+            hidden(
+                &values,
+                &format!("got {main} and {backup} and {spare} back")
+            ),
             "got *** and *** and *** back"
         );
     }
@@ -1257,9 +1711,8 @@ mod tests {
             same = key(9)
         ));
         assert_eq!(model_key_values(&text), [key(9), key(9)]);
-        let pattern =
-            secret_values(std::iter::empty(), &model_key_values(&text)).expect("the key is kept");
-        assert_eq!(pattern.replace_all(&key(9), "***"), "***");
+        let pattern = secret_values(std::iter::empty(), &model_key_values(&text));
+        assert_eq!(hidden(&pattern, &key(9)), "***");
         // A value padded with white space is the key it holds, and a `$` that
         // the padding hides is still a reference: it joins nothing.
         let padded = models_with(&format!(
@@ -1270,19 +1723,22 @@ mod tests {
         let reference = models_with("{\"a\": {\"apiKey\": \" $TEHAS_MODEL_KEY_MAIN \"}}");
         assert!(model_key_values(&reference).is_empty());
         // One that holds a line the mask of a log read line by line could
-        // never match, or a character the mask strips first.
+        // never match.
         assert!(model_key_values(&models_with(&format!(
             "{{\"a\": {{\"apiKey\": \"{}\\n{}\"}}}}",
             key(9),
             key(9)
         )))
         .is_empty());
-        assert!(model_key_values(&models_with(&format!(
-            "{{\"a\": {{\"apiKey\": \"{}\\u{{200b}}{}\"}}}}",
-            key(9),
-            key(9)
-        )))
-        .is_empty());
+        // One that holds a character the mask strips first is kept without it.
+        assert_eq!(
+            model_key_values(&models_with(&format!(
+                "{{\"a\": {{\"apiKey\": \"{}\\u200b{}\"}}}}",
+                key(9),
+                key(9)
+            ))),
+            [format!("{}{}", key(9), key(9))]
+        );
         assert!(model_key_values("not json at all").is_empty());
         // Providers are not an object, and there is no providers at all.
         assert!(model_key_values(r#"{"providers": []}"#).is_empty());
@@ -1324,7 +1780,10 @@ mod tests {
         // The whole of a pattern is built from what the file holds, so the cap
         // is what keeps the first mask() of a process cheap.
         let values = model_key_values(&text);
-        assert!(secret_values(std::iter::empty(), &values).is_some());
+        assert_eq!(
+            hidden(&secret_values(std::iter::empty(), &values), &values[0]),
+            "***"
+        );
     }
 
     #[test]
@@ -1334,9 +1793,8 @@ mod tests {
         let text = models_with(&format!(
             r#"{{"a": {{"apiKey": "{short}"}}, "b": {{"backupApiKey": "{long}"}}}}"#
         ));
-        let values =
-            secret_values(std::iter::empty(), &model_key_values(&text)).expect("values are kept");
-        assert_eq!(values.replace_all(&long, "***"), "***");
+        let values = secret_values(std::iter::empty(), &model_key_values(&text));
+        assert_eq!(hidden(&values, &long), "***");
     }
 
     #[test]

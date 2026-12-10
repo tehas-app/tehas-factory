@@ -345,6 +345,9 @@ impl Wire for Recorded {
             }
         }
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The store's data of one pass: the host's own, its gate sending through

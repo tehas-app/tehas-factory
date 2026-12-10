@@ -285,10 +285,12 @@ pub fn placed(doc: &[u8], at: usize, map: &str) -> Vec<u8> {
     [&doc[..at], block.as_bytes(), &doc[at..]].concat()
 }
 
-/// The policy of a document whose blocks are `b`, framed by the view itself
-/// and the dashboard at `dashboard` (`https://<TEHAS_DOMAIN>`).
+/// The policy of the gate's own pages, whose blocks are `b`, framed by the
+/// view itself and the dashboard at `dashboard` (`https://<TEHAS_DOMAIN>`).
+/// It keeps `connect-src 'self'`: the sign-in polls its session at the top
+/// level. A view's page gets [`around`].
 pub fn policy(b: &Blocks, dashboard: &str) -> String {
-    around(&sources(b), dashboard)
+    directives(&sources(b), dashboard, "'self'")
 }
 
 /// The script and style sources of a document whose blocks are `b`: the
@@ -309,25 +311,38 @@ pub fn sources(b: &Blocks) -> String {
     )
 }
 
-/// The policy of a document of the script and style sources `sources`.
-pub fn around(sources: &str, dashboard: &str) -> String {
+/// The directives of a page of the script and style sources `sources`,
+/// which may connect to `connect`.
+fn directives(sources: &str, dashboard: &str, connect: &str) -> String {
     format!(
         "default-src 'none'; {sources}; style-src-attr 'unsafe-inline'; \
-         img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+         img-src 'self' data:; font-src 'self' data:; connect-src {connect}; frame-src 'self'; \
          frame-ancestors 'self' {dashboard}; form-action 'self'; base-uri 'none'; \
          object-src 'none'; worker-src 'none'; manifest-src 'none'"
     )
 }
 
-/// The policy of a page with no kept policy: no inline script or style,
-/// a style attribute among them, nothing from another origin, and
+/// The policy of a view's page of the script and style sources `sources`.
+/// It connects nowhere, its own origin among them: a view talks only over
+/// its port. Its `sandbox allow-scripts` makes its origin opaque wherever it
+/// is shown, in the dock's frame or in a tab of its own (`open: "page"`), so
+/// it holds no cookie and no storage of the plugin's origin.
+pub fn around(sources: &str, dashboard: &str) -> String {
+    format!(
+        "{}; sandbox allow-scripts",
+        directives(sources, dashboard, "'none'")
+    )
+}
+
+/// The policy of a view's page with no kept policy: no inline script or
+/// style, a style attribute among them, nothing from another origin, and
 /// `sandbox` with no token, under which a browser runs no script, the
 /// page's own files among them, and follows no meta refresh. The policy
 /// still names the view's own style sheets, images, fonts and frames,
-/// and `connect-src 'self'` and `form-action 'self'`, which the sandbox
-/// leaves no script and no form to use.
+/// and `form-action 'self'`, which the sandbox leaves no form to use, and
+/// connects nowhere, as [`around`].
 pub fn strictest(dashboard: &str) -> String {
-    let p = policy(&Blocks::default(), dashboard)
+    let p = directives(&sources(&Blocks::default()), dashboard, "'none'")
         .replace("style-src-attr 'unsafe-inline'", "style-src-attr 'none'");
     format!("{p}; sandbox")
 }
@@ -531,4 +546,67 @@ pub fn keep_within(
 /// The policy of what is not a page: nothing runs, nothing loads.
 pub fn file_policy(dashboard: &str) -> String {
     format!("default-src 'none'; frame-ancestors 'self' {dashboard}; sandbox")
+}
+
+#[cfg(test)]
+mod view_policy_tests {
+    use super::*;
+
+    const D: &str = "https://example.org";
+
+    /// The policy test/browser/plugin-view-check.mjs serves a view with is
+    /// this one, whole: both read it from one file, with the page's one
+    /// script and the dashboard filled in.
+    #[test]
+    fn the_browser_check_serves_the_view_s_policy_as_the_gate_makes_it() {
+        let file = include_str!("../../../../test/fixtures/plugin-view-policy.txt");
+        let script = hash(b"{}");
+        let want = file
+            .trim_end()
+            .replace("{script}", &script)
+            .replace("{dashboard}", D);
+        let b = Blocks {
+            scripts: vec![script],
+            styles: Vec::new(),
+        };
+        assert_eq!(around(&sources(&b), D), want);
+    }
+
+    /// A view's page reaches no origin of its own, its own among them, and
+    /// runs with an opaque origin wherever it is shown: in the dock's frame
+    /// or in a tab of its own.
+    #[test]
+    fn a_view_s_page_connects_nowhere_and_runs_opaque() {
+        let p = around("script-src 'self'; style-src 'self'", D);
+        assert!(p.contains("; connect-src 'none';"), "{p}");
+        assert!(!p.contains("connect-src 'self'"), "{p}");
+        assert!(p.ends_with("; sandbox allow-scripts"), "{p}");
+        assert_eq!(p.matches("sandbox").count(), 1, "{p}");
+    }
+
+    /// The strictest runs nothing, so its one sandbox has no token.
+    #[test]
+    fn the_strictest_connects_nowhere_and_runs_nothing() {
+        let p = strictest(D);
+        assert!(p.contains("; connect-src 'none';"), "{p}");
+        assert!(p.ends_with("; sandbox"), "{p}");
+        assert_eq!(p.matches("sandbox").count(), 1, "{p}");
+    }
+
+    /// The gate's own pages keep their policy: the sign-in polls its
+    /// session at the top level.
+    #[test]
+    fn the_gate_s_own_pages_keep_their_policy() {
+        assert_eq!(
+            policy(&Blocks::default(), D),
+            "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; \
+             img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+             frame-ancestors 'self' https://example.org; form-action 'self'; base-uri 'none'; \
+             object-src 'none'; worker-src 'none'; manifest-src 'none'"
+        );
+        assert_eq!(
+            file_policy(D),
+            "default-src 'none'; frame-ancestors 'self' https://example.org; sandbox"
+        );
+    }
 }
