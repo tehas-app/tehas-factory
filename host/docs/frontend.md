@@ -800,8 +800,10 @@ boundary.
     or `locale` left out, or outside its grammar, is null. A `part` outside
     its grammar fails closed: null would say industry shows the view, so
     the element loads nothing and is `failed`, its note saying "This view
-    has no factory it may show." A change of `part` loads the view again,
-    with nothing of the factory before, as a new plugin does. `protocol` is the channel's version, 1.
+    has no factory it may show." A change of `part` on a connected
+    element, from none to a factory too, loads the view again with nothing
+    of the scope before, as a new plugin does: `relay`, `driver` and the
+    output go. `protocol` is the channel's version, 1.
     `framed` is the version of the frame's `/_v/<version>/` address, or
     null when `src` has no such path.
   - `output`: the last run (`run`, its id and time, or null) and its
@@ -849,9 +851,12 @@ boundary.
     relay ended before `subscribe` returned is stopped as soon as its stop
     is known. A path is relative to the annex's own API root, never an
     absolute address. The element refuses as `malformed` one off the
-    schema's pattern and, beyond it, one that holds `//`, a percent-encoded
-    dot, slash or backslash (`%2e`, `%2f`, `%5c`, either case), a
-    fullwidth dot or a byte order mark. The page's relay must still decode
+    schema's rule, which the schemas and the element hold alike: besides a
+    dot or dot dot segment (also with a `;` parameter), before the query no
+    `//`, no `%2e`, `%2f`, `%5c` or `%25` in either case, no fullwidth or
+    look-alike dot, slash or backslash and no byte order mark, raw or
+    percent-encoded, and no overlong `%C0` or `%C1`. An encoded slash in the
+    query is taken. The page's relay must still decode
     the path once and refuse it when the decoded path holds a dot or dot
     dot segment (with a `;` parameter too), a backslash, a colon before the
     query, or a control character (tehas-app/tehas-factory#4518). The
@@ -873,9 +878,15 @@ boundary.
     when the `CONFIRM_MS` before the gesture held no event of the window it
     hears, no move of the note and no cancel, counted from when the note
     was drawn. Its press sends `tehas-plugin-view:reload` with `{framed}`,
-    in which the page sets the `src` of the current version, and builds the
-    frame again at the current `src`. A `src` set in that event is the same
-    plugin's: the element keeps `relay`, `driver` and the output.
+    which the page answers with the `src` of the current version. A page
+    that sets it in the event's handler need do nothing more: the element
+    then builds the frame again at the `src` it has. A page that sets it
+    later, after an await, calls `preventDefault()` in the handler: the
+    element then leaves the frame as it is until the page sets `src`. The
+    first `src` the page sets after the press, on the same origin, is the
+    same plugin's: the element keeps `relay`, `driver` and the output. A
+    `src` on another origin, or a new `name` or `part` first, is another
+    plugin's, and leaving the page ends the allowance.
   - Each nonce is single use and revokes the one issued before it. A replay,
     a revoked nonce, one of another load or a press before `ready` is
     refused with `nonce`.
@@ -892,10 +903,14 @@ boundary.
     as every message of the view does, but not toward `LOAD_MAX`, so a room
     open all day is not cut off. The element's own messages, a stream's
     events among them, count toward neither; a malformed call counts toward
-    both, as any message of the view. The element holds at most 8 relayed
-    calls in flight (`RELAY_CALLS`), across its loads: a call counts until
-    the page's relay settles it, even when its load has gone, so a view that
-    loads its frame again cannot pile up more. A load holds at most 4 open
+    both, as any message of the view. The element holds at most 8 calls in
+    flight (`RELAY_CALLS`) for each relay, across its loads: a call counts
+    until the page's relay settles it, even when its load has gone, so a
+    view that loads its frame again cannot pile up more. A relay should
+    settle each call, with a time limit of its own; one that does not keeps
+    its place. The count is the relay object's, so another plugin's relay
+    starts with none, and a page that drops a relay drops its count. With
+    no relay, a call ends `no-relay` before any count. A load holds at most 4 open
     streams (`RELAY_STREAMS`); a new load stops the old load's streams. One
     more of either is answered `busy`. A whole one is at most 16777216 bytes
     (`RELAY_MAX`) as JSON, past which it is `too-large`; every other
