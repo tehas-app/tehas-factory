@@ -94,7 +94,7 @@
       "name": "TEHAS_DRIVER",
       "rule": "one-of",
       "when": "always",
-      "default": "classic",
+      "default": "lean",
       "words": [
         "classic",
         "lean"
