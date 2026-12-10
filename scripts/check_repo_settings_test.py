@@ -546,10 +546,11 @@ class CheckRepoSettings(unittest.TestCase):
 
     def test_the_engine_release_files_are_gate_paths(self):
         # The workflow that builds and publishes the plugin engine, the tree
-        # it builds it with, and the check it holds the engine to.
+        # it builds it with, the laws its build answers, and the check it
+        # holds the engine to.
         for path in [".github/workflows/engine.yml", "console/xtask/src/engine.rs",
-                     "tools/engine/build.mjs", "tools/engine/package-lock.json",
-                     "tools/engine/package.json"]:
+                     "tools/engine/build.mjs", "tools/engine/laws.mjs",
+                     "tools/engine/package-lock.json", "tools/engine/package.json"]:
             self.assertIn(path, GATE)
 
     def test_the_engine_and_plugin_wit_are_gate_paths(self):

@@ -536,8 +536,6 @@ None for a plugin that names no `tehas` need. A plugin that names one runs only 
 
 An instance whose `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line before 0.17 (for example `release:0.16`) must move it to `release:1.0`, or remove it to follow the line of `versions.env`. A pi-rukas before 0.17 has no `work-classic`, so every classic cycle on it is refused with 78. Run `tehas update` so the sandbox image is rebuilt on pi-rukas 1.0.
 
-None needed.
-
 Take out any `TEHAS_ADAPTER` line that holds a value and leave the setting unset: a line of any value, `on`, `off`, `1` and `0` among them, now stops every command with 78. Stop reading `tehas github writes`: from 2.1 it refuses with 1 and says why.
 
 None for a host that installs a release. A release built by hand, with
