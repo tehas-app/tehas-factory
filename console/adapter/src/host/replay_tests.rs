@@ -710,7 +710,7 @@ fn the_plugins_own_table_loads_as_it_is_and_routes_nothing() {
     let none = |_: &str| None;
     for (method, ops) in METHODS {
         d.enter(Some((method, &none)), soon);
-        let answer = wh::Host::request(&mut d, graphql(ops[0]));
+        let answer = wh::Host::request(&mut d, ask_of(ops[0]));
         assert!(
             matches!(answer, Err(wh::Error::Refused(wh::Rule::Route))),
             "{method}: {answer:?}"
@@ -721,7 +721,7 @@ fn the_plugins_own_table_loads_as_it_is_and_routes_nothing() {
 
 /// The adapter's request of persisted operation `name` on the graphql
 /// route: its name and an empty object.
-fn graphql(name: &str) -> wh::Outbound {
+fn ask_of(name: &str) -> wh::Outbound {
     wh::Outbound {
         origin: "api".to_string(),
         method: "POST".to_string(),
