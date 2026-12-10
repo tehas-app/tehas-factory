@@ -45,7 +45,7 @@ use url::Url;
 use crate::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use crate::bindings::tehas::adapter::outcome as w;
 use grant::{Body, Call, Credential, Grant, Limits, Route, Type, Var};
-use wire::{Decision, Fault, Keys, Outgoing, Record, Stamp, Wire};
+use wire::{Cause, Decision, Fault, Keys, Outgoing, Record, Stamp, Wire};
 
 /// The request gate of one adapter instance, for one pass.
 pub struct Gate<W, K> {
@@ -564,7 +564,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             path: path.to_string(),
             peer: None,
             decision,
-            request: None,
+            request: self.call.as_ref().and_then(|f| f.stamp.request),
             status: None,
             sent: 0,
             got: 0,
@@ -625,7 +625,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .min(started + self.limits.request);
             if end <= now {
                 let e = Error::Timeout(after(Sent::No, hops));
-                return Err(self.held(req, &path, hops, started, e));
+                return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
             let Some(origin) = self.grant.origin_of(&url) else {
                 return Err(self.refusal(req, &path, hops, Rule::Redirect, started));
@@ -639,15 +639,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             };
             // The factory's token is the keys' to keep: the gate asks
             // for it at each hop, sends it with that hop alone, and keeps
-            // it only to check the request's answer.
-            let lent = (kind == Credential::Factory)
+            // it only to check the request's answer. Through an upstream
+            // the upstream mints it, and no token is asked.
+            let upstream = self.wire.upstream();
+            let lent = (kind == Credential::Factory && !upstream)
                 .then(|| self.keys.factory(&f.call.method, end))
                 .flatten();
             // The keys may have waited on the caller for a renewal: the
             // request leaves only while its time is still left.
             if end <= Instant::now() {
                 let e = Error::Timeout(after(Sent::No, hops));
-                return Err(self.held(req, &path, hops, started, e));
+                return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
             let credential = match kind {
                 Credential::None => None,
@@ -655,9 +657,34 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 Credential::Factory => lent.as_ref(),
             }
             .filter(|t| t.until.secs() > secs());
-            if kind != Credential::None && credential.is_none() {
+            let needs = match kind {
+                Credential::None => false,
+                Credential::Person => true,
+                Credential::Factory => !upstream,
+            };
+            if needs && credential.is_none() {
                 let e = Error::Unavailable(after(Sent::No, hops));
-                return Err(self.held(req, &path, hops, started, e));
+                return Err(self.held(req, &path, hops, started, Decision::Held, e));
+            }
+            // Through an upstream a request leaves only with an address
+            // core resolved, the call's request id and, in the factory's
+            // class, the calling socket's bound.
+            let missing = if !upstream {
+                None
+            } else if f.stamp.resolved.is_empty() {
+                Some(Cause::NoAddress)
+            } else if f.stamp.request.is_none()
+                || (kind == Credential::Factory && f.stamp.bound.is_none())
+            {
+                Some(Cause::Unformed)
+            } else {
+                None
+            };
+            if let Some(c) = missing {
+                self.keys.failed(c);
+                let e = Error::Unavailable(after(Sent::No, hops));
+                let decision = Decision::Failed(Fault::Upstream(Sent::No, c));
+                return Err(self.held(req, &path, hops, started, decision, e));
             }
             let out = Outgoing {
                 origin: &origin_id,
@@ -671,15 +698,24 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 class: kind,
                 call: &f.call.method,
                 until: SystemTime::now() + end.saturating_duration_since(Instant::now()),
-                request: None,
-                bound: None,
-                resolved: &[],
+                request: f.stamp.request.as_ref(),
+                bound: f
+                    .stamp
+                    .bound
+                    .as_deref()
+                    .filter(|_| kind == Credential::Factory),
+                resolved: &f.stamp.resolved,
             };
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);
             if let Some(t) = credential.filter(|_| kind == Credential::Factory) {
                 carried.push(t.clone());
             }
-            let got = self.wire.send(&out);
+            let got = match self.wire.send(&out) {
+                Err(Fault::Upstream(Sent::No, c)) if answered(c) => {
+                    Err(Fault::Upstream(Sent::Maybe, c))
+                }
+                got => got,
+            };
             f.made += 1;
             if write {
                 f.writes += 1;
@@ -697,6 +733,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     if maybe && write && !hit.idempotent {
                         f.maybe.extend(hit.routes.iter().copied());
                     }
+                    if let Fault::Upstream(_, c) = fault {
+                        self.keys.failed(c);
+                    }
                     self.note(req, &path, Decision::Failed(fault), started);
                     return Err(match fault {
                         Fault::Timeout(s) => Error::Timeout(after(s, hops)),
@@ -707,12 +746,33 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 }
                 Ok(i) => i,
             };
-            self.note(req, &path, Decision::Answered, started);
+            // An answer that names the upstream's own error is a fault,
+            // whatever its status: the request reached the upstream, so
+            // it may have gone on. It is never followed, and never read as
+            // the supplier's. On the direct path the header means nothing.
+            let told = upstream
+                .then(|| upstream_fault(&incoming.headers))
+                .flatten();
+            if told.is_some() && write && !hit.idempotent {
+                f.maybe.extend(hit.routes.iter().copied());
+            }
+            let decision = told.map_or(Decision::Answered, Decision::Failed);
+            self.note(req, &path, decision, started);
             if let Some(r) = self.records.last_mut() {
                 r.peer = incoming.peer;
                 r.status = Some(incoming.status);
                 r.sent = sent;
                 r.got = incoming.body.len() as u64;
+            }
+            match told {
+                None => {}
+                Some(Fault::Upstream(s, c)) => {
+                    self.keys.failed(c);
+                    return Err(Error::Unavailable(after(s, hops)));
+                }
+                Some(Fault::Timeout(s)) => return Err(Error::Timeout(after(s, hops))),
+                Some(Fault::Unavailable(s)) => return Err(Error::Unavailable(after(s, hops))),
+                Some(Fault::TooLarge) => return Err(Error::TooLarge),
             }
             if REDIRECTS.contains(&incoming.status) {
                 hops += 1;
@@ -802,12 +862,20 @@ impl<W: Wire, K: Keys> Gate<W, K> {
 
     /// A request answered `e` without being sent, at its hop `hops`: one
     /// of the pass's unsent while nothing has left the host, and recorded
-    /// as held either way while that count keeps its cap.
-    fn held(&mut self, req: &Outbound, path: &str, hops: u32, started: Instant, e: Error) -> Error {
+    /// as `decision` either way while that count keeps its cap.
+    fn held(
+        &mut self,
+        req: &Outbound,
+        path: &str,
+        hops: u32,
+        started: Instant,
+        decision: Decision,
+        e: Error,
+    ) -> Error {
         if hops == 0 {
-            return self.unsent(req, path, Decision::Held, started, e);
+            return self.unsent(req, path, decision, started, e);
         }
-        self.note(req, path, Decision::Held, started);
+        self.note(req, path, decision, started);
         e
     }
 
@@ -887,6 +955,40 @@ fn secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Whether the upstream path's `cause` can only have come from an answer
+/// of the upstream: the request reached it, so it is never `Sent::No`.
+fn answered(cause: Cause) -> bool {
+    match cause {
+        Cause::Destination | Cause::NotServed | Cause::Busy | Cause::Supplier | Cause::Other => {
+            true
+        }
+        Cause::KeyMismatch
+        | Cause::CertificateMissing
+        | Cause::CertificateExpired
+        | Cause::CertificateRefused
+        | Cause::Down
+        | Cause::NoAddress
+        | Cause::Unformed
+        | Cause::MintFailed => false,
+    }
+}
+
+/// The fault an upstream's answer names in its error header, always
+/// `Sent::Maybe`: the word `deadline` is the deadline passing, any other
+/// word the cause it names. None where the answer names no error.
+fn upstream_fault(headers: &[(String, String)]) -> Option<Fault> {
+    let cause = Cause::named(headers)?;
+    let late = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
+        .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("deadline"));
+    Some(if late {
+        Fault::Timeout(Sent::Maybe)
+    } else {
+        Fault::Upstream(Sent::Maybe, cause)
+    })
 }
 
 /// What the adapter is told of a request's sending, at its hop `hops`:
