@@ -1059,7 +1059,7 @@ fn refusals(files: &[(String, Vec<u8>)]) -> Vec<String> {
         .expect("refused")
 }
 
-/// The root `panel` holding a manifest, `files` by their path in the root
+/// The fixture root holding a manifest, `files` by their path in the root
 /// and `index` as its index, written as given.
 fn indexed(index: &str, files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
     let m = manifest("panel", &["product"], &json!({}).to_string());
