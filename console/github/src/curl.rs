@@ -75,8 +75,17 @@ const TRADE: &str = "https://github.com/login/oauth/access_token";
 /// so no token, no proxy and no config file's place.
 pub const ENV: [(&str, &str); 2] = [("PATH", "/usr/bin:/bin"), ("LC_ALL", "C")];
 
-/// The most time one request takes, connecting and answering.
+/// The most time one request with a credential takes, connecting and
+/// answering.
 const LIMIT: Duration = Duration::from_secs(30);
+
+/// The most time one anonymous GET takes, connecting and answering. A page
+/// of a hundred releases with their notes and files is about 4 MB, and the
+/// host may take seconds before its first byte: in 30 seconds such a page
+/// needs a link of better than 130 KB a second, and a slower one timed out
+/// though the host answered (tehas-app/tehas-factory#4427). In 120 seconds
+/// it needs about 35 KB a second.
+const PAGE: Duration = Duration::from_secs(120);
 
 /// The most time it takes to connect.
 const CONNECT: u64 = 10;
@@ -158,6 +167,16 @@ impl Curl {
     /// The arguments of a GET of `path` under [`API`] within `limit`, or
     /// `Refused(Invalid)` for a path that could leave the API's host.
     pub fn argv(&self, path: &str, limit: Duration) -> Result<Vec<String>, Outcome> {
+        self.get_argv(path, limit, PAGE)
+    }
+
+    /// The same, its time limit held to `most`.
+    fn get_argv(
+        &self,
+        path: &str,
+        limit: Duration,
+        most: Duration,
+    ) -> Result<Vec<String>, Outcome> {
         if !path_ok(path) {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
@@ -170,7 +189,7 @@ impl Curl {
                 "X-GitHub-Api-Version: 2022-11-28",
             ],
             &format!("{API}{path}"),
-            LIMIT,
+            most,
             self.cap,
         ))
     }
@@ -209,17 +228,17 @@ impl Curl {
         argv
     }
 
-    /// One GET of `path` under [`API`], within `limit` and the cap. A
-    /// failure of the request is an outcome; an answer of any status is
-    /// the caller's to read.
+    /// One GET of `path` under [`API`], within `limit` (at most [`PAGE`])
+    /// and the cap. A failure of the request is an outcome; an answer of
+    /// any status is the caller's to read.
     pub(crate) fn get(&self, path: &str, limit: Duration) -> Result<Answer, Outcome> {
         let argv = self.argv(path, limit)?;
-        self.send(&argv, None, limit)
+        self.send(&argv, None, limit.min(PAGE))
     }
 
     /// curl with `argv`, and `config` on its standard input when given
     /// (`argv` then reads it with `--config -`), within `limit` and the
-    /// cap.
+    /// cap. `limit` is the one `argv` was made with.
     fn send(
         &self,
         argv: &[String],
@@ -234,7 +253,7 @@ impl Curl {
             let read = out.take(cap + 1).read_to_end(&mut bytes).is_ok();
             let _ = tx.send((read, bytes));
         });
-        let Ok((read, bytes)) = rx.recv_timeout(limit.min(LIMIT) + GRACE) else {
+        let Ok((read, bytes)) = rx.recv_timeout(limit + GRACE) else {
             stop(&mut child);
             return Err(unavailable(Passing::Timeout));
         };
@@ -435,7 +454,7 @@ impl Authorised {
     /// The arguments of a GET of `path` under [`API`] with a credential:
     /// the anonymous GET's, reading the rest from standard input.
     fn argv(&self, path: &str, limit: Duration) -> Result<Vec<String>, Outcome> {
-        let mut argv = self.curl.argv(path, limit)?;
+        let mut argv = self.curl.get_argv(path, limit, LIMIT)?;
         let address = argv.pop().unwrap_or_default();
         argv.extend(["--config".to_string(), "-".to_string(), address]);
         Ok(argv)
@@ -463,7 +482,7 @@ impl Authorised {
         let argv = self.argv(path, limit)?;
         let header = format!("Authorization: Bearer {}", quotable(bearer)?);
         let config = format!("header = \"{header}\"\n");
-        self.curl.send(&argv, Some(&config), limit)
+        self.curl.send(&argv, Some(&config), limit.min(LIMIT))
     }
 
     /// One POST at [`TRADE`] of `form`, its names and values url-encoded by
@@ -481,7 +500,7 @@ impl Authorised {
             ));
         }
         self.curl
-            .send(&self.trade_argv(limit), Some(&config), limit)
+            .send(&self.trade_argv(limit), Some(&config), limit.min(LIMIT))
     }
 }
 
