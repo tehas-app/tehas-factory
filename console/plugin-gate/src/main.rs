@@ -11,24 +11,26 @@
 //! github-app.client-secret,
 //! which no one but the host's user may read. It is off unless the feature
 //! `plugins` is on: off, it says so and ends 0, and no port is opened.
-//! Where the adapter host is not installed or the operator names no socket
-//! directory for it, and in a test or lab build that
+//! Where the adapter host is not installed or the host's own units give it
+//! no socket directory, and in a test or lab build that
 //! keeps the gh stub, GitHub is asked on the direct path: through the ports'
-//! `Site`, the GitHub adapter's site of TEHAS_REPO, which this wiring alone makes (tehas_plugin::gate::ports):
+//! `Site`, the GitHub adapter's site of TEHAS_REPO, which this wiring alone
+//! makes (tehas_plugin::gate::ports):
 //! the access questions through its identity and code host read handles,
 //! each call run by the instance's gh shim, which takes the factory's
 //! token from `tehasbot github-token`; and the sign-in through its identity
 //! handle of the factory's own account at read scope, which trades the
 //! code, names the person and runs no gh. The gate keeps no token.
 //!
-//! Where the adapter host is installed and the operator names its socket
-//! directory (the adapter is on, the home's libexec directory holds
-//! `tehas-adapter`, where install.sh puts it, and TEHAS_ADAPTER_SOCK_DIR is
-//! set),
-//! the questions go to the operator's adapter over the gate's own socket
+//! Where the adapter host is installed and the host's own units give the
+//! gate its socket directory (the adapter is on and the home's libexec
+//! directory holds `tehas-adapter`, where install.sh puts it), the
+//! questions go to the operator's adapter over the gate's own socket
 //! (console/adapter-api, 10.6): its realm preflight is asked before the
 //! gate listens, and a host that is down, silent or unreadable stops the
-//! command there. The instance's gh shim belongs to the direct path alone. The sign-in's code exchange
+//! command there. This release's units give none, so it reads GitHub
+//! directly, as in 2.0. The instance's gh shim belongs to the direct path
+//! alone. The sign-in's code exchange
 //! stays the gate's own on both branches (10.1): the App's client and the
 //! callback are read here whatever the branch, and the session's secret
 //! never crosses the socket, so the adapter's answer to `signed_in` is a
@@ -39,7 +41,8 @@
 //!
 //! Exit: 0 the feature is off; 78 a setting, the App's client or the
 //! instance's gh shim is missing or malformed, or the operator's adapter
-//! cannot be reached; 1 it cannot listen.
+//! host is installed, its socket directory is given, and it is empty, not
+//! readable as text, or cannot be reached; 1 it cannot listen.
 
 use std::collections::HashMap;
 use std::net::TcpListener;
@@ -127,8 +130,9 @@ const CALLER: Caller = Caller::new("plugin-gate");
 const READER: Actor = Actor::Ours(Scope::Read);
 
 /// Whether the gate takes the operator's adapter host: only where it is
-/// installed and the operator names its socket directory, and otherwise it
-/// reads GitHub directly (`tehas_core::features::adapter_host_in`).
+/// installed and the host's own units give the gate its socket directory,
+/// and otherwise it reads GitHub directly
+/// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &std::path::Path) -> bool {
     tehas_core::features::adapter_host_in(lookup, Some(home))
 }
@@ -243,8 +247,8 @@ impl Signins for AdapterSignins {
 
 /// The ports of the branch [`adapter_on`] picks, with the sign-in handles
 /// that go with them: the operator's adapter where its host is installed in
-/// `home` and its socket directory named, and the direct site otherwise. On the adapter branch `built_in`
-/// never runs: no gh shim
+/// `home` and its socket directory given, and the direct site otherwise. On
+/// the adapter branch `built_in` never runs: no gh shim
 /// is asked and no site of the repository is made. The code exchange is
 /// the gate's own on both branches, so `exchange` opens the App's client
 /// only after the adapter has answered its preflight: a host that is down
@@ -342,7 +346,7 @@ fn main() {
     // the code exchange stays the gate's own there too, on a site that
     // trades nothing else.
     let (ports, signins) = match gate_wiring(
-        &|name| std::env::var(name).ok(),
+        &tehas_core::features::env_lookup,
         &home,
         || {
             let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
@@ -648,6 +652,21 @@ mod tests {
         let home = installed();
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, "")]));
         assert!(gate_wiring(&found, &home, no_site, no_exchange).is_err());
+
+        // Installed and set to bytes that are no text: a stop with the
+        // named reason, never direct, whatever the read of the variable.
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
+            .to_string_lossy()
+            .into_owned();
+        let found = lookup(&adapter_pairs(&[(SOCK_DIR, odd.as_str())]));
+        let Err(why) = gate_wiring(&found, &home, no_site, no_exchange) else {
+            panic!("an installed adapter set to bytes that are no text ran direct");
+        };
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is not readable as text")),
+            "{why}"
+        );
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
