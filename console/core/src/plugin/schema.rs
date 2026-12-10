@@ -608,7 +608,10 @@ fn the_context_of_a_ready_is_closed_and_names_no_person() {
     }
     let mut none = sample.clone();
     none.as_object_mut().unwrap().remove("framed");
-    assert!(!fits(&none, &context), "a context without its framed version");
+    assert!(
+        !fits(&none, &context),
+        "a context without its framed version"
+    );
 }
 
 /// A view's annex calls (`request` and `subscribe`) are closed, and a path
