@@ -507,24 +507,20 @@ fn a_locator_from_the_call_is_refused_at_load() {
 /// The route cases of the locator law: each with whether it loads.
 const LOCATORS: &str = include_str!("../../tests/fixtures/route-locators.json");
 
-/// A repository's locator comes from the instance alone, on every kind of
-/// route (10.3): a table whose rest or sink route takes an owner, a repo,
-/// or the repository's name from the adapter, puts a variable of another
-/// name in the repository's place, or writes another repository in its
-/// path, is refused when it is loaded; so is any path that finds a
-/// repository by its id, a path that finds an account the instance's owner
-/// is not, and a query key named for a repository or an account. A label's
-/// name under the instance's own repository, the instance's own literal
-/// path, its owner's account, the token's own repositories, a page's keys
-/// and an object's name load.
-#[test]
-fn a_rest_locator_from_the_adapter_is_refused_at_load() {
+/// The cases of the locator law of `law`, or every case for none: each
+/// loads, or is refused for naming more than the instance's repository,
+/// as it says. Gives how many cases it held.
+fn locators(law: Option<&str>) -> usize {
     let all = super::replay_tests::json(LOCATORS, tehas_core::call::store_failed);
     let repository = all["repository"].as_str().expect("a repository");
     assert_eq!(repository, REPO);
     let cases = all["cases"].as_array().expect("a list of cases");
-    assert_eq!(cases.len(), 35);
+    let mut held = 0;
     for c in cases {
+        if law.is_some() && c["law"].as_str() != law {
+            continue;
+        }
+        held += 1;
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
         let got = Table::load(table.as_bytes(), None, None, Some(REPO));
@@ -537,6 +533,46 @@ fn a_rest_locator_from_the_adapter_is_refused_at_load() {
             (false, Ok(_)) => panic!("{what}: loads"),
         }
     }
+    held
+}
+
+/// A repository's locator comes from the instance alone, on every kind of
+/// route (10.3): a rest route loads only under `/repos/` of the instance's
+/// repository, each place holding the instance's own word, and a route of
+/// any kind whose first segment is not a plain literal is refused. A table
+/// whose route takes an owner, a repo, or the repository's name from the
+/// adapter, writes another repository in its path, finds a repository by
+/// its id or an account, or has a query key named for a repository or an
+/// account, is refused when it is loaded. A label's name under the
+/// instance's own repository, the instance's own literal path, a page's
+/// keys and a sink's object name load.
+#[test]
+fn a_rest_locator_from_the_adapter_is_refused_at_load() {
+    assert_eq!(locators(None), 57);
+}
+
+/// Under `/repos/` the owner's place takes the instance's owner alone and
+/// the repo's place its repo or name alone, each by its own word: a
+/// variable the instance fills in the other's place, or in both, is
+/// refused, as is one of them as a user's or an organization's account.
+#[test]
+fn a_place_of_the_repository_takes_its_own_word_alone() {
+    assert_eq!(locators(Some("place")), 7);
+}
+
+/// A route whose first segment is a variable, or any word but `repos` on a
+/// rest route, is refused: the first segment is what says a path names a
+/// repository at all.
+#[test]
+fn a_first_segment_that_is_a_variable_is_refused() {
+    assert_eq!(locators(Some("first")), 7);
+}
+
+/// A repository named past the first segment, after a team, a network, a
+/// star or the instance's own repository, is refused.
+#[test]
+fn a_repository_named_past_the_first_segment_is_refused() {
+    assert_eq!(locators(Some("past")), 7);
 }
 
 /// A variable of the instance needs the instance's repository: a host that
