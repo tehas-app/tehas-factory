@@ -41,7 +41,11 @@ fn dir() -> PathBuf {
 fn served(w: &World, socket: Socket) -> (Served, Arc<dyn Site>) {
     let served = Served::start(&dir(), Arc::new(FakeSite::new(w))).expect("the sockets bind");
     let given = served.dir().display().to_string();
-    let site = operator::site_with(&|name| (name == SOCK_DIR).then(|| given.clone()), socket);
+    let site = operator::site_with(
+        &|name| (name == SOCK_DIR).then(|| given.clone()),
+        socket,
+        Ok(None),
+    );
     (served, site)
 }
 
@@ -294,7 +298,7 @@ fn a_view_past_its_time_stops_unsent() {
 
 #[test]
 fn no_directory_given_is_a_site_that_cannot_be_reached() {
-    let site = operator::site_with(&|_| None, Socket::Dispatch);
+    let site = operator::site_with(&|_| None, Socket::Dispatch, Ok(None));
     assert!(site.realms().is_empty());
     let unreached = Outcome::Unavailable {
         why: Passing::Unreachable,
@@ -302,11 +306,11 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
     };
     assert_eq!(site.tickets(&full(), C).err(), Some(unreached.clone()));
     assert_eq!(site.ticket_writes(&full(), C).err(), Some(unreached));
-    let down = operator::connect_with(&|_| None, Socket::Dispatch);
+    let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None);
     assert!(down.err().is_some_and(|d| d.why.contains(SOCK_DIR)));
     // A directory with no host in it is the same.
     let empty = dir();
-    assert!(AdapterSite::connect(&empty, Socket::Dispatch).is_err());
+    assert!(AdapterSite::connect(&empty, Socket::Dispatch, Ok(None)).is_err());
     let _ = std::fs::remove_dir(&empty);
     let _: &dyn Site = &Unreached { why: String::new() };
 }
@@ -409,11 +413,15 @@ fn the_pin_laws_hold_over_the_socket() {
         };
         let fake = Arc::new(FakeSite::new(&w).pinned(ProjectId::new("another")));
         let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
-        let site = operator::site_at(served.dir(), Socket::Dispatch);
+        let site = operator::site_at(served.dir(), Socket::Dispatch, Ok(None));
         ok(laws::pin::another_projects_id_writes_nothing(
             site.as_ref(),
             C,
             &aimed,
+        ));
+        ok(laws::pin::another_projects_id_gives_no_push_remote(
+            site.as_ref(),
+            C,
         ));
         assert_eq!(
             site.meter(),
@@ -432,7 +440,7 @@ fn the_pin_laws_hold_over_the_socket() {
         };
         let fake = Arc::new(FakeSite::new(&w).pinned(w.project_id()));
         let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
-        let site = operator::site_at(served.dir(), Socket::Dispatch);
+        let site = operator::site_at(served.dir(), Socket::Dispatch, Ok(None));
         ok(laws::pin::its_own_project_is_written(
             site.as_ref(),
             C,
@@ -441,6 +449,430 @@ fn the_pin_laws_hold_over_the_socket() {
         assert_eq!(site.meter(), fake.meter());
         assert!(writes_sent(site.as_ref()) >= 1, "the write crossed");
     }
+}
+
+/// The calls the host counted for the code host in one pool: the pin's
+/// question is one read of it.
+fn code_host_calls(site: &dyn Site, pool: Pool) -> u32 {
+    site.meter()
+        .iter()
+        .filter(|r| r.port == PortName::CodeHost && r.pool == pool)
+        .map(|r| r.calls)
+        .sum()
+}
+
+/// The bytes of the one file the writes that send files give.
+const FILE: &[u8] = b"2.0.0\n";
+
+fn file_sum() -> Sum {
+    Sum {
+        sha256: Sha256::new("a".repeat(64)).unwrap(),
+        len: FILE.len() as u64,
+    }
+}
+
+/// One of each write the ports name, as a `Writer` sends it to its
+/// handle (the same set as `console/ports/tests/serde.rs` reads back):
+/// with the `close`, `apply` and `prepare_one` a `Writer` does not send,
+/// it is every method of the three write handles. The values need not
+/// stand in the world: a write past the pin is refused before it is
+/// read.
+fn every_write(w: &World) -> Vec<Write> {
+    let t = w.key(1);
+    let item = Item::Ticket(w.key(2));
+    let rev = Revision::new("r");
+    let edit = MarkerEdit {
+        set: vec![Marker::HoldCleared],
+        drop: vec![(MarkerKind::Blocked, None)],
+    };
+    let text = |s: &str| Body::Text(s.into());
+    let change = ChangeNo::new(4).unwrap();
+    let blueprint = BlueprintNo::new(7).unwrap();
+    let commit = CommitId::new("abc1234").unwrap();
+    let new_change = NewChange {
+        head: Branch::new("work").unwrap(),
+        base: Branch::new("main").unwrap(),
+        title: "c".into(),
+        body: text("body"),
+        draft: false,
+        closes: vec![],
+    };
+    let tag = TagName::new("v2.0.0").unwrap();
+    vec![
+        Write::Mark {
+            ticket: t.clone(),
+            mark: Mark::Act(Act::Pause),
+        },
+        Write::Unmark {
+            ticket: t.clone(),
+            mark: Mark::Epic,
+        },
+        Write::Close {
+            ticket: t.clone(),
+            reason: CloseReason::Done,
+        },
+        Write::Reopen { ticket: t.clone() },
+        Write::TicketNote {
+            ticket: t.clone(),
+            body: text("note"),
+            markers: vec![],
+        },
+        Write::FileTicket(NewTicket {
+            title: "new".into(),
+            text: text("ticket text"),
+            markers: vec![],
+            marks: vec![],
+            kind: None,
+            priority: Priority::Normal,
+            target: None,
+            parent: None,
+        }),
+        Write::EditTicket {
+            ticket: t.clone(),
+            title: Some("t".into()),
+            text: Some(text("edited")),
+            markers: edit.clone(),
+            since: rev.clone(),
+        },
+        Write::SetKind {
+            ticket: t.clone(),
+            kind: None,
+        },
+        Write::SetPriority {
+            ticket: t.clone(),
+            priority: Priority::Urgent,
+        },
+        Write::WaitOn {
+            ticket: t.clone(),
+            on: item.clone(),
+        },
+        Write::StopWaiting {
+            ticket: t.clone(),
+            on: item,
+        },
+        Write::Assign {
+            ticket: t.clone(),
+            who: AccountId::new("42"),
+        },
+        Write::AddPart {
+            parent: t.clone(),
+            child: w.key(3),
+        },
+        Write::RemovePart {
+            parent: t.clone(),
+            child: w.key(3),
+        },
+        Write::NewTarget {
+            title: "2.0".into(),
+            due: Some(At::new(1)),
+        },
+        Write::EditTarget {
+            id: TargetId::new("t"),
+            edit: TargetEdit::Close,
+        },
+        Write::SetTarget {
+            ticket: t,
+            target: Some(TargetId::new("t")),
+        },
+        Write::Prepare,
+        Write::EnsureMark(MarkSpec {
+            name: MarkName::new("area: docs").unwrap(),
+            colour: None,
+            about: None,
+        }),
+        Write::OpenBlueprint(NewBlueprint {
+            title: "b".into(),
+            body: text("blueprint body"),
+            markers: vec![],
+        }),
+        Write::EditBlueprint {
+            no: blueprint,
+            title: None,
+            body: Some(text("edited body")),
+            markers: MarkerEdit::default(),
+            since: rev.clone(),
+        },
+        Write::Comment {
+            on: blueprint,
+            body: text("comment"),
+            markers: vec![],
+        },
+        Write::EditComment {
+            id: CommentId::new("c"),
+            body: text("ticked"),
+            markers: edit.clone(),
+            since: rev,
+        },
+        Write::CloseBlueprint {
+            no: blueprint,
+            done: true,
+        },
+        Write::OpenChange(new_change.clone()),
+        Write::EditChange {
+            no: change,
+            title: None,
+            body: Some(text("stamped")),
+            markers: edit,
+        },
+        Write::MarkChange {
+            no: change,
+            mark: Mark::State(State::Refreshing),
+        },
+        Write::UnmarkChange {
+            no: change,
+            mark: Mark::State(State::Refreshing),
+        },
+        Write::CommentChange {
+            no: change,
+            body: text("review"),
+            markers: vec![],
+        },
+        Write::CloseChange { no: change },
+        Write::Merge {
+            no: change,
+            head: commit.clone(),
+            how: MergeHow::Squash,
+        },
+        Write::Propose(Proposal {
+            base: commit.clone(),
+            branch: Branch::new("bump").unwrap(),
+            files: vec![(RepoPath::new("VERSION").unwrap(), file_sum())],
+            message: "Bump".into(),
+            change: new_change,
+            takeover: Takeover::Never,
+        }),
+        Write::Tag {
+            name: tag.clone(),
+            at: commit.clone(),
+        },
+        Write::SetStatus {
+            at: commit,
+            status: Status {
+                name: "tehas".into(),
+                state: StatusState::Passed,
+                about: "ok".into(),
+                link: None,
+            },
+        },
+        Write::NewRelease(NewRelease {
+            tag,
+            title: "2.0.0".into(),
+            notes: text("notes"),
+            draft: true,
+            prerelease: false,
+        }),
+        Write::Upload {
+            release: ReleaseId::new("r"),
+            name: FileName::new("tehas.tar.gz").unwrap(),
+            file: file_sum(),
+        },
+        Write::PublishRelease {
+            release: ReleaseId::new("r"),
+        },
+    ]
+}
+
+/// Each write of the three write handles of `site`, and a push remote of
+/// its code host handle and of its code host write handle: what each
+/// answered other than done, by name.
+fn write_everything(site: &dyn Site, w: &World) -> Vec<(String, Option<Outcome>)> {
+    let files = Files(vec![(file_sum(), FILE.to_vec())]);
+    let mut writer = Writer {
+        tickets: site
+            .ticket_writes(&full(), C)
+            .expect("a tickets write handle"),
+        blueprints: site
+            .blueprint_writes(&full(), C)
+            .expect("a blueprints write handle"),
+        code_host: site
+            .code_host_writes(&full(), C)
+            .expect("a code host write handle"),
+    };
+    let mut answers: Vec<(String, Option<Outcome>)> = every_write(w)
+        .iter()
+        .map(|write| {
+            let name = format!("{:?}", write.kind());
+            (name, writer.send(write, &files).err())
+        })
+        .collect();
+    let key = w.key(1);
+    answers.push((
+        "close".into(),
+        writer.tickets.close(&key, &CloseReason::Done).err(),
+    ));
+    let step = Step {
+        mark: vec![Mark::Act(Act::Pause)],
+        ..Step::default()
+    };
+    let (applied, _) = writer.tickets.apply(&key, &step);
+    answers.push(("apply".into(), applied.stopped.map(|(_, o)| o)));
+    answers.push((
+        "prepare-one".into(),
+        writer.tickets.prepare_one(&Mark::Epic).err(),
+    ));
+    answers.push((
+        "push remote of the write handle".into(),
+        writer.code_host.remote(Access::Push).err(),
+    ));
+    let mut c = site.code_host(&full(), C).expect("a code host handle");
+    answers.push(("push remote".into(), c.remote(Access::Push).err()));
+    answers
+}
+
+/// What a write past the pin answers, as the shim and the native site
+/// answer it.
+const REFUSED: Option<Outcome> = Some(Outcome::Unread(Unread::Inconsistent));
+
+#[test]
+fn a_caller_pinned_to_another_id_writes_nothing_over_an_unpinned_host() {
+    // The adapter host pins nothing of its own: the caller holds the id
+    // on record. Every write of every write handle, and every push
+    // remote, is refused; what reached the host is the question of the
+    // id alone, one per refused write, and no write.
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let fake = Arc::new(FakeSite::new(&w));
+        let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+        let site = operator::site_at(
+            served.dir(),
+            Socket::Dispatch,
+            Ok(Some(ProjectId::new("another"))),
+        );
+        let asked = code_host_calls(site.as_ref(), Pool::Calls);
+        let answers = write_everything(site.as_ref(), &w);
+        for (name, answer) in &answers {
+            assert_eq!(answer, &REFUSED, "{name} went past the pin");
+        }
+        assert_eq!(writes_sent(site.as_ref()), 0, "a write reached the host");
+        assert!(w.wrote().is_empty(), "a write reached the world");
+        assert_eq!(
+            code_host_calls(site.as_ref(), Pool::Calls) - asked,
+            answers.len() as u32,
+            "beyond one question of the id for each refused write"
+        );
+        let mark = Mark::Act(Act::Pause);
+        let aimed = laws::pin::Aimed {
+            ticket: &ticket,
+            mark: &mark,
+            blueprint,
+            change,
+        };
+        ok(laws::pin::another_projects_id_writes_nothing(
+            site.as_ref(),
+            C,
+            &aimed,
+        ));
+        ok(laws::pin::another_projects_id_gives_no_push_remote(
+            site.as_ref(),
+            C,
+        ));
+        assert_eq!(site.meter(), fake.meter(), "the host's own meter");
+    }
+}
+
+#[test]
+fn a_caller_pinned_to_its_own_id_writes_over_an_unpinned_host() {
+    for w in both() {
+        let (w, ticket, blueprint, change) = pin_world(w);
+        let fake = Arc::new(FakeSite::new(&w));
+        let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+        let site = operator::site_at(served.dir(), Socket::Dispatch, Ok(Some(w.project_id())));
+        let mark = Mark::Act(Act::Pause);
+        let aimed = laws::pin::Aimed {
+            ticket: &ticket,
+            mark: &mark,
+            blueprint,
+            change,
+        };
+        ok(laws::pin::its_own_project_is_written(
+            site.as_ref(),
+            C,
+            &aimed,
+        ));
+        assert!(writes_sent(site.as_ref()) >= 1, "the write crossed");
+        // One question of the id for the tickets write handle's mark, and
+        // one for each handle's push remote beside the remote itself.
+        assert_eq!(
+            code_host_calls(site.as_ref(), Pool::Calls),
+            1 + 2 + 2,
+            "the id was asked once a handle"
+        );
+    }
+}
+
+#[test]
+fn a_caller_whose_record_cannot_be_read_writes_nothing_and_asks_nothing() {
+    // Err: the record of the id could not be read. Every write and every
+    // push remote is refused before anything is sent: the host's meter
+    // and the world stand as they were, and no id is asked.
+    for w in both() {
+        let (w, _, _, _) = pin_world(w);
+        let fake = Arc::new(FakeSite::new(&w));
+        let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+        let site = operator::site_at(
+            served.dir(),
+            Socket::Dispatch,
+            Err("the store did not answer".to_string()),
+        );
+        let before = fake.meter();
+        for (name, answer) in write_everything(site.as_ref(), &w) {
+            assert_eq!(answer, REFUSED, "{name} went on an unread record");
+        }
+        assert_eq!(fake.meter(), before, "something reached the host");
+        assert!(w.wrote().is_empty(), "a write reached the world");
+    }
+}
+
+#[test]
+fn a_caller_with_no_id_on_record_asks_none() {
+    // Ok(None): nothing pinned. A write and a push remote go, and no id
+    // is asked: the code host's one call is the remote itself.
+    let (w, ticket, _, _) = pin_world(World::same_item());
+    let fake = Arc::new(FakeSite::new(&w));
+    let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+    let site = operator::site_at(served.dir(), Socket::Dispatch, Ok(None));
+    let mut t = site.ticket_writes(&full(), C).expect("a write handle");
+    t.mark(&ticket, &Mark::Act(Act::Pause)).expect("a mark");
+    assert_eq!(
+        code_host_calls(site.as_ref(), Pool::Calls),
+        0,
+        "an id asked"
+    );
+    let mut c = site.code_host(&full(), C).expect("a code host handle");
+    c.remote(Access::Push).expect("a push remote");
+    assert_eq!(
+        code_host_calls(site.as_ref(), Pool::Calls),
+        1,
+        "an id asked"
+    );
+}
+
+#[test]
+fn a_pinned_caller_asks_the_id_once_a_link_and_again_after_a_reconnect() {
+    // The host makes a new instance for each connection, so what the
+    // caller confirmed is tied to the connection it asked on: once per
+    // handle there, and again on the next one. The gap is the one past
+    // which the site gives an idle connection up.
+    let (w, ticket, _, _) = pin_world(World::same_item());
+    let fake = Arc::new(FakeSite::new(&w));
+    let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+    let site = operator::site_at(served.dir(), Socket::Dispatch, Ok(Some(w.project_id())));
+    let mark = Mark::Act(Act::Pause);
+    let asked = || code_host_calls(site.as_ref(), Pool::Calls);
+    let mut t = site.ticket_writes(&full(), C).expect("a write handle");
+    let mut c = site.code_host(&full(), C).expect("a code host handle");
+    t.mark(&ticket, &mark).expect("a mark");
+    t.unmark(&ticket, &mark).expect("an unmark");
+    assert_eq!(asked(), 1, "one question for the write handle");
+    c.remote(Access::Push).expect("a push remote");
+    c.remote(Access::Push).expect("a push remote again");
+    // Each remote is a call of the code host itself, beside the question.
+    assert_eq!(asked(), 1 + 1 + 2, "one question for the code host handle");
+    std::thread::sleep(tehas_adapter_api::caller::QUIET * 3 + Duration::from_secs(1));
+    t.mark(&ticket, &mark).expect("a mark after the gap");
+    assert_eq!(asked(), 4 + 1, "the write handle asked again");
+    c.remote(Access::Push).expect("a push remote after the gap");
+    assert_eq!(asked(), 5 + 1 + 1, "the code host handle asked again");
 }
 
 #[test]

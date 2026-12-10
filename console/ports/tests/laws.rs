@@ -6110,6 +6110,17 @@ fn pin_another_projects_id_writes_nothing() {
 }
 
 #[test]
+fn pin_another_projects_id_gives_no_push_remote() {
+    for w in both() {
+        let site = FakeSite::new(&w).pinned(ProjectId::new("another"));
+        ok(laws::pin::another_projects_id_gives_no_push_remote(
+            &site, C,
+        ));
+        assert!(w.wrote().is_empty(), "a write crossed past the pin");
+    }
+}
+
+#[test]
 fn pin_a_project_made_again_under_its_name_writes_nothing() {
     for w in both() {
         let (w, ticket, blueprint, change) = pin_world(w);

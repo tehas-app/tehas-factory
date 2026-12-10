@@ -22,7 +22,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use tehas_core::features::{Feature, Stage, FEATURES};
+use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
 const BASELINE: &str = "api/surface-2.0.txt";
 
@@ -54,10 +54,15 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
     ("plugin-test", "plugins"),
     ("plugin-verdict", "plugins"),
     ("plugin-view-answer", "plugins"),
+    ("plugin-view-end", "plugins"),
     ("plugin-view-error", "plugins"),
+    ("plugin-view-event", "plugins"),
     ("plugin-view-output", "plugins"),
     ("plugin-view-press", "plugins"),
     ("plugin-view-ready", "plugins"),
+    ("plugin-view-request", "plugins"),
+    ("plugin-view-response", "plugins"),
+    ("plugin-view-subscribe", "plugins"),
     ("remote-attempt", "remote-runner"),
     ("remote-check-in", "remote-runner"),
     ("remote-hold", "remote-runner"),
@@ -519,6 +524,7 @@ fn feature(name: &'static str, stage: Stage) -> Feature {
         name,
         stage,
         setting: "",
+        shape: Shape::Switch,
         settings: &[],
         since: "",
         programs: &[],

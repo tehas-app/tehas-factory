@@ -435,7 +435,10 @@ certain:
   operations at `dist/operations.json`, read as
   `api/adapter-operations.schema.json` describes them, every object
   closed. The plugin renders both; tehas reads them only from the released
-  package, by its vetted hash.
+  package, by its vetted hash. Each route of kind `graphql` names an
+  operation of `dist/operations.json`, of the route's type, a query when
+  the route leaves it out. No operation is named twice, no port method or
+  intent field is given twice, and no route declares a variable twice.
   The files the manifest names (`driver`, each view's and hook's entry,
   each module) must be there. Nothing may sit in `dist/view/_kit/`, where
   the gate serves the kit. A file's name holds only ASCII letters, digits
@@ -591,11 +594,15 @@ The client comes from `tehas setup --new-app`, which keeps it beside the
 app's key, or, for an app made before, from `tehas setup --app-client-id <id>
 --app-secret-file <file>` ([A GitHub App](/github-app#the-client-for-the-plugins-sign-in)).
 
-`tehas update` lists each view in the plugins menu: for each plugin that is
-ready at its pin, has `view` granted and a `view` in its manifest, it lists
-the view `view` in `live/plugins.json` with the manifest's `view.label` and
-the URL `https://plugin-<name>.<domain>/` (`plugin-<name>-<sub>.<domain>`
-with `TEHAS_EDGE_ONE_LEVEL=on`), opening in the dock
+`tehas update` lists each view in the plugins menu: a ready plugin granted
+`menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters
+the menu only when `menu` is granted. Granted without `menu` it is still
+served behind the sign-in but is not listed. v1's `view`: for each plugin that is
+ready at its pin, has `view` granted and a `view` in its manifest, it
+lists the view `view` in `live/plugins.json` with the manifest's
+`view.label` and the URL
+`https://plugin-<name>.<domain>/` (`plugin-<name>-<sub>.<domain>` with
+`TEHAS_EDGE_ONE_LEVEL=on`), opening in the dock
 ([The plugins menu](/plugins#the-plugins-menu)). A plugin that goes or is
 refused leaves the menu, and so does every plugin while the feature is off.
 

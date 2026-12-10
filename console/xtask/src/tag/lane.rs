@@ -367,6 +367,77 @@ mod tests {
         assert!(!RELEASE.contains("self-hosted"));
     }
 
+    /// The repository root, two levels above this crate. The release's
+    /// files are read from the working tree, so the laws hold over a pull
+    /// request that carries them.
+    fn repo_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    #[test]
+    fn the_release_carries_an_empty_default_entries_file_in_its_format() {
+        let bytes = std::fs::read(repo_root().join("api/plugins-default"))
+            .expect("the release carries api/plugins-default");
+        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+            .expect("the release's default entries parse");
+        assert_eq!(d.api, 1);
+        assert!(
+            d.entries.is_empty(),
+            "the shipped file names no default entry"
+        );
+    }
+
+    #[test]
+    fn the_release_blessed_list_parses() {
+        let text = std::fs::read_to_string(repo_root().join("api/plugins-blessed"))
+            .expect("the release carries api/plugins-blessed");
+        tehas_core::plugin::vetted::Blessing::from_list(&text).expect("the blessed list parses");
+    }
+
+    #[test]
+    fn the_release_workflow_publishes_and_signs_the_plugin_lists() {
+        // The header's asset list names both files and their signatures.
+        let (header, _) = RELEASE
+            .split_once("\nname: release\n")
+            .expect("the workflow's name");
+        for f in ["plugins-default", "plugins-blessed"] {
+            assert!(header.contains(f), "the header does not name {f}");
+            assert!(
+                header.contains(&format!("{f}.minisig")),
+                "the header does not name {f}.minisig"
+            );
+        }
+        // After the front and before the signing, each list is copied into
+        // $DIST, and a release without one says so and stops.
+        let front = RELEASE
+            .find("- name: the front, an asset of its own")
+            .expect("the front step");
+        let lists = RELEASE
+            .find("- name: the plugin lists")
+            .expect("no step publishes the plugin lists");
+        let sign = RELEASE.find("- name: sign").expect("the sign step");
+        assert!(front < lists && lists < sign, "the lists step sits wrongly");
+        let copy = &RELEASE[lists..sign];
+        for f in ["plugins-default", "plugins-blessed"] {
+            assert!(copy.contains(f), "{f} is not published");
+        }
+        assert!(
+            copy.contains("\"api/$f\"") && copy.contains("\"$DIST/$f\""),
+            "the lists are not installed into $DIST"
+        );
+        assert!(
+            copy.contains("exit 1"),
+            "a release without a list does not stop"
+        );
+        // The sign loop names both, so each gets the signature the key in
+        // the tree checks, beside the archives.
+        let publish = RELEASE.find("- name: publish").expect("the publish step");
+        let signed = &RELEASE[sign..publish];
+        for f in ["$DIST/plugins-default", "$DIST/plugins-blessed"] {
+            assert!(signed.contains(f), "{f} is not signed");
+        }
+    }
+
     /// The jobs of a workflow: each one's name and text.
     fn jobs(text: &str) -> Vec<(&str, String)> {
         let body = text.split_once("\njobs:\n").map_or("", |(_, b)| b);

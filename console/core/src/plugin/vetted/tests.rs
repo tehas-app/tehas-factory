@@ -174,11 +174,9 @@ impl VettedListVerifier for Fake {
 }
 
 fn accepted_outcome(bytes: &[u8]) -> VerifyOutcome {
-    VerifyOutcome::Accepted {
-        list: parse(bytes).expect("the fixture parses"),
-        serial: parse(bytes).expect("the fixture parses").serial,
-        signer: signer(),
-    }
+    let list = parse(bytes).expect("the fixture parses");
+    let serial = list.serial;
+    VerifyOutcome::Accepted(Verified::for_fixture(list, serial, signer()))
 }
 
 fn record_with(revocations: Vec<Revocation>, actives: Vec<Active>) -> AcceptedRecord {
@@ -335,6 +333,18 @@ fn a_wrong_signer_is_refused_naming_its_field() {
 }
 
 #[test]
+fn the_sealed_token_answers_its_parts_to_the_module() {
+    // The accessors are the only way in to the token's parts, and the
+    // token answers exactly what the verifier put in.
+    let bytes = list_bytes_of(7);
+    let list = parse(&bytes).expect("the fixture parses");
+    let token = Verified::for_fixture(list.clone(), 7, signer());
+    assert_eq!(token.list(), &list);
+    assert_eq!(token.serial(), 7);
+    assert_eq!(token.signer(), &signer());
+}
+
+#[test]
 fn a_lower_serial_is_discarded() {
     let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
     let out = accept_candidate(
@@ -379,11 +389,11 @@ fn an_accept_keeps_what_runs_and_merges_revocations() {
             ),
         ],
     );
-    let outcome = VerifyOutcome::Accepted {
-        list: parse(s.as_bytes()).expect("fixture"),
-        serial: 8,
-        signer: signer(),
-    };
+    let outcome = VerifyOutcome::Accepted(Verified::for_fixture(
+        parse(s.as_bytes()).expect("fixture"),
+        8,
+        signer(),
+    ));
     let next = accept_candidate(&accepted, outcome, &"c".repeat(64), now())
         .expect("serial 8 is at least 7");
     assert_eq!(next.serial, 8);
@@ -1197,6 +1207,130 @@ fn a_corrupt_record_is_rebuilt_and_approves_nothing_until_a_list_lands() {
 }
 
 #[test]
+fn a_record_with_an_unknown_key_is_corrupt() {
+    let record = record_with(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        vec![active("review", COMMIT)],
+    );
+    let text = record.to_json().expect("the record writes");
+    // The writer's own text reads back whole: the added key is the only
+    // difference in each of the three refusals below.
+    assert_eq!(
+        AcceptedRecord::from_json(&text).expect("the clean record reads"),
+        record
+    );
+    let mut top: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    top["surprise"] = serde_json::json!(true);
+    assert!(
+        AcceptedRecord::from_json(&top.to_string()).is_err(),
+        "a record with an unknown top-level key is corrupt"
+    );
+    let mut actives: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    actives["actives"][0]["surprise"] = serde_json::json!(true);
+    assert!(
+        AcceptedRecord::from_json(&actives.to_string()).is_err(),
+        "an actives row with an unknown key is corrupt"
+    );
+    let mut revocations: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    revocations["revocations"][0]["surprise"] = serde_json::json!(true);
+    assert!(
+        AcceptedRecord::from_json(&revocations.to_string()).is_err(),
+        "a revocations row with an unknown key is corrupt"
+    );
+}
+
+/// The record's text with one key taken out: at the top when `row` is
+/// None, else in the first row of that list.
+fn without_key(text: &str, row: Option<&str>, key: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(text).expect("the text is json");
+    let at = match row {
+        None => &mut v,
+        Some(list) => &mut v[list][0],
+    };
+    assert!(
+        at.as_object_mut()
+            .expect("the record and its rows are objects")
+            .remove(key)
+            .is_some(),
+        "the record writes {key}"
+    );
+    v.to_string()
+}
+
+fn missing_key_text() -> (AcceptedRecord, String) {
+    let record = record_with(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        vec![active("review", COMMIT)],
+    );
+    let text = record.to_json().expect("the record writes");
+    // The writer's own text reads back whole: the missing key is the only
+    // difference in each refusal below.
+    assert_eq!(
+        AcceptedRecord::from_json(&text).expect("the clean record reads"),
+        record
+    );
+    (record, text)
+}
+
+#[test]
+fn a_record_missing_a_top_level_key_is_corrupt() {
+    let (_, text) = missing_key_text();
+    for key in [
+        "digest",
+        "serial",
+        "expires",
+        "last_fetch",
+        "revocations",
+        "actives",
+    ] {
+        assert!(
+            AcceptedRecord::from_json(&without_key(&text, None, key)).is_err(),
+            "a record without {key} is corrupt"
+        );
+    }
+}
+
+#[test]
+fn a_revocations_row_missing_a_key_is_corrupt() {
+    let (_, text) = missing_key_text();
+    for key in ["repo", "commit", "reason"] {
+        assert!(
+            AcceptedRecord::from_json(&without_key(&text, Some("revocations"), key)).is_err(),
+            "a revocations row without {key} is corrupt"
+        );
+    }
+}
+
+#[test]
+fn an_actives_row_missing_a_key_is_corrupt() {
+    let (_, text) = missing_key_text();
+    for key in [
+        "plugin",
+        "repo",
+        "commit",
+        "dist_sha256",
+        "routes_sha256",
+        "approval_serial",
+    ] {
+        assert!(
+            AcceptedRecord::from_json(&without_key(&text, Some("actives"), key)).is_err(),
+            "an actives row without {key} is corrupt"
+        );
+    }
+}
+
+#[test]
+fn a_null_optional_key_still_reads() {
+    let (record, text) = missing_key_text();
+    let mut v: serde_json::Value = serde_json::from_str(&text).expect("the text is json");
+    v["revocations"][0]["reason"] = serde_json::Value::Null;
+    let back = AcceptedRecord::from_json(&v.to_string()).expect("a null reason reads");
+    assert_eq!(back.revocations()[0].reason, None);
+    assert_eq!(back.actives(), record.actives());
+    assert_eq!(back.actives()[0].routes_sha256, None);
+}
+
+#[test]
 fn restore_keeps_every_accepted_revocation_across_lists() {
     let accepted = record_with(
         vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
@@ -1227,11 +1361,11 @@ fn restore_keeps_every_accepted_revocation_across_lists() {
             )),
         )],
     );
-    let outcome = VerifyOutcome::Accepted {
-        list: parse(s.as_bytes()).expect("fixture"),
-        serial: 10,
-        signer: signer(),
-    };
+    let outcome = VerifyOutcome::Accepted(Verified::for_fixture(
+        parse(s.as_bytes()).expect("fixture"),
+        10,
+        signer(),
+    ));
     let next = accept_candidate(&next, outcome, &"c".repeat(64), now()).expect("10 is at least 9");
     assert_eq!(next.revocations.len(), 2);
     assert!(next.is_revoked("tehas-app/tehas-plugin-review", COMMIT));
@@ -1345,11 +1479,11 @@ fn auto_approval_refuses_what_4_1_names() {
             Some(&entry_json(COMMIT, &["view", "menu"], &plugin_world())),
         )],
     );
-    let fake = Fake(VerifyOutcome::Accepted {
-        list: parse(s.as_bytes()).expect("fixture"),
-        serial: 9,
-        signer: signer(),
-    });
+    let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
+        parse(s.as_bytes()).expect("fixture"),
+        9,
+        signer(),
+    )));
     let out = check_auto_approval(
         &fake,
         &ApprovalCase {
