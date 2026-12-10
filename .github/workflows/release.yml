@@ -52,9 +52,9 @@ jobs:
   release:
     # A clean GitHub-hosted runner, gone after the job: not the runners pull
     # requests run on. The job installs its own minisign, jq and Rust at
-    # pinned versions; the image gives bash, git, curl, tar, gcc for the
-    # bundled SQLite, and the jq of the first step, which runs before anything
-    # of the tagged tree is read.
+    # pinned versions, and musl-tools with apt; the image gives bash, git,
+    # curl, tar, gcc for the bundled SQLite, and the jq of the first step,
+    # which runs before anything of the tagged tree is read.
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 45
@@ -124,31 +124,22 @@ jobs:
           [[ $version == "cargo $RUST_VERSION "* ]] || { echo "not cargo $RUST_VERSION: $version" >&2; exit 1; }
           # scripts/pack-release.sh builds its task offline.
           "$CARGO_HOME/bin/cargo" fetch --locked --manifest-path console/Cargo.toml
-      - name: build the programs
+      - name: musl's C compiler
         run: |
-          . host/versions.env
-          cargo --version
-          # A release is never a lab build (console/core/src/features.rs), nor
-          # built with debug assertions, whatever the runner's environment says:
-          # no rustflags or release profile settings from it, as in install.sh.
-          unset TEHAS_LAB_BUILD $(compgen -e | grep -E 'RUSTFLAGS$|^CARGO_PROFILE_RELEASE_')
-          export CARGO_ENCODED_RUSTFLAGS=
-          # The MCP server is static, as install.sh builds it.
-          rustup target add x86_64-unknown-linux-musl
-          target=$RUNNER_TEMP/target
-          cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" -p console -p analytics -p store -p attach -p tehas-dispatch -p tehas-cycle \
-            -p tehas-plugin-gate -p tehas-adapter
-          cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" \
-            --target x86_64-unknown-linux-musl -p tehas-mcp -p tehas-front
-          mkdir -p "$RUNNER_TEMP/programs"
-          cp "$target/release/console" "$target/release/analytics" "$target/release/store" "$target/release/attach" "$target/release/tehas-dispatch" "$target/release/tehas-cycle" \
-            "$target/release/tehas-plugin-gate" "$target/release/tehas-adapter" \
-            "$target/x86_64-unknown-linux-musl/release/tehas-mcp" "$target/x86_64-unknown-linux-musl/release/tehas-front" \
-            "$RUNNER_TEMP/programs/"
-          # An ELF for x86_64 (e_machine 0x3e), whatever the runner's defaults.
-          for p in "$RUNNER_TEMP"/programs/*; do
-            [ "$(od -An -tx1 -j18 -N2 "$p" | tr -d ' ')" = 3e00 ] || { echo "$p is not an x86_64 program" >&2; exit 1; }
-          done
+          # The static MCP server reaches wasmtime, whose build compiles C, so
+          # the musl build needs musl-gcc; the image has none.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-tools
+      - name: build the programs
+        env:
+          # The cc crate's compiler for the musl target, which it would
+          # otherwise look for as x86_64-linux-musl-gcc.
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          # The one build of the release and of the release gate
+          # (release-gate.yml, job build), so the gate cannot pass a tree the
+          # release cannot build. It scrubs the runner's rustflags and lab marker.
+          scripts/build-programs.sh "$RUNNER_TEMP/target" "$RUNNER_TEMP/programs"
       - name: the adapter's component, as the github plugin released it
         run: |
           # The factory never builds the component: it ships the one the
