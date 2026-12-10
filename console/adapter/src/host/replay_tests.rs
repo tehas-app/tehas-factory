@@ -1,6 +1,6 @@
-//! Every argument of a persisted read reaches its route words
-//! (tehas-app/tehas-factory#4569),
-//! held to the GitHub adapter's own replay: for each graphql exchange of
+//! Each argument of a persisted read that the GitHub adapter's own replay
+//! fills reaches its route words (tehas-app/tehas-factory#4569), held to
+//! that replay: for each graphql exchange of
 //! the plugin's `tests/replay/exchanges.json`, the port call the plugin's
 //! replay names for it, made through the real shim on the table the host
 //! loads from the plugin's `routes.json` and `operations.json`, makes the
