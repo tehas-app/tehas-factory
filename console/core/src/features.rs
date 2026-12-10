@@ -957,10 +957,8 @@ mod tests {
                 "{pairs:?} {at:?}"
             );
         }
-        // Set, not UTF-8: taken. The row goes through the environment
-        // itself in its own process, tests/adapter_env_lookup.rs: a lib
-        // test may not set a value that is no text, because another test
-        // running in parallel may read the environment through the mask.
+        // Set, not UTF-8: taken. The row sets variables, so it stands
+        // alone in its own binary, tests/adapter_env_lookup.rs.
         let _ = std::fs::remove_dir_all(&home);
     }
 

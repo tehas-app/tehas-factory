@@ -8,8 +8,7 @@
 //! is of the whole program, not of one call: the mask builds its pattern
 //! inside a LazyLock, and a panic
 //! there poisons it, so every later mask of the process would panic with
-//! it. The test holds the process's environment, so it stands alone in
-//! its own binary; the lib tests never set a variable.
+//! it. The test sets variables, so it stands alone in its own binary.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
