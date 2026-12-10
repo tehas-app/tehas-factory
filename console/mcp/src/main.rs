@@ -21,10 +21,12 @@
 //! must hold a key, and no key may be in both. One line per request on stderr
 //! names the key by fingerprint and the key's scope.
 //!
-//! The links of a repository come from the operator's adapter only when the
-//! adapter host is installed and the operator names its socket directory:
-//! the adapter is on, the home's libexec directory holds `tehas-adapter`,
-//! where install.sh puts it, and TEHAS_ADAPTER_SOCK_DIR is set. Then they come over the server's own caller socket
+//! The links of a repository come from the operator's adapter only where
+//! the adapter host is installed and the host's own units give the server
+//! its socket directory: the adapter is on and the home's libexec directory
+//! holds `tehas-adapter`, where install.sh puts it. This release's units
+//! give it none, so the server reads GitHub directly, as in 2.0. Where they
+//! do, the links come over the server's own caller socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection before the server listens, and a host that is down, silent or
 //! unreadable stops the command there. Otherwise, and in a test or lab build
@@ -32,8 +34,8 @@
 //! site made of the repository's own name, which asks GitHub nothing.
 //!
 //! Exit 78 when the keys or the arguments are wrong, or when the adapter
-//! host is installed, its socket directory is named, and it is empty or
-//! cannot be reached; 1 when it cannot listen.
+//! host is installed, its socket directory is given, and it is empty, not
+//! readable as text, or cannot be reached; 1 when it cannot listen.
 //!
 //!   tehas-mcp egress --listen <addr:port> [--allow <host:port>]...
 //!
@@ -189,13 +191,13 @@ fn main() {
     // container that one directory, so it is asked for no second one.
     let sessions_dir = dir(sessions, "--sessions");
     // The links' maker is settled before anything is served: where the
-    // adapter host is installed and its socket directory named, the operator's realms are asked on the
-    // bare connection here, and a host that is down, silent or unreadable
-    // stops the server before the fetch socket is served and before it
-    // listens.
+    // adapter host is installed and its socket directory given, the
+    // operator's realms are asked on the bare connection here, and a host
+    // that is down, silent or unreadable stops the server before the fetch
+    // socket is served and before it listens.
     let home = tehas_core::home::Home::from_env();
     let home = home.as_ref().map(|h| h.root());
-    let links = match links_of(&|name| std::env::var(name).ok(), home, github_site) {
+    let links = match links_of(&tehas_core::features::env_lookup, home, github_site) {
         Ok(links) => links,
         Err(why) => stop(&format!("the adapter is not reachable: {why}")),
     };
@@ -268,8 +270,9 @@ fn main() {
 }
 
 /// Whether the server takes the operator's adapter host: only where it is
-/// installed and the operator names its socket directory, and otherwise it
-/// reads GitHub directly (`tehas_core::features::adapter_host_in`).
+/// installed and the host's own units give the server its socket directory,
+/// and otherwise it reads GitHub directly
+/// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     tehas_core::features::adapter_host_in(lookup, home)
 }
@@ -317,8 +320,8 @@ fn adapter_site(
 
 /// The links' maker the server is served with: the operator's site over the
 /// server's own socket where the adapter host is installed in `home` and
-/// its socket directory named, and
-/// `built_in` of the repository on the direct path. On the adapter branch the
+/// its socket directory given, and `built_in` of the repository on the
+/// direct path. On the adapter branch the
 /// operator's site is preflighted and kept for the maker above, and the
 /// direct maker is never installed, so no site of a repository and no runner
 /// of gh is made at all. `lookup` and `home` are parameters so that a test
@@ -340,7 +343,7 @@ fn links_of(
 /// links with no request. The server asks GitHub nothing, so the site's
 /// runner of gh runs none, and no account of its own is named. The direct
 /// maker, which the server is served with where the adapter host is not
-/// installed, its socket directory is not named, or a test keeps the gh
+/// installed, its socket directory is not given, or a test keeps the gh
 /// stub.
 fn github_site(repo: &str) -> Option<Arc<dyn tehas_ports::Site>> {
     let make: tehas_github::MakeRunner =
@@ -640,6 +643,20 @@ mod tests {
         };
         assert!(
             why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
+        // Installed and set to bytes that are no text: a stop with the
+        // named reason, never direct, whatever the read of the variable.
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
+            .to_string_lossy()
+            .into_owned();
+        let found = lookup(&[NAMED, (SOCK_DIR, odd.as_str())]);
+        let Err(why) = links_of(&found, Some(&home), github_site) else {
+            panic!("an installed adapter set to bytes that are no text ran direct");
+        };
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is not readable as text")),
             "{why}"
         );
         // Installed and not ready: a directory where nothing listens. The

@@ -221,11 +221,12 @@
 //! does the same under $TEHAS_HOME/run/plan-<issue>-<pid>/.
 //!
 //! The work, cycle, report and finish verbs take their ports from the
-//! operator's adapter only when the adapter host is installed and the
-//! operator names its socket directory: the adapter is on, the verb's home
-//! holds `tehas-adapter` in its libexec directory, where install.sh puts
-//! it, and TEHAS_ADAPTER_SOCK_DIR is set. Then they come over the cycle
-//! caller's own socket
+//! operator's adapter only where the adapter host is installed and the
+//! host's own units give the verb its socket directory: the adapter is on
+//! and the verb's home holds `tehas-adapter` in its libexec directory,
+//! where install.sh puts it. This release's units give none, so the verbs
+//! read GitHub directly, as in 2.0. Where they do, the ports come over the
+//! cycle caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
 //! unreadable stops the command there, with no request of its own sent and
@@ -249,7 +250,8 @@
 //! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
 //! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
 //! cannot be read, or a work, cycle, report or finish verb whose operator's
-//! adapter cannot be reached.
+//! adapter host is installed, its socket directory is given, and it is
+//! empty, not readable as text, or cannot be reached.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -517,8 +519,9 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
 }
 
 /// Whether the verb takes the operator's adapter host: only where it is
-/// installed and the operator names its socket directory, and otherwise it
-/// reads GitHub directly (`tehas_core::features::adapter_host_in`).
+/// installed and the host's own units give the verb its socket directory,
+/// and otherwise it reads GitHub directly
+/// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
     tehas_core::features::adapter_host_in(lookup, Some(home))
 }
@@ -577,11 +580,12 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
 }
 
 /// What the verbs start their ports on: the operator's preflight where the
-/// adapter host is installed and its socket directory named. It is the same question for the whole
-/// process, asked before the verb's first write. `home` is the one the
-/// verb's sites are pinned by and the adapter host is looked for in.
+/// adapter host is installed and its socket directory given. The same
+/// question serves the whole process, asked before the verb's first write.
+/// `home` is the one the verb's sites are pinned by and the adapter host is
+/// looked for in.
 fn ports_start(home: &Path) {
-    if let Err(why) = preflight(&|name| std::env::var(name).ok(), home) {
+    if let Err(why) = preflight(&tehas_core::features::env_lookup, home) {
         stop(&format!("the adapter is not reachable: {why}"));
     }
 }
@@ -667,7 +671,7 @@ fn finish_ports(
 /// bot's recorded id, its gh the host's own under `bound` and `grace`. The
 /// host's gh takes the factory's token itself: the site is handed a runner
 /// and holds none. The direct maker, which the wiring uses where the adapter
-/// host is not installed, its socket directory is not named, or a test
+/// host is not installed, its socket directory is not given, or a test
 /// keeps the gh stub.
 fn host_site(
     home: &Path,
@@ -1368,6 +1372,20 @@ mod tests {
             why.contains(&format!("{SOCK_DIR} is set but empty")),
             "{why}"
         );
+        // Installed and set to bytes that are no text: a stop with the
+        // named reason, never direct, whatever the read of the variable.
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
+            .to_string_lossy()
+            .into_owned();
+        let Err(why) = preflight(&lookup(&[NAMED, (SOCK_DIR, odd.as_str())]), &home) else {
+            panic!("an installed adapter set to bytes that are no text ran direct");
+        };
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is not readable as text")),
+            "{why}"
+        );
+        assert!(super::OPERATOR.lock().unwrap().is_none());
         // Installed, named and reachable: the operator's site is kept.
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");

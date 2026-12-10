@@ -12,12 +12,14 @@
 //! leaves them (tehasbot loads them), $TEHAS_HOME, and gh, systemctl, curl,
 //! docker and $TEHAS_HOME/libexec/store from the PATH and the home.
 //!
-//! The poll's ports come from the operator's adapter only when the adapter
-//! host is installed and the operator names its socket directory: the
-//! adapter is on, $TEHAS_HOME's libexec directory holds `tehas-adapter`,
-//! where install.sh puts it, and TEHAS_ADAPTER_SOCK_DIR is set. Then they
-//! come over the dispatcher's
-//! own caller socket (console/adapter-api, 10.5): the realm question is
+//! The poll's ports come from the operator's adapter only where the adapter
+//! host is installed and the host's own units give the poll its socket
+//! directory:
+//! the adapter is on and $TEHAS_HOME's libexec directory holds
+//! `tehas-adapter`, where install.sh puts it. This release's units give it
+//! none, so the poll reads GitHub directly, as in 2.0. Where they do, the
+//! ports come over the dispatcher's own caller socket
+//! (console/adapter-api, 10.5): the realm question is
 //! asked on the bare connection before the poll runs, and a host that is
 //! down, silent or unreadable stops the command there. Otherwise, and in a
 //! test or lab build that keeps the gh stub, the poll takes the direct path:
@@ -28,8 +30,8 @@
 //! Exit: poll ends as tehasbot dispatch does; 64 an argument it does not know;
 //! 78 a setting tehas_load always leaves set is not set, state/account-ids
 //! keeps a bot only under its bare name (run console ids record), or the
-//! adapter host is installed, its socket directory is named, and it is
-//! empty or cannot be reached.
+//! adapter host is installed, its socket directory is given, and it is
+//! empty, not readable as text, or cannot be reached.
 //! refresh has its own text and statuses: tehas refresh --help.
 
 use serde_json::{json, Map, Value};
@@ -72,7 +74,18 @@ fn main() {
             std::process::exit(64);
         }
     };
-    let env: Map<String, Value> = std::env::vars().map(|(k, v)| (k, json!(v))).collect();
+    // Read with `vars_os` and skip what is no text: the map is json, and a
+    // setting the poll needs that is set to bytes that are no text then
+    // reads as unset, so the stop above names it (rule 2). No read of the
+    // environment panics on a byte that is no text.
+    let env: Map<String, Value> = std::env::vars_os()
+        .filter_map(|(k, v)| {
+            let (Ok(k), Ok(v)) = (k.into_string(), v.into_string()) else {
+                return None;
+            };
+            Some((k, json!(v)))
+        })
+        .collect();
     let home = env
         .get("TEHAS_HOME")
         .and_then(Value::as_str)
@@ -135,7 +148,7 @@ fn main() {
     // connection now, so a host that is down, silent or unreadable stops the poll
     // before its lock, before any write and before a gh runs, with no
     // request of its own sent and no write handle asked anywhere.
-    if let Err(why) = preflight(&|name| std::env::var(name).ok(), Path::new(&home)) {
+    if let Err(why) = preflight(&tehas_core::features::env_lookup, Path::new(&home)) {
         eprintln!("tehas-dispatch: the adapter is not reachable: {why}");
         std::process::exit(78);
     }
@@ -165,8 +178,9 @@ static OPERATOR: std::sync::OnceLock<std::sync::Arc<dyn tehas_ports::Site>> =
     std::sync::OnceLock::new();
 
 /// Whether the poll takes the operator's adapter host: only where it is
-/// installed and the operator names its socket directory, and otherwise it
-/// reads GitHub directly (`tehas_core::features::adapter_host_in`).
+/// installed and the host's own units give the poll its socket directory, and
+/// otherwise it reads GitHub directly
+/// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
     tehas_core::features::adapter_host_in(lookup, Some(home))
 }
@@ -594,6 +608,19 @@ mod tests {
         };
         assert!(
             why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
+        // Installed and set to bytes that are no text: a stop with the
+        // named reason, never direct, whatever the read of the variable.
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
+            .to_string_lossy()
+            .into_owned();
+        let Err(why) = preflight(&lookup(&[named, (SOCK_DIR, odd.as_str())]), &home) else {
+            panic!("an installed adapter set to bytes that are no text ran direct");
+        };
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is not readable as text")),
             "{why}"
         );
         // Installed and not ready: a directory where nothing listens. The
