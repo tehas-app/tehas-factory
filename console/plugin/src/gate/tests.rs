@@ -3266,3 +3266,17 @@ fn a_view_swapped_in_after_the_check_is_never_served_under_the_old_version() {
     assert_eq!(r.status, 404);
     assert_ne!(r.header("Cache-Control"), Some(IMMUTABLE));
 }
+
+#[test]
+fn a_navigation_to_a_path_with_a_doubled_slash_goes_to_the_installed_version() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    for (t, to) in [
+        ("//sub/", format!("/_v/{V}/sub/")),
+        ("//app.js", format!("/_v/{V}/app.js")),
+    ] {
+        let r = f.gate.answer(&nav(P, t, &c), T0);
+        assert_eq!(r.status, 303, "{t}");
+        assert_eq!(location(&r), format!("https://{P}{to}"), "{t}");
+    }
+}
