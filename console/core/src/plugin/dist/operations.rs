@@ -156,7 +156,10 @@ pub fn read(bytes: &[u8]) -> Result<Operations, String> {
             return say("an operation's text is not empty");
         }
         if !seen.insert(&o.name) {
-            return Err(format!("the operation {} is named twice", o.name));
+            return Err(format!(
+                "the operation {} is named twice",
+                super::super::shown(&o.name, true)
+            ));
         }
     }
     Ok(l)

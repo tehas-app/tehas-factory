@@ -593,7 +593,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         }
         let mut declared = std::collections::BTreeSet::new();
         if let Some(v) = r.variables.iter().find(|v| !declared.insert(&v.name)) {
-            return Err(format!("a route declares the variable {} twice", v.name));
+            return Err(format!(
+                "a route declares the variable {} twice",
+                super::super::shown(&v.name, true)
+            ));
         }
         if let Some(why) = unheld(r) {
             return Err(why.to_string());

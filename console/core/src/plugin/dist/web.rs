@@ -183,7 +183,8 @@ fn tag_attributes(
     for (name, value) in attrs {
         if name.starts_with("on") {
             r.refusals.push(format!(
-                "line {line}: a script written into the page: {name}"
+                "line {line}: a script written into the page: {}",
+                super::super::shown(name, super::super::is_key(name))
             ));
             continue;
         }

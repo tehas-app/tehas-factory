@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_name, params, shown};
+use super::{is_action_id, is_key, is_name, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -401,14 +401,6 @@ fn json_shown(json: String) -> String {
         Ok(Value::Number(_) | Value::Bool(_) | Value::Null) => shown(&json, true),
         _ => shown(&json, false),
     }
-}
-
-/// A key of the manifest's shape: an ASCII letter, then ASCII letters,
-/// digits, `_` and `-`. A refusal shows such a key bare, known or not.
-fn is_key(s: &str) -> bool {
-    s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// The shape of an ask, which a refusal shows bare whether or not it is a
@@ -1038,7 +1030,10 @@ fn read_at(
     let got_name = field("name").and_then(|v| match v.as_str() {
         Some(s) if is_name(s) && s == name => Some(s.to_string()),
         Some(s) if is_name(s) => {
-            out.say(format!("name is {s}, and TEHAS_PLUGINS names it {name}"));
+            out.say(format!(
+                "name is {}, and TEHAS_PLUGINS names it {name}",
+                shown(s, true)
+            ));
             None
         }
         _ => {
@@ -1075,7 +1070,7 @@ fn read_at(
             out.say(format!("read under {named}: not an annex name"));
         } else if PARTS.contains(&annex) {
             out.say(format!(
-                "read under {annex}: {annex} is a part, not an annex"
+                "read under {named}: {named} is a part, not an annex"
             ));
         }
         match numbers(release, 2) {
@@ -1089,8 +1084,9 @@ fn read_at(
                 if let (Some(v), Some(got)) = (&version, field("version")) {
                     if [v.major, v.minor] != r[..] {
                         out.say(format!(
-                            "version {}: not the annex release {release}",
-                            json_shown(got.to_string())
+                            "version {}: not the annex release {}",
+                            json_shown(got.to_string()),
+                            shown(release, true)
                         ));
                     }
                 }
@@ -1155,7 +1151,8 @@ fn read_at(
                         minor: n[1],
                     }),
                     None => out.say(format!(
-                        "requires.{part} {}: not <major>.<minor>, {}",
+                        "requires.{} {}: not <major>.<minor>, {}",
+                        shown(&part, true),
                         json_shown(v.to_string()),
                         numbers_rule()
                     )),
@@ -1444,7 +1441,8 @@ fn schedules(asks: &[String], out: &mut Refusals) {
         for (word, minutes) in every {
             if minutes < 60 {
                 out.say(format!(
-                    "asks: {word}: under the 1h floor of a plugin that asks model"
+                    "asks: {}: under the 1h floor of a plugin that asks model",
+                    shown(word, true)
                 ));
             }
         }
@@ -1493,7 +1491,11 @@ fn actions(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<Action> {
         };
         let ask = format!("action:{id}");
         if !asks.contains(&ask) {
-            out.say(format!("{at}: the action {id} needs the ask {ask}"));
+            out.say(format!(
+                "{at}: the action {} needs the ask {}",
+                shown(id, true),
+                shown(&ask, true)
+            ));
         }
         got.push(Action {
             id: id.to_string(),
@@ -1566,7 +1568,7 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
                 out.say(format!(
                     "{at}.area {}: the group {} is in {}",
                     a.word(),
-                    g.id,
+                    shown(&g.id, true),
                     g.area.word()
                 ));
             }
@@ -1587,18 +1589,25 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
             continue;
         };
         if got.iter().any(|g| g.id == id) {
-            out.say(format!("{at}: the view {id} is there twice"));
+            out.say(format!(
+                "{at}: the view {} is there twice",
+                shown(&id, true)
+            ));
         }
         if let Some(g) = got.iter().find(|g| g.entry == entry) {
             out.say(format!(
                 "{at}: the entry {} is the view {}'s too",
                 shown(&entry, true),
-                g.id
+                shown(&g.id, true)
             ));
         }
         let ask = format!("view:{id}");
         if !asks.contains(&ask) {
-            out.say(format!("{at}: the view {id} needs the ask {ask}"));
+            out.say(format!(
+                "{at}: the view {} needs the ask {}",
+                shown(&id, true),
+                shown(&ask, true)
+            ));
         }
         got.push(View {
             id,
@@ -1677,7 +1686,10 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
             continue;
         };
         if got.iter().any(|(_, g)| g.id == id) {
-            out.say(format!("{at}: the group {id} is there twice"));
+            out.say(format!(
+                "{at}: the group {} is there twice",
+                shown(&id, true)
+            ));
             continue;
         }
         got.push((
@@ -1709,7 +1721,7 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
             Some(p) if p.area != g.area => out.say(format!(
                 "{at}.area {}: the group {} is in {}",
                 g.area.word(),
-                p.id,
+                shown(&p.id, true),
                 p.area.word()
             )),
             Some(_) => {}
@@ -2054,7 +2066,7 @@ fn realms(words: &[String], out: &mut Refusals) -> Option<Vec<Realm>> {
     for w in words {
         match REALMS.iter().find(|(word, _)| word == w) {
             Some((_, r)) if got.contains(r) => {
-                out.say(format!("adapter.realms: {w} is named twice"));
+                out.say(format!("adapter.realms: {} is named twice", shown(w, true)));
                 whole = false;
             }
             Some((_, r)) => got.push(*r),
@@ -2062,7 +2074,8 @@ fn realms(words: &[String], out: &mut Refusals) -> Option<Vec<Realm>> {
                 let (last, rest) = REALMS.split_last().expect("a realm");
                 let rest: Vec<&str> = rest.iter().map(|(word, _)| *word).collect();
                 out.say(format!(
-                    "adapter.realms: {w} is no realm: expected {} or {}",
+                    "adapter.realms: {} is no realm: expected {} or {}",
+                    shown(w, true),
                     rest.join(", "),
                     last.0
                 ));
@@ -5673,6 +5686,51 @@ mod tests {
                     got.push(format!("{what}: no mark of a cut: {e}"))
                 }
                 Some(_) => {}
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// A value that passed its grammar but is longer than the cut is
+    /// quoted and cut too, so no copy prints past the bound.
+    #[test]
+    fn a_checked_value_longer_than_the_cut_is_quoted_and_cut() {
+        let realm = "a".repeat(64);
+        let cases = [
+            (
+                "every: 62 zeros and 5m",
+                "is written",
+                plain_errs(&set(
+                    &bare(),
+                    "asks",
+                    json!(["product", format!("every:{}5m", "0".repeat(62))]),
+                )),
+            ),
+            (
+                "a realm of 64 letters",
+                "is no realm",
+                plain_errs(&set(
+                    &adapter(),
+                    "adapter",
+                    json!({
+                    "world": world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+                    "realms": ["code-host", realm], "ports": ["p"], "credential": "github"}),
+                )),
+            ),
+        ];
+        let mut got = Vec::new();
+        for (what, needle, why) in &cases {
+            let Some(e) = why.iter().find(|e| e.contains(needle)) else {
+                got.push(format!("{what}: no reason, of {why:?}"));
+                continue;
+            };
+            let longest = e
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            if longest > super::super::SHOWN_MAX || !e.contains("…\"") {
+                got.push(format!("{what}: {e}"));
             }
         }
         assert!(got.is_empty(), "{got:#?}");

@@ -538,16 +538,20 @@ fn validate_list(list: &VettedList) -> Result<(), String> {
     if time::from_iso(&list.expires).is_none() {
         return Err(format!(
             "the list's expires is not an ISO 8601 moment: {}",
-            list.expires
+            super::shown(&list.expires, false)
         ));
     }
     let mut names: Vec<&str> = Vec::with_capacity(list.plugins.len());
     for p in &list.plugins {
         if !is_plugin_name(&p.name) {
-            return Err(format!("the plugin name is not a word: {}", p.name));
+            return Err(format!(
+                "the plugin name is not a word: {}",
+                super::shown(&p.name, false)
+            ));
         }
+        let name = super::shown(&p.name, true);
         if names.contains(&p.name.as_str()) {
-            return Err(format!("the plugin {} is listed twice", p.name));
+            return Err(format!("the plugin {name} is listed twice"));
         }
         names.push(&p.name);
         match (p.state, &p.vetted) {
@@ -555,8 +559,7 @@ fn validate_list(list: &VettedList) -> Result<(), String> {
             (Word::Vetted | Word::Revoked, Some(e)) => {
                 if e.state != p.state {
                     return Err(format!(
-                        "the plugin {} says {} and its entry says {}",
-                        p.name,
+                        "the plugin {name} says {} and its entry says {}",
                         word_str(p.state),
                         word_str(e.state)
                     ));
@@ -566,12 +569,11 @@ fn validate_list(list: &VettedList) -> Result<(), String> {
             (state, other) => {
                 return Err(if other.is_some() {
                     format!(
-                        "the plugin {} carries an entry while {}",
-                        p.name,
+                        "the plugin {name} carries an entry while {}",
                         word_str(state)
                     )
                 } else {
-                    format!("the plugin {} is {} with no entry", p.name, word_str(state))
+                    format!("the plugin {name} is {} with no entry", word_str(state))
                 });
             }
         }
@@ -589,11 +591,17 @@ fn word_str(w: Word) -> &'static str {
 }
 
 fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
-    let named = |what: &str, v: &str| format!("the plugin {plugin}'s entry names no {what}: {v}");
+    let plugin = super::shown(plugin, true);
+    let named = |what: &str, v: &str| {
+        format!(
+            "the plugin {plugin}'s entry names no {what}: {}",
+            super::shown(v, false)
+        )
+    };
     if !is_repo(&e.repo) {
         return Err(format!(
             "the plugin {plugin}'s entry's repo is not owner and name: {}",
-            e.repo
+            super::shown(&e.repo, false)
         ));
     }
     if !is_commit(&e.commit) {
@@ -610,7 +618,7 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
     let policy = Policy::parse(&e.policy).ok_or_else(|| {
         format!(
             "the plugin {plugin}'s policy is not a world and version: {}",
-            e.policy
+            super::shown(&e.policy, false)
         )
     })?;
     let adapter = policy.world == WORLD_ADAPTER;
@@ -651,14 +659,16 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
     for (lib, v) in &e.vendor {
         if lib.is_empty() || v.version.is_empty() || !is_hex_shape(&v.upstream) || !v.matches {
             return Err(format!(
-                "the plugin {plugin}'s library {lib} is not one the audit matched upstream"
+                "the plugin {plugin}'s library {} is not one the audit matched upstream",
+                super::shown(lib, false)
             ));
         }
     }
     for (name, w) in &e.wasm {
         if name.is_empty() || !is_sha256(&w.sha256) || !w.rebuilt {
             return Err(format!(
-                "the plugin {plugin}'s module {name} is not hashed and rebuilt"
+                "the plugin {plugin}'s module {} is not hashed and rebuilt",
+                super::shown(name, false)
             ));
         }
     }
@@ -668,13 +678,13 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
     if e.tests != "passed" {
         return Err(format!(
             "the plugin {plugin}'s tests did not pass: {}",
-            e.tests
+            super::shown(&e.tests, false)
         ));
     }
     if time::from_iso(&e.at).is_none() {
         return Err(format!(
             "the plugin {plugin}'s entry has no time it was made at: {}",
-            e.at
+            super::shown(&e.at, false)
         ));
     }
     if e.by.is_empty() {
@@ -713,12 +723,15 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
     }
     for d in &d.entries {
         if !is_plugin_name(&d.plugin) {
-            return Err(format!("a default entry names no plugin: {}", d.plugin));
+            return Err(format!(
+                "a default entry names no plugin: {}",
+                super::shown(&d.plugin, false)
+            ));
         }
         if d.list_serial < 1 {
             return Err(format!(
                 "the default entry of {} names no list serial",
-                d.plugin
+                super::shown(&d.plugin, true)
             ));
         }
         validate_entry(&d.plugin, &d.entry)?;
@@ -1295,19 +1308,19 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
             if !is_repository_id(&p.repo_id) {
                 return Err(at(format!(
                     "the plugin {}'s repo_id is no repository id",
-                    p.name
+                    super::shown(&p.name, true)
                 )));
             }
             if !is_hex(&p.commit, 40) {
                 return Err(at(format!(
                     "the plugin {}'s commit is not 40 hex digits",
-                    p.name
+                    super::shown(&p.name, true)
                 )));
             }
             if !is_hex(&p.package_sha256, 64) {
                 return Err(at(format!(
                     "the plugin {}'s package_sha256 is not a sha256",
-                    p.name
+                    super::shown(&p.name, true)
                 )));
             }
         }
@@ -1383,8 +1396,9 @@ impl Blessing {
             }
             if !is_repository_id(line) {
                 return Err(format!(
-                    "the blessed list's line {} is no repository id: {line}",
-                    n + 1
+                    "the blessed list's line {} is no repository id: {}",
+                    n + 1,
+                    super::shown(line, false)
                 ));
             }
             ids.insert(line.to_string());

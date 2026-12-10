@@ -362,7 +362,8 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         let len = bytes.len() as u64;
         if !plain_name(path) {
             out.push(format!(
-                "{path}: a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"
+                "{}: a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part",
+                super::shown(path, false)
             ));
             continue;
         }
@@ -1285,7 +1286,12 @@ mod tests {
             ("dist/\u{e4}.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
         ] {
             let got = with(ok.clone(), path, b"x".to_vec());
-            assert_eq!(refused(&m, &got), [format!("{path}: {why}")], "{path}");
+            let at = if why.starts_with("a name vetting") {
+                super::super::shown(path, false)
+            } else {
+                path.to_string()
+            };
+            assert_eq!(refused(&m, &got), [format!("{at}: {why}")], "{path}");
         }
     }
 
@@ -1931,7 +1937,7 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                format!("dist/view/%2e%2e/%2e%2e/y.js: {name}"),
+                format!("\"dist/view/%2e%2e/%2e%2e/y.js\": {name}"),
                 "dist/view/index.html: line 1: loads ./%2e%2e/%2e%2e/y.js, outside dist/"
                     .to_string(),
             ]

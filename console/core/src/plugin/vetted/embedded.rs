@@ -217,14 +217,15 @@ impl Blessing {
         }
         let Some(root) = package.roots.iter().find(|r| r.name == plugin) else {
             return Err(format!(
-                "the annex package of {} delivered no plugin {plugin}",
-                package.annex
+                "the annex package of {} delivered no plugin {}",
+                shown(&package.annex, true),
+                shown(plugin, true)
             ));
         };
         let Some(entry) = self.vouched.get(&package.annex) else {
             return Err(format!(
                 "industry vouches for no release of the annex {}",
-                package.annex
+                shown(&package.annex, true)
             ));
         };
         vouches(entry, package, root)?;
@@ -249,11 +250,11 @@ impl Blessing {
 /// entry, so the record of that name is the only one that could match.
 /// Err names the first part that differs, so a refusal says its reason.
 fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String> {
-    let annex = &package.annex;
+    let annex = shown(&package.annex, true);
     if entry.annex != package.annex {
         return Err(format!(
             "industry's vouch names the annex {} and not {annex}",
-            entry.annex
+            shown(&entry.annex, true)
         ));
     }
     if entry.tag != package.tag
@@ -262,7 +263,8 @@ fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String
         return Err(format!(
             "industry vouches for the annex {annex} at the tag {}, and the package is of \
              the tag {}",
-            entry.tag, package.tag
+            shown(&entry.tag, true),
+            shown(&package.tag, true)
         ));
     }
     if entry.key_sha256 != package.key_sha256 {
@@ -274,7 +276,7 @@ fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String
     let Some(record) = entry.plugins.iter().find(|p| p.name == root.name) else {
         return Err(format!(
             "industry's vouch for the annex {annex} has no record of the plugin {}",
-            root.name
+            shown(&root.name, true)
         ));
     };
     for (field, vouched, found) in [
@@ -289,7 +291,7 @@ fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String
         if vouched != found {
             return Err(format!(
                 "the plugin {}'s {field} differs from industry's vouch for the annex {annex}",
-                root.name
+                shown(&root.name, true)
             ));
         }
     }

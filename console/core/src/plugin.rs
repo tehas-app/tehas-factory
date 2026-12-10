@@ -49,6 +49,14 @@ fn shown(text: &str, plain: bool) -> String {
     quoted(text, Keep::Head)
 }
 
+/// A key of a file's shape: an ASCII letter, then ASCII letters, digits,
+/// `_` and `-`. A refusal shows such a key bare, known or not.
+fn is_key(s: &str) -> bool {
+    s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// `text` quoted, as [`cut`] prints the part `keep` names.
 fn quoted(text: &str, keep: Keep) -> String {
     format!("\"{}\"", cut(text, keep))

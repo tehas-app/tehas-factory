@@ -216,7 +216,10 @@ fn every(v: &str) -> Result<u32, String> {
         format!("{minutes}m")
     };
     if one != v {
-        return Err(format!("every: {v} is written every:{one}"));
+        return Err(format!(
+            "every: {} is written every:{one}",
+            super::shown(v, true)
+        ));
     }
     Ok(minutes as u32)
 }
@@ -242,7 +245,10 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
                 ));
             };
             if item.contains('-') && a >= b {
-                return Err(format!("clock: the range {item} does not run forward"));
+                return Err(format!(
+                    "clock: the range {} does not run forward",
+                    super::shown(item, true)
+                ));
             }
             for (d, name) in DAYS.iter().enumerate().take(b + 1).skip(a) {
                 if set & (1 << d) != 0 {
@@ -266,7 +272,7 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
             )
         })?;
         if minutes.contains(&m) {
-            return Err(format!("clock: {t} is named twice"));
+            return Err(format!("clock: {} is named twice", super::shown(t, true)));
         }
         minutes.push(m);
     }
@@ -318,7 +324,10 @@ pub fn frame_pages(words: &[&str], domain: &str) -> Result<Vec<FramePage>, Strin
     for word in words.iter().filter(|w| w.starts_with("frame:")) {
         let page = frame_page(word, domain)?;
         if out.iter().any(|p| p.id == page.id) {
-            return Err(format!("frame:{} is granted twice", page.id));
+            return Err(format!(
+                "frame:{} is granted twice",
+                super::shown(&page.id, true)
+            ));
         }
         out.push(page);
     }
@@ -339,12 +348,19 @@ pub fn frame_page(word: &str, domain: &str) -> Result<FramePage, String> {
         .strip_prefix("frame:")
         .and_then(|rest| rest.split_once('='))
     else {
-        return Err(format!("{word}: expected frame:<id>=<url>"));
+        return Err(format!(
+            "{}: expected frame:<id>=<url>",
+            super::shown(word, false)
+        ));
     };
     if !super::is_action_id(id) {
-        return Err(format!("{word}: the id is 1 to 16 characters of a-z and -"));
+        return Err(format!(
+            "{}: the id is 1 to 16 characters of a-z and -",
+            super::shown(word, false)
+        ));
     }
-    let origin = frame_origin(url, domain).map_err(|why| format!("frame:{id}: {why}"))?;
+    let origin = frame_origin(url, domain)
+        .map_err(|why| format!("frame:{}: {why}", super::shown(id, true)))?;
     Ok(FramePage {
         id: id.to_string(),
         url: url.to_string(),

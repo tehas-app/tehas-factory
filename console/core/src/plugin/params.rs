@@ -191,9 +191,9 @@ fn order(v: &Number, bound: &Number) -> Option<Ordering> {
 
 fn fits(v: &Value, s: &Value, path: &str) -> Result<(), String> {
     let at = if path.is_empty() {
-        "the arguments"
+        "the arguments".to_string()
     } else {
-        path
+        super::quoted(path, super::Keep::Tail)
     };
     let Some(s) = s.as_object() else {
         return Err(format!("{at}: the schema is not an object"));
@@ -204,7 +204,12 @@ fn fits(v: &Value, s: &Value, path: &str) -> Result<(), String> {
         return Err(format!("{at}: expected {}", admits.join(" or ")));
     }
     if s.get("const").is_some_and(|c| c != v) {
-        return Err(format!("{at}: expected {}", s["const"]));
+        let c = &s["const"];
+        let plain = c.is_number() || c.is_boolean() || c.is_null();
+        return Err(format!(
+            "{at}: expected {}",
+            super::shown(&c.to_string(), plain)
+        ));
     }
     if let Some(Value::Array(words)) = s.get("enum") {
         if !words.contains(v) {
@@ -270,14 +275,16 @@ fn fits(v: &Value, s: &Value, path: &str) -> Result<(), String> {
                 .filter_map(Value::as_str)
                 .find(|k| !m.contains_key(*k))
             {
-                return Err(format!("{at}: {k} is missing"));
+                return Err(format!("{at}: {} is missing", super::shown(k, false)));
             }
         }
         let open = s.get("additionalProperties") != Some(&Value::Bool(false));
         for (k, x) in m {
             match props.and_then(|p| p.get(k)) {
                 Some(sub) => fits(x, sub, &below(path, k))?,
-                None if !open => return Err(format!("{at}: {k} is no parameter")),
+                None if !open => {
+                    return Err(format!("{at}: {} is no parameter", super::shown(k, false)))
+                }
                 None => {}
             }
         }
@@ -475,32 +482,38 @@ mod tests {
         let s = every_keyword();
         let cases = [
             (json!([]), "the arguments: expected object"),
-            (json!({}), "the arguments: q is missing"),
+            (json!({}), "the arguments: \"q\" is missing"),
             (
                 json!({"q": "x", "other": 1}),
-                "the arguments: other is no parameter",
+                "the arguments: \"other\" is no parameter",
             ),
-            (json!({"q": 1}), "q: expected string"),
-            (json!({"q": ""}), "q: under 1 characters"),
-            (json!({"q": "x".repeat(21)}), "q: over 20 characters"),
-            (json!({"q": "x", "tags": []}), "tags: under 1 items"),
+            (json!({"q": 1}), "\"q\": expected string"),
+            (json!({"q": ""}), "\"q\": under 1 characters"),
+            (json!({"q": "x".repeat(21)}), "\"q\": over 20 characters"),
+            (json!({"q": "x", "tags": []}), "\"tags\": under 1 items"),
             (
                 json!({"q": "x", "tags": ["api", "api", "ops", "ops"]}),
-                "tags: over 3 items",
+                "\"tags\": over 3 items",
             ),
             (
                 json!({"q": "x", "tags": ["dev"]}),
-                "tags[0]: expected one of the schema's enum",
+                "\"tags[0]\": expected one of the schema's enum",
             ),
-            (json!({"q": "x", "limit": 0}), "limit: under 1"),
-            (json!({"q": "x", "limit": 11}), "limit: over 10"),
-            (json!({"q": "x", "limit": 1.5}), "limit: expected integer"),
+            (json!({"q": "x", "limit": 0}), "\"limit\": under 1"),
+            (json!({"q": "x", "limit": 11}), "\"limit\": over 10"),
+            (
+                json!({"q": "x", "limit": 1.5}),
+                "\"limit\": expected integer",
+            ),
             (
                 json!({"q": "x", "score": "1"}),
-                "score: expected number or null",
+                "\"score\": expected number or null",
             ),
-            (json!({"q": "x", "exact": "yes"}), "exact: expected boolean"),
-            (json!({"q": "x", "v": 2}), "v: expected 1"),
+            (
+                json!({"q": "x", "exact": "yes"}),
+                "\"exact\": expected boolean",
+            ),
+            (json!({"q": "x", "v": 2}), "\"v\": expected 1"),
         ];
         for (args, why) in cases {
             assert_eq!(check(&args, &s), Err(why.to_string()), "{args}");
@@ -528,7 +541,7 @@ mod tests {
             let s = json!({"type": "object", "properties": {"n": {"type": "integer", bound: b}}});
             assert_eq!(
                 check(&json!({"n": v}), &s),
-                Err(format!("n: {word} {b}")),
+                Err(format!("\"n\": {word} {b}")),
                 "{v}"
             );
             assert_eq!(check(&json!({"n": b}), &s), Ok(()), "{b}");
