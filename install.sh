@@ -267,7 +267,7 @@ cargo_build() {
   args+=(--quiet --manifest-path "$root/console/Cargo.toml" --target-dir "$target" ${triple:+--target "$triple"} -p "$1")
   build_cmd="cargo ${args[*]}"
   out=$(timeout "$build_timeout" env "${hidden[@]}" CARGO_ENCODED_RUSTFLAGS= CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false TEHAS_LAB_BUILD="$lab" \
-    cargo "${args[@]}" 2>&1) && rc=0 || rc=$?
+    ${triple:+"CC_x86_64_unknown_linux_musl=$CC_x86_64_unknown_linux_musl"} cargo "${args[@]}" 2>&1) && rc=0 || rc=$?
 }
 # cache_miss <cargo's words>: true when one line is cargo's own report that a
 # crate it needs is not in its cache.
@@ -351,6 +351,12 @@ build_program() {
   triple=$(program_triple "$prog")
   built=$target/${triple:+$triple/}release/$prog
   [ "${2:-}" = keep ] || rm -f "$built"
+  # The static MCP server reaches wasmtime, whose build compiles C with musl's
+  # compiler: without one cargo would stop deep in a build script.
+  if [ -n "$triple" ] && ! command -v "${CC_x86_64_unknown_linux_musl:=musl-gcc}" >/dev/null; then
+    echo "tehas: $(program_label "$prog") is built static and compiles C, which needs $CC_x86_64_unknown_linux_musl: install musl-tools; nothing was installed" >&2
+    exit 1
+  fi
   cargo_build "$prog" offline
   offline_out=$out
   if [ "$rc" != 0 ] && cache_miss "$out"; then
