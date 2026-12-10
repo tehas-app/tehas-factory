@@ -182,6 +182,7 @@ fn facts(kit: bool) -> Facts {
         actions: vec!["refresh".to_string()],
         paths: vec![("/".to_string(), true)],
         keep: kit,
+        version: None,
     }
 }
 
@@ -214,7 +215,11 @@ fn fixture_of(
     std::fs::create_dir_all(kit.join("vendor")).unwrap();
     std::fs::write(
         kit.join("MANIFEST"),
-        "kit 1\nfile aa 3 press.js\nfile bb 3 vendor/solid.js\nfile cc 3 vendor/solid.d.ts\n",
+        format!(
+            "kit 1\nfile {} 3 press.js\nfile {} 3 vendor/solid.js\nfile cc 3 vendor/solid.d.ts\n",
+            tehas_core::sum::sha256_hex(b"p()"),
+            tehas_core::sum::sha256_hex(b"s()")
+        ),
     )
     .unwrap();
     std::fs::write(kit.join("press.js"), "p()").unwrap();
@@ -252,9 +257,20 @@ fn of(doc: &[u8], dashboard: &str) -> Result<String, csp::Refused> {
 }
 
 /// The policies of the fixture's view kept, as a refresh keeps them when
-/// it swaps the view in.
+/// it swaps the view in: into a `_tehas` made new, the stamps a case wrote
+/// put back after.
 fn swap(f: &Fix) {
-    csp::keep(&f.dir.join("plugins/floorplan/view"), KIT_MAP).unwrap();
+    let view = f.dir.join("plugins/floorplan/view");
+    let own = view.join("_tehas");
+    let stamps: Vec<_> = ["commit", "version"]
+        .into_iter()
+        .filter_map(|s| Some((own.join(s), std::fs::read(own.join(s)).ok()?)))
+        .collect();
+    let _ = std::fs::remove_dir_all(&own);
+    csp::keep(&view, KIT_MAP).unwrap();
+    for (at, bytes) in stamps {
+        std::fs::write(at, bytes).unwrap();
+    }
 }
 
 fn fixture() -> Fix {
@@ -303,6 +319,21 @@ fn set(r: &Response, name: &str) -> Option<String> {
         .filter_map(|(_, v)| v.strip_prefix(&format!("{name}=")))
         .map(|v| v.split(';').next().unwrap().to_string())
         .next()
+}
+
+/// The answer to `req`, after the gate's own redirect on the same name.
+fn follow(f: &Fix, req: &Request) -> Response {
+    let r = f.gate.answer(req, T0);
+    let host = req.one("Host").unwrap().unwrap().to_string();
+    let own = format!("https://{host}");
+    match location(&r).strip_prefix(&own) {
+        Some(to) if r.status == 303 => {
+            let mut next = req.clone();
+            next.target = to.to_string();
+            f.gate.answer(&next, T0)
+        }
+        _ => r,
+    }
 }
 
 fn location(r: &Response) -> String {
@@ -1700,6 +1731,7 @@ fn a_plugin_is_granted_by_its_manifest_and_its_grants_line() {
             actions: vec!["refresh".into()],
             paths: Vec::new(),
             keep: false,
+            version: None,
         }
     );
     // Another commit's grants grant nothing.
@@ -1912,7 +1944,8 @@ fn a_view_is_served_only_when_it_was_made_at_the_pin() {
         f.gate.answer(&nav(P, "/map/app.js", &c_cookie), T0).status,
         404
     );
-    // A refresh at D swaps its view in; state.json is as it was.
+    // A refresh at D swaps its view in; state.json is as it was. It wrote
+    // no version, so the view is served at its plain paths.
     std::fs::write(&stamp, format!("{d}\n")).unwrap();
     assert_eq!(f.gate.answer(&nav(P, "/map/", &c_cookie), T0).status, 200);
     // The record itself is the gate's path, never served.
@@ -1957,7 +1990,7 @@ fn the_gate_holds_a_plugin_its_enablement_does_not_read_as_enabled() {
     std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
     std::fs::write(&stamp, format!("{d}\n")).unwrap();
     let hold = |f: &Fix, want: u16| {
-        assert_eq!(f.gate.answer(&nav(P, "/map/", &cookie), T0).status, want);
+        assert_eq!(follow(f, &nav(P, "/map/", &cookie)).status, want);
     };
     let enablement = f.dir.join("plugins/floorplan/enablement.json");
     // No record at all: the gate has nothing to read the plugin as, and
@@ -2376,11 +2409,13 @@ fn a_page_of_a_2_x_view_gets_the_kit_s_import_map_named_in_its_policy() {
     let mut r = f.gate.answer(&nav(P, "/sub/", &c), T0);
     assert_eq!(r.status, 200);
     let policy = r.header("Content-Security-Policy").unwrap().to_string();
+    let m = kit_map(&kit_now(&f));
     assert_eq!(
         String::from_utf8(r.bytes()).unwrap(),
-        format!("{}<p>sub</p>", map_block())
+        format!("<script type=\"importmap\">{m}</script><p>sub</p>")
     );
-    assert!(policy.contains(&csp::hash(KIT_MAP.as_bytes())), "{policy}");
+    assert!(policy.contains(&csp::hash(m.as_bytes())), "{policy}");
+    assert!(!policy.contains(&csp::hash(KIT_MAP.as_bytes())), "{policy}");
     // The kit is served to a 2.x view, which has no `ui` to ask for it.
     let mut kit = f.gate.answer(&fetch(P, "/_kit/vendor/solid.js", &c), T0);
     assert_eq!(kit.status, 200);
@@ -2552,14 +2587,14 @@ fn a_page_is_served_with_the_policy_kept_for_its_bytes() {
     swap(&f);
     let mut r = f.gate.answer(&nav(P, "/sub/a.html", &c), T0);
     let policy = r.header("Content-Security-Policy").unwrap().to_string();
-    for block in [&b"p{}"[..], b"go()", KIT_MAP.as_bytes()] {
+    let m = kit_map(&kit_now(&f));
+    for block in [&b"p{}"[..], b"go()", m.as_bytes()] {
         assert!(policy.contains(&csp::hash(block)), "{policy}");
     }
     assert_eq!(
         String::from_utf8(r.bytes()).unwrap(),
         format!(
-            "<!doctype html><head>{}<style>p{{}}</style><script>go()</script>",
-            map_block()
+            "<!doctype html><head><script type=\"importmap\">{m}</script><style>p{{}}</style><script>go()</script>"
         )
     );
     // The bytes change after the swap: no record is of them.
@@ -2587,6 +2622,11 @@ fn a_page_is_served_with_the_policy_kept_for_its_bytes() {
     assert!(!text.contains("leak"), "{text}");
 }
 
+/// How many policy records keep says it wrote.
+fn records(wrote: &std::collections::BTreeMap<String, Option<String>>) -> usize {
+    wrote.keys().filter(|k| k.starts_with("policy/")).count()
+}
+
 /// A refresh keeps the policy of a page of at most 512 KiB and reads a
 /// larger one not at all, and reads at most 16 MiB of pages in all, each
 /// file once and the same bytes worked once: past that, the rest get no
@@ -2601,7 +2641,10 @@ fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
     std::fs::create_dir_all(&one).unwrap();
     std::fs::write(one.join("a.html"), page('a', 100)).unwrap();
     let before = csp::reads();
-    assert_eq!(csp::keep_within(&one, KIT_MAP, 100, 250).unwrap(), 1);
+    assert_eq!(
+        records(&csp::keep_within(&one, KIT_MAP, 100, 250).unwrap()),
+        1
+    );
     let per = csp::reads() - before;
     assert!(per > 0);
 
@@ -2618,7 +2661,10 @@ fn a_refresh_keeps_pages_to_their_caps_each_read_once() {
     }
     std::fs::write(view.join("big.js"), "x".repeat(1000)).unwrap();
     let before = csp::reads();
-    assert_eq!(csp::keep_within(&view, KIT_MAP, 100, 250).unwrap(), 1);
+    assert_eq!(
+        records(&csp::keep_within(&view, KIT_MAP, 100, 250).unwrap()),
+        1
+    );
     // a.html is worked; b.html, past 100 bytes, is not read; c.html, of
     // a.html's bytes, is read and not worked again; d/e.html would pass
     // 250 bytes, so it and d/f.html get no record.
@@ -2759,5 +2805,680 @@ fn a_kept_record_of_another_shape_is_no_record() {
     ] {
         std::fs::write(&file, bad).unwrap();
         assert_eq!(csp::kept(&dir, doc), None, "{bad:?}");
+    }
+}
+
+// --- Versioned paths ------------------------------------------------------
+
+/// The version of the fixtures' plugin, which their catalog says.
+const V: &str = "0123456789abcdef";
+
+/// The version of the kit the fixture installed now.
+fn kit_now(f: &Fix) -> String {
+    kit_version(&std::fs::read(f.dir.join("fun/kit/MANIFEST")).unwrap())
+}
+
+/// The fixture with `floorplan` at the version [`V`], its view `/` and a
+/// 2.x view `/sub/`.
+fn fixture_v() -> Fix {
+    let mut books = HashMap::new();
+    let mut f = facts(true);
+    f.paths = vec![("/".to_string(), true), ("/sub/".to_string(), true)];
+    f.version = Some(V.to_string());
+    books.insert("floorplan".to_string(), f);
+    books.insert("specs".to_string(), facts(false));
+    fixture_of(Level::Write, DOMAIN, false, TestDir::new("gate-v"), |_| {
+        Box::new(Books(books))
+    })
+}
+
+#[test]
+fn a_file_at_the_installed_version_is_served_for_good() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    let mut r = f.gate.answer(&fetch(P, &format!("/_v/{V}/app.js"), &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.bytes(), b"console.log(1)".to_vec());
+    assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE));
+    assert_eq!(
+        r.header("Cache-Control"),
+        Some("private, max-age=31536000, immutable")
+    );
+    assert_eq!(r.header("Vary"), Some("Cookie"));
+}
+
+#[test]
+fn a_page_at_the_installed_version_is_served_and_not_kept() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    let mut r = f.gate.answer(&nav(P, &format!("/_v/{V}/"), &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.bytes(), b"<!doctype html><p>map</p>".to_vec());
+    assert_eq!(r.header("Cache-Control"), Some("private, no-store"));
+    assert!(r.header("ETag").is_none());
+}
+
+#[test]
+fn a_path_of_another_version_is_refused_and_never_served() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    for t in [
+        "/_v/fedcba9876543210/app.js",
+        "/_v/fedcba9876543210/",
+        "/_v/fedcba9876543210/sub/",
+    ] {
+        let mut r = f.gate.answer(&fetch(P, t, &c), T0);
+        assert_eq!(r.status, 404, "{t}");
+        assert_eq!(r.header("Cache-Control"), Some("private, no-store"), "{t}");
+        let body = String::from_utf8(r.bytes()).unwrap();
+        assert!(body.contains("This version is gone"), "{t}: {body}");
+        assert!(!body.contains("console.log"), "{t}");
+    }
+    // Without a version installed, no version's path serves.
+    let g = fixture();
+    let d = sign_in(&g, P, T0);
+    let r = g.gate.answer(&fetch(P, &format!("/_v/{V}/app.js"), &d), T0);
+    assert_eq!(r.status, 404);
+}
+
+#[test]
+fn a_plain_path_is_still_served_and_never_kept() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    let mut r = f.gate.answer(&fetch(P, "/app.js", &c), T0);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.bytes(), b"console.log(1)".to_vec());
+    assert_eq!(r.header("Cache-Control"), Some("private, no-store"));
+    let k = f.gate.answer(&fetch(P, "/_kit/vendor/solid.js", &c), T0);
+    assert_eq!(k.status, 200);
+    assert_eq!(k.header("Cache-Control"), Some("private, no-store"));
+}
+
+#[test]
+fn a_navigation_to_a_plain_path_goes_to_the_installed_version() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    for (t, to) in [
+        ("/", format!("/_v/{V}/")),
+        ("/sub/", format!("/_v/{V}/sub/")),
+        ("/sub/index.html", format!("/_v/{V}/sub/index.html")),
+        ("/sub/?a=1&b=2", format!("/_v/{V}/sub/?a=1&b=2")),
+        ("/a%20b.html", format!("/_v/{V}/a%20b.html")),
+    ] {
+        let r = f.gate.answer(&nav(P, t, &c), T0);
+        assert_eq!(r.status, 303, "{t}");
+        assert_eq!(location(&r), format!("https://{P}{to}"), "{t}");
+        assert_eq!(r.header("Cache-Control"), Some("private, no-store"), "{t}");
+    }
+    // The page at the version's path: its relative URLs are of the version.
+    let r = f.gate.answer(&nav(P, &format!("/_v/{V}/sub/"), &c), T0);
+    assert_eq!(r.status, 200);
+    // No session: the sign-in page, and its way back is the plain path, so
+    // a stale version's link signs in to the installed one.
+    let r = f.gate.answer(&nav(P, "/_v/fedcba9876543210/sub/", ""), T0);
+    assert_eq!(r.status, 200);
+    let mut r = r;
+    let page = String::from_utf8(r.bytes()).unwrap();
+    assert!(page.contains("back=%2Fsub%2F\""), "{page}");
+    assert_eq!(
+        path::back("/_v/fedcba9876543210/sub/").as_deref(),
+        Some("/sub/")
+    );
+    // A view with no version installed is served at its plain path.
+    let g = fixture();
+    let d = sign_in(&g, P, T0);
+    assert_eq!(g.gate.answer(&nav(P, "/", &d), T0).status, 200);
+}
+
+#[test]
+fn a_climb_out_of_a_version_s_path_is_refused() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    for t in [
+        format!("/_v/{V}/../app.js"),
+        format!("/_v/{V}/%2e%2e/app.js"),
+        format!("/_v/{V}/%2E%2E/app.js"),
+        format!("/_v/{V}/..%2fapp.js"),
+        format!("/_v/{V}/..%5capp.js"),
+        format!("/_v/{V}/%2e%2e%2fapp.js"),
+        format!("/_v/{V}/sub/../../app.js"),
+        format!("/_v/{V}/_tehas/commit"),
+        format!("/_v/{V}/_session"),
+        format!("/_v/{}/app.js", V.to_uppercase()),
+        "/_v/0123/app.js".to_string(),
+        format!("/_kit/_v/{V}/../../app.js"),
+    ] {
+        let r = f.gate.answer(&fetch(P, &t, &c), T0);
+        assert_ne!(r.status, 200, "{t}");
+        assert_ne!(r.header("Cache-Control"), Some(IMMUTABLE), "{t}");
+    }
+}
+
+#[test]
+fn the_import_map_names_the_kit_at_its_version() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    let kv = kit_now(&f);
+    let mut r = f.gate.answer(&nav(P, &format!("/_v/{V}/sub/"), &c), T0);
+    assert_eq!(r.status, 200);
+    let page = String::from_utf8(r.bytes()).unwrap();
+    let want = format!("\"solid-js\":\"/_kit/_v/{kv}/vendor/solid.js\"");
+    assert!(page.contains(&want), "{page}");
+    let to = format!("/_kit/_v/{kv}/vendor/solid.js");
+    assert_eq!(
+        path::route(&path::normalise(&to).unwrap()),
+        Route::KitAt(kv.clone(), "vendor/solid.js".to_string())
+    );
+    let mut k = f.gate.answer(&fetch(P, &to, &c), T0);
+    assert_eq!(k.status, 200);
+    assert_eq!(k.bytes(), b"s()".to_vec());
+    assert_eq!(k.header("Cache-Control"), Some(IMMUTABLE));
+    // An update of the kit moves its version; the old one is gone.
+    std::fs::write(
+        f.dir.join("fun/kit/MANIFEST"),
+        "kit 1\nfile ee 3 press.js\nfile bb 3 vendor/solid.js\n",
+    )
+    .unwrap();
+    assert_ne!(kit_now(&f), kv);
+    let gone = f.gate.answer(&fetch(P, &to, &c), T0);
+    assert_eq!(gone.status, 404);
+    let mut r = f.gate.answer(&nav(P, &format!("/_v/{V}/sub/"), &c), T0);
+    let page = String::from_utf8(r.bytes()).unwrap();
+    assert!(
+        page.contains(&format!("/_kit/_v/{}/", kit_now(&f))),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_kit_s_version_is_the_start_of_its_manifest_s_sha256() {
+    let v = kit_version(b"kit 1\n");
+    assert!(path::is_version(&v), "{v}");
+    assert_eq!(v, tehas_core::sum::sha256_hex(b"kit 1\n")[..16]);
+}
+
+// --- Versions of the view's contents ---------------------------------------
+
+/// `floorplan` installed and pinned at a commit whose manifest has the 2.x
+/// view `map`, with no view yet, and the commit.
+fn fixture_pinned(name: &str) -> (Fix, String) {
+    let dir = TestDir::new(name);
+    let d = plugin_repo(&dir, &["Floorplan"]).remove(0);
+    std::fs::create_dir_all(dir.join("plugins/floorplan")).unwrap();
+    std::fs::write(
+        dir.join("plugins/floorplan/state.json"),
+        format!(r#"{{"api":1,"state":"ready","commit":"{d}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("plugins/floorplan/enablement.json"),
+        r#"{"api":1,"enabled":true,"why":null}"#,
+    )
+    .unwrap();
+    let pins = tehas_core::plugin::pins(&format!("floorplan=https://example.test/fp@{d}")).unwrap();
+    let mut grants = HashMap::new();
+    grants.insert(
+        "floorplan".to_string(),
+        tehas_core::plugin::grants(&format!("{d} view:map")).unwrap(),
+    );
+    let f = fixture_of(Level::Write, DOMAIN, false, dir, |home| {
+        Box::new(catalog::Installed::new(home.to_path_buf(), pins, grants))
+    });
+    (f, d)
+}
+
+/// A refresh of `floorplan` at `commit` that leaves `files` in `/out`: the
+/// policies kept and the view put in place, as the refresh does it.
+fn refresh(f: &Fix, commit: &str, files: &[(&str, &str)]) {
+    let made = f.dir.join("plugins/floorplan/view.made");
+    let _ = std::fs::remove_dir_all(&made);
+    for (path, text) in files {
+        let at = made.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let kept = csp::keep(&made, KIT_MAP).unwrap();
+    tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, commit, &kept).unwrap();
+}
+
+/// The version a navigation to `/map/` is sent on to.
+fn version_now(f: &Fix, cookie: &str) -> String {
+    let r = f.gate.answer(&nav(P, "/map/", cookie), T0);
+    assert_eq!(r.status, 303);
+    let at = location(&r);
+    let rest = at.strip_prefix(&format!("https://{P}/_v/")).unwrap();
+    rest.split('/').next().unwrap().to_string()
+}
+
+#[test]
+fn a_refresh_at_the_same_pin_that_changes_a_file_changes_the_version() {
+    let (f, d) = fixture_pinned("gate-v-refresh");
+    refresh(
+        &f,
+        &d,
+        &[
+            ("map/index.html", "<p>map</p>"),
+            ("map/app.js", "console.log(1)"),
+        ],
+    );
+    let c = sign_in(&f, P, T0);
+    let v1 = version_now(&f, &c);
+    assert!(path::is_version(&v1), "{v1}");
+    let old = format!("/_v/{v1}/map/app.js");
+    let mut r = f.gate.answer(&fetch(P, &old, &c), T0);
+    assert_eq!((r.status, r.bytes()), (200, b"console.log(1)".to_vec()));
+    assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE));
+    // The product moved; the refresh runs again at the same pin.
+    refresh(
+        &f,
+        &d,
+        &[
+            ("map/index.html", "<p>map</p>"),
+            ("map/app.js", "console.log(2)"),
+        ],
+    );
+    let v2 = version_now(&f, &c);
+    assert_ne!(v1, v2);
+    let r = f.gate.answer(&fetch(P, &old, &c), T0);
+    assert_eq!(r.status, 404);
+    assert_ne!(r.header("Cache-Control"), Some(IMMUTABLE));
+    let mut r = f
+        .gate
+        .answer(&fetch(P, &format!("/_v/{v2}/map/app.js"), &c), T0);
+    assert_eq!((r.status, r.bytes()), (200, b"console.log(2)".to_vec()));
+    assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE));
+    // The same bytes again: the same version.
+    refresh(
+        &f,
+        &d,
+        &[
+            ("map/index.html", "<p>map</p>"),
+            ("map/app.js", "console.log(2)"),
+        ],
+    );
+    assert_eq!(version_now(&f, &c), v2);
+}
+
+#[test]
+fn a_view_from_an_older_refresh_has_no_version_and_is_served_plain() {
+    let (f, d) = fixture_pinned("gate-v-older");
+    let view = f.dir.join("plugins/floorplan/view/map");
+    std::fs::create_dir_all(&view).unwrap();
+    std::fs::write(view.join("index.html"), "<p>map</p>").unwrap();
+    std::fs::write(view.join("app.js"), "console.log(1)").unwrap();
+    swap(&f);
+    let stamp = tehas_ops::plugin::runs::view_commit(&f.dir.join("plugins/floorplan/view"));
+    std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    std::fs::write(&stamp, format!("{d}\n")).unwrap();
+    let c = sign_in(&f, P, T0);
+    assert_eq!(f.gate.answer(&nav(P, "/map/", &c), T0).status, 200);
+    let mut r = f.gate.answer(&fetch(P, "/map/app.js", &c), T0);
+    assert_eq!((r.status, r.bytes()), (200, b"console.log(1)".to_vec()));
+    assert_eq!(r.header("Cache-Control"), Some("private, no-store"));
+    let r = f
+        .gate
+        .answer(&fetch(P, &format!("/_v/{V}/map/app.js"), &c), T0);
+    assert_eq!(r.status, 404);
+}
+
+#[test]
+fn a_version_stamp_through_a_link_is_no_version() {
+    let (f, d) = fixture_pinned("gate-v-link");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let stamp = f.dir.join("plugins/floorplan/view/_tehas/version");
+    let outside = f.dir.join("outside");
+    std::fs::write(&outside, "fedcba9876543210\n").unwrap();
+    std::fs::remove_file(&stamp).unwrap();
+    std::os::unix::fs::symlink(&outside, &stamp).unwrap();
+    let c = sign_in(&f, P, T0);
+    let r = f.gate.answer(&nav(P, "/map/", &c), T0);
+    assert_eq!(r.status, 200);
+    let r = f.gate.answer(&nav(P, "/_v/fedcba9876543210/map/", &c), T0);
+    assert_ne!(r.status, 200);
+}
+
+/// A refresh's out is the plugin's: a policy record it left there is not
+/// kept, the refresh is refused, and the page keeps the policy the last
+/// good refresh worked out.
+#[test]
+fn a_policy_record_in_the_out_is_refused_and_never_served() {
+    let (f, d) = fixture_pinned("gate-v-planted");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let made = f.dir.join("plugins/floorplan/view.made");
+    std::fs::create_dir_all(made.join("map")).unwrap();
+    std::fs::write(made.join("map/index.html"), "<p>map</p>").unwrap();
+    let wide = "script-src 'unsafe-inline' https://wide.example; connect-src https://wide.example";
+    let record = made
+        .join(csp::KEPT)
+        .join(tehas_core::sum::sha256_hex(b"<p>map</p>"));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, format!("at 0\nplain {wide}\nmapped {wide}\n")).unwrap();
+    let kept = csp::keep(&made, KIT_MAP);
+    let put = kept
+        .as_ref()
+        .ok()
+        .map(|k| tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d, k));
+    let c = sign_in(&f, P, T0);
+    let r = follow(&f, &nav(P, "/map/", &c));
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap_or_default();
+    assert!(!policy.contains("wide.example"), "{policy}");
+    assert!(policy.contains("connect-src 'self'"), "{policy}");
+    let e = kept.unwrap_err();
+    assert!(e.to_string().contains("_tehas"), "{e}");
+    assert!(put.is_none());
+}
+
+/// keep makes `_tehas` and what is in it itself: an out with a `_tehas` of
+/// any kind is refused, and nothing is written in it or through it.
+#[test]
+fn an_out_with_a_tehas_of_its_own_is_refused_by_keep() {
+    let dir = TestDir::new("gate-keep-own");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    type Plant = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+    let cases: [(&str, Plant); 3] = [
+        ("dir", |at, _| std::fs::create_dir(at)),
+        ("file", |at, _| std::fs::write(at, "")),
+        ("link", |at, to| std::os::unix::fs::symlink(to, at)),
+    ];
+    for (case, plant) in cases {
+        let view = dir.join(case);
+        std::fs::create_dir_all(&view).unwrap();
+        std::fs::write(view.join("index.html"), "<p>map</p>").unwrap();
+        plant(&view.join("_tehas"), &outside).unwrap();
+        let e = csp::keep(&view, KIT_MAP).unwrap_err();
+        assert!(e.to_string().contains("_tehas"), "{case}: {e}");
+        assert!(!view.join(csp::KEPT).exists(), "{case}");
+        let inside = std::fs::read_dir(&outside).unwrap().count();
+        assert_eq!(inside, 0, "{case}");
+    }
+}
+
+/// A mark of a page past the cap that the out already holds as a link to
+/// a file outside it: refused, and the file is as it was.
+#[test]
+fn a_past_mark_in_the_out_as_a_link_writes_nothing_outside() {
+    let dir = TestDir::new("gate-keep-mark");
+    let view = dir.join("v");
+    std::fs::create_dir_all(view.join(csp::PAST)).unwrap();
+    std::fs::write(view.join("a.html"), "<p>aaaaa</p>").unwrap();
+    std::fs::write(view.join("b.html"), "<p>bbbbb</p>").unwrap();
+    let victim = dir.join("victim");
+    std::fs::write(&victim, "precious\n").unwrap();
+    let mark = view
+        .join(csp::PAST)
+        .join(tehas_core::sum::sha256_hex(b"b.html"));
+    std::os::unix::fs::symlink(&victim, mark).unwrap();
+    let kept = csp::keep_within(&view, KIT_MAP, 100, 15);
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
+    let e = kept.unwrap_err();
+    assert!(e.to_string().contains("_tehas"), "{e}");
+}
+
+const WIDE: &str =
+    "script-src 'unsafe-inline' https://wide.example; connect-src https://wide.example";
+
+/// The fixture's out with the page `<p>map</p><p>3</p>`.
+fn made_of_page(f: &Fix) -> (std::path::PathBuf, &'static [u8]) {
+    let page: &[u8] = b"<p>map</p><p>3</p>";
+    let made = f.dir.join("plugins/floorplan/view.made");
+    let _ = std::fs::remove_dir_all(&made);
+    std::fs::create_dir_all(made.join("map")).unwrap();
+    std::fs::write(made.join("map/index.html"), page).unwrap();
+    (made, page)
+}
+
+/// A record of [`WIDE`] for `page` written into `made` by the plugin.
+fn plant_wide(made: &std::path::Path, page: &[u8]) {
+    let record = made.join(csp::KEPT).join(tehas_core::sum::sha256_hex(page));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, format!("at 0\nplain {WIDE}\nmapped {WIDE}\n")).unwrap();
+}
+
+/// The page at `/map/` is the last good refresh's, with its policy.
+fn served_as_before(f: &Fix) {
+    let c = sign_in(f, P, T0);
+    let mut r = follow(f, &nav(P, "/map/", &c));
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap_or_default();
+    assert!(!policy.contains("wide.example"), "{policy}");
+    assert!(policy.contains("connect-src 'self'"), "{policy}");
+    let body = String::from_utf8(r.bytes()).unwrap();
+    assert!(!body.contains("<p>3</p>"), "{body}");
+}
+
+/// put_view takes only the `_tehas` keep made: one the plugin left in an
+/// out that keep never ran on is refused, and the view before stays.
+#[test]
+fn put_view_refuses_a_tehas_keep_did_not_make() {
+    let (f, d) = fixture_pinned("gate-v-unkept");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let (made, page) = made_of_page(&f);
+    plant_wide(&made, page);
+    let none = std::collections::BTreeMap::new();
+    let put = tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d, &none);
+    served_as_before(&f);
+    let e = put.unwrap_err();
+    assert!(e.to_string().contains("_tehas/policy"), "{e}");
+}
+
+/// A `_tehas` put in place of the one keep made, between keep and
+/// put_view, is refused, and the view before stays.
+#[test]
+fn put_view_refuses_a_tehas_replaced_after_keep() {
+    let (f, d) = fixture_pinned("gate-v-replaced");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let (made, page) = made_of_page(&f);
+    let kept = csp::keep(&made, KIT_MAP).unwrap();
+    std::fs::remove_dir_all(made.join("_tehas")).unwrap();
+    plant_wide(&made, page);
+    let put = tehas_ops::plugin::runs::put_view(&f.dir, "floorplan", &made, &d, &kept);
+    served_as_before(&f);
+    let e = put.unwrap_err();
+    assert!(e.to_string().contains("_tehas/policy"), "{e}");
+}
+
+/// keep then put_view, as the refresh runs them: the page is served with
+/// the policy keep worked out from its bytes.
+#[test]
+fn a_refresh_serves_the_policy_keep_kept() {
+    let (f, d) = fixture_pinned("gate-v-kept");
+    let page = "<p>map</p><script>go()</script>";
+    refresh(&f, &d, &[("map/index.html", page)]);
+    let view = f.dir.join("plugins/floorplan/view");
+    assert!(csp::kept(&view, page.as_bytes()).is_some());
+    let c = sign_in(&f, P, T0);
+    let r = follow(&f, &nav(P, "/map/", &c));
+    assert_eq!(r.status, 200);
+    let policy = r.header("Content-Security-Policy").unwrap_or_default();
+    assert!(policy.contains(&csp::hash(b"go()")), "{policy}");
+    assert!(!policy.contains("sandbox"), "{policy}");
+}
+
+#[test]
+fn a_navigation_to_a_version_not_installed_goes_to_the_installed_one() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    for (t, to) in [
+        ("/_v/fedcba9876543210/sub/", format!("/_v/{V}/sub/")),
+        ("/_v/fedcba9876543210/", format!("/_v/{V}/")),
+        ("/_v/fedcba9876543210/sub/?a=1", format!("/_v/{V}/sub/?a=1")),
+    ] {
+        let r = f.gate.answer(&nav(P, t, &c), T0);
+        assert_eq!(r.status, 303, "{t}");
+        assert_eq!(location(&r), format!("https://{P}{to}"), "{t}");
+        // A fetch of the same path is refused.
+        let r = f.gate.answer(&fetch(P, t, &c), T0);
+        assert_eq!(r.status, 404, "{t}");
+    }
+    // No version installed: the plain path.
+    let g = fixture();
+    let d = sign_in(&g, P, T0);
+    let r = g.gate.answer(&nav(P, "/_v/fedcba9876543210/sub/", &d), T0);
+    assert_eq!(r.status, 303);
+    assert_eq!(location(&r), format!("https://{P}/sub/"));
+}
+
+/// The fixture's kit with `island.js` and `kit.css` listed, each file's
+/// sha256 and size its own.
+fn kit_with_island(f: &Fix) {
+    let kit = f.dir.join("fun/kit");
+    let files = [
+        ("island.js", "i()"),
+        ("kit.css", "p{}"),
+        ("press.js", "p()"),
+        ("vendor/solid.js", "s()"),
+    ];
+    let mut manifest = "kit 1\n".to_string();
+    for (path, text) in files {
+        std::fs::write(kit.join(path), text).unwrap();
+        manifest.push_str(&format!(
+            "file {} {} {path}\n",
+            tehas_core::sum::sha256_hex(text.as_bytes()),
+            text.len()
+        ));
+    }
+    std::fs::write(kit.join("MANIFEST"), manifest).unwrap();
+}
+
+#[test]
+fn a_view_s_relative_address_of_the_kit_goes_to_the_kit_at_its_version() {
+    let f = fixture_v();
+    kit_with_island(&f);
+    let c = sign_in(&f, P, T0);
+    let kv = kit_now(&f);
+    for (file, bytes) in [("island.js", "i()"), ("kit.css", "p{}")] {
+        let t = format!("/_v/{V}/_kit/{file}");
+        let r = f.gate.answer(&fetch(P, &t, &c), T0);
+        assert_eq!(r.status, 303, "{t}");
+        assert_eq!(
+            location(&r),
+            format!("https://{P}/_kit/_v/{kv}/{file}"),
+            "{t}"
+        );
+        let mut r = follow(&f, &fetch(P, &t, &c));
+        assert_eq!(
+            (r.status, r.bytes()),
+            (200, bytes.as_bytes().to_vec()),
+            "{t}"
+        );
+        assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE), "{t}");
+    }
+    for t in [
+        format!("/_v/{V}/_tehas/commit"),
+        format!("/_v/{V}/_kit/not-listed.js"),
+        format!("/_v/{V}/_kit/MANIFEST"),
+        format!("/_v/{V}/_session"),
+        format!("/_v/{V}/_frame/a"),
+    ] {
+        let r = f.gate.answer(&fetch(P, &t, &c), T0);
+        assert_eq!(r.status, 404, "{t}");
+    }
+}
+
+#[test]
+fn a_kit_file_not_of_its_manifest_is_never_served_for_good() {
+    let f = fixture_v();
+    kit_with_island(&f);
+    let c = sign_in(&f, P, T0);
+    let kit = f.dir.join("fun/kit");
+    // Mid update: the new MANIFEST is in, the old solid.js is not yet
+    // replaced.
+    let manifest = std::fs::read_to_string(kit.join("MANIFEST"))
+        .unwrap()
+        .replace(
+            &format!("{} 3 vendor/solid.js", tehas_core::sum::sha256_hex(b"s()")),
+            &format!("{} 4 vendor/solid.js", tehas_core::sum::sha256_hex(b"s2()")),
+        );
+    std::fs::write(kit.join("MANIFEST"), &manifest).unwrap();
+    let kv = kit_now(&f);
+    let t = format!("/_kit/_v/{kv}/vendor/solid.js");
+    let r = f.gate.answer(&fetch(P, &t, &c), T0);
+    assert_ne!(r.header("Cache-Control"), Some(IMMUTABLE));
+    assert_eq!(r.header("Cache-Control"), Some("private, no-store"));
+    // A file of matching bytes is kept.
+    let r = f
+        .gate
+        .answer(&fetch(P, &format!("/_kit/_v/{kv}/press.js"), &c), T0);
+    assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE));
+    // The new bytes in: kept.
+    std::fs::write(kit.join("vendor/solid.js"), "s2()").unwrap();
+    let mut r = f.gate.answer(&fetch(P, &t, &c), T0);
+    assert_eq!((r.status, r.bytes()), (200, b"s2()".to_vec()));
+    assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE));
+    // Of the listed size, but not the listed bytes: not immutable.
+    std::fs::write(kit.join("vendor/solid.js"), "s3()").unwrap();
+    let mut r = f.gate.answer(&fetch(P, &t, &c), T0);
+    assert_eq!((r.status, r.bytes()), (200, b"s3()".to_vec()));
+    assert_eq!(r.header("Cache-Control"), Some("private, no-store"));
+}
+
+#[test]
+fn a_version_s_path_without_its_slash_goes_to_the_slash() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    for (t, to) in [
+        (format!("/_v/{V}"), format!("/_v/{V}/")),
+        (format!("/_v/{V}?a=1"), format!("/_v/{V}/?a=1")),
+    ] {
+        for req in [nav(P, &t, &c), fetch(P, &t, &c)] {
+            let r = f.gate.answer(&req, T0);
+            assert_eq!(r.status, 303, "{t}");
+            assert_eq!(location(&r), format!("https://{P}{to}"), "{t}");
+        }
+    }
+}
+
+/// A catalog whose view is swapped for one of another version after its
+/// first read once armed.
+struct Swapped(Arc<Mutex<u8>>, Facts);
+
+impl Catalog for Swapped {
+    fn facts(&self, name: &str) -> Option<Facts> {
+        let mut state = self.0.lock().unwrap();
+        let mut f = self.1.clone();
+        match *state {
+            1 => *state = 2,
+            2 => f.version = Some("fedcba9876543210".to_string()),
+            _ => {}
+        }
+        (name == "floorplan").then_some(f)
+    }
+}
+
+#[test]
+fn a_view_swapped_in_after_the_check_is_never_served_under_the_old_version() {
+    let mut facts = facts(true);
+    facts.version = Some(V.to_string());
+    let armed = Arc::new(Mutex::new(0));
+    let at = Arc::clone(&armed);
+    let f = fixture_of(
+        Level::Write,
+        DOMAIN,
+        false,
+        TestDir::new("gate-v-swap"),
+        |_| Box::new(Swapped(at, facts)),
+    );
+    let c = sign_in(&f, P, T0);
+    let t = format!("/_v/{V}/app.js");
+    assert_eq!(f.gate.answer(&fetch(P, &t, &c), T0).status, 200);
+    *armed.lock().unwrap() = 1;
+    let r = f.gate.answer(&fetch(P, &t, &c), T0);
+    assert_eq!(r.status, 404);
+    assert_ne!(r.header("Cache-Control"), Some(IMMUTABLE));
+}
+
+#[test]
+fn a_navigation_to_a_path_with_a_doubled_slash_goes_to_the_installed_version() {
+    let f = fixture_v();
+    let c = sign_in(&f, P, T0);
+    for (t, to) in [
+        ("//sub/", format!("/_v/{V}/sub/")),
+        ("//app.js", format!("/_v/{V}/app.js")),
+    ] {
+        let r = f.gate.answer(&nav(P, t, &c), T0);
+        assert_eq!(r.status, 303, "{t}");
+        assert_eq!(location(&r), format!("https://{P}{to}"), "{t}");
     }
 }
