@@ -235,8 +235,9 @@ signs in again.
 Every page gets a policy that lets it load only the view's own files and the
 inline blocks tehas saw when the view was swapped in. A refresh works the
 policy of each page out once, when it swaps its view in, and keeps it in
-the view's `_tehas/policy/`, named by the sha256 of the page's bytes; what
-the run left in `_tehas/` is removed first. It reads a page of at most
+the view's `_tehas/policy/`, named by the sha256 of the page's bytes; a
+run that left anything at `_tehas` in its out is refused, and the view
+before stays. It reads a page of at most
 512 KiB, and a larger page is not read and the gate answers 404 for it;
 it reads at most 16 MiB of pages in all, in the order of their names,
 each file once, and once the next page would pass that, it and the rest
