@@ -20,6 +20,12 @@ holds the body the gate sends to the exchange's. The law refuses a file
 here that is not of the sha256 above, so a new copy changes this table
 too.
 
-The plugin's `routes.json` names no port method; the law adds the
-`methods` of the reads it replays, each to the operations the plugin
-serves it with, and changes nothing else.
+The plugin's `routes.json` names no port method, so the host loads it as
+it is and routes nothing; a law holds that. The replay law adds one
+`methods` object to it and changes nothing else, its sink routes
+included: each replayed read's port method with the operations the
+plugin serves it with, and the port methods of the hold laws
+(`tickets.recent`, `tickets.count`, `tickets.closed_since`,
+`board.open_work`, `board.work_item` and `board.closed_work`), each with
+an operation its plain call fills, which is the law's own choice and not
+the plugin's. Every method it adds asks no credential and no write.

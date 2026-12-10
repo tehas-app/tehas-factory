@@ -289,7 +289,8 @@ fn the_shim_names_each_port_method_it_enters() {
     );
 }
 
-/// The shim names the words a composite argument fills (#4569): a
+/// The shim names the words a composite argument fills
+/// (tehas-app/tehas-factory#4569): a
 /// ticket's history names its key as the route's `number`, and a call
 /// whose argument the route grammar cannot carry, eleven numbers of ten
 /// aliases, is held: it enters as no port method's call, so its every
