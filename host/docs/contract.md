@@ -2041,8 +2041,8 @@ and no `building` mark.
 Building. The upstream the adapter speaks to, its pinning and its
 certificate, the hosts its egress refuses, and each plugin's origin:
 reserved under `adapter` since 2.0, and still being built when the adapter
-ships. `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset or empty, the
-adapter speaks to GitHub directly.
+ships. `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset, empty or
+`direct`, the adapter speaks to GitHub directly.
 
 - `tehas api --json` has `"adapter-upstream": false` in `flags`, and no
   word `adapter-upstream` in `features`.
@@ -2052,7 +2052,16 @@ adapter speaks to GitHub directly.
   `api/settings-rules.json`, marked `"building": true`, but they are not
   contract: a line that gives one a value stops every command with exit 78
   and names `adapter-upstream`. A value of a shape the row refuses is
-  refused as malformed first. Empty lines load as if left out.
+  refused as malformed first. Empty lines, and
+  `TEHAS_ADAPTER_UPSTREAM=direct`, load as if left out.
+- `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
+  a host name in lower case, no IP address, a port from 1 to 65535 with no
+  leading zero, and nothing after it.
+- `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
+  upstream's server key, 64 lower case hex characters each, one space
+  apart and never the same twice.
+- Where `adapter-upstream` is on, an upstream named without its pins
+  stops every command with exit 78, naming both settings.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program. Its settings become public by an addition in the
   release that publishes them.
