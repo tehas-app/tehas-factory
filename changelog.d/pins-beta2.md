@@ -19,6 +19,7 @@
 ### Adopter action
 
 - After updating, run `bootstrap.sh user` as the tehas user: the pinned
-  Node, gh, shellcheck, Rust and codebase-memory-mcp moved, and so did
-  the pi, ctx7, parallel-cli and Playwright trees. Until it runs,
-  `tehas update --check` says Dependencies: NOT OK.
+  Node, gh, Rust and codebase-memory-mcp moved, and so did the pi, ctx7
+  and parallel-cli trees. Until it runs, `tehas update --check` says
+  Dependencies: NOT OK. The update rebuilds the sandbox image, since its
+  shellcheck and Playwright pins moved too.
