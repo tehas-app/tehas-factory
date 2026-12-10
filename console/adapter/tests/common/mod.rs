@@ -181,7 +181,16 @@ pub enum Kind {
     /// The paging kind: `[method]tickets.list` asks the host's `http`
     /// again and again, whatever it answers, until the epoch cuts it.
     Pages,
+    /// The persisted kind: `[method]tickets.what-is` and
+    /// `[method]tickets.count` each ask the host's `http` one request of
+    /// the persisted operation named here, a POST on the origin `api` to
+    /// [`PERSISTED`] of its name and no variable of the adapter's own, and
+    /// answer zeroed memory.
+    Persisted(&'static str),
 }
+
+/// The path the persisted kind's request is a POST to.
+pub const PERSISTED: &str = "/api/query";
 
 fn dir(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -306,6 +315,33 @@ fn asked_args(params: usize) -> String {
     args.join(" ")
 }
 
+/// The body of the persisted kind's request of operation `op`: its name
+/// and no variable of the adapter's own.
+pub fn persisted_body(op: &str) -> String {
+    format!("{{\"operation\":\"{op}\",\"variables\":{{}}}}")
+}
+
+/// The flat arguments of the persisted kind's request: the origin `api`,
+/// `POST` and [`PERSISTED`], back to back at [`ASKED_AT`], its lists empty,
+/// and the body of `len` bytes after them; the answer's place in `$a`,
+/// last.
+fn persisted_args(params: usize, len: usize) -> String {
+    assert_eq!(
+        params, 16,
+        "the outbound lowers flat, as these laws write it"
+    );
+    let mut at = ASKED_AT;
+    let mut args = Vec::new();
+    for text in ["api", "POST", PERSISTED] {
+        args.push(format!("(i32.const {at}) (i32.const {})", text.len()));
+        at += i32::try_from(text.len()).expect("a short text");
+    }
+    args.extend((0..6).map(|_| "(i32.const 0)".to_string()));
+    args.push(format!("(i32.const 1) (i32.const {at}) (i32.const {len})"));
+    args.push("(local.get $a)".to_string());
+    args.join(" ")
+}
+
 /// The core module of the fixture: one export per function the site
 /// interface holds, its types the world's own, and a bump allocator for
 /// the answers. `realms` and the site's plain answers are zeroed memory,
@@ -328,24 +364,29 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
     let mut imports = String::new();
     let mut data = String::new();
     // The asking kind calls the host's `http` once before it runs on.
-    let http = matches!(kind, Kind::Ask | Kind::Sink | Kind::Pages)
-        .then(|| http_request(resolve, &sizes))
-        .map(|(name, params, anssize)| {
-            let flat = vec!["i32"; params].join(" ");
-            writeln!(
-                imports,
-                "(import \"{name}\" \"request\"\n\
-                 \x20 (func $http (param {flat})))"
-            )
-            .unwrap();
-            let (origin, method, path) = ASKED;
-            writeln!(
-                data,
-                "(data (i32.const {ASKED_AT}) \"{origin}{method}{path}\")"
-            )
-            .unwrap();
-            (params, anssize)
-        });
+    let http = matches!(
+        kind,
+        Kind::Ask | Kind::Sink | Kind::Pages | Kind::Persisted(_)
+    )
+    .then(|| http_request(resolve, &sizes))
+    .map(|(name, params, anssize)| {
+        let flat = vec!["i32"; params].join(" ");
+        writeln!(
+            imports,
+            "(import \"{name}\" \"request\"\n\
+             \x20 (func $http (param {flat})))"
+        )
+        .unwrap();
+        let asked = match kind {
+            Kind::Persisted(op) => wat_quote(&format!("apiPOST{PERSISTED}{}", persisted_body(op))),
+            _ => {
+                let (origin, method, path) = ASKED;
+                format!("\"{origin}{method}{path}\"")
+            }
+        };
+        writeln!(data, "(data (i32.const {ASKED_AT}) {asked})").unwrap();
+        (params, anssize)
+    });
     for (_, resource) in iface.types.iter() {
         let name = resolve.types[*resource].name.clone().expect("a named type");
         if !matches!(resolve.types[*resource].kind, TypeDefKind::Resource) {
@@ -542,6 +583,32 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                  \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
                  \x20 (i32.store offset={at} (local.get $r) (i32.const {DATA}))\n\
                  \x20 (i32.store offset={len_at} (local.get $r) (i32.const 1))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if let (Kind::Persisted(op), "[method]tickets.what-is" | "[method]tickets.count") =
+            (kind, f.name.as_str())
+        {
+            // The persisted export: it asks the host's `http` the one
+            // request of the operation, then answers zeroed memory.
+            let Some((http_params, anssize)) = &http else {
+                unreachable!("the persisted kind asks")
+            };
+            let size = sizes
+                .size(f.result.as_ref().expect("an answer"))
+                .size_wasm32();
+            let args = persisted_args(*http_params, persisted_body(op).len());
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
+                 \x20 (local $a i32) (local $r i32)\n\
+                 \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                 \x20 (call $http {args})\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
                  \x20 (local.get $r))",
                 f.name,
             )

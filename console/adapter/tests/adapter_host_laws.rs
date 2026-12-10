@@ -267,6 +267,25 @@ fn the_load_takes_the_layout_the_bootstrap_makes() {
     );
 }
 
+/// The instance's repository is the existing setting `TEHAS_REPO`, as
+/// the host's environment gives it, trimmed: none where it is not given.
+#[test]
+fn the_load_takes_the_instances_repository_from_tehas_repo() {
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let run = temp();
+    let cfg =
+        config::load(&happy(&run, "0a1b2c3d"), own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo, None);
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| match name {
+        "TEHAS_REPO" => Some(" acme/widgets ".to_string()),
+        _ => inner(name),
+    };
+    let cfg = config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo.as_deref(), Some("acme/widgets"));
+}
+
 #[test]
 fn the_load_never_reads_the_login_users_home() {
     let run = temp();
@@ -278,7 +297,16 @@ fn the_load_never_reads_the_login_users_home() {
     };
     let passwd = system("tehas-ad-0a1b2c3d");
     config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
-    let allowed = [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT, LOGIN_UID];
+    // `TEHAS_REPO` is the instance's repository, the one setting the
+    // host reads, from the environment its unit gives it.
+    let allowed = [
+        SOCK_DIR,
+        INSTANCE_RECORD,
+        RUN,
+        COMPONENT,
+        LOGIN_UID,
+        "TEHAS_REPO",
+    ];
     let asked = asked.borrow();
     for name in asked.iter() {
         assert!(

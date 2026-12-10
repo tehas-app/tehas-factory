@@ -4,17 +4,21 @@
 //! gate granted the table's origins and the instance's repository; a
 //! method the table routes nothing of is refused as before; a refused
 //! table holds the adapter with its reason; and nothing is sent before a
-//! table is loaded.
+//! table is loaded. A call through the real shim names its port method
+//! and its typed values as it enters, so the gate begins that method's
+//! call; and a host not told the instance's repository, `TEHAS_REPO`,
+//! holds the adapter with that reason.
 
 use std::fs;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
-use tehas_ports::At;
+use tehas_ports::{At, Filter, Site};
 
-use super::sent_tests::common::{component, temp, Kind};
+use super::sent_tests::common::{component, full, shim, temp, Kind, C};
 use super::table_tests::{
     given, held, loaded, operations_file, persisted, sample, table_file, Op, ENDPOINT, REPO,
 };
@@ -200,4 +204,105 @@ fn a_refused_table_holds_the_adapter_with_its_reason() {
         panic!("a held adapter makes no instance");
     };
     assert_eq!(answered, why);
+}
+
+/// The laws' table of one port method, `tickets.what_is`, routed to the
+/// persisted read of one pull request: the repository's owner and name
+/// from the instance, its number from the call.
+fn what_is_table() -> Table {
+    let route = persisted(
+        "BoardOnePull",
+        &[
+            ("owner", "text(100)", "instance"),
+            ("name", "text(100)", "instance"),
+            ("number", "number", "argument"),
+        ],
+    );
+    let table = table_file(&[route], &[("tickets.what_is", &["BoardOnePull"])]);
+    let ops = operations_file(&[Op::of("BoardOnePull")]);
+    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+}
+
+/// A call through the real shim begins the gate with its port method's
+/// call: each `what_is` the table routes to a persisted read sends that
+/// read, the corpus's text with the repository's owner and name from the
+/// instance and the number that very call was given.
+#[test]
+fn a_call_through_the_shim_sends_its_methods_persisted_read() {
+    let seen = Seen::default();
+    let (_engine, site) = shim(
+        data(Some(what_is_table()), &seen),
+        Kind::Persisted("BoardOnePull"),
+    );
+    let mut h = site.tickets(&full(), C).expect("the handle opens");
+    for n in [7, 8] {
+        // The fixture answers zeroed memory, which reads as no item: the
+        // law's subject is what the gate sent.
+        let _ = h.what_is(NonZeroU64::new(n).expect("a number"));
+    }
+    let (text, _) = held("BoardOnePull");
+    let want: Vec<(String, String)> = [7, 8]
+        .map(|n| {
+            (
+                format!("https://api.example.com{ENDPOINT}"),
+                format!(
+                    "{{\"operationName\":\"BoardOnePull\",\"query\":\"{text}\",\"variables\":{{\"name\":\"widgets\",\"number\":{n},\"owner\":\"acme\"}}}}"
+                ),
+            )
+        })
+        .to_vec();
+    let sent: Vec<(String, String)> = seen
+        .all()
+        .into_iter()
+        .map(|(url, body)| (url, String::from_utf8_lossy(&body).into_owned()))
+        .collect();
+    assert_eq!(sent, want);
+}
+
+/// A method the table routes nothing of, entered through the real shim,
+/// begins the call of no route: its request of another method's operation
+/// is refused, and nothing reaches the wire.
+#[test]
+fn a_method_with_no_route_is_refused_through_the_shim() {
+    let seen = Seen::default();
+    let (_engine, site) = shim(
+        data(Some(what_is_table()), &seen),
+        Kind::Persisted("BoardOnePull"),
+    );
+    let mut h = site.tickets(&full(), C).expect("the handle opens");
+    let _ = h.count(&Filter::default());
+    assert!(seen.all().is_empty(), "nothing was sent");
+}
+
+/// A host with a table installed and not told the instance's repository,
+/// `TEHAS_REPO`, holds the adapter with that reason and makes no pass, so
+/// it sends nothing; one told a value that is not `owner/name` holds it
+/// too; one told the repository loads the table for it, and its gate is of
+/// that repository.
+#[test]
+fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let open = |repo| Runtime::open_for(&wasm, "p", "i", &[], repo).expect("the engine starts");
+    for (repo, reason) in [
+        (None, "TEHAS_REPO is not set"),
+        (Some("widgets"), "TEHAS_REPO widgets is not owner/name"),
+    ] {
+        let rt = open(repo);
+        let why = rt.held().expect("the adapter is held").to_string();
+        assert!(why.starts_with(reason), "{why}");
+        let Err(answered) = instance(&rt, &Desk::new(limits().renew)) else {
+            panic!("a held adapter makes no pass");
+        };
+        assert_eq!(answered, why);
+    }
+    let rt = open(Some(REPO));
+    assert_eq!(rt.held(), None);
+    let table = rt.table.as_ref().expect("the table is loaded");
+    assert_eq!(table.repository.as_deref(), Some(REPO));
 }
