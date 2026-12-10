@@ -51,6 +51,13 @@ const USER_PREFIX: &str = "tehas-ad-";
 /// The instance's repository: the existing setting of that name, the one
 /// the route table's calls name (10.3: the repository is the host's).
 const REPO: &str = "TEHAS_REPO";
+/// The upstream every request leaves through (`egress::config`).
+const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
+/// The upstream's pinned keys (`egress::config`).
+const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
+/// Where systemd puts the unit's credentials, the upstream's client
+/// certificate and its key among them (`egress::config`).
+const CREDENTIALS: &str = "CREDENTIALS_DIRECTORY";
 
 /// What the host was told to be: every path it touches, and the peer it
 /// serves. The `load` of it makes no change anywhere.
@@ -212,6 +219,13 @@ pub fn load(
 
 /// [`load`] over the process's environment and the system's own texts.
 pub fn from_env(own_uid: u32) -> Result<Config, String> {
+    // A setting of the upstream path that is no UTF-8 stops the host: read
+    // as unset, it would be the direct path.
+    for name in [UPSTREAM, UPSTREAM_SPKI, CREDENTIALS] {
+        if let Err(std::env::VarError::NotUnicode(_)) = std::env::var(name) {
+            return Err(format!("{name} is not UTF-8"));
+        }
+    }
     let read = |path: &str| {
         std::fs::read_to_string(path).map_err(|why| format!("{path} does not read: {why}"))
     };

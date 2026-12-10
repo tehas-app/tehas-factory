@@ -128,8 +128,36 @@ fn hex(bytes: &[u8]) -> String {
 /// setting, its pinned keys and both credentials must read, or the host
 /// stops: each refusal names the setting or the credential, never its
 /// value. A client certificate outside its dates is told and served.
-pub fn load(_lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<Upstream>, String> {
-    Ok(None)
+pub fn load(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<Upstream>, String> {
+    let url = lookup(UPSTREAM).unwrap_or_default();
+    let url = url.trim();
+    if url.is_empty() || url == DIRECT {
+        return Ok(None);
+    }
+    let (host, port) = authority(url).ok_or_else(|| {
+        format!("{UPSTREAM} is not https://<host> or https://<host>:<port>, a lower case name and no address")
+    })?;
+    let pins = lookup(UPSTREAM_SPKI)
+        .as_deref()
+        .and_then(pins)
+        .ok_or_else(|| {
+            format!("{UPSTREAM_SPKI} is not one or two lower case hex sha256 split by one space")
+        })?;
+    let dir = lookup(CREDENTIALS)
+        .map(std::path::PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .ok_or_else(|| format!("{CREDENTIALS} names no directory of the upstream credentials"))?;
+    // The key first: a unit that loaded neither lacks its key above all.
+    let key = credential(&dir, KEY, KEY_MAX)?;
+    let cert = credential(&dir, CERT, CERT_MAX)?;
+    let up = build(host, port, pins, &cert, &key, SystemTime::now)?;
+    if !up.0.in_dates() {
+        // Told once at start, and served: each call holds with the cause.
+        eprintln!(
+            "tehas-adapter: the upstream client certificate is outside its dates; every upstream call holds"
+        );
+    }
+    Ok(Some(up))
 }
 
 /// The host and port of an upstream setting: `https://`, a name the
@@ -211,8 +239,44 @@ fn build(
     key: &[u8],
     clock: fn() -> SystemTime,
 ) -> Result<Upstream, String> {
-    let _ = (host, port, pins, cert, key, clock);
-    Err("the upstream client is not built yet".to_string())
+    let bad_cert = || format!("the upstream credential {CERT} holds no PEM certificate whose dates read");
+    let bad_key = || format!("the upstream credential {KEY} holds no PEM private key the client can use");
+    let chain = CertificateDer::pem_slice_iter(cert)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| bad_cert())?;
+    let (_, own) = chain
+        .first()
+        .and_then(|leaf| leaf_of(leaf))
+        .ok_or_else(bad_cert)?;
+    let key = PrivateKeyDer::from_pem_slice(key).map_err(|_| bad_key())?;
+    let provider = Arc::new(provider());
+    let signing = provider
+        .key_provider
+        .load_private_key(key.clone_key())
+        .map_err(|_| bad_key())?;
+    CertifiedKey::new(chain.clone(), signing)
+        .keys_match()
+        .map_err(|_| format!("the upstream credentials {CERT} and {KEY} are no pair"))?;
+    let name = ServerName::try_from(host.clone())
+        .map_err(|_| format!("{UPSTREAM} names no host the handshake can show"))?;
+    let tls = client(provider, name.clone(), pins.clone(), chain, key, clock).map_err(|_| {
+        format!("the upstream client does not build from {CERT} and {KEY}")
+    })?;
+    let authority = if port == HTTPS_PORT {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    Ok(Upstream(Arc::new(Inner {
+        name,
+        host,
+        port,
+        authority,
+        tls: Arc::new(tls),
+        own,
+        pins,
+        clock,
+    })))
 }
 
 /// The sha256 of a certificate's subject public key, as openssl's
