@@ -631,6 +631,105 @@ fn over_the_caps_is_refused_before_it_is_read() {
     kanban_stands(&d);
 }
 
+/// The world with obeya's panel pushed anew holding `dist`, each a path
+/// under `dist/` and its length in zero bytes, and vouched again: the
+/// files are sparse, so a large one costs no disk.
+fn panel_holding(name: &str, dist: &[(String, u64)]) -> TestDir {
+    let instance = world(name);
+    let base = at(&instance, "obeya/plugin/panel");
+    fs::remove_dir_all(&base).unwrap();
+    let mut index: Vec<(String, String)> = dist
+        .iter()
+        .map(|(p, n)| {
+            let zeros = vec![0u8; usize::try_from(*n).unwrap()];
+            (format!("dist/{p}"), sha256_hex(&zeros))
+        })
+        .collect();
+    let m = manifest(OBEYA, "panel");
+    index.push(("tehas-plugin.json".to_string(), sha256_hex(&m)));
+    index.sort();
+    let index: String = index.iter().map(|(p, s)| format!("{s}  {p}\n")).collect();
+    file(&base.join("tehas-plugin.json"), &m);
+    file(&base.join("tehas-package.sha256"), index.as_bytes());
+    for (p, n) in dist {
+        let path = base.join("dist").join(p);
+        file(&path, b"");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(*n)
+            .unwrap();
+    }
+    let board = root(OBEYA, "board");
+    let cards = root(KANBAN, "cards");
+    vouch(
+        &instance,
+        &[
+            Entry {
+                annex: OBEYA,
+                key_sha256: key(1).1,
+                plugins: vec![
+                    record("panel", &sha256_hex(index.as_bytes())),
+                    record("board", &digest(&board)),
+                ],
+            },
+            Entry {
+                annex: KANBAN,
+                key_sha256: key(2).1,
+                plugins: vec![record("cards", &digest(&cards))],
+            },
+        ],
+    );
+    instance
+}
+
+/// The bytes under obeya's `plugin/` but the panel's `dist/`.
+fn bytes_beside_dist(instance: &Path) -> u64 {
+    let panel = at(instance, "obeya/plugin/panel");
+    let board = at(instance, "obeya/plugin/board");
+    let mut n = 0;
+    for p in [
+        panel.join("tehas-plugin.json"),
+        panel.join("tehas-package.sha256"),
+    ] {
+        n += fs::metadata(p).unwrap().len();
+    }
+    for (p, _) in root(OBEYA, "board") {
+        n += fs::metadata(board.join(p)).unwrap().len();
+    }
+    n
+}
+
+#[test]
+fn the_caps_hold_at_their_exact_bounds() {
+    // The board's three files, the panel's manifest and index: five
+    // files beside the panel's dist/.
+    let many =
+        |n: usize| -> Vec<(String, u64)> { (0..n).map(|i| (format!("f{i:04}.js"), 1)).collect() };
+    let d = delivered(&panel_holding("annexes-files-at", &many(1024 - 5)));
+    assert!(standing(&d, OBEYA, "panel").is_ok(), "1024 files: {d:?}");
+    let d = delivered(&panel_holding("annexes-files-past", &many(1024 - 4)));
+    refused(&d, OBEYA, "annexes/obeya/plugin holds over 1024 files");
+    kanban_stands(&d);
+    // 64 MiB spread over four files: each read under what the cap has
+    // left, the last ending on the bound or one byte past it.
+    let spread = |extra: u64| -> TestDir {
+        let names =
+            |n: u64| -> Vec<(String, u64)> { (0..4).map(|i| (format!("b{i}.js"), n)).collect() };
+        let probe = panel_holding("annexes-bytes-probe", &names(0));
+        let left = (64 << 20) - bytes_beside_dist(&probe);
+        let mut dist = names(left / 4);
+        dist[3].1 = left - 3 * (left / 4) + extra;
+        panel_holding("annexes-bytes", &dist)
+    };
+    let d = delivered(&spread(0));
+    assert!(standing(&d, OBEYA, "panel").is_ok(), "64 MiB: {d:?}");
+    let d = delivered(&spread(1));
+    refused(&d, OBEYA, "annexes/obeya/plugin holds over 64 MiB");
+    kanban_stands(&d);
+}
+
 #[test]
 fn a_missing_key_or_one_of_another_key_is_refused() {
     let instance = world("annexes-nokey");
