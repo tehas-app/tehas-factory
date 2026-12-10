@@ -19,7 +19,7 @@ t_stub getent 'line=$(grep "^$2:" "$T/db/$1") || exit 2; printf "%s\n" "$line"'
 t_stub groupadd 'n=$(($(wc -l <"$T/db/group") + 900)); echo "${!#}:x:$n:" >>"$T/db/group"'
 t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; do [ "$1" != --comment ] || c=$2; shift; done
 echo "$1:x:$n:$n:$c:/nonexistent:/usr/sbin/nologin" >>"$T/db/passwd"; echo "$1:x:$n:" >>"$T/db/group"'
-t_stub gpasswd 'awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
+t_stub gpasswd '[ -n "$2" ] && awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
 t_stub usermod 'sed -i -e "/^$2:/{s/:\$/:$3/;t" -e "s/\$/,$3/}" "$T/db/group"'
 # runuser runs the command as the user it names: test -O below answers for that
 # user, and timeout runs what it is given.
@@ -353,8 +353,8 @@ before=$(state) && rm -f "$T"/calls/*
 t_run "$bootstrap plugins bob"
 t_eq "$t_rc:$(changes):$(state)" "1::$before"
 t_contains "$t_out" "the users tehas-ad-$a and tehas-op-$a, the group tehas-$a, $var/tehas/$a and the record $etc/tehas/instances/$a"
-# Root gives bob the directory and a view: the instance moves to bob, and alice, and a member named *, leave its group.
-mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,*/" "$db/group"
+# Root gives bob the directory and a view: the instance moves to bob, and alice, an empty member and a member named * leave its group.
+mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,,*/" "$db/group"
 t_run "cd $T && $bootstrap plugins bob"
 t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its running programs keep it until its user manager, user@1001.service, stops (a reboot does it)" <<<"$t_out")" "0:bob:bob:1"
 

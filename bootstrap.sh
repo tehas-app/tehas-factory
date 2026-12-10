@@ -825,10 +825,10 @@ plugin_apply() { # <user>
   done
   # The group is the login user's alone: every other member leaves it, such as
   # a user the instance was made for before it moved to this one. The members
-  # are read as words split on commas only, so none is taken as a pattern.
+  # are split on commas only, so none is a pattern, and an empty one is skipped.
   IFS=, read -ra members <<<"$(group_of "tehas-$id" | cut -d: -f4)"
   for o in "${members[@]}"; do
-    [ "$o" = "$user" ] && continue
+    [ -n "$o" ] && [ "$o" != "$user" ] || continue
     gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
     uid=$(passwd_of "$o" | cut -d: -f3)
     if [ -n "$uid" ]; then
