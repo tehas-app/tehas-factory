@@ -227,7 +227,11 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
 - **A plugin view's messages.** From 2.1 a plugin's view and its
   `<tehas-plugin-view>` element talk only on the port of each load, in the
   messages of `api/plugin-view-*.schema.json`, each with `v` 1: `ready` and
-  `press` from the view, `output`, `answer` and `error` from the element.
+  `press` from the view, `context`, `output`, `answer` and `error` from the
+  element. The element answers each `ready` with `context`, exactly the
+  part (a factory, or null when industry shows the view), the view's id,
+  the theme, the locale, the host's protocol version and the framed version
+  (the frame's `/_v/<version>/`, or null), and nothing of the person.
   The element refuses a view's message that fits none of its schemas, a
   field it does not know among them, and refuses a type it does not take
   from a view as `unknown`. The element's messages may gain a type, a field
@@ -236,27 +240,32 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   element's own; no message of a view confirms. Plugins are being built, so
   these may change until the release that ships them; the samples beside the
   schemas are held by the tests of `console/core/src/plugin/schema.rs`.
-  From the release that ships the relay, an embedded UI plugin also sends
+  An embedded UI plugin also sends
   `request` `{id, method, path, body?}` and `subscribe` `{id, path}` on the
   same port, and the element answers with `response` `{id, status, body}`,
   one `event` `{id, name, data}` per event of a stream and one `end`
-  `{id, why}` when the stream stops (tehas-app/tehas-factory#4485, plugin
-  standard std4 §9). These five are for an embedded UI plugin only: a
-  plugin read under an annex whose manifest names that annex in
-  `requires.annex`. The host relays a call only to that plugin's own annex,
-  over the annex's bridge with the annex key; the view never holds the
-  annex key or the person's credential, and the frame keeps
-  `connect-src 'none'`. A
-  path is relative to the annex's own API root and never an absolute
-  address; the host refuses one that is not, and a refused read ends its
-  stream with `why` `refused`. `request` and `subscribe` count toward the
-  view's `RATE` as every message of the view does, but not toward
-  `LOAD_MAX`, so a room open all day is not cut off; a load holds at most
-  8 calls in flight and 4 open streams, and one more is answered `busy`; a whole
-  call is at most 16777216 bytes as JSON, and `response`, `event` and `end`
-  are at most `HOST_MAX` bytes each. The element of this release knows no
-  type but `ready` and `press`: it answers these five with the code
-  `unknown` until the relay ships.
+  `{id, why}` when the stream stops or a call has no response
+  (tehas-app/tehas-factory#4485, #4621, plugin standard std4 §9). These
+  are for an embedded UI plugin only: a plugin read under an annex whose
+  manifest names that annex in `requires.annex`. The element makes no
+  network call: it hands each call to the host page's relay, which calls
+  only that plugin's own annex, over the annex's door with the annex key
+  and the host's session header for the person; the view never holds the
+  annex key or any credential of the person, the annex trusts the host and
+  never the view, and the frame keeps `connect-src 'none'`. A path is
+  relative to the annex's own API root and never an absolute address; the
+  host refuses one that is not, and a refused read ends its stream with
+  `why` `refused`. With no relay on the page a call ends `no-relay`. The
+  relay carries the framed version, and an annex answers one it does not
+  serve with `reload`: the element then shows the person its own note,
+  outside the frame, whose press builds the frame again. `request` and
+  `subscribe` count toward the view's `RATE` as every message of the view
+  does, but not toward `LOAD_MAX`, so a room open all day is not cut off;
+  the element's messages, events among them, count toward neither. A load
+  holds at most 8 calls in flight and 4 open streams, and one more is
+  answered `busy`; a whole call is at most 16777216 bytes as JSON, where
+  every other message of the view is at most 65536, and `response`,
+  `event` and `end` are at most `HOST_MAX` bytes each.
 - **The merge is a person's.** The merge is a gate whose only policy in 2.x
   is a person. The grant word `merge` is reserved and refused with 78 as not
   in this release; a later release may open it behind an explicit owner

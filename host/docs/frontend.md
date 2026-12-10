@@ -779,19 +779,30 @@ boundary.
   `allow-same-origin`, so the view has an opaque origin: no cookie, no
   storage, no popup, no form, no navigation of the page. It sends no
   referrer. When `name` or `src` changes to another, the element drops the
-  page's output and sets `driver` to null, so the next plugin gets nothing
-  of the one before; the page gives it its own.
+  page's output and sets `driver` and `relay` to null, so the next plugin
+  gets nothing of the one before; the page gives it its own.
 - **One port per load.** On each load of the frame the element makes a
   `MessageChannel` and posts `{type: "port", v: 1}` to the frame with one of
   its ports. A new load, the view's own navigation among them, closes the
   old port with every nonce issued on it. The element listens on that port
   alone, never on the window's messages, so a sibling frame has no way in.
 - **The channel.** Every message is an object with `type` and `v` 1, by its
-  schema in `api/plugin-view-*.schema.json`. The view sends `ready` and
-  `press`; the element sends `output`, `answer` and `error`.
-  - `ready`: the view listens. The element answers each with `output`: the
-    last run (`run`, its id and time, or null) and its `files`, which the page
-    gives with `element.output({run, files})`, and `next`, a nonce.
+  schema in `api/plugin-view-*.schema.json`. The view sends `ready`,
+  `press`, `request` and `subscribe`; the element sends `context`,
+  `output`, `answer`, `response`, `event`, `end` and `error`.
+  - `ready`: the view listens. The element answers each with `context` and
+    then `output`.
+  - `context` is exactly `part`, `view`, `theme`, `locale`, `protocol` and
+    `framed`, and nothing of the person: no name, no session, no token. The
+    page gives the first four in the element's attributes, read at each
+    ready: `part="<factory>"` (left out when industry shows the view, and
+    then null), `view="<view id>"`, `theme` and `locale`. One left out, or
+    outside its grammar, is null. `protocol` is the channel's version, 1.
+    `framed` is the version of the frame's `/_v/<version>/` address, or
+    null when `src` has no such path.
+  - `output`: the last run (`run`, its id and time, or null) and its
+    `files`, which the page gives with `element.output({run, files})`, and
+    `next`, a nonce.
   - `press`: an `action` of the page's `element.driver`, the `nonce` the
     element issued last on this load, and `args`. The element runs it with
     `driver.press({action, args, nonce})` and sends `answer` to this load
@@ -804,21 +815,51 @@ boundary.
     sends `request` `{id, method, path, body?}` and `subscribe` `{id, path}`;
     the element answers with `response` `{id, status, body}`, one `event`
     `{id, name, data}` per event of a stream, and one `end` `{id, why}` when
-    the stream stops. The host relays a call only to the plugin's own annex,
-    over the annex's bridge with the annex key; the view never holds the
-    annex key or the person's credential, and the frame keeps
-    `connect-src 'none'`. A path is relative to the annex's own API root,
-    never an absolute address: the host refuses one that is not, and a
-    refused read ends its stream with `why` `refused`. `why` says `refused`,
-    `lost` (the annex's stream dropped), `closed` (the host closed it: a new
-    load, off, sign out) or `down` (the annex is not reachable); a view
-    reads a word it does not know as an end. Until the relay ships, the
-    element answers these five types with `unknown`.
+    the stream stops or a call has no response to give. The element makes
+    no network call: it hands each call to the page's `element.relay`, and
+    the frame keeps `connect-src 'none'`:
+
+    ```js
+    view.relay = {
+      // call: {method, path, body?, framed}; answers {status, body} or {why}
+      request: (call) => door.call(annex, call),
+      // watch: {path, framed}; returns the stream's stop
+      subscribe: (watch, sink) => door.follow(annex, watch, sink.event, sink.end),
+    };
+    ```
+
+    With no relay set, a call and a stream end `no-relay`. A relay that
+    throws, or answers out of shape or past `HOST_MAX`, ends the call
+    `failed`, as does an event out of shape. A new load, `off` or leaving
+    the page stops the load's streams, and an answer that comes after
+    reaches no one. A path is relative to the annex's own API root, never
+    an absolute address: the element refuses one off the schema's pattern
+    as `malformed`, and the page's relay refuses one that decodes to a dot
+    segment or a control character. `why` says `refused` (a refused read),
+    `lost` (the annex's stream dropped), `closed` (the host closed it: a
+    new load, off, sign out), `down` (the annex is not reachable), `reload`,
+    `no-relay` or `failed`; a view reads a word it does not know as an end.
+  - The person on a relayed call. The page, not the view, calls the part's
+    API, with its own credentials: for an annex, the annex key and the
+    host's session header for the signed-in person, over the door it uses
+    for that annex. The view never holds a credential, and the part trusts
+    the host, never the view: it reads who is calling from the host's
+    header alone.
+  - `reload`: the answer a part gives for a framed version it does not
+    serve. The relay carries the framed version with each call; when the
+    page's relay answers `{why: "reload"}` or ends a stream `reload`, the
+    element sends the view its `end` and draws its own note in the page,
+    outside the frame (`.tehas-plugin-view-reload`, `role="status"`): "A
+    newer version is ready." with a Reload button. Its press sends
+    `tehas-plugin-view:reload` with `{framed}`, in which the page may set a
+    new `src`, and builds the frame again at the current `src`.
   - Each nonce is single use and revokes the one issued before it. A replay,
     a revoked nonce, one of another load or a press before `ready` is
     refused with `nonce`.
-  - Limits, `MESSAGE_MAX`, `RATE`, `LOAD_MAX` and `HOST_MAX` of the module: a
-    view's message is at most 64 KiB as JSON, 20 a second and 2,000 a load,
+  - Limits, `MESSAGE_MAX`, `RELAY_MAX`, `RATE`, `LOAD_MAX`, `RELAY_CALLS`,
+    `RELAY_STREAMS` and `HOST_MAX` of the module: a view's message is at
+    most 64 KiB as JSON (a `request` or a `subscribe` at most 16 MiB), 20 a
+    second and 2,000 a load,
     and one press is in flight on the element, whatever load pressed it, so
     a view that loads its frame again cannot press until the run ends
     (`too-large`, `too-many`, `busy`). An `output`
@@ -826,12 +867,15 @@ boundary.
     and an answer past it is `failed`.
   - The relay's limits: a `request` or a `subscribe` counts toward `RATE`
     as every message of the view does, but not toward `LOAD_MAX`, so a room
-    open all day is not cut off. A load holds at most 8 calls in flight and
-    4 open streams; one more is answered `busy`. A whole one is at
-    most 16777216 bytes as JSON. A `response`, an `event` and an `end` are
-    at most `HOST_MAX` bytes each. An id is 1 to 32 characters of letters,
-    digits, underscore and dash, unique among the open calls and streams of
-    the load.
+    open all day is not cut off. The element's own messages, a stream's
+    events among them, count toward neither. A load holds at most 8 calls
+    in flight (`RELAY_CALLS`) and 4 open streams (`RELAY_STREAMS`); one
+    more is answered `busy`. A whole one is at most 16777216 bytes
+    (`RELAY_MAX`) as JSON, past which it is `too-large`; every other
+    message of the view keeps `MESSAGE_MAX`. A `response`, an `event` and
+    an `end` are at most `HOST_MAX` bytes each. An id is 1 to 32 characters
+    of letters, digits, underscore and dash, unique among the open calls and
+    streams of the load: one already open is `malformed`.
   - Anything else is refused: a message that is not plain JSON data, nests
     deeper than 32, has a field its schema does not name, a transferred port
     or a key `__proto__` is `malformed`, and a type the element does not take
