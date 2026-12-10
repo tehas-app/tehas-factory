@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::{DistinguishedName, HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
 use tehas_adapter_api::bindings::tehas::adapter::http::{
     Error as WError, Host as _, Outbound, Rule,
@@ -638,6 +639,9 @@ struct Side {
     alpn: bool,
     /// Whether it issues tickets and takes early data.
     tickets: bool,
+    /// The fixture whose key signs its handshake, where that is not the
+    /// key of its certificate: a server that copied a certificate.
+    signer: Option<&'static str>,
 }
 
 /// The upstream on key a, as it is set.
@@ -646,7 +650,19 @@ const A: Side = Side {
     tls12_only: false,
     alpn: true,
     tickets: false,
+    signer: None,
 };
+
+/// A server's certificate and a key that is not its own, given as they
+/// are: no check that the two are a pair.
+#[derive(Debug)]
+struct Copied(Arc<CertifiedKey>);
+
+impl ResolvesServerCert for Copied {
+    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
 
 fn server_tls(side: Side) -> Arc<ServerConfig> {
     let provider = Arc::new(aws_lc_rs::default_provider());
@@ -664,12 +680,26 @@ fn server_tls(side: Side) -> Arc<ServerConfig> {
         vec![pin("client-long"), pin("client-short")],
         provider.signature_verification_algorithms,
     ));
-    let mut tls = ServerConfig::builder_with_provider(provider)
+    let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(versions)
         .expect("the versions")
-        .with_client_cert_verifier(clients)
-        .with_single_cert(chain, key)
-        .expect("the server's certificate");
+        .with_client_cert_verifier(clients);
+    let mut tls = match side.signer {
+        None => builder
+            .with_single_cert(chain, key)
+            .expect("the server's certificate"),
+        Some(signer) => {
+            let other = PrivateKeyDer::from_pem_slice(&fixture(&format!("{signer}-key.pem")))
+                .expect("a key");
+            let signing = provider
+                .key_provider
+                .load_private_key(other)
+                .expect("a signing key");
+            builder.with_cert_resolver(Arc::new(Copied(Arc::new(CertifiedKey::new(
+                chain, signing,
+            )))))
+        }
+    };
     if side.alpn {
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     }
@@ -1105,6 +1135,33 @@ fn a_wrong_pin_is_key_mismatch_sent_no() {
     );
     assert_eq!(g.keys().failed, vec![Cause::KeyMismatch]);
     assert!(f.plain().is_empty(), "no application byte left");
+}
+
+/// 5.2: the pinned certificate is no secret, every handshake shows it; a
+/// server that shows it and signs with a key not its own fails the
+/// handshake's signature, on TLS 1.3 and on a server of TLS 1.2 alone,
+/// and nothing of the request leaves.
+#[test]
+fn a_copied_certificate_without_its_key_is_key_mismatch_sent_no() {
+    for tls12_only in [false, true] {
+        let f = fake(
+            Side {
+                tls12_only,
+                signer: Some("upstream-c"),
+                ..A
+            },
+            vec![fine()],
+        );
+        let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+        let got = send(&mut up, &spec()).map(|_| ());
+        assert_eq!(
+            got,
+            Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)),
+            "TLS 1.2 alone: {tls12_only}"
+        );
+        assert_eq!(f.accepts(), 1, "the handshake was tried");
+        assert!(f.plain().is_empty(), "no application byte left");
+    }
 }
 
 /// A pinned key on a certificate for another name is refused: the pin
