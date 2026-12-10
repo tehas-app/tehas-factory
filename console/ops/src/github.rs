@@ -1035,13 +1035,28 @@ type Mint = Box<dyn Fn(&Narrowing) -> Option<Vec<u8>> + Send + Sync>;
 /// One caller's lender over the app's mint: its narrowing, and the token
 /// last minted, held in memory alone and lent again while it has at least
 /// 10 minutes left, so the host's renewal, asked with less than nine
-/// minutes left, always gets a new one.
+/// minutes left, always gets a new one. After a failed mint it lends
+/// nothing, and asks no mint, for [`FAILED_WAIT`]. The lock is held only
+/// to read or store what is kept, never across a mint: two lends that find
+/// no fresh token may both mint, and the later answer is kept.
 struct Minted {
     narrowing: Narrowing,
     mint: Mint,
     now: Clock,
-    kept: std::sync::Mutex<Option<tehas_ports::Token>>,
+    kept: std::sync::Mutex<Kept>,
 }
+
+/// What a lender keeps: the token last minted, and when a mint last failed.
+#[derive(Default)]
+struct Kept {
+    token: Option<tehas_ports::Token>,
+    failed: Option<i64>,
+}
+
+/// Seconds a failed mint is remembered, so a GitHub that cannot be
+/// reached, or an app not installed, costs each port call no round trip
+/// and its reason is said once.
+const FAILED_WAIT: i64 = 60;
 
 /// The lender's clock, in seconds since the epoch.
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
@@ -1052,27 +1067,39 @@ impl Minted {
             narrowing,
             mint,
             now: Box::new(time::now),
-            kept: std::sync::Mutex::new(None),
+            kept: std::sync::Mutex::new(Kept::default()),
         }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl tehas_adapter_api::site::Lender for Minted {
     fn lend(&self) -> Option<tehas_ports::Token> {
-        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = kept
-            .as_ref()
-            .filter(|t| t.until.secs() >= (self.now)() + LEFT)
         {
-            return Some(t.clone());
+            let now = (self.now)();
+            let kept = self.kept();
+            if let Some(t) = kept.token.as_ref().filter(|t| t.until.secs() >= now + LEFT) {
+                return Some(t.clone());
+            }
+            if kept.failed.is_some_and(|at| now < at + FAILED_WAIT) {
+                return None;
+            }
         }
-        let answer = (self.mint)(&self.narrowing)?;
-        let (token, until) = exchanged(&answer, (self.now)())?;
+        let minted = (self.mint)(&self.narrowing).and_then(|a| exchanged(&a, (self.now)()));
+        let mut kept = self.kept();
+        let Some((token, until)) = minted else {
+            kept.failed = Some((self.now)());
+            return None;
+        };
         let token = tehas_ports::Token::new(
             tehas_ports::Secret::new(&token),
             tehas_ports::At::new(until),
         );
-        *kept = Some(token.clone());
+        kept.token = Some(token.clone());
+        kept.failed = None;
         Some(token)
     }
 }
