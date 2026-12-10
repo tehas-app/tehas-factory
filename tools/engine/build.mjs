@@ -2011,6 +2011,13 @@ try {
   // good: the copy is the bundle as one function body, its export lines
   // made the object it answers. The world's imports hold no function, and
   // the realm has no module loader, so an import() there is refused.
+  // The context is made with DONT_CONTEXTIFY, so its global is an
+  // ordinary global object, as StarlingMonkey's is. A contextified
+  // global answers through node's interceptors, which in node 26 take a
+  // write to a read only slot as done and throw no TypeError.
+  if (vm.constants?.DONT_CONTEXTIFY === undefined) {
+    fail(`node ${process.version} has no vm.constants.DONT_CONTEXTIFY, so the V8 laws have no realm with an ordinary global`);
+  }
   const copyDir = await mkdtemp(join(tmpdir(), "tehas-engine-laws-"));
   lawDirs.push(copyDir);
   const copyPath = join(copyDir, "engine.js");
@@ -2027,7 +2034,7 @@ try {
     { filename: copyPath },
   );
   const nodeCopy = async () => {
-    const m = copyScript.runInContext(vm.createContext({}));
+    const m = copyScript.runInContext(vm.createContext(vm.constants.DONT_CONTEXTIFY));
     return { parse: m.parse, scriptLoader: m.scriptLoader, lawObserve: m.lawObserve, lawHostCalls: () => [] };
   };
   lawFailures = (

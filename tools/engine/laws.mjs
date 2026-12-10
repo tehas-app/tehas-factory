@@ -68,6 +68,9 @@
 // Exit: none, this file holds no entry point.
 import { readFileSync } from "node:fs";
 
+// The globals of node's own realm when this file loaded.
+const HOST_GLOBALS = new Set(Reflect.ownKeys(globalThis));
+
 // What the loader throws where a module compiles a string at run time
 // (build.mjs, `$sealCodeFromStrings`).
 const CODE_REFUSED = "code compiled from a string at run time, which the engine refuses";
@@ -1949,6 +1952,25 @@ const LATER = [
     parse: { tag: null, specifiers: [] },
     load: { nothing: true, globals: ["R"], values: { R: "TypeError,TypeError,TypeError" }, exports: ["x"] },
   },
+  // The locks hold only where the realm's global keeps a read only slot
+  // as the language says. A global of the realm's own, Atomics, that
+  // the module locks must refuse a strict write with a TypeError and
+  // Reflect.set must answer false. node 26's contextified vm global takes
+  // both writes as done.
+  {
+    law: "L36",
+    kind: "vet",
+    what: "after a load, a global of the realm's own that the module makes read only refuses a strict write with a TypeError, Reflect.set of it answers false and it keeps its value",
+    name: "law/l36-read-only-global.js",
+    source:
+      'Object.defineProperty(globalThis, "Atomics", { value: 1, writable: false, enumerable: false, configurable: false });\n' +
+      'let w = "assigned";\n' +
+      "try { globalThis.Atomics = 2; } catch (e) { w = e.name; }\n" +
+      'globalThis.R = [w, Reflect.set(globalThis, "Atomics", 3), globalThis.Atomics].join(",");\n' +
+      "const x = 1;\nexport { x };\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "TypeError,false,1" }, exports: ["x"] },
+  },
   {
     law: "L36",
     kind: "vet",
@@ -2256,9 +2278,12 @@ async function loadFailures(label, c, expect, copy, options) {
       failed.push(`${label}: the loader bound ${JSON.stringify(seen.exports)}, not ${JSON.stringify(expect.exports)}`);
     }
   }
-  // What the module added goes again.
+  // What the module added goes again, but never a global node's own
+  // realm held: a law may lock a builtin of the copy's realm.
   for (const key of [...seen.added, ...globals]) {
-    delete globalThis[key];
+    if (!HOST_GLOBALS.has(key)) {
+      delete globalThis[key];
+    }
   }
   return failed;
 }
