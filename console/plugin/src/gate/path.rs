@@ -7,6 +7,8 @@
 //! `..` past the root leaves `view/`: no path. Paths starting `/_` are the
 //! gate's, whatever the view holds, and so are those under a version,
 //! `/_v/<version>/_...`, of which `/_v/<version>/_kit/` names the kit.
+//! Whether a path is under a version is decided on the path as it was sent
+//! ([`public`]), since those paths need no session.
 
 /// A normalised path: its segments, none empty, `.` or `..`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +211,39 @@ pub fn route(path: &Path) -> Route {
         ["_auth", step] => Route::Auth(step.to_string()),
         _ => Route::Reserved,
     }
+}
+
+/// The path of `target` as it was sent: its normalised path, only when
+/// each segment as sent is its normalised text, or that text as [`encode`]
+/// writes it. So a `.`, a `..`, an empty segment or an escaped `_` leaves
+/// the target out, and so does one [`normalise`] refuses. The paths that
+/// need no session are decided on this alone ([`public`], and a view's
+/// plain files in the gate).
+pub(super) fn sent(target: &str) -> Option<Path> {
+    let raw = target.split_once('?').map_or(target, |(p, _)| p);
+    let p = normalise(raw)?;
+    let mut segs: Vec<&str> = raw.strip_prefix('/')?.split('/').collect();
+    if segs.last() == Some(&"") {
+        segs.pop();
+    }
+    let same = segs.len() == p.0.len()
+        && segs
+            .iter()
+            .zip(&p.0)
+            .all(|(s, n)| *s == n || *s == encode(n));
+    same.then_some(p)
+}
+
+/// Whether `target` names a file under a version's path, of the view
+/// (`/_v/<version>/`) or of the kit (`/_kit/_v/<version>/`), as it was
+/// [`sent`]: a path that names one only once it is normalised is not.
+pub fn public(target: &str) -> bool {
+    sent(target).is_some_and(|p| {
+        matches!(
+            route(&p),
+            Route::Versioned(..) | Route::KitAt(..) | Route::KitOfView(..)
+        )
+    })
 }
 
 /// A `back` path of the hand-off: a path only, normalised, never one of the

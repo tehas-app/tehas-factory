@@ -266,8 +266,8 @@ policy, with no inline script or style, nothing from another site and
 own files among them, and follows no meta refresh, and no import map, and
 the gate logs a line for it. That policy still names the view's own style
 sheets, images, fonts and frames, `data:` images and fonts, and
-`connect-src 'self'` and `form-action 'self'`, which the sandbox leaves
-nothing to use: no script to connect and no form to send. The next
+`form-action 'self'`, which the sandbox leaves no form to use, and it
+connects nowhere, `connect-src 'none'`, as every page of a view does. The next
 refresh keeps the policy of a page within the caps. tehas reads a page as
 a browser builds it (html5ever's tokenizer and tree builder), so a comment
 inside a `textarea`, a character reference in an attribute or a `title`
@@ -296,54 +296,74 @@ with a 2.x view granted, and to a v1 plugin that asks for it.
 
 A view's files are served at two paths: their plain path, and the same
 path under `/_v/<version>/`, where the version is a digest of the view's
-contents, 16 lower-case hex digits. A refresh makes it when it puts a new
-view in place: the sha256 of one line
-`<path> NUL <sha256 of its bytes> LF` for each file the gate serves,
-sorted by path, its first 16 hex digits. Of the files the gate serves,
-one that has another name too (a hard link), or an entry that is not a
-file, a directory or a link, refuses the refresh.
-It writes it in the view's `_tehas/version`, beside `_tehas/commit`, before
-the view's rename, so a refresh that changes any file changes the version,
-and one that leaves the same bytes keeps it. A view put in place by an
-earlier tehas has no version: it is served at its plain paths only, until
-the next refresh. A navigation to a plain path of the view (a link, the
-menu, the address bar) is sent on with a redirect (303) to its path under
-the version, so the page's relative URLs (`app.js`, `./style.css`,
-`../img/a.png`) load the files of that version. A page's own address, and
-so its `location.pathname`, starts `/_v/<version>/`: code that reads the
-path, a router or a link marked active, must allow for that prefix. A
-file under the installed version is served with `Cache-Control: private,
-max-age=31536000, immutable` and `Vary: Cookie`; whether a browser reuses
-it inside the sandboxed frame of a 2.x view, whose origin is opaque, has
-not yet been seen. A page there is `private, no-store`, since its import
-map and its policy are made on each request. The gate reads the version
-again after it opens the file, and answers 404 if a refresh put another
-view in place between the two. A fetch of a path under any other version
-is 404 with the page "This version is gone", never the bytes of another
-version. A navigation to one, a reload, the back button or a bookmark, is
-sent on (303) to the same path under the installed version, or to the
-plain path when none is installed. `/_v/<version>` without its last slash
-is sent on to `/_v/<version>/`. A view reaches the kit by a relative
-address (`./_kit/island.js`, `_kit/kit.css`); under a version that is
+contents, 16 lower-case hex digits. A refresh makes it when it puts a
+new view in place: the sha256 of one line `<path> NUL <sha256 of its
+bytes> LF` for each file the gate serves, sorted by path, its first 16
+hex digits. Of the files the gate serves, one that has another name too
+(a hard link), or an entry that is not a file, a directory or a link,
+refuses the refresh. It writes it in the view's `_tehas/version`, beside
+`_tehas/commit`, before the view's rename, so a refresh that changes any
+file changes the version, and one that leaves the same bytes keeps it. A
+view put in place by an earlier tehas has no version: it is served at
+its plain paths only, until the next refresh. Its files there, though
+not its pages, are public as the versioned ones are: a read needs no
+session and carries the same CORS headers, with `private, no-store`, so
+its page's relative files load in its opaque frame. A path the view does
+not cover, a page and a path of the gate's (`/_...`) keep the session. A
+navigation to a plain path of the view (a link, the menu, the address
+bar) is sent on with a redirect (303) to its path under the version, so
+the page's relative URLs (`app.js`, `./style.css`, `../img/a.png`) load
+the files of that version. A page's own address, and so its
+`location.pathname`, starts `/_v/<version>/`: code that reads the path,
+a router or a link marked active, must allow for that prefix. A view
+runs in an opaque frame, which sends no cookie for its modules, so a
+read (`GET` or `HEAD`) of a path under `/_v/<version>/` or
+`/_kit/_v/<kit version>/` needs no session: these files are public
+bytes. Their answers carry `Access-Control-Allow-Origin: *`, never
+`Access-Control-Allow-Credentials`, and `Cross-Origin-Resource-Policy:
+cross-origin`, so a module script of the view and the kit's Solid load
+in the opaque frame, and no `Vary: Cookie`, since the gate reads no
+cookie for them. Only a path written that way as it is sent counts: one
+that reads as a version's path only once it is normalised (`/_v/x/../y`,
+an escaped `_` such as `/%5Fv/`, `.` or empty segments) needs a session,
+as every other path does. A file under the installed version is served
+with `Cache-Control: private, max-age=31536000, immutable`. A page there
+is `private, no-store`, since its import map and its policy are made on
+each request. The gate reads the version again after it opens the file,
+and answers 404 if a refresh put another view in place between the two.
+A fetch of a path under any other version is 404 with the page "This
+version is gone", never the bytes of another version. A navigation to
+one, a reload, the back button or a bookmark, is sent on (303) to the
+same path under the installed version, or to the plain path when none is
+installed. `/_v/<version>` without its last slash is sent on to
+`/_v/<version>/`. A view reaches the kit by a relative address
+(`./_kit/island.js`, `_kit/kit.css`); under a version that is
 `/_v/<version>/_kit/<file>`, which is sent on (303) to the kit at its
 version when the kit's `MANIFEST` lists the file, and 404 when it does
 not. Any other path under a version that starts `/_` is 404. The kit is
-served at `/_kit/_v/<kit version>/`, where the kit's version is the first
-16 hex digits of the sha256 of its `MANIFEST`, so an update of tehas that
-changes the kit changes the import map's paths too. The gate reads the
-`MANIFEST` once for each such request: the version must be that read's,
-and the file is served `immutable` only when its sha256 and size are the
-ones that read lists for it, and `private, no-store` otherwise, as while
-an update copies the kit in. A root path such as `/app.js` is not
-versioned: it is served as it always was, with `private, no-store`, and
-loads again on every page. A plugin's author writes relative URLs to have
-the files under the version; no build step is needed. An ETag on a page is not given:
-a page under `no-store` is not kept, so there is nothing to revalidate. Every answer of the
-gate, a page, a file, an error or a redirect, denies the camera, the
-microphone, geolocation, USB, payment and reading the clipboard. A page that
-names another site loads nothing from it. No address carries a secret: the
-one value in an address is the sign-in's code, which lives 60 seconds and
-works once. A request from a preview or another site cannot press an action.
+served at `/_kit/_v/<kit version>/`, where the kit's version is the
+first 16 hex digits of the sha256 of its `MANIFEST`, so an update of
+tehas that changes the kit changes the import map's paths too. The gate
+reads the `MANIFEST` once for each such request: the version must be
+that read's, and the file is served `immutable` only when its sha256 and
+size are the ones that read lists for it, and `private, no-store`
+otherwise, as while an update copies the kit in. Once a view has a
+version, a root path such as `/app.js` is not versioned, is `private,
+no-store` and needs a session, so a view in its opaque frame cannot load
+one: its fetch is of another site and carries no cookie, and the gate
+answers 403. A plugin's author writes relative URLs (`app.js`,
+`./style.css`) to have the files under the version; no build step is
+needed. Name a view's files with unreserved characters only (letters,
+digits, `-`, `.`, `_`, `~`): a name a browser sends with some characters
+escaped and others not, such as `my%20file%20(1).js`, is not taken as a
+version's path and needs a session. An ETag on a page is not given: a
+page under `no-store` is not kept, so there is nothing to revalidate.
+Every answer of the gate, a page, a file, an error or a redirect, denies
+the camera, the microphone, geolocation, USB, payment and reading the
+clipboard. A page that names another site loads nothing from it. No
+address carries a secret: the one value in an address is the sign-in's
+code, which lives 60 seconds and works once. A request from a preview or
+another site cannot press an action.
 
 The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
 and at most 4 trips to GitHub for one sign-in. When that many are open, a
@@ -459,6 +479,71 @@ It reads the version fields of a version 2 manifest too, each optional:
   industry's navigation, with the plugin's own `groups`, each
   `{id, title, area, order}` and an optional parent `group`. A group named
   must be one of the manifest's, and a menu is two levels at most.
+
+### A plugin embedded in an annex
+
+An annex may carry its own plugins, each in a root `plugin/<name>/` of
+the annex package. Once annex packages are delivered to a factory, such
+plugins will come and go with the annex alone. Such a plugin gets its
+standing from industry, never from its own manifest: tehas will read
+each root of the delivered package, check its index
+`tehas-package.sha256` against every file, and take the sha256 of that
+index as the plugin's package digest. A root's `prototype/` folder is
+never read and is in no digest. The plugin stands embedded only when
+industry's vouched set names the annex at the same release tag and
+release key, and a plugin of the same name, repository id, commit and
+package digest. It then holds every grant its manifest asks, the ones an
+admin grants by hand on any other plugin included, and an adapter needs
+no blessing of its own. It never stands with plugins off. Each `tehas
+update` reads the vouched set and the annex folders anew, and `tehas
+plugin` reads them each time it runs, so it shows the standing they
+give at that moment. A plugin stops standing once industry no longer
+vouches for that release, the annex turned off or removed, a new
+release, or a new release key: `tehas plugin` shows it at once, and the
+next `tehas update` says it. A plugin the release names in its
+blessed list keeps that blessing whatever the vouched set says. The
+release its manifest claims in `requires.annex` is the major and minor
+of the release tag, `2.0` for `v2.0.0-rc.2`. The plugin has no version
+of its own: a `version` whose major and minor are not that release
+refuses the package. A plugin installed on its
+own whose manifest names an annex is refused at the read.
+
+Industry pushes the vouched set as `vouched.json` into the instance
+folder, as the factory's account, mode 600, and that push is all the
+trust it has. `tehas update` reads it with plugins on and refuses it
+unless it is a regular file owned by this account, of one link and
+writable by neither its group nor others, so no other account can write
+it; a link or a hard link in its place is refused. A refused file is
+said by the update with its reason, leaves no plugin standing embedded,
+and changes nothing else. `tehas plugin --json` shows each plugin's
+`standing` and `standing_why`. A plugin of `TEHAS_PLUGINS` always
+stands `none`: it is installed on its own
+(tehas-app/tehas-factory#4479).
+
+Industry pushes each annex it delivers beside `vouched.json`, as
+`annexes/<annex>/` in the instance folder: the release's `key.pub` and
+each plugin root under `plugin/<name>/`, holding only
+`tehas-plugin.json`, `tehas-package.sha256`, `dist/` and `skills/`,
+all as the factory's user and group, folders mode 700 and files mode
+600. To turn an annex off, industry removes its folder, pushes the set
+without it and runs `tehas update`. The update reads only the folders
+the set names and never follows a link. It refuses an annex whose
+folders or files are another account's, of another group or writable
+by group or others, that holds a link, a hard linked file, a device,
+fifo or socket, an entry whose name holds a control or hidden
+character, anything the layout does not name or a root the set has no
+record of, that lacks `key.pub`, or that holds over 1024 files or 64
+MiB under `plugin/`. The package reader refuses the whole annex too
+when a path holds a control or hidden character, when two paths are
+equal once case folded, and when an index differs from the files, as
+a half pushed root's does. A key, repository id, commit or package
+digest that differs from the set leaves the plugin standing `none`.
+Each refusal is a line of the update with its reason, and the update's
+exit does not change. A folder the set does not name is said and not
+read. `tehas plugin` lists each plugin of the set after those of
+`TEHAS_PLUGINS`, with its `annex` and no `url`: `ready` and `embedded`
+while it stands, `refused` and `none` with the reason otherwise. It
+reads the set and the folders each time it runs.
 
 ## The reference plugin: Floorplan
 

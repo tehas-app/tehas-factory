@@ -23,7 +23,7 @@ use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbou
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::frame::{self, Body as Payload, Frame, Item, Kind};
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
-use tehas_adapter_api::http::wire::{Fault, Incoming, Keys, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Cause, Fault, Incoming, Keys, Outgoing, Stamp, Wire};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator;
@@ -77,6 +77,12 @@ impl Keys for Wrap {
     fn secret_in(&self, bytes: &[u8]) -> bool {
         self.0.secret_in(bytes)
     }
+    fn stamp(&self) -> Stamp {
+        self.0.stamp()
+    }
+    fn failed(&mut self, cause: Cause) {
+        self.0.failed(cause);
+    }
 }
 
 /// A wire that answers every request with `body`, and keeps the
@@ -96,6 +102,9 @@ impl Wire for Rec {
             body: self.body.clone(),
             peer: None,
         })
+    }
+    fn upstream(&self) -> bool {
+        false
     }
 }
 

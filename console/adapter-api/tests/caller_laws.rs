@@ -1204,3 +1204,152 @@ fn a_caller_lends_a_handle_with_each_port_call_and_renews_only_that_one() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A lender that lends no token and gives a bound and addresses.
+struct Stamps {
+    bound: Option<Vec<(String, String)>>,
+    resolved: Vec<(String, Vec<std::net::IpAddr>)>,
+}
+
+impl Lender for Stamps {
+    fn lend(&self) -> Option<Token> {
+        None
+    }
+    fn bound(&self) -> Option<Vec<(String, String)>> {
+        self.bound.clone()
+    }
+    fn resolved(&self) -> Vec<(String, Vec<std::net::IpAddr>)> {
+        self.resolved.clone()
+    }
+}
+
+/// The frames a site connected with `keys` sends for two port calls and
+/// a site question, each answered, after its preflight: the preflight's
+/// frame first.
+fn stamped_frames(keys: Option<Arc<dyn Lender>>) -> Vec<Frame> {
+    let (dir, listener) = listening("stamp", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = match keys {
+            Some(keys) => AdapterSite::connect_lending(&site_dir, Socket::Dispatch, Ok(None), keys),
+            None => AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)),
+        }
+        .expect("the site connects");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let c = tehas_ports::Caller::new("test.stamp");
+        let _ = site.tickets(&by, c).map(|_| ());
+        let _ = site.tickets(&by, c).map(|_| ());
+        let _ = site.meter();
+    });
+    let mut host = Host::accept(&listener);
+    let mut frames = Vec::new();
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    frames.push(realms);
+    for _ in 0..2 {
+        let open = host.recv();
+        host.end_ok(
+            open.call,
+            Item::Int(i64::try_from(frames.len()).unwrap_or(0)),
+        );
+        frames.push(open);
+    }
+    let meter = host.recv();
+    host.end_ok(meter.call, Item::List(Vec::new()));
+    frames.push(meter);
+    site.join().expect("the site returns");
+    let _ = std::fs::remove_dir_all(&dir);
+    frames
+}
+
+/// 5.4: core gives every call its own request id, 16 bytes, fresh each
+/// call, a site question's too; the bare preflight carries none.
+#[test]
+fn every_call_carries_a_fresh_request_id_of_its_own() {
+    for keys in [
+        None,
+        Some(Arc::new(Stamps {
+            bound: None,
+            resolved: Vec::new(),
+        }) as Arc<dyn Lender>),
+    ] {
+        let frames = stamped_frames(keys);
+        assert_eq!(frames[0].body.text("method"), Some("realms"));
+        assert_eq!(
+            frames[0].body.get("request"),
+            None,
+            "the preflight carries none"
+        );
+        let ids: Vec<Vec<u8>> = frames[1..]
+            .iter()
+            .map(|f| {
+                f.body
+                    .get("request")
+                    .and_then(|i| i.bytes().map(<[u8]>::to_vec))
+                    .expect("the call carries a request id")
+            })
+            .collect();
+        assert_eq!(frames[3].body.text("port"), Some("site"));
+        for (n, id) in ids.iter().enumerate() {
+            assert_eq!(id.len(), 16);
+            assert!(!ids[..n].contains(id), "each call's id is its own");
+        }
+    }
+}
+
+/// 10.4: the lender's bound rides each port call and no site question;
+/// the addresses ride every call. A lender's defaults carry neither.
+#[test]
+fn a_lenders_bound_rides_port_calls_alone_and_addresses_every_call() {
+    let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
+    let six: std::net::IpAddr = "2001:db8::7".parse().expect("an address");
+    let keys = Arc::new(Stamps {
+        bound: Some(vec![
+            ("contents".to_string(), "read".to_string()),
+            ("issues".to_string(), "write".to_string()),
+        ]),
+        resolved: vec![("up.example".to_string(), vec![at, six])],
+    });
+    let frames = stamped_frames(Some(keys));
+    let bound = Item::Map(vec![
+        ("contents".to_string(), Item::Text("read".to_string())),
+        ("issues".to_string(), Item::Text("write".to_string())),
+    ]);
+    let resolved = Item::Map(vec![(
+        "up.example".to_string(),
+        Item::List(vec![
+            Item::Text("192.0.2.7".to_string()),
+            Item::Text("2001:db8::7".to_string()),
+        ]),
+    )]);
+    assert_eq!(frames[0].body.get("permissions"), None);
+    assert_eq!(frames[0].body.get("resolved"), None);
+    for open in &frames[1..3] {
+        assert_eq!(open.body.text("method"), Some("open"));
+        assert_eq!(open.body.get("permissions"), Some(bound.clone()));
+        assert_eq!(open.body.get("resolved"), Some(resolved.clone()));
+    }
+    assert_eq!(frames[3].body.text("port"), Some("site"));
+    assert_eq!(
+        frames[3].body.get("permissions"),
+        None,
+        "a site question carries no bound"
+    );
+    assert_eq!(frames[3].body.get("resolved"), Some(resolved));
+    // A lender's defaults, and no lender, carry neither.
+    for keys in [
+        None,
+        Some(Arc::new(Lends {
+            tokens: Mutex::new(Vec::new()),
+            asked: AtomicU32::new(0),
+        }) as Arc<dyn Lender>),
+    ] {
+        for f in stamped_frames(keys) {
+            assert_eq!(f.body.get("permissions"), None);
+            assert_eq!(f.body.get("resolved"), None);
+        }
+    }
+}
