@@ -77,19 +77,41 @@ pub struct Package {
 
 /// What an embedded plugin holds while it stands (decision 424): its
 /// manifest and files as they sit in its root, covered by the package
-/// digest the vouch names, and every grant the manifest asks.
+/// digest the vouch names, and every grant the manifest asks. Only
+/// [`Blessing::standing`] makes one: its fields are private and read
+/// through its accessors, so no other code builds a standing that claims
+/// grants. It borrows the package and not the blessing, so it answers for
+/// the blessing it was asked of alone: after each
+/// [`Blessing::with_vouched`] it must be asked again of the new blessing.
 pub struct Standing<'a> {
     /// The manifest, byte for byte as the root holds it: an embedded
     /// adapter's origins and its adapter block come from here, never from
     /// a vetted entry.
-    pub manifest: &'a Manifest,
+    manifest: &'a Manifest,
     /// The root's files by their path within the root, the manifest and
     /// the index included: an adapter's `dist/routes.json` is read from
     /// here.
-    pub files: &'a [(String, Vec<u8>)],
+    files: &'a [(String, Vec<u8>)],
     /// Every grant the manifest asks, given with no admin grant: the
     /// families held for an admin on any other plugin included.
-    pub grants: Vec<String>,
+    grants: Vec<String>,
+}
+
+impl<'a> Standing<'a> {
+    /// The manifest, byte for byte as the root holds it.
+    pub fn manifest(&self) -> &'a Manifest {
+        self.manifest
+    }
+
+    /// The root's files by their path within the root.
+    pub fn files(&self) -> &'a [(String, Vec<u8>)] {
+        self.files
+    }
+
+    /// Every grant the manifest asks, given with no admin grant.
+    pub fn grants(&self) -> &[String] {
+        &self.grants
+    }
 }
 
 impl Package {

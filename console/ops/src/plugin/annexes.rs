@@ -122,7 +122,7 @@ pub(super) fn read(
             _ => Err(format!("it has no folder {FOLDER}/{}", v.annex)),
         };
         match read {
-            Ok(package) => stand(&mut out, blessing, v, &package),
+            Ok((package, files)) => stand(&mut out, blessing, v, &package, &files),
             Err(why) => {
                 out.lines.push(format!(
                     "plugins: the annex {} is refused, so none of its plugins stands \
@@ -140,15 +140,25 @@ pub(super) fn read(
 }
 
 /// Each record of the vouched annex `v` against the package read from its
-/// folder.
-fn stand(out: &mut Delivered, blessing: &Blessing, v: &VouchedAnnex, package: &Package) {
+/// folder, and the files that package was read from, each by its path in
+/// the package.
+fn stand(
+    out: &mut Delivered,
+    blessing: &Blessing,
+    v: &VouchedAnnex,
+    package: &Package,
+    files: &[(String, Vec<u8>)],
+) {
     for (name, commit) in &v.plugins {
         // The plugin feature is on: the caller reads nothing with it off.
-        let standing = blessing.standing(true, package, name).map(|s| {
+        let standing = blessing.standing(true, package, name).map(|_| {
+            // The package was read from these bytes, so a standing root's
+            // manifest and index are these.
             let of = |want: &str| {
-                s.files
+                let path = format!("{PLUGINS}/{name}/{want}");
+                files
                     .iter()
-                    .find(|(p, _)| p == want)
+                    .find(|(p, _)| *p == path)
                     .map(|(_, b)| sha256_hex(b))
                     .unwrap_or_default()
             };
@@ -384,9 +394,10 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// One vouched annex's folder read, and its package read under the tag's
-/// release; Err the first reason it is refused.
-fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<Package, String> {
+/// One vouched annex's folder read, its package read under the tag's
+/// release, and the files it was read from; Err the first reason it is
+/// refused.
+fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, Files), String> {
     let shown = format!("{FOLDER}/{}", v.annex);
     let dir = match folder(top, v.annex, &shown, who) {
         Ok(d) => d,
@@ -426,8 +437,13 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<Package, Strin
         Err(Fault::Absent) => {}
         Err(f) => return Err(f.why(&walk.shown)),
     }
-    Package::read(v.annex, v.tag, &v.release, &key, &walk.read).map_err(|why| why.join("; "))
+    let package = Package::read(v.annex, v.tag, &v.release, &key, &walk.read)
+        .map_err(|why| why.join("; "))?;
+    Ok((package, walk.read))
 }
+
+/// The files of an annex's `plugin/`, each by its path in the package.
+type Files = Vec<(String, Vec<u8>)>;
 
 /// The walk of one annex's `plugin/`: what it has counted, and the files
 /// it has read, each by its path in the package.
