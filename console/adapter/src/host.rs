@@ -31,10 +31,11 @@
 //! The `http` import answers from a gate granted the origins of the route
 //! table installed beside the component, `dist/routes.json` and
 //! `dist/operations.json` as the adapter's release carries them, loaded
-//! when the host starts (`Table`, #4569); a table the host refuses holds
-//! the adapter with its reason. An entry of a port method begins the gate
-//! with that method's call from the table, the instance's repository
-//! filling its owner and name and the call's typed arguments the rest:
+//! when the host starts (`Table`, tehas-app/tehas-factory#4569); a table
+//! the host refuses holds the adapter with its reason. An entry of a port
+//! method begins the gate with that method's call from the table, the
+//! instance's repository filling its owner and name and the call's typed
+//! arguments the rest:
 //! the shim names the port method each call enters and its typed values
 //! (`Given::bounded`), and the repository is `TEHAS_REPO`, as the host's
 //! config reads it. A table installed where the host is told no
@@ -488,17 +489,27 @@ pub struct Runtime {
 /// The route table beside `component`, at the path of its release's
 /// `dist/` there, and the operations beside it: None where no table is
 /// installed, or why the adapter is held: the instance's repository is
-/// not told (`repository_of`), or the table does not read or is refused
-/// (`Table::load`). The host has no signed vetted entry, so no routes
-/// hash to hold the file to: the entry is in the instance's state, which
-/// the unit hides.
+/// not told (`repository_of`), a file is a link or past the cap vetting
+/// reads it to, or the table does not read or is refused (`Table::load`).
+/// The host has no signed vetted entry, so no routes hash to hold the file
+/// to: the entry is in the instance's state, which the unit hides
+/// (tehas-app/tehas-factory#4610).
 fn table_beside(component: &Path, repository: Option<&str>) -> Result<Option<Table>, String> {
+    use tehas_core::file::{read_regular, ReadError};
     let dir = component.parent().unwrap_or(Path::new("/"));
     let refused = |why: String| format!("the route table is refused: {why}");
-    let read = |name: &str| match std::fs::read(dir.join(name)) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(refused(format!("{name} does not read: {e}"))),
+    let read = |name: &str| {
+        let cap = dist::read_max(name);
+        match read_regular(&dir.join(name), cap) {
+            Ok((bytes, _)) => Ok(Some(bytes)),
+            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(ReadError::Io(e)) => Err(refused(format!("{name} does not read: {e}"))),
+            Err(ReadError::NotRegular) => Err(refused(format!("{name} is not a regular file"))),
+            Err(ReadError::Replaced) => Err(refused(format!("{name} was replaced as it was read"))),
+            Err(ReadError::TooLarge) => {
+                Err(refused(format!("{name} is past its cap of {cap} bytes")))
+            }
+        }
     };
     let Some(routes) = read(routes::ROUTES)? else {
         return Ok(None);
