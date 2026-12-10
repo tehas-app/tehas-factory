@@ -5,6 +5,38 @@
 //! calls need, and the hash the approval is tied to. It reads bytes it is
 //! given and nothing else: the commands fetch them.
 
+/// A closed set of a file's words: the enum the host names, which serde
+/// does not read, and the private one `$wire` that serde reads it as.
+/// One list of variants for both.
+macro_rules! words {
+    (
+        $(#[$m:meta])*
+        $vis:vis enum $name:ident, read as $wire:ident in $case:literal {
+            $($(#[$vm:meta])* $v:ident,)+
+        }
+    ) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $vis enum $name {
+            $($(#[$vm])* $v,)+
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = $case)]
+        pub(super) enum $wire {
+            $($v,)+
+        }
+
+        impl From<$wire> for $name {
+            fn from(w: $wire) -> Self {
+                match w {
+                    $($wire::$v => Self::$v,)+
+                }
+            }
+        }
+    };
+}
+
 mod js;
 pub mod kit;
 pub mod operations;
@@ -99,17 +131,31 @@ const WASM: &str = "dist/wasm/";
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Adapter {
-    pub routes: RouteTable,
+    /// The route table, its graphql routes each naming an operation below.
+    routes: RouteTable,
     /// None for an adapter whose release carries no `dist/operations.json`.
-    pub operations: Option<Operations>,
+    operations: Option<Operations>,
+}
+
+impl Adapter {
+    /// The route table of the pair that was read.
+    pub fn routes(&self) -> &RouteTable {
+        &self.routes
+    }
+
+    /// The operations beside the table, None for an adapter whose release
+    /// carries no `dist/operations.json`.
+    pub fn operations(&self) -> Option<&Operations> {
+        self.operations.as_ref()
+    }
 }
 
 /// An adapter's `dist/routes.json` and its `dist/operations.json`, if its
 /// release carries one, each held to what vetting holds it to and then to
 /// each other, or the first refusal vetting gives the two, `<path>: <why>`.
 /// The host reads an adapter's routes and operations through this alone.
-/// An operation's sha256 here is the plugin's: the host takes it from the
-/// signed vetted entry or its own corpus.
+/// An operation's sha256 here is the plugin's: the host takes it from its
+/// own corpus, never from this field.
 pub fn read_adapter(routes: &[u8], operations: Option<&[u8]>) -> Result<Adapter, String> {
     let operations = operations
         .map(operations::read)
@@ -1104,7 +1150,8 @@ mod tests {
 
     /// The sample's route table with its route of kind GraphQL bent, and
     /// the port method that sends it naming its new operation.
-    fn graphql_route(field: &str, v: Value) -> String {
+    fn graphql_route(field: &str, word: &str) -> String {
+        let v = json!(word);
         let mut t: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
         if field == "operation" {
             t["methods"]["tickets.extras"]["operations"][1] = v.clone();
@@ -1129,7 +1176,7 @@ mod tests {
     /// not there and a type that differs.
     #[test]
     fn a_graphql_route_names_an_operation_of_the_list() {
-        let missing = graphql_route("operation", json!("TicketNotes"));
+        let missing = graphql_route("operation", "TicketNotes");
         let refused =
             |r: &str, o: Option<&str>| read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
         assert_eq!(
@@ -1137,7 +1184,7 @@ mod tests {
             Some(UNNAMED)
         );
         assert_eq!(refused(SAMPLE_ROUTES, None).as_deref(), Some(UNNAMED));
-        let mutation = graphql_route("type", json!("mutation"));
+        let mutation = graphql_route("type", "mutation");
         assert_eq!(
             refused(&mutation, Some(SAMPLE_OPS)).as_deref(),
             Some(RETYPED)
@@ -1146,11 +1193,33 @@ mod tests {
         let mut untyped: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
         untyped["routes"][2].as_object_mut().unwrap().remove("type");
         assert_eq!(refused(&untyped.to_string(), Some(SAMPLE_OPS)), None);
-        let label_add = graphql_route("operation", json!("LabelAdd"));
+        let label_add = graphql_route("operation", "LabelAdd");
         assert_eq!(
             refused(&label_add, Some(SAMPLE_OPS)).as_deref(),
             Some(RETYPED)
         );
+    }
+
+    /// An operation named twice is refused by the pair read and by
+    /// vetting, whichever of its two types comes first.
+    #[test]
+    fn an_operation_named_twice_is_refused_in_either_order() {
+        const TWICE: &str = "dist/operations.json: the operation TicketExtras is named twice";
+        let sample: Value = serde_json::from_str(SAMPLE_OPS).unwrap();
+        let query = sample["operations"][0].clone();
+        let mut mutation = query.clone();
+        mutation["type"] = json!("mutation");
+        for typed in ["query", "mutation"] {
+            let routes = graphql_route("type", typed);
+            for pair in [[&query, &mutation], [&mutation, &query]] {
+                let mut l = sample.clone();
+                l["operations"] = json!(pair);
+                let l = l.to_string();
+                let read = read_adapter(routes.as_bytes(), Some(l.as_bytes())).err();
+                assert_eq!(read.as_deref(), Some(TWICE), "{typed} {l}");
+                assert_eq!(vetted_pair(&routes, Some(&l)), [TWICE], "{typed} {l}");
+            }
+        }
     }
 
     /// Vetting and the pair read agree on the two files: both accept, or
@@ -1163,8 +1232,8 @@ mod tests {
                 "pools": ["calls"], "credential": "factory"}]}"#;
         let bad_routes = SAMPLE_ROUTES.replace("\"mapping\": 1", "\"mapping\": 2");
         let bad_ops = SAMPLE_OPS.replace("\"corpus\": 1", "\"corpus\": 2");
-        let missing = graphql_route("operation", json!("TicketNotes"));
-        let mutation = graphql_route("type", json!("mutation"));
+        let missing = graphql_route("operation", "TicketNotes");
+        let mutation = graphql_route("type", "mutation");
         let cases: [(&str, Option<&str>, Option<&str>); 10] = [
             (SAMPLE_ROUTES, Some(SAMPLE_OPS), None),
             (rest_only, None, None),

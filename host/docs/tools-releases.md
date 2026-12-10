@@ -317,13 +317,18 @@ that pull requests run on. The job installs what it builds and signs with:
 minisign at a pinned version and hash, jq and rustup at the versions and
 hashes `host/versions.env` pins (each download tried again when its transfer
 fails, and checked against its hash), and Rust at its `RUST_VERSION` with the musl
-target. The first step's jq is the image's. Before it runs anything of the
+target, and musl-tools with apt: the static MCP server reaches wasmtime, whose
+build compiles C, so the musl build needs `musl-gcc`. The first step's jq is
+the image's. Before it runs anything of the
 tagged tree it checks that the tagged commit is on the default branch `main`
 and that the account that pushed the tag is an admin of the repository, not a
 bot; a tag that fails either check publishes nothing. It builds the console, the
 analytics program, the store, the attachment checker, `tehas-dispatch`,
 `tehas-cycle` and the MCP
-server (static, musl) with `cargo build --release --locked`, resolves the pins, runs
+server (static, musl) with `cargo build --release --locked`, all through
+`scripts/build-programs.sh`, the build the release gate's job `build` also runs
+on the same kind of runner, so a commit the gate passed is one the release can
+build. It resolves the pins, runs
 the pack command above (which refuses any program whose e_machine is not the
 one its `--arch` promises), signs the tarball and `host/release/install` (when the
 tag has one) with minisign, checks both signatures against
