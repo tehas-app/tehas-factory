@@ -1039,14 +1039,19 @@ type Mint = Box<dyn Fn(&Narrowing) -> Option<Vec<u8>> + Send + Sync>;
 struct Minted {
     narrowing: Narrowing,
     mint: Mint,
+    now: Clock,
     kept: std::sync::Mutex<Option<tehas_ports::Token>>,
 }
+
+/// The lender's clock, in seconds since the epoch.
+type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 
 impl Minted {
     fn new(narrowing: Narrowing, mint: Mint) -> Minted {
         Minted {
             narrowing,
             mint,
+            now: Box::new(time::now),
             kept: std::sync::Mutex::new(None),
         }
     }
@@ -1057,12 +1062,12 @@ impl tehas_adapter_api::site::Lender for Minted {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(t) = kept
             .as_ref()
-            .filter(|t| t.until.secs() >= time::now() + LEFT)
+            .filter(|t| t.until.secs() >= (self.now)() + LEFT)
         {
             return Some(t.clone());
         }
         let answer = (self.mint)(&self.narrowing)?;
-        let (token, until) = exchanged(&answer, time::now())?;
+        let (token, until) = exchanged(&answer, (self.now)())?;
         let token = tehas_ports::Token::new(
             tehas_ports::Secret::new(&token),
             tehas_ports::At::new(until),
