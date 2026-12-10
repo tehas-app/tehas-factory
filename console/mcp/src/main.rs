@@ -311,9 +311,16 @@ fn adapter_site(
         Some(home) => tehas_github::project_pin(home),
         None => Ok(None),
     };
-    tehas_adapter_api::operator::connect_with(lookup, tehas_adapter_api::sockets::Socket::Mcp, pin)
-        .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
-        .map_err(|down| down.why)
+    // The MCP server mints nothing: core lends for its socket, and until
+    // then it lends nothing.
+    tehas_adapter_api::operator::connect_with(
+        lookup,
+        tehas_adapter_api::sockets::Socket::Mcp,
+        pin,
+        None,
+    )
+    .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
+    .map_err(|down| down.why)
 }
 
 /// The links' maker the server is served with: the operator's site over the

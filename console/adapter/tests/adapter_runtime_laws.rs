@@ -103,6 +103,25 @@ fn a_looping_export_is_cut_at_its_deadline_and_answered_as_timeout() {
 }
 
 #[test]
+fn a_paging_component_with_nothing_granted_is_cut_at_its_deadline_unsent() {
+    // The host's own gate begins each entry with its deadline and grants
+    // no origin yet: a component that pages asks and asks, nothing leaves,
+    // and the epoch cuts it at its deadline with the timeout, sent no.
+    let sock = temp();
+    fs::write(sock.join("adapter.wasm"), component(Kind::Pages)).expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let rt = runtime(&cfg);
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+    let view = site.until(At::new(secs() + 2));
+    let mut h = view.tickets(&full(), C).expect("the handle opens");
+    let at = Instant::now();
+    let got = h.list(&p::Filter::default(), bound(4));
+    assert_eq!(got.err(), Some(TIMEOUT), "nothing left, so sent no");
+    assert!(at.elapsed() < Duration::from_secs(5), "cut at its deadline");
+}
+
+#[test]
 fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() {
     let sock = temp();
     fs::write(sock.join("adapter.wasm"), component(Kind::Loop)).expect("the bytes go");

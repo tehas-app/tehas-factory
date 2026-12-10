@@ -194,6 +194,9 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
         lookup,
         tehas_adapter_api::sockets::Socket::Dispatch,
         tehas_github::project_pin(home),
+        // The dispatcher cannot reach the app's mint, which is ops': it
+        // lends nothing yet.
+        None,
     )
     .map(|site| std::sync::Arc::new(site) as std::sync::Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)?;

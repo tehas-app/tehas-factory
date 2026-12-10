@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tehas_ports as p;
 
 use crate::caller::Down;
-use crate::site::AdapterSite;
+use crate::site::{AdapterSite, Lender};
 use crate::sockets::Socket;
 
 /// The name the operator gives a program its socket directory by. It is
@@ -40,13 +40,21 @@ pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down
 /// stops on the `Down`. `pin` is the project's id on record as the
 /// program read it, which the site holds its writes to
 /// ([`AdapterSite::connect`]).
+///
+/// `keys` is where the program's lent tokens come from (10.4): with
+/// none, it lends nothing, and the host sends nothing that needs the
+/// factory's token.
 pub fn connect_with(
     lookup: &dyn Fn(&str) -> Option<String>,
     socket: Socket,
     pin: Result<Option<p::ProjectId>, String>,
+    keys: Option<Arc<dyn Lender>>,
 ) -> Result<AdapterSite, Down> {
     let dir = sock_dir(lookup)?;
-    AdapterSite::connect(&dir, socket, pin)
+    match keys {
+        Some(keys) => AdapterSite::connect_lending(&dir, socket, pin, keys),
+        None => AdapterSite::connect(&dir, socket, pin),
+    }
 }
 
 /// [`connect_with`] over the process's environment.
@@ -54,7 +62,7 @@ pub fn connect(
     socket: Socket,
     pin: Result<Option<p::ProjectId>, String>,
 ) -> Result<AdapterSite, Down> {
-    connect_with(&|name| std::env::var(name).ok(), socket, pin)
+    connect_with(&|name| std::env::var(name).ok(), socket, pin, None)
 }
 
 /// The ports of `socket`'s caller: the operator's site, or, when it cannot
@@ -70,7 +78,7 @@ pub fn site_with(
     socket: Socket,
     pin: Result<Option<p::ProjectId>, String>,
 ) -> Arc<dyn p::Site> {
-    match connect_with(lookup, socket, pin) {
+    match connect_with(lookup, socket, pin, None) {
         Ok(site) => Arc::new(site),
         Err(down) => Arc::new(Unreached { why: down.why }),
     }
