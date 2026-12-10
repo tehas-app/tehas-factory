@@ -796,8 +796,12 @@ boundary.
     `framed`, and nothing of the person: no name, no session, no token. The
     page gives the first four in the element's attributes, read at each
     ready: `part="<factory>"` (left out when industry shows the view, and
-    then null), `view="<view id>"`, `theme` and `locale`. One left out, or
-    outside its grammar, is null. `protocol` is the channel's version, 1.
+    then null), `view="<view id>"`, `theme` and `locale`. A `view`, `theme`
+    or `locale` left out, or outside its grammar, is null. A `part` outside
+    its grammar fails closed: null would say industry shows the view, so
+    the element loads nothing and is `failed`, its note saying "This view
+    has no factory it may show." A change of `part` loads the view again,
+    with nothing of the factory before, as a new plugin does. `protocol` is the channel's version, 1.
     `framed` is the version of the frame's `/_v/<version>/` address, or
     null when `src` has no such path.
   - `output`: the last run (`run`, its id and time, or null) and its
@@ -828,17 +832,29 @@ boundary.
     };
     ```
 
-    With no relay set, a call and a stream end `no-relay`. A relay that
-    throws, or answers out of shape or past `HOST_MAX`, ends the call
-    `failed`, as does an event out of shape. A new load, `off` or leaving
-    the page stops the load's streams, and an answer that comes after
-    reaches no one. A path is relative to the annex's own API root, never
-    an absolute address: the element refuses one off the schema's pattern
-    as `malformed`, and the page's relay refuses one that decodes to a dot
-    segment or a control character. `why` says `refused` (a refused read),
-    `lost` (the annex's stream dropped), `closed` (the host closed it: a
-    new load, off, sign out), `down` (the annex is not reachable), `reload`,
-    `no-relay` or `failed`; a view reads a word it does not know as an end.
+    A call the element took is answered with `response`, or with
+    `end {id, why}` when there is no response to give: `no-relay` (the page
+    set no relay), `failed` (the relay threw, or answered out of shape or
+    past `HOST_MAX`, or sent an event out of shape), or the word the page's
+    relay gave, `reload` and `refused` among them. A stream ends the same
+    way, or with `lost`, `closed` (the host closed it: a new load, off,
+    sign out) or `down` (the annex is not reachable); a view reads a word
+    it does not know as an end. A call the element did not take gets
+    `error` and no `end`, as every refused message of the view does:
+    `malformed` (out of its schema, a path the element refuses, or an id
+    already open on the load), `too-large`, `too-many` and `busy`. A new
+    load, a new `name`, `src` or `part`, `off` or leaving the page stops
+    the load's streams, each stop called once, and an answer that comes
+    after reaches no one; a stop that throws is ignored. A stream the
+    relay ended before `subscribe` returned is stopped as soon as its stop
+    is known. A path is relative to the annex's own API root, never an
+    absolute address. The element refuses as `malformed` one off the
+    schema's pattern and, beyond it, one that holds `//`, a percent-encoded
+    dot, slash or backslash (`%2e`, `%2f`, `%5c`, either case), a
+    fullwidth dot or a byte order mark. The page's relay must still decode
+    the path once and refuse it when the decoded path holds a dot or dot
+    dot segment (with a `;` parameter too), a backslash, a colon before the
+    query, or a control character (tehas-app/tehas-factory#4518).
   - The person on a relayed call. The page, not the view, calls the part's
     API, with its own credentials: for an annex, the annex key and the
     host's session header for the signed-in person, over the door it uses
@@ -850,9 +866,14 @@ boundary.
     page's relay answers `{why: "reload"}` or ends a stream `reload`, the
     element sends the view its `end` and draws its own note in the page,
     outside the frame (`.tehas-plugin-view-reload`, `role="status"`): "A
-    newer version is ready." with a Reload button. Its press sends
-    `tehas-plugin-view:reload` with `{framed}`, in which the page may set a
-    new `src`, and builds the frame again at the current `src`.
+    newer version is ready." with a Reload button. The button takes a
+    person's click only, under the confirm's guard: `isTrusted`, and only
+    when the `CONFIRM_MS` before the gesture held no event of the window it
+    hears, no move of the note and no cancel, counted from when the note
+    was drawn. Its press sends `tehas-plugin-view:reload` with `{framed}`,
+    in which the page sets the `src` of the current version, and builds the
+    frame again at the current `src`. A `src` set in that event is the same
+    plugin's: the element keeps `relay`, `driver` and the output.
   - Each nonce is single use and revokes the one issued before it. A replay,
     a revoked nonce, one of another load or a press before `ready` is
     refused with `nonce`.
@@ -868,11 +889,15 @@ boundary.
   - The relay's limits: a `request` or a `subscribe` counts toward `RATE`
     as every message of the view does, but not toward `LOAD_MAX`, so a room
     open all day is not cut off. The element's own messages, a stream's
-    events among them, count toward neither. A load holds at most 8 calls
-    in flight (`RELAY_CALLS`) and 4 open streams (`RELAY_STREAMS`); one
-    more is answered `busy`. A whole one is at most 16777216 bytes
+    events among them, count toward neither; a malformed call counts toward
+    both, as any message of the view. The element holds at most 8 relayed
+    calls in flight (`RELAY_CALLS`), across its loads: a call counts until
+    the page's relay settles it, even when its load has gone, so a view that
+    loads its frame again cannot pile up more. A load holds at most 4 open
+    streams (`RELAY_STREAMS`); a new load stops the old load's streams. One
+    more of either is answered `busy`. A whole one is at most 16777216 bytes
     (`RELAY_MAX`) as JSON, past which it is `too-large`; every other
-    message of the view keeps `MESSAGE_MAX`. A `response`, an `event` and
+    message of the view, a malformed call among them, keeps `MESSAGE_MAX`. A `response`, an `event` and
     an `end` are at most `HOST_MAX` bytes each. An id is 1 to 32 characters
     of letters, digits, underscore and dash, unique among the open calls and
     streams of the load: one already open is `malformed`.

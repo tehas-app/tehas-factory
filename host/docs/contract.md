@@ -255,14 +255,20 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   never the view, and the frame keeps `connect-src 'none'`. A path is
   relative to the annex's own API root and never an absolute address; the
   host refuses one that is not, and a refused read ends its stream with
-  `why` `refused`. With no relay on the page a call ends `no-relay`. The
+  `why` `refused`. With no relay on the page a call ends `no-relay`, and a
+  relay that fails ends it `failed`; a call the element refuses (`malformed`,
+  `too-large`, `too-many`, `busy`) gets `error` and no `end`. The element
+  also refuses a path with `//`, a percent-encoded dot, slash or backslash,
+  a fullwidth dot or a byte order mark; the page's relay still decodes the
+  path once and checks it (#4518). A malformed `part` loads no view. The
   relay carries the framed version, and an annex answers one it does not
   serve with `reload`: the element then shows the person its own note,
   outside the frame, whose press builds the frame again. `request` and
   `subscribe` count toward the view's `RATE` as every message of the view
   does, but not toward `LOAD_MAX`, so a room open all day is not cut off;
   the element's messages, events among them, count toward neither. A load
-  holds at most 8 calls in flight and 4 open streams, and one more is
+  holds at most 8 calls in flight, counted on the element across its loads
+  until each settles, and 4 open streams, and one more is
   answered `busy`; a whole call is at most 16777216 bytes as JSON, where
   every other message of the view is at most 65536, and `response`,
   `event` and `end` are at most `HOST_MAX` bytes each.
