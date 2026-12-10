@@ -266,8 +266,8 @@ policy, with no inline script or style, nothing from another site and
 own files among them, and follows no meta refresh, and no import map, and
 the gate logs a line for it. That policy still names the view's own style
 sheets, images, fonts and frames, `data:` images and fonts, and
-`connect-src 'self'` and `form-action 'self'`, which the sandbox leaves
-nothing to use: no script to connect and no form to send. The next
+`form-action 'self'`, which the sandbox leaves no form to use, and it
+connects nowhere, `connect-src 'none'`, as every page of a view does. The next
 refresh keeps the policy of a page within the caps. tehas reads a page as
 a browser builds it (html5ever's tokenizer and tree builder), so a comment
 inside a `textarea`, a character reference in an attribute or a `title`
@@ -296,54 +296,74 @@ with a 2.x view granted, and to a v1 plugin that asks for it.
 
 A view's files are served at two paths: their plain path, and the same
 path under `/_v/<version>/`, where the version is a digest of the view's
-contents, 16 lower-case hex digits. A refresh makes it when it puts a new
-view in place: the sha256 of one line
-`<path> NUL <sha256 of its bytes> LF` for each file the gate serves,
-sorted by path, its first 16 hex digits. Of the files the gate serves,
-one that has another name too (a hard link), or an entry that is not a
-file, a directory or a link, refuses the refresh.
-It writes it in the view's `_tehas/version`, beside `_tehas/commit`, before
-the view's rename, so a refresh that changes any file changes the version,
-and one that leaves the same bytes keeps it. A view put in place by an
-earlier tehas has no version: it is served at its plain paths only, until
-the next refresh. A navigation to a plain path of the view (a link, the
-menu, the address bar) is sent on with a redirect (303) to its path under
-the version, so the page's relative URLs (`app.js`, `./style.css`,
-`../img/a.png`) load the files of that version. A page's own address, and
-so its `location.pathname`, starts `/_v/<version>/`: code that reads the
-path, a router or a link marked active, must allow for that prefix. A
-file under the installed version is served with `Cache-Control: private,
-max-age=31536000, immutable` and `Vary: Cookie`; whether a browser reuses
-it inside the sandboxed frame of a 2.x view, whose origin is opaque, has
-not yet been seen. A page there is `private, no-store`, since its import
-map and its policy are made on each request. The gate reads the version
-again after it opens the file, and answers 404 if a refresh put another
-view in place between the two. A fetch of a path under any other version
-is 404 with the page "This version is gone", never the bytes of another
-version. A navigation to one, a reload, the back button or a bookmark, is
-sent on (303) to the same path under the installed version, or to the
-plain path when none is installed. `/_v/<version>` without its last slash
-is sent on to `/_v/<version>/`. A view reaches the kit by a relative
-address (`./_kit/island.js`, `_kit/kit.css`); under a version that is
+contents, 16 lower-case hex digits. A refresh makes it when it puts a
+new view in place: the sha256 of one line `<path> NUL <sha256 of its
+bytes> LF` for each file the gate serves, sorted by path, its first 16
+hex digits. Of the files the gate serves, one that has another name too
+(a hard link), or an entry that is not a file, a directory or a link,
+refuses the refresh. It writes it in the view's `_tehas/version`, beside
+`_tehas/commit`, before the view's rename, so a refresh that changes any
+file changes the version, and one that leaves the same bytes keeps it. A
+view put in place by an earlier tehas has no version: it is served at
+its plain paths only, until the next refresh. Its files there, though
+not its pages, are public as the versioned ones are: a read needs no
+session and carries the same CORS headers, with `private, no-store`, so
+its page's relative files load in its opaque frame. A path the view does
+not cover, a page and a path of the gate's (`/_...`) keep the session. A
+navigation to a plain path of the view (a link, the menu, the address
+bar) is sent on with a redirect (303) to its path under the version, so
+the page's relative URLs (`app.js`, `./style.css`, `../img/a.png`) load
+the files of that version. A page's own address, and so its
+`location.pathname`, starts `/_v/<version>/`: code that reads the path,
+a router or a link marked active, must allow for that prefix. A view
+runs in an opaque frame, which sends no cookie for its modules, so a
+read (`GET` or `HEAD`) of a path under `/_v/<version>/` or
+`/_kit/_v/<kit version>/` needs no session: these files are public
+bytes. Their answers carry `Access-Control-Allow-Origin: *`, never
+`Access-Control-Allow-Credentials`, and `Cross-Origin-Resource-Policy:
+cross-origin`, so a module script of the view and the kit's Solid load
+in the opaque frame, and no `Vary: Cookie`, since the gate reads no
+cookie for them. Only a path written that way as it is sent counts: one
+that reads as a version's path only once it is normalised (`/_v/x/../y`,
+an escaped `_` such as `/%5Fv/`, `.` or empty segments) needs a session,
+as every other path does. A file under the installed version is served
+with `Cache-Control: private, max-age=31536000, immutable`. A page there
+is `private, no-store`, since its import map and its policy are made on
+each request. The gate reads the version again after it opens the file,
+and answers 404 if a refresh put another view in place between the two.
+A fetch of a path under any other version is 404 with the page "This
+version is gone", never the bytes of another version. A navigation to
+one, a reload, the back button or a bookmark, is sent on (303) to the
+same path under the installed version, or to the plain path when none is
+installed. `/_v/<version>` without its last slash is sent on to
+`/_v/<version>/`. A view reaches the kit by a relative address
+(`./_kit/island.js`, `_kit/kit.css`); under a version that is
 `/_v/<version>/_kit/<file>`, which is sent on (303) to the kit at its
 version when the kit's `MANIFEST` lists the file, and 404 when it does
 not. Any other path under a version that starts `/_` is 404. The kit is
-served at `/_kit/_v/<kit version>/`, where the kit's version is the first
-16 hex digits of the sha256 of its `MANIFEST`, so an update of tehas that
-changes the kit changes the import map's paths too. The gate reads the
-`MANIFEST` once for each such request: the version must be that read's,
-and the file is served `immutable` only when its sha256 and size are the
-ones that read lists for it, and `private, no-store` otherwise, as while
-an update copies the kit in. A root path such as `/app.js` is not
-versioned: it is served as it always was, with `private, no-store`, and
-loads again on every page. A plugin's author writes relative URLs to have
-the files under the version; no build step is needed. An ETag on a page is not given:
-a page under `no-store` is not kept, so there is nothing to revalidate. Every answer of the
-gate, a page, a file, an error or a redirect, denies the camera, the
-microphone, geolocation, USB, payment and reading the clipboard. A page that
-names another site loads nothing from it. No address carries a secret: the
-one value in an address is the sign-in's code, which lives 60 seconds and
-works once. A request from a preview or another site cannot press an action.
+served at `/_kit/_v/<kit version>/`, where the kit's version is the
+first 16 hex digits of the sha256 of its `MANIFEST`, so an update of
+tehas that changes the kit changes the import map's paths too. The gate
+reads the `MANIFEST` once for each such request: the version must be
+that read's, and the file is served `immutable` only when its sha256 and
+size are the ones that read lists for it, and `private, no-store`
+otherwise, as while an update copies the kit in. Once a view has a
+version, a root path such as `/app.js` is not versioned, is `private,
+no-store` and needs a session, so a view in its opaque frame cannot load
+one: its fetch is of another site and carries no cookie, and the gate
+answers 403. A plugin's author writes relative URLs (`app.js`,
+`./style.css`) to have the files under the version; no build step is
+needed. Name a view's files with unreserved characters only (letters,
+digits, `-`, `.`, `_`, `~`): a name a browser sends with some characters
+escaped and others not, such as `my%20file%20(1).js`, is not taken as a
+version's path and needs a session. An ETag on a page is not given: a
+page under `no-store` is not kept, so there is nothing to revalidate.
+Every answer of the gate, a page, a file, an error or a redirect, denies
+the camera, the microphone, geolocation, USB, payment and reading the
+clipboard. A page that names another site loads nothing from it. No
+address carries a secret: the one value in an address is the sign-in's
+code, which lives 60 seconds and works once. A request from a preview or
+another site cannot press an action.
 
 The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
 and at most 4 trips to GitHub for one sign-in. When that many are open, a

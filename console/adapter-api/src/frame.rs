@@ -34,8 +34,10 @@ pub struct Unreadable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A port method: its typed arguments, the write's intent, the
-    /// caller's deadline and `Site::until`, the request id, the tokens'
-    /// handles and the resolved addresses.
+    /// caller's deadline and `Site::until`, the token's handle under
+    /// `token`, the call's request id under `request`, the calling
+    /// socket's permission bound under `permissions` and the addresses
+    /// core resolved under `resolved`.
     Call,
     /// A piece of a stream.
     Chunk,
