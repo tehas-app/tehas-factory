@@ -722,7 +722,7 @@ plugin_plan() { # <user>
       die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user; nothing was changed"
     fi
     [ -n "$o" ] ||
-      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, remove $plugin_records/$plug_id with its users, its group, its units and its rule, then run this again; nothing was changed"
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, remove what was made for it, in the order host/docs/bootstrap.md gives: the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service, stopped first, the rule $plugin_sudoers/tehas-$plug_id, the users tehas-ad-$plug_id and tehas-op-$plug_id, the group tehas-$plug_id, $plugin_var/$plug_id and the record $plugin_records/$plug_id; then run this again. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -803,7 +803,7 @@ plugin_units_do() {
 # Makes what plugin_plan worked out. Each step is skipped when its result is
 # in place, so a second run changes nothing.
 plugin_apply() { # <user>
-  local user=$1 id=$plug_id role d owner group mode o uid gid want tmp unit changed=0 restart=() units
+  local user=$1 id=$plug_id role d owner group mode o uid gid want tmp unit changed=0 restart=() units members=()
   if [ -z "$id" ]; then
     [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
     return 0
@@ -823,12 +823,19 @@ plugin_apply() { # <user>
       useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
         --comment "tehas $role $id" "tehas-$role-$id" || die "could not make the user tehas-$role-$id"
   done
-  # The group is the login user's alone: a user the instance was made for
-  # before it moved to this one leaves it.
-  for o in $(group_of "tehas-$id" | cut -d: -f4 | tr , ' '); do
+  # The group is the login user's alone: every other member leaves it, such as
+  # a user the instance was made for before it moved to this one. The members
+  # are read as words split on commas only, so none is taken as a pattern.
+  IFS=, read -ra members <<<"$(group_of "tehas-$id" | cut -d: -f4)"
+  for o in "${members[@]}"; do
     [ "$o" = "$user" ] && continue
     gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
-    echo "bootstrap: $o is no longer in the group tehas-$id"
+    uid=$(passwd_of "$o" | cut -d: -f3)
+    if [ -n "$uid" ]; then
+      echo "bootstrap: $o is no longer in the group tehas-$id; its running programs keep it until its user manager, user@$uid.service, stops (a reboot does it)"
+    else
+      echo "bootstrap: $o is no longer in the group tehas-$id"
+    fi
   done
   case ",$(group_of "tehas-$id" | cut -d: -f4)," in
     *",$user,"*) ;;
