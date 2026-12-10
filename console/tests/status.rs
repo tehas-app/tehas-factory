@@ -1053,7 +1053,7 @@ fn status_with_invalid_settings_writes_nothing_exit_78() {
 }
 
 #[test]
-fn summary_an_idle_factory_in_three_lines_exit_0() {
+fn summary_an_idle_factory_in_four_lines_exit_0() {
     let w = World::new("idle");
     let r = status_and_summary(&w);
     ok(&r);
