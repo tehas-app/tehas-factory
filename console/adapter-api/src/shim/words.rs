@@ -148,3 +148,53 @@ fn states_and_head(f: &ChangeFilter) -> Words {
     }
     words
 }
+
+/// A history's `types` for the kinds `only` names: each kind's item types,
+/// in the adapter's order and not the order asked, written out here so a
+/// change of the table fails the law.
+#[cfg(test)]
+mod laws {
+    use super::history_types;
+    use tehas_ports::HappenedKind;
+
+    /// The `types` of `only`, or None where the history is held.
+    fn types(only: &[HappenedKind]) -> Option<Vec<String>> {
+        history_types(Some(only))
+            .into_iter()
+            .find(|(n, _)| *n == "types")
+            .map(|(_, t)| t)
+    }
+
+    #[test]
+    fn a_history_of_kinds_asks_each_kinds_item_types() {
+        assert_eq!(
+            types(&[HappenedKind::Kind, HappenedKind::Targeted]),
+            Some(
+                [
+                    "MILESTONED_EVENT",
+                    "DEMILESTONED_EVENT",
+                    "ISSUE_TYPE_ADDED_EVENT",
+                    "ISSUE_TYPE_CHANGED_EVENT",
+                    "ISSUE_TYPE_REMOVED_EVENT",
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+        assert_eq!(
+            types(&[HappenedKind::Closed, HappenedKind::Marked]),
+            Some(["LABELED_EVENT", "CLOSED_EVENT"].map(String::from).to_vec())
+        );
+        assert_eq!(
+            types(&[HappenedKind::BlockerRemoved]),
+            Some(vec!["BLOCKED_BY_REMOVED_EVENT".to_string()])
+        );
+        assert_eq!(types(&[]), None, "no kind is held");
+        assert_eq!(
+            types(&[HappenedKind::Closed, HappenedKind::Priority]),
+            None,
+            "a kind no item type gives is held"
+        );
+        assert_eq!(history_types(None)[0].1.len(), 14, "every item type");
+    }
+}

@@ -1,9 +1,9 @@
-//! The route table the host loads (#4569): each port method's call the
-//! gate begins, made from core's read of the installed adapter's
-//! `dist/routes.json` and `dist/operations.json`, every persisted
-//! operation held to the sha256 the factory's corpus gives its name. A
-//! table the gate's rules refuse is refused when it is loaded, never at a
-//! call.
+//! The route table the host loads (tehas-app/tehas-factory#4569): each
+//! port method's call the gate begins, made from core's read of the
+//! installed adapter's `dist/routes.json` and `dist/operations.json`,
+//! every persisted operation held to the sha256 the factory's corpus
+//! gives its name. A table the gate's rules refuse is refused when it is
+//! loaded, never at a call.
 
 use std::time::{Duration, Instant};
 
@@ -502,6 +502,36 @@ fn a_locator_from_the_call_is_refused_at_load() {
     let table = table_file(&[route], &[("code-host.repository", &["Repository"])]);
     let why = refused(&table, &operations_file(&[Op::of("Repository")]));
     assert!(why.contains("a repository's from the instance"), "{why}");
+}
+
+/// The route cases of the locator law: each with whether it loads.
+const LOCATORS: &str = include_str!("../../tests/fixtures/route-locators.json");
+
+/// A repository's locator comes from the instance alone, on every kind of
+/// route (10.3): a table whose rest or sink route takes an owner, a repo,
+/// or the repository's name from the adapter, puts a variable of another
+/// name in the repository's place, or writes another repository in its
+/// path, is refused when it is loaded. A label's name under the instance's
+/// own repository, the instance's own literal path and an object's name
+/// load.
+#[test]
+fn a_rest_locator_from_the_adapter_is_refused_at_load() {
+    let all = super::replay_tests::json(LOCATORS, tehas_core::call::store_failed);
+    let repository = all["repository"].as_str().expect("a repository");
+    assert_eq!(repository, REPO);
+    let cases = all["cases"].as_array().expect("a list of cases");
+    assert_eq!(cases.len(), 11);
+    for c in cases {
+        let what = c["case"].as_str().expect("a case");
+        let table = table_file(&[c["route"].to_string()], &[]);
+        let got = Table::load(table.as_bytes(), None, None, Some(REPO));
+        match (c["loads"].as_bool().expect("loads or not"), got) {
+            (true, Ok(_)) => {}
+            (false, Err(why)) => assert!(why.contains("the instance's repository"), "{what}: {why}"),
+            (true, Err(why)) => panic!("{what}: refused: {why}"),
+            (false, Ok(_)) => panic!("{what}: loads"),
+        }
+    }
 }
 
 /// A variable of the instance needs the instance's repository: a host that

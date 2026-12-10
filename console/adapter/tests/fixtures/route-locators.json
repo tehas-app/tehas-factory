@@ -1,0 +1,60 @@
+{
+  "repository": "acme/widgets",
+  "cases": [
+    {
+      "case": "a rest route's owner and repo from the argument",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "login", "source": "argument"}, {"name": "repo", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a rest route's repo alone from the argument",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a rest route's name of the repository from the argument",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{name}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a rest route's variable of another name in the repository's place",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{which}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "which", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a literal path under another repository",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/victim/secret/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a literal path under another owner of the instance's name",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/victim/widgets/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a sink's owner from the argument",
+      "loads": false,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{owner}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "owner", "ty": "login", "source": "argument"}]}
+    },
+    {
+      "case": "a sink's nameWithOwner from the argument",
+      "loads": false,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{name_with_owner}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "name_with_owner", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a label's name under the instance's own repository",
+      "loads": true,
+      "route": {"operation": "labels.update", "kind": "rest", "origin": "api", "method": "PATCH", "path": "/repos/{owner}/{repo}/labels/{name}", "pools": ["writes"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a literal path under the instance's own repository",
+      "loads": true,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a sink's name of an object",
+      "loads": true,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{name}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "name", "ty": "text(255)", "source": "argument"}]}
+    }
+  ]
+}

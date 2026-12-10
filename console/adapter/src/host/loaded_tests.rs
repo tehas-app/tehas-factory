@@ -1,10 +1,11 @@
-//! The host under the installed adapter's route table (#4569), proved
-//! through the real gate over a wire of the laws' own: an entry of a port
-//! method begins the gate with that method's call from the table, the
-//! gate granted the table's origins and the instance's repository; a
-//! method the table routes nothing of is refused as before; a refused
-//! table holds the adapter with its reason; and nothing is sent before a
-//! table is loaded. A call through the real shim names its port method
+//! The host under the installed adapter's route table
+//! (tehas-app/tehas-factory#4569), proved through the real gate over a
+//! wire of the laws' own: an entry of a port method begins the gate with
+//! that method's call from the table, the gate granted the table's
+//! origins and the instance's repository; a method the table routes
+//! nothing of is refused as before; a refused table, or a file of it that
+//! is a link or past its cap, holds the adapter with its reason; and
+//! nothing is sent before a table is loaded. A call through the real shim names its port method
 //! and its typed values as it enters, so the gate begins that method's
 //! call; and a host not told the instance's repository, `TEHAS_REPO`,
 //! holds the adapter with that reason.
@@ -204,6 +205,40 @@ fn a_refused_table_holds_the_adapter_with_its_reason() {
         panic!("a held adapter makes no instance");
     };
     assert_eq!(answered, why);
+}
+
+/// The host reads the installed files as vetting does: a file that is a
+/// link, or one past its area's cap, holds the adapter with the reason,
+/// and nothing is read through it.
+#[test]
+fn a_table_file_that_is_a_link_or_past_its_cap_holds_the_adapter() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    let open = || Runtime::open_for(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    let routes = dir.0.join("dist/routes.json");
+    let elsewhere = dir.0.join("elsewhere.json");
+    fs::write(&elsewhere, &table).expect("written");
+    std::os::unix::fs::symlink(&elsewhere, &routes).expect("the link is made");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let why = open().held().expect("the adapter is held").to_string();
+    assert_eq!(
+        why,
+        "the route table is refused: dist/routes.json is not a regular file"
+    );
+    fs::remove_file(&routes).expect("the link is gone");
+    fs::write(&routes, &table).expect("written");
+    assert_eq!(open().held(), None);
+    let cap = tehas_core::plugin::dist::read_max("dist/operations.json");
+    let past = usize::try_from(cap + 1).expect("a size");
+    fs::write(dir.0.join("dist/operations.json"), vec![b' '; past]).expect("written");
+    let why = open().held().expect("the adapter is held").to_string();
+    assert_eq!(
+        why,
+        format!("the route table is refused: dist/operations.json is past its cap of {cap} bytes")
+    );
 }
 
 /// The laws' table of one port method, `tickets.what_is`, routed to the

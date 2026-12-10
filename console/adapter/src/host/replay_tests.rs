@@ -1,20 +1,23 @@
-//! Every argument of a persisted read reaches its route words (#4569),
+//! Every argument of a persisted read reaches its route words
+//! (tehas-app/tehas-factory#4569),
 //! held to the GitHub adapter's own replay: for each graphql exchange of
 //! the plugin's `tests/replay/exchanges.json`, the port call the plugin's
 //! replay names for it, made through the real shim on the table the host
 //! loads from the plugin's `routes.json` and `operations.json`, makes the
 //! gate send exactly the exchange's body. A value the route grammar does
 //! not take, and an argument that narrows what no word carries, hold the
-//! call with a named reason and send nothing.
+//! call with a named reason and send nothing. The plugin's own table, as
+//! it is, loads and routes nothing: it names no port method.
 
 use std::fmt::Debug;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::str::FromStr;
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_ports::{
-    AccountId, At, Author, Board, Branch, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
-    CodeHost, Filter, KeyText, Mark, Site, TicketKey, Tickets, Window,
+    AccountId, At, Author, BlueprintNo, Board, BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeNo,
+    ChangeStates, CodeHost, Depth, Filter, HappenedKind, KeyText, Mark, Site, TicketKey, Tickets,
+    Window,
 };
 
 use super::loaded_tests::{data, Seen};
@@ -43,9 +46,13 @@ const COPIED: [(&str, &str); 3] = [
 ];
 
 /// The port methods of the replayed reads, each with the operations the
-/// plugin serves it by (its `ServedRead` list). Each asks no credential:
-/// the laws' host holds no token, and what the gate fills is the subject.
-const METHODS: [(&str, &[&str]); 7] = [
+/// plugin serves it by (its `ServedRead` list), and after them the methods
+/// of the hold laws, each with an operation its plain call fills: the
+/// law's own choice, not the plugin's, and a read of the repository alone
+/// where the method's own route takes a word no call gives. Each asks no
+/// credential: the laws' host holds no token, and what the gate fills is
+/// the subject.
+const METHODS: [(&str, &[&str]); 13] = [
     ("code-host.tags", &["Tags"]),
     ("code-host.branch", &["Branch"]),
     ("tickets.history", &["IssueEvents"]),
@@ -61,6 +68,12 @@ const METHODS: [(&str, &[&str]); 7] = [
         ],
     ),
     ("board.open_changes", &["BoardPulls", "BoardPullsFiles"]),
+    ("tickets.recent", &["IssueList"]),
+    ("tickets.count", &["Repository"]),
+    ("tickets.closed_since", &["ClosedSince"]),
+    ("board.open_work", &["OpenWork"]),
+    ("board.work_item", &["Repository"]),
+    ("board.closed_work", &["ClosedSince"]),
 ];
 
 /// 2026-01-03T00:00:00Z and 2026-01-05T00:00:00Z, the plugin's times.
@@ -70,18 +83,16 @@ const JAN_5: i64 = 1_767_571_200;
 /// `text` read as JSON, of the value type core reads JSON into: the
 /// adapter host has no JSON of its own, and `of`, a function of core that
 /// answers one, names the type.
-fn json<T: FromStr>(text: &str, _of: fn(i32, &str, &str) -> T) -> T
+pub(super) fn json<T: FromStr>(text: &str, _of: fn(i32, &str, &str) -> T) -> T
 where
     T::Err: Debug,
 {
     text.parse().expect("the text is JSON")
 }
 
-/// The plugin's route table, its sink routes taken out and the `methods`
-/// of the replayed reads added, loaded by the host for the instance
-/// `repository`. The host refuses the plugin's sinks as they are (a
-/// `text` path variable is no segment's type), and no replayed read is a
-/// sink's.
+/// The plugin's route table with the `methods` of `METHODS` added, and
+/// nothing else changed, loaded by the host for the instance
+/// `repository`.
 fn table(repository: &str) -> Table {
     let methods: Vec<String> = METHODS
         .iter()
@@ -95,10 +106,6 @@ fn table(repository: &str) -> Table {
         .collect();
     let mut routes = json(ROUTES, tehas_core::call::store_failed);
     let top = routes.as_object_mut().expect("the routes are one object");
-    top.get_mut("routes")
-        .and_then(|r| r.as_array_mut())
-        .expect("a list of routes")
-        .retain(|r| r["kind"] != "sink");
     let methods = json(
         &format!("{{{}}}", methods.join(", ")),
         tehas_core::call::store_failed,
@@ -199,6 +206,29 @@ fn open(t: &mut dyn Tickets, open: Option<bool>) {
         ..Filter::default()
     };
     let _ = t.list(&f, bound(50));
+}
+
+/// The board's ask of the open changes of filter `f`, each with its five
+/// siblings.
+fn asked(b: &mut dyn Board, f: ChangeFilter) {
+    let ask = ChangeAsk {
+        filter: f,
+        ..changes_ask(None, Some(5))
+    };
+    let _ = b.open_changes(&ask, bound(50));
+}
+
+/// The open changes of `f`, its states the open ones.
+fn open_and(f: ChangeFilter) -> ChangeFilter {
+    ChangeFilter {
+        states: ChangeStates::Open,
+        ..f
+    }
+}
+
+/// The history of ticket 7 of the kinds `only`.
+fn only(t: &mut dyn Tickets, only: &[HappenedKind]) {
+    let _ = t.history(&number(7), Window::Whole(bound(100)), Some(only));
 }
 
 /// A ticket's number.
@@ -424,10 +454,12 @@ fn every_graphql_exchange_of_the_plugin_is_the_body_the_gate_sends() {
 /// range (eleven digits), a text past its max (a branch whose ref is 256
 /// bytes), more items than a list admits (eleven numbers of ten aliases),
 /// and a narrowing no word carries (a mark of a change filter, an open of
-/// a ticket filter), each beside the call one step inside it.
+/// a ticket filter, a board's ask of changes narrowed past its states and
+/// head, a history of no kind or of a kind no item type gives), each
+/// beside the call one step inside it.
 #[test]
 fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
-    let cases: [(&str, &'static str, Port, bool); 10] = [
+    let cases: [(&str, &'static str, Port, bool); 20] = [
         (
             "number",
             "IssueEvents",
@@ -488,11 +520,131 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
             Port::Tickets(|t| open(t, Some(true))),
             false,
         ),
+        (
+            "a plain board ask",
+            "BoardPulls",
+            Port::Board(|b| asked(b, open_and(ChangeFilter::default()))),
+            true,
+        ),
+        (
+            "a board ask of an author",
+            "BoardPulls",
+            Port::Board(|b| {
+                asked(
+                    b,
+                    open_and(ChangeFilter {
+                        author: Some(Author::Me),
+                        ..ChangeFilter::default()
+                    }),
+                )
+            }),
+            false,
+        ),
+        (
+            "a board ask carrying a mark",
+            "BoardPulls",
+            Port::Board(|b| {
+                asked(
+                    b,
+                    open_and(ChangeFilter {
+                        carrying: vec![Mark::Epic],
+                        ..ChangeFilter::default()
+                    }),
+                )
+            }),
+            false,
+        ),
+        (
+            "a board ask of closing blueprints",
+            "BoardPulls",
+            Port::Board(|b| {
+                asked(
+                    b,
+                    open_and(ChangeFilter {
+                        closing: BlueprintNo::new(3).into_iter().collect(),
+                        ..ChangeFilter::default()
+                    }),
+                )
+            }),
+            false,
+        ),
+        (
+            "a board ask merged since",
+            "BoardPulls",
+            Port::Board(|b| {
+                asked(
+                    b,
+                    open_and(ChangeFilter {
+                        merged_since: Some(At::new(JAN_3)),
+                        ..ChangeFilter::default()
+                    }),
+                )
+            }),
+            false,
+        ),
+        (
+            "a board ask updated since",
+            "BoardPulls",
+            Port::Board(|b| {
+                asked(
+                    b,
+                    open_and(ChangeFilter {
+                        updated_since: Some(At::new(JAN_5)),
+                        ..ChangeFilter::default()
+                    }),
+                )
+            }),
+            false,
+        ),
+        (
+            "a board ask of numbers",
+            "BoardPulls",
+            Port::Board(|b| {
+                asked(
+                    b,
+                    open_and(ChangeFilter {
+                        numbers: ChangeNo::new(3).into_iter().collect(),
+                        ..ChangeFilter::default()
+                    }),
+                )
+            }),
+            false,
+        ),
+        (
+            "a history of no kind",
+            "IssueEvents",
+            Port::Tickets(|t| only(t, &[])),
+            false,
+        ),
+        (
+            "a history of the priority",
+            "IssueEvents",
+            Port::Tickets(|t| only(t, &[HappenedKind::Priority])),
+            false,
+        ),
+        (
+            "a history of closings",
+            "IssueEvents",
+            Port::Tickets(|t| only(t, &[HappenedKind::Closed])),
+            true,
+        ),
     ];
     for (what, op, port, sends) in cases {
         let got = sent("acme/widget", op, port);
         assert_eq!(got.len(), usize::from(sends), "{what}: {got:?}");
     }
+    let got = sent(
+        "acme/widget",
+        "IssueEvents",
+        Port::Tickets(|t| only(t, &[HappenedKind::Closed])),
+    );
+    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
+    let body = json(&text, tehas_core::call::store_failed);
+    assert_eq!(
+        body["variables"]["types"].to_string(),
+        "[\"CLOSED_EVENT\"]",
+        "a history of closings asks their item type alone"
+    );
 }
 
 /// The reason the gate names for each hold: a value its route's type does
@@ -536,4 +688,161 @@ fn a_held_call_names_its_reason() {
         "{answer:?}"
     );
     assert!(seen.all().is_empty(), "nothing was sent");
+}
+
+/// The plugin's own table, as it is, loads: its sinks are no request the
+/// gate begins, so they are no route of its plan. It names no port method,
+/// so it routes nothing: every method's call begins with no route, and its
+/// request is refused as one off the call's routes.
+#[test]
+fn the_plugins_own_table_loads_as_it_is_and_routes_nothing() {
+    let t = Table::load(
+        ROUTES.as_bytes(),
+        Some(OPERATIONS.as_bytes()),
+        None,
+        Some("acme/widget"),
+    )
+    .expect("the plugin's own table loads");
+    assert!(t.methods.is_empty(), "no method is routed");
+    let seen = Seen::default();
+    let mut d = data(Some(t), &seen);
+    let soon = At::new(super::now_secs() + 30);
+    let none = |_: &str| None;
+    for (method, ops) in METHODS {
+        d.enter(Some((method, &none)), soon);
+        let answer = wh::Host::request(&mut d, graphql(ops[0]));
+        assert!(
+            matches!(answer, Err(wh::Error::Refused(wh::Rule::Route))),
+            "{method}: {answer:?}"
+        );
+    }
+    assert!(seen.all().is_empty(), "nothing was sent");
+}
+
+/// The adapter's request of persisted operation `name` on the graphql
+/// route: its name and an empty object.
+fn graphql(name: &str) -> wh::Outbound {
+    wh::Outbound {
+        origin: "api".to_string(),
+        method: "POST".to_string(),
+        path: GRAPHQL.to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: Some(format!("{{\"operation\":\"{name}\",\"variables\":{{}}}}").into_bytes()),
+    }
+}
+
+/// A ticket filter that narrows: open tickets that carry a mark.
+fn narrowing() -> Filter {
+    Filter {
+        open: Some(true),
+        carrying: vec![Mark::Epic],
+        ..Filter::default()
+    }
+}
+
+/// The board's ask of `filter`, its tickets cut to one note.
+fn board_ask(filter: Filter) -> BoardAsk {
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 1 });
+    ask.filter = filter;
+    ask
+}
+
+/// Five at most.
+fn five() -> NonZeroU32 {
+    NonZeroU32::new(5).expect("five")
+}
+
+/// The call `narrowed` holds and sends nothing; the call `plain`, the same
+/// call with nothing narrowed, sends one request of `op`.
+fn holds(op: &'static str, narrowed: Port, plain: Port) {
+    let got = sent("acme/widget", op, narrowed);
+    assert!(got.is_empty(), "{op}: the narrowing call is held: {got:?}");
+    let got = sent("acme/widget", op, plain);
+    assert_eq!(got.len(), 1, "{op}: the plain call is sent: {got:?}");
+}
+
+/// The recent tickets hold a ticket filter that narrows, as the list does.
+#[test]
+fn tickets_recent_holds_a_narrowing_filter() {
+    holds(
+        "IssueList",
+        Port::Tickets(|t| {
+            let _ = t.recent(&narrowing(), five());
+        }),
+        Port::Tickets(|t| {
+            let _ = t.recent(&Filter::default(), five());
+        }),
+    );
+}
+
+/// The count of tickets holds a ticket filter that narrows.
+#[test]
+fn tickets_count_holds_a_narrowing_filter() {
+    holds(
+        "Repository",
+        Port::Tickets(|t| {
+            let _ = t.count(&narrowing());
+        }),
+        Port::Tickets(|t| {
+            let _ = t.count(&Filter::default());
+        }),
+    );
+}
+
+/// The tickets closed since a time hold a ticket filter that narrows.
+#[test]
+fn tickets_closed_since_holds_a_narrowing_filter() {
+    holds(
+        "ClosedSince",
+        Port::Tickets(|t| {
+            let _ = t.closed_since(&narrowing(), At::new(JAN_3), bound(50));
+        }),
+        Port::Tickets(|t| {
+            let _ = t.closed_since(&Filter::default(), At::new(JAN_3), bound(50));
+        }),
+    );
+}
+
+/// The board's open work holds an ask whose ticket filter narrows.
+#[test]
+fn board_open_work_holds_a_narrowing_ask() {
+    holds(
+        "OpenWork",
+        Port::Board(|b| {
+            let _ = b.open_work(&board_ask(narrowing()), bound(50));
+        }),
+        Port::Board(|b| {
+            let _ = b.open_work(&board_ask(Filter::default()), bound(50));
+        }),
+    );
+}
+
+/// The board's work item holds an ask whose ticket filter narrows.
+#[test]
+fn board_work_item_holds_a_narrowing_ask() {
+    holds(
+        "Repository",
+        Port::Board(|b| {
+            let _ = b.work_item(&number(7), &board_ask(narrowing()));
+        }),
+        Port::Board(|b| {
+            let _ = b.work_item(&number(7), &board_ask(Filter::default()));
+        }),
+    );
+}
+
+/// The board's closed work holds an ask whose ticket filter narrows.
+#[test]
+fn board_closed_work_holds_a_narrowing_ask() {
+    holds(
+        "ClosedSince",
+        Port::Board(|b| {
+            let _ = b.closed_work(&board_ask(narrowing()), At::new(JAN_3), bound(50));
+        }),
+        Port::Board(|b| {
+            let _ = b.closed_work(&board_ask(Filter::default()), At::new(JAN_3), bound(50));
+        }),
+    );
 }
