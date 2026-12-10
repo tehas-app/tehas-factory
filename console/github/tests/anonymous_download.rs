@@ -522,7 +522,8 @@ fn archive_stays_unsupported_with_no_request() {
     assert!(stub.asked().is_empty());
 }
 
-/// A download's time limit is at most 600 s; the reads keep their 120 s.
+/// A download's time limit is at most 600 s, the whole call's; a GET of
+/// the API in it, the release read first, has at most 120 s of them.
 #[test]
 fn the_download_is_bound_at_600_seconds_and_the_reads_at_120() {
     let curl = Curl::new();

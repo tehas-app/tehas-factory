@@ -82,9 +82,14 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// The most time one anonymous GET takes, connecting and answering. A page
 /// of a hundred releases with their notes and files is about 4 MB, and the
 /// host may take seconds before its first byte: in 30 seconds such a page
-/// needs a link of better than 130 KB a second, and a slower one timed out
-/// though the host answered (tehas-app/tehas-factory#4427). In 120 seconds
-/// it needs about 35 KB a second.
+/// needs a link of better than 130 KB a second, and a slower one times out
+/// though the host answers. In 120 seconds it needs about 35 KB a second.
+/// That this was the pins' timeout (tehas-app/tehas-factory#4427) is
+/// inferred from the code and the fake host, not measured on the runner
+/// that failed. curl ends with 28 for its [`CONNECT`] bound too, and a
+/// connect that stalls past it is said the same way: this bound does not
+/// touch that case, which stays open. A caller with a bound of its own
+/// gives it to the handle as its deadline, which holds each GET to it.
 const PAGE: Duration = Duration::from_secs(120);
 
 /// The most time it takes to connect.
