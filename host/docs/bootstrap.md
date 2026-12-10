@@ -190,8 +190,7 @@ group to whoever runs it, past both: root finds those with
 `find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print` and
 removes them. No program holds the group any more when
 `grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
-prints nothing, and an error it prints for a program that ended while it ran
-does not count.
+prints nothing.
 They do not reach the adapter host's sockets once the run has restarted the
 units: the units carry the login user's uid, they are written again for the
 new user and restarted if they run, and the adapter host closes a connection
@@ -212,8 +211,7 @@ the group
 (`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print`);
 check that
 `grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
-prints nothing, and an error it prints for a program that ended while it ran
-does not count; then `groupdel tehas-<id>`; and last remove the record
+prints nothing; then `groupdel tehas-<id>`; and last remove the record
 `/etc/tehas/instances/<id>`. A freed group id is handed to the next group
 made, so a program or file still holding it would reach that instance's
 directories.
