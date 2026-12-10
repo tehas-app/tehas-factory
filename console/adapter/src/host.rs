@@ -745,6 +745,9 @@ mod table_tests;
 mod loaded_tests;
 
 #[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

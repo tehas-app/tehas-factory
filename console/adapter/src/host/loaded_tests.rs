@@ -26,13 +26,13 @@ use super::{instance, limits, now_secs, Data, Runtime, Table};
 
 /// What the wire of a law was handed: each request's URL and body.
 #[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<Handed>>>);
+pub(super) struct Seen(Arc<Mutex<Vec<Handed>>>);
 
 /// A request's URL and body, as the wire was handed them.
-type Handed = (String, Vec<u8>);
+pub(super) type Handed = (String, Vec<u8>);
 
 impl Seen {
-    fn all(&self) -> Vec<Handed> {
+    pub(super) fn all(&self) -> Vec<Handed> {
         self.0.lock().expect("one lock").clone()
     }
 }
@@ -59,7 +59,7 @@ impl Wire for Answering {
 
 /// The host's data of a pass under `table`, its wire keeping what it is
 /// handed in `seen`.
-fn data(table: Option<Table>, seen: &Seen) -> Data {
+pub(super) fn data(table: Option<Table>, seen: &Seen) -> Data {
     Data::with_wire(
         "p",
         "i",

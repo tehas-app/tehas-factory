@@ -195,10 +195,19 @@ pub enum Kind {
     /// [`PERSISTED`] of its name and no variable of the adapter's own, and
     /// answer zeroed memory.
     Persisted(&'static str),
+    /// The graphql kind: every method of a handle that answers asks the
+    /// host's `http` one request of the persisted operation named here, a
+    /// POST on the origin `api` to [`GRAPHQL`], as the GitHub adapter
+    /// asks it, and answers zeroed memory.
+    Graphql(&'static str),
 }
 
 /// The path the persisted kind's request is a POST to.
 pub const PERSISTED: &str = "/api/query";
+
+/// The path the graphql kind's request is a POST to: the GitHub
+/// adapter's endpoint.
+pub const GRAPHQL: &str = "/graphql";
 
 fn dir(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -330,17 +339,16 @@ pub fn persisted_body(op: &str) -> String {
 }
 
 /// The flat arguments of the persisted kind's request: the origin `api`,
-/// `POST` and [`PERSISTED`], back to back at [`ASKED_AT`], its lists empty,
-/// and the body of `len` bytes after them; the answer's place in `$a`,
-/// last.
-fn persisted_args(params: usize, len: usize) -> String {
+/// `POST` and `path`, back to back at [`ASKED_AT`], its lists empty, and
+/// the body of `len` bytes after them; the answer's place in `$a`, last.
+fn persisted_args(params: usize, path: &str, len: usize) -> String {
     assert_eq!(
         params, 16,
         "the outbound lowers flat, as these laws write it"
     );
     let mut at = ASKED_AT;
     let mut args = Vec::new();
-    for text in ["api", "POST", PERSISTED] {
+    for text in ["api", "POST", path] {
         args.push(format!("(i32.const {at}) (i32.const {})", text.len()));
         at += i32::try_from(text.len()).expect("a short text");
     }
@@ -374,7 +382,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
     // The asking kind calls the host's `http` once before it runs on.
     let http = matches!(
         kind,
-        Kind::Ask | Kind::Sink | Kind::Pages | Kind::Persisted(_)
+        Kind::Ask | Kind::Sink | Kind::Pages | Kind::Persisted(_) | Kind::Graphql(_)
     )
     .then(|| http_request(resolve, &sizes))
     .map(|(name, params, anssize)| {
@@ -387,6 +395,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         .unwrap();
         let asked = match kind {
             Kind::Persisted(op) => wat_quote(&format!("apiPOST{PERSISTED}{}", persisted_body(op))),
+            Kind::Graphql(op) => wat_quote(&format!("apiPOST{GRAPHQL}{}", persisted_body(op))),
             _ => {
                 let (origin, method, path) = ASKED;
                 format!("\"{origin}{method}{path}\"")
@@ -597,9 +606,16 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             .unwrap();
             continue;
         }
-        if let (Kind::Persisted(op), "[method]tickets.what-is" | "[method]tickets.count") =
-            (kind, f.name.as_str())
-        {
+        let persisted = match (kind, f.name.as_str()) {
+            (Kind::Persisted(op), "[method]tickets.what-is" | "[method]tickets.count") => {
+                Some((*op, PERSISTED))
+            }
+            (Kind::Graphql(op), name) if name.starts_with("[method]") && f.result.is_some() => {
+                Some((*op, GRAPHQL))
+            }
+            _ => None,
+        };
+        if let Some((op, path)) = persisted {
             // The persisted export: it asks the host's `http` the one
             // request of the operation, then answers zeroed memory.
             let Some((http_params, anssize)) = &http else {
@@ -608,7 +624,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             let size = sizes
                 .size(f.result.as_ref().expect("an answer"))
                 .size_wasm32();
-            let args = persisted_args(*http_params, persisted_body(op).len());
+            let args = persisted_args(*http_params, path, persisted_body(op).len());
             writeln!(
                 funcs,
                 "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\

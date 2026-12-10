@@ -1,0 +1,2834 @@
+{
+  "mapping": 1,
+  "origins": [
+    {
+      "id": "api",
+      "host": "api.github.com",
+      "credential": "factory"
+    },
+    {
+      "id": "web",
+      "host": "github.com",
+      "credential": "person"
+    },
+    {
+      "id": "objects",
+      "host": "objects.githubusercontent.com",
+      "credential": "none"
+    },
+    {
+      "id": "assets",
+      "host": "release-assets.githubusercontent.com",
+      "credential": "none"
+    }
+  ],
+  "routes": [
+    {
+      "operation": "tickets.notes",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/{number}/comments",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.releases",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/releases",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "labels.create",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/labels",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "labels.update",
+      "kind": "rest",
+      "method": "PATCH",
+      "path": "/repos/{owner}/{repo}/labels/{name}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "when": {
+        "after": "labels.create",
+        "status": 422
+      },
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "label",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BoardMoreFiles",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "files",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BoardOnePull",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BoardOnePullClosers",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BoardPulls",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BoardPullsFiles",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BodiesHistory",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BodyEdit",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "Branch",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "text(255)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BranchChecks",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "text(255)",
+          "source": "argument"
+        },
+        {
+          "name": "check",
+          "ty": "text(255)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ChangeComments",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "ids",
+          "ty": "bigid",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ChangeEdits",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ChangeEditsComments",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "ids",
+          "ty": "bigid",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ChangeRepository",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "ClosedMarked",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "q",
+          "ty": "text(255)",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ClosedSince",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "since",
+          "ty": "datetime",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "CommentEdits",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "ids",
+          "ty": "bigid",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "CommentsHistory",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "ids",
+          "ty": "bigid",
+          "source": "argument"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ForgeIssueTypes",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "ForgeTypeEvents",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueBlockers",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueEvents",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueEventsLast",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueFirst",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueFirstLast",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueFirstWhole",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueList",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))?",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "milestone",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueMentions",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueParents",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueParts",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueTypes",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssuesWithClosers",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "Items",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ItemsWithState",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "Label",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "label",
+          "ty": "text(255)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "LabelsHeld",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "LabelsWithIds",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "OneTag",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "text(255)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "OpenWork",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkChanges",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkEvents",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkEventsChanges",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullEvents",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullEventsLast",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsByNumber",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsByNumberBodies",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsByNumberViewer",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsByNumberViewerBodies",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsList",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsListBodies",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsListViewer",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsListViewerBodies",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "Repository",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "SearchCount",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "search"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "q",
+          "ty": "text(255)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "SearchIssues",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "search"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "q",
+          "ty": "text(255)",
+          "source": "argument"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "SearchIssuesPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "search"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "q",
+          "ty": "text(255)",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "Tags",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "after",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "Viewer",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory"
+    },
+    {
+      "operation": "code_host.download",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/objects/{name}",
+      "origin": "objects",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.release_download",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/assets/{name}",
+      "origin": "assets",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "argument"
+        }
+      ]
+    }
+  ]
+}

@@ -289,6 +289,33 @@ fn the_shim_names_each_port_method_it_enters() {
     );
 }
 
+/// The shim names the words a composite argument fills (#4569): a
+/// ticket's history names its key as the route's `number`, and a call
+/// whose argument the route grammar cannot carry, eleven numbers of ten
+/// aliases, is held: it enters as no port method's call, so its every
+/// request is refused.
+#[test]
+fn the_shim_names_a_historys_number_and_holds_what_no_word_carries() {
+    let data = ShimData::new();
+    let named = Arc::clone(&data.named);
+    let (_engine, adapter) = shim(data, Kind::Graphql("IssueEvents"));
+    let mut t = adapter.tickets(&full(), C).expect("the handle opens");
+    let seven = p::TicketKey::Number(NonZeroU64::new(7).expect("a number"));
+    let _ = t.history(&seven, p::Window::Whole(bound(100)), None);
+    let mut c = adapter.code_host(&full(), C).expect("the handle opens");
+    let numbers = (1..=11).filter_map(p::ChangeNo::new).collect();
+    let eleven = p::ChangeFilter {
+        numbers,
+        ..p::ChangeFilter::default()
+    };
+    let _ = c.changes(&eleven, bound(100));
+    let history = ("tickets.history".to_string(), Some(vec!["7".to_string()]));
+    assert_eq!(
+        *named.lock().unwrap_or_else(|p| p.into_inner()),
+        vec![None, None, Some(history), None, None]
+    );
+}
+
 #[test]
 fn the_making_of_an_instance_is_armed() {
     // The making asks the adapter's `realms` once, and that export
