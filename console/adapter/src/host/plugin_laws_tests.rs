@@ -1522,7 +1522,9 @@ fn commit(hex: &str) -> CommitId {
     CommitId::new(hex).unwrap()
 }
 
-/// The commit the recorded checks sample names: `e1` twenty times.
+/// The commit the recorded checks sample names: `e1` twenty times, in
+/// tests/recorded/code-host/widget/, the checks recording whose name is
+/// `checks-`, that commit and `-1.json`.
 fn head() -> CommitId {
     commit(&"e1".repeat(20))
 }
@@ -1601,7 +1603,8 @@ fn release() -> NewRelease {
     }
 }
 
-/// The recorded tickets of the project.
+/// The recorded tickets of the project: each number n in
+/// tests/recorded/issue-n/issue.json (7, 8, 17, 19, 20, 21, 25 and 27).
 fn keys() -> Vec<TicketKey> {
     [7, 8, 17, 19, 20, 21, 25, 27].into_iter().map(k).collect()
 }
@@ -1635,6 +1638,8 @@ fn tickets_laws() {
     });
     score.law("a_count_it_cannot_express_is_refused", || {
         let mut h = open!("tickets", t());
+        // The labels epic and tehas:running, in
+        // tests/recorded/vocabulary/live/labels-first.json.
         let any = Filter {
             carrying_any: vec![Mark::Epic, Mark::State(State::Running)],
             ..Filter::default()
@@ -1643,10 +1648,13 @@ fn tickets_laws() {
     });
     score.law("a_ticket_names_its_target_as_targets_does", || {
         let mut h = open!("tickets", t());
+        // Ticket 7, tests/recorded/issue-7/issue.json.
         laws::tickets::a_ticket_names_its_target_as_targets_does(h.as_mut(), &k(7), b(50))
     });
     score.law("carrying_any_takes_any_of_the_marks", || {
         let mut h = open!("tickets", t());
+        // The labels epic and tehas:running, in
+        // tests/recorded/vocabulary/live/labels-first.json.
         laws::tickets::carrying_any_takes_any_of_the_marks(
             h.as_mut(),
             &[Mark::Epic, Mark::State(State::Running)],
@@ -1655,6 +1663,8 @@ fn tickets_laws() {
     });
     score.law("a_mark_event_names_the_marks_id", || {
         let mut h = open!("tickets", tw());
+        // Ticket 7, tests/recorded/issue-7/issue.json; the label
+        // tehas:question, tests/recorded/vocabulary/live/labels-first.json.
         laws::tickets::a_mark_event_names_the_marks_id(
             h.as_mut(),
             &k(7),
@@ -1678,18 +1688,22 @@ fn tickets_laws() {
     );
     score.law("a_parent_holds_its_parts", || {
         let mut h = open!("tickets", t());
+        // The recorded tickets, `keys`.
         laws::tickets::a_parent_holds_its_parts(h.as_mut(), &keys())
     });
     score.law("a_stable_id_survives_a_move (no move: recordings)", || {
         let mut h = open!("tickets", t());
+        // Ticket 7, tests/recorded/issue-7/issue.json.
         laws::tickets::a_stable_id_survives_a_move(h.as_mut(), &k(7), &mut |k| k.clone())
     });
     score.law("stable_ids_are_each_ones", || {
         let mut h = open!("tickets", t());
+        // The recorded tickets, `keys`.
         laws::tickets::stable_ids_are_each_ones(h.as_mut(), &keys())
     });
     score.law("every_digest_answers_parent_or_refuses", || {
         let mut h = open!("tickets", t());
+        // The recorded tickets, `keys`.
         laws::tickets::every_digest_answers_parent_or_refuses(
             h.as_mut(),
             &keys(),
@@ -1699,6 +1713,7 @@ fn tickets_laws() {
     });
     score.law("every_label_is_in_labels_in_order", || {
         let mut h = open!("tickets", t());
+        // Ticket 27's labels in order, tests/recorded/issue-27/issue.json.
         let held = [(
             k(27),
             vec!["bug".into(), "tehas:shipped".into(), "not a label?".into()],
@@ -1711,14 +1726,18 @@ fn tickets_laws() {
     });
     score.law("several_carries_each_closer", || {
         let mut h = open!("tickets", t());
+        // The recorded tickets, `keys`.
         laws::tickets::several_carries_each_closer(h.as_mut(), &keys())
     });
     score.law("several_lists_merged_as_closed_since", || {
         let mut h = open!("tickets", t());
+        // The recorded tickets, `keys`.
         laws::tickets::several_lists_merged_as_closed_since(h.as_mut(), &keys(), b(10))
     });
     score.law("removing_an_absent_mark_is_done", || {
         let mut h = open!("tickets", tw());
+        // Ticket 7, tests/recorded/issue-7/issue.json, which does not
+        // carry tehas:question, tests/recorded/vocabulary/live/labels-first.json.
         laws::tickets::removing_an_absent_mark_is_done(
             h.as_mut(),
             &k(7),
@@ -1727,10 +1746,13 @@ fn tickets_laws() {
     });
     score.law("closing_a_closed_ticket_is_done", || {
         let mut h = open!("tickets", tw());
+        // Ticket 27, closed, tests/recorded/issue-27/issue.json.
         laws::tickets::closing_a_closed_ticket_is_done(h.as_mut(), &k(27), &CloseReason::NotPlanned)
     });
     score.law("a_part_of_another_parent_is_refused", || {
         let mut h = open!("tickets", tw());
+        // Tickets 7, 8 and 17: tests/recorded/issue-7/issue.json,
+        // tests/recorded/issue-8/issue.json, tests/recorded/issue-17/issue.json.
         laws::tickets::a_part_of_another_parent_is_refused(h.as_mut(), &k(7), &k(8), &k(17))
     });
     score.law("an_account_that_cannot_be_assigned_is_refused", || {
@@ -1779,6 +1801,7 @@ fn code_host_laws() {
     let cw = || s.code_host_writes(&full(), C);
     let at = head();
     score.law("recent_tags_and_releases_are_newest_first", || {
+        // The tag v1.1.0, tests/recorded/releases/fixture/tags.json.
         let mut h = open!("code_host", r.code_host(&full(), C));
         laws::code_host::recent_tags_and_releases_are_newest_first(
             h.as_mut(),
@@ -1788,19 +1811,26 @@ fn code_host_laws() {
         )
     });
     score.law("the_marked_release_is_the_latest", || {
+        // The latest release, v1.1.0, tests/recorded/releases/fixture/latest.json.
         let mut h = open!("code_host", r.code_host(&full(), C));
         laws::code_host::the_marked_release_is_the_latest(h.as_mut(), &tag("v1.1.0"))
     });
     score.law("a_release_gives_its_notes", || {
+        // The releases v1.1.0 and v1.0.0:
+        // tests/recorded/releases/fixture/release-v1.1.0.json and
+        // tests/recorded/releases/fixture/ref-v1.0.0.json.
         let mut h = open!("code_host", r.code_host_writes(&full(), C));
         laws::code_host::a_release_gives_its_notes(h.as_mut(), &tag("v1.1.0"), &tag("v1.0.0"))
     });
     score.law("the_sites_way_merges_and_an_unknown_one_is_refused", || {
         let mut h = open!("code_host", cw());
+        // Change 20, tests/recorded/code-host/widget/changes-OPEN.json; the
+        // head, `head`.
         laws::code_host::the_sites_way_merges_and_an_unknown_one_is_refused(h.as_mut(), cn(20), &at)
     });
     score.law("checks_hold_the_newest_run_of_each_app_and_name", || {
         let mut h = open!("code_host", c());
+        // The run build at the head, passed, in `head`'s recording.
         laws::code_host::checks_hold_the_newest_run_of_each_app_and_name(
             h.as_mut(),
             &at,
@@ -1810,10 +1840,12 @@ fn code_host_laws() {
     });
     score.law("two_apps_runs_of_one_name_are_both_held", || {
         let mut h = open!("code_host", c());
+        // The run build at the head, in `head`'s recording.
         laws::code_host::two_apps_runs_of_one_name_are_both_held(h.as_mut(), &at, "build")
     });
     score.law("two_suites_runs_of_one_name_are_both_held", || {
         let mut h = open!("code_host", c());
+        // The run test at the head, in `head`'s recording.
         laws::code_host::two_suites_runs_of_one_name_are_both_held(h.as_mut(), &at, "test")
     });
     score.law("a_failed_status_beside_a_passing_run_fails", || {
@@ -1846,10 +1878,12 @@ fn code_host_laws() {
     });
     score.law("a_change_without_reviews_gives_none", || {
         let mut h = open!("code_host", c());
+        // Change 23, tests/recorded/code-host/widget/changes-OPEN.json.
         laws::code_host::a_change_without_reviews_gives_none(h.as_mut(), cn(23))
     });
     score.law("conversation_is_the_changes_conversation", || {
         let mut h = open!("code_host", c());
+        // Change 21, tests/recorded/code-host/widget/numbers-21-22.json.
         laws::code_host::conversation_is_the_changes_conversation(h.as_mut(), cn(21))
     });
     score.law("may_write_never_guesses_a_name_it_does_not_know", || {
@@ -1862,6 +1896,8 @@ fn code_host_laws() {
     });
     score.law("carrying_takes_changes_with_every_mark", || {
         let mut h = open!("code_host", c());
+        // The label tehas:refreshing,
+        // tests/recorded/vocabulary/live/labels-first.json.
         laws::code_host::carrying_takes_changes_with_every_mark(
             h.as_mut(),
             &[Mark::State(State::Refreshing)],
@@ -1887,6 +1923,7 @@ fn code_host_laws() {
         "merge_at_a_moved_head_is_a_conflict (no push: recordings)",
         || {
             let mut h = open!("code_host", cw());
+            // Change 20, tests/recorded/code-host/widget/changes-OPEN.json.
             laws::code_host::merge_at_a_moved_head_is_a_conflict(h.as_mut(), cn(20), &mut |_| {})
         },
     );
@@ -1958,6 +1995,9 @@ fn board_laws() {
     let mut score = Score::new("board", &laws, Some(s));
     score.law("as_blockers_name_each_number", || {
         let mut h = open!("board", s.board(&full(), C));
+        // Ticket 7 open, tests/recorded/issue-7/issue.json; ticket 27
+        // closed, tests/recorded/issue-27/issue.json; change 21 merged,
+        // tests/recorded/code-host/widget/numbers-21-22.json.
         let n = |x| NonZeroU64::new(x).unwrap();
         let ticket = |x: u64, st| Ok(Blocker::new(Ref::Here(Item::Ticket(k(x))), st));
         let change = |x: u64, st| Ok(Blocker::new(Ref::Here(Item::Change(cn(x))), st));
@@ -1974,6 +2014,7 @@ fn board_laws() {
         let mut h = open!("board", s.board(&full(), C));
         let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
         ask.history = Some(Window::Whole(b(3)));
+        // Ticket 7, tests/recorded/issue-7/issue.json.
         laws::board::one_item_fails_alone(h.as_mut(), &ask, b(50), &k(7))
     });
     score.law("a_window_per_kind_cuts_no_other", || {
@@ -1985,6 +2026,7 @@ fn board_laws() {
             (HappenedKind::Marked, Window::Whole(b(50))),
             (HappenedKind::Unmarked, Window::Last(n32(1))),
         ];
+        // Ticket 7, tests/recorded/issue-7/issue.json.
         laws::board::a_window_per_kind_cuts_no_other(h.as_mut(), t.as_mut(), &k(7), &ask)
     });
     score.end();
@@ -1998,6 +2040,7 @@ fn history_laws() {
     let mut score = Score::new("history", &laws, Some(s));
     score.law("oldest_first", || {
         let mut h = open!("history", s.tickets(&full(), C));
+        // Ticket 7's history, tests/recorded/issue-7/history.json.
         laws::history::oldest_first(h.as_mut(), &k(7))
     });
     score.end();
@@ -2013,6 +2056,7 @@ fn blueprints_laws() {
     let bw = || s.blueprint_writes(&full(), C);
     score.law("attachments_in_a_text_are_the_blueprints", || {
         let mut h = open!("blueprints", bl());
+        // Blueprint 7, tests/recorded/issue-7/issue.json.
         laws::blueprints::attachments_in_a_text_are_the_blueprints(h.as_mut(), bp(7))
     });
     score.law("an_authors_relation_is_given", || {
@@ -2028,6 +2072,7 @@ fn blueprints_laws() {
     });
     score.law("a_changes_number_is_no_blueprint", || {
         let mut h = open!("blueprints", bl());
+        // Number 21 is a change, tests/recorded/code-host/widget/numbers-21-22.json.
         laws::blueprints::a_changes_number_is_no_blueprint(h.as_mut(), bp(21))
     });
     score.law("several_edits_are_each_ones", || {
@@ -2064,6 +2109,7 @@ fn blueprints_laws() {
     });
     score.law("an_edit_moves_the_revision", || {
         let mut h = open!("blueprints", bw());
+        // Blueprint 7, tests/recorded/issue-7/issue.json.
         laws::blueprints::an_edit_moves_the_revision(h.as_mut(), bp(7))
     });
     score.end();
@@ -2079,6 +2125,10 @@ fn cites_laws() {
         let mut t = open!("cites", s.tickets(&full(), C));
         let mut bl = open!("cites", s.blueprints(&full(), C));
         let mut c = open!("cites", s.code_host(&full(), C));
+        // Ticket 7, tests/recorded/issue-7/issue.json; blueprint 8,
+        // tests/recorded/issue-8/issue.json; change 21 and its closing
+        // reference acme/docs 3,
+        // tests/recorded/code-host/widget/numbers-21-22.json.
         laws::cites::a_link_is_the_items_own(
             t.as_mut(),
             &k(7),
@@ -2101,9 +2151,12 @@ fn marks_laws() {
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("marks", &laws, Some(s));
+    // The label bug, tests/recorded/vocabulary/live/labels-first.json.
     let ours = [Mark::Project(MarkName::new("bug").unwrap())];
     score.law("prepare_one_makes_the_mark_held", || {
         let mut h = open!("marks", s.ticket_writes(&full(), C));
+        // The label tehas:millwright-escalated,
+        // tests/recorded/vocabulary/live/labels-first.json.
         laws::marks::prepare_one_makes_the_mark_held(h.as_mut(), &Mark::State(State::Escalated))
     });
     score.law("every_mark_names_a_word", || {
@@ -2114,6 +2167,7 @@ fn marks_laws() {
             &format!("a_cited_mark_reads_back_as_its_name {m:?}"),
             || {
                 let mut h = open!("marks", s.blueprint_writes(&full(), C));
+                // Blueprint 7, tests/recorded/issue-7/issue.json.
                 laws::marks::a_cited_mark_reads_back_as_its_name(s, h.as_mut(), bp(7), m)
             },
         );
@@ -2131,6 +2185,7 @@ fn delta_laws() {
         let mut h = open!("delta", s.code_host_writes(&full(), C));
         let mut t = open!("delta", s.tickets(&full(), C));
         let mut bl = open!("delta", s.blueprints(&full(), C));
+        // Change 21, tests/recorded/code-host/widget/numbers-21-22.json.
         laws::delta::a_change_comment_is_in_the_change_delta(
             h.as_mut(),
             t.as_mut(),
@@ -2161,10 +2216,13 @@ fn search_laws() {
     let mut score = Score::new("search", &laws, Some(s));
     score.law("first_n_by_relevance", || {
         let mut h = open!("search", s.blueprints(&full(), C));
+        // The word alpha, tests/recorded/search/alpha-titles/page-1.json.
         laws::search::first_n_by_relevance(|n| h.search("alpha", Within::Titles, None, n), 3)
     });
     score.law("titles_only_matches_titles", || {
         let mut h = open!("search", s.blueprints(&full(), C));
+        // The word alpha: tests/recorded/search/alpha-titles/page-1.json
+        // and tests/recorded/search/alpha-everything/page-1.json.
         laws::search::titles_only_matches_titles(
             |within| h.search("alpha", within, None, n32(50)),
             |hit: &BlueprintHit| hit.title.as_str(),
@@ -2195,6 +2253,7 @@ fn markers_laws() {
         ($name:literal, |$at:ident| $law:expr) => {
             score.law($name, || {
                 let mut h = open!("markers", s.blueprints(&full(), C));
+                // Blueprint 7, tests/recorded/issue-7/issue.json.
                 let $at = Text::Body(h.as_mut(), bp(7));
                 $law
             });
@@ -2252,6 +2311,7 @@ fn markers_laws() {
     });
     score.law("an_unreadable_marker_is_kept", || {
         let mut h = open!("markers", s.blueprint_writes(&full(), C));
+        // Blueprint 7, tests/recorded/issue-7/issue.json.
         m::an_unreadable_marker_is_kept(h.as_mut(), bp(7))
     });
     score.end();
@@ -2390,6 +2450,10 @@ fn pin_laws() {
         let mut h = open!("pin", s.code_host(&full(), C));
         laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("R_widget"))
     });
+    // Ticket 7, tests/recorded/issue-7/issue.json; the label
+    // tehas:question, tests/recorded/vocabulary/live/labels-first.json;
+    // blueprint 8, tests/recorded/issue-8/issue.json; change 20,
+    // tests/recorded/code-host/widget/changes-OPEN.json.
     let aimed = laws::pin::Aimed {
         ticket: &k(7),
         mark: &Mark::State(State::Question),
