@@ -1122,6 +1122,8 @@ test("a relay that fails or answers out of shape ends the call failed", async ()
 });
 
 test("a reload answer shows the host's reload note outside the frame, and pressing it rebuilds the frame", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 3_000_000 });
+  try {
   const relay = relayOf(async () => ({ why: "reload" }));
   const v = annexView(relay);
   await ready(v);
@@ -1141,7 +1143,8 @@ test("a reload answer shows the host's reload note outside the frame, and pressi
   relay.streams[0].sink.end("reload");
   await settle();
   assert.equal(v.el.kids.filter((k) => k.className === "tehas-plugin-view-reload").length, 1);
-  press.listeners.click[0]({ type: "click", isTrusted: true });
+  mock.timers.tick(CONFIRM_MS);
+  click(press);
   assert.ok(v.el.fired.some((e) => e.type === "tehas-plugin-view:reload"));
   assert.equal(frames(v.el).length, 1);
   assert.notEqual(frames(v.el)[0], old, "a new frame");
@@ -1153,6 +1156,9 @@ test("a reload answer shows the host's reload note outside the frame, and pressi
   assert.equal(fresh.got.at(-2).framed, "1.4.0");
   done(v);
   fresh.port.close();
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("a relayed call over 64 KiB within the relay's cap passes, and one over the cap is too large", () => {
@@ -1305,5 +1311,198 @@ test("the element makes no network call: it relays through the page alone", asyn
   const source = readFileSync(new URL("../host/fun/kit/plugin-view.js", import.meta.url), "utf8");
   for (const word of ["fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "import("]) {
     assert.ok(!source.includes(word), `the element names no ${word}`);
+  }
+});
+
+// The review's findings on the relay (d6597848).
+
+test("a stream its relay ends out of shape before subscribe returns is stopped at once, and a stop that throws never throws into the relay", async () => {
+  let stopped = 0;
+  const relay = {
+    request: async () => ({ status: 200, body: null }),
+    subscribe: (watch, sink) => {
+      sink.event("bad name!", "x");
+      return () => { stopped += 1; };
+    },
+  };
+  const v = annexView(relay);
+  await ready(v);
+  v.port.postMessage({ type: "subscribe", v: 1, id: "s1", path: "f/live" });
+  await settle();
+  assert.deepEqual(v.got.at(-1), { type: "end", v: 1, id: "s1", why: "failed" });
+  assert.equal(stopped, 1, "the relay's own stop, called as soon as it is known");
+  done(v);
+  assert.equal(stopped, 1, "and only once");
+  let sink;
+  const throwing = { request: relay.request, subscribe: (w, s) => { sink = s; return () => { throw new Error("stop"); }; } };
+  const w = annexView(throwing);
+  await ready(w);
+  w.port.postMessage({ type: "subscribe", v: 1, id: "s1", path: "f" });
+  await settle();
+  assert.doesNotThrow(() => sink.event("bad name!", "x"));
+  assert.doesNotThrow(() => done(w));
+});
+
+test("the reload flow keeps the relay: the page sets the new version's src on reload, and the next call reaches the relay", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 4_000_000 });
+  try {
+    const NEWER = "https://annex-obeya.example.org/_v/1.5.0/room/";
+    let reload = true;
+    const relay = relayOf(async () => (reload ? { why: "reload" } : { status: 200, body: "fresh" }));
+    const d = driver();
+    const v = annexView(relay);
+    v.el.driver = d;
+    await ready(v);
+    v.el.dispatchEvent = (e) => {
+      v.el.fired.push(e);
+      if (e.type === "tehas-plugin-view:reload") {
+        const before = v.el.getAttribute("src");
+        v.el.setAttribute("src", NEWER);
+        v.el.attributeChangedCallback("src", before, NEWER);
+      }
+      return true;
+    };
+    v.port.postMessage({ type: "request", v: 1, id: "c1", method: "GET", path: "f" });
+    await settle();
+    const note = v.el.kids.find((k) => k.className === "tehas-plugin-view-reload");
+    mock.timers.tick(CONFIRM_MS);
+    click(buttons(note)[0]);
+    assert.equal(v.el.relay, relay, "the same plugin keeps its relay");
+    assert.equal(v.el.driver, d, "and its driver");
+    assert.equal(frames(v.el).length, 1);
+    assert.equal(frames(v.el)[0].src, NEWER);
+    reload = false;
+    const fresh = next(v.el);
+    await ready(fresh);
+    assert.equal(fresh.got.at(-2).framed, "1.5.0");
+    fresh.port.postMessage({ type: "request", v: 1, id: "c2", method: "GET", path: "f" });
+    await settle();
+    assert.deepEqual(fresh.got.at(-1), { type: "response", v: 1, id: "c2", status: 200, body: "fresh" });
+    assert.equal(relay.calls.at(-1).framed, "1.5.0");
+    // A src change that is no reload is another plugin, as before.
+    v.el.setAttribute("src", ANNEX);
+    v.el.attributeChangedCallback("src", NEWER, ANNEX);
+    assert.equal(v.el.relay, null);
+    done(v);
+    fresh.port.close();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("the element holds at most 8 relayed calls in flight across its loads: a view that loads again cannot pile up more", async () => {
+  const waiting = [];
+  const relay = relayOf(() => new Promise((r) => waiting.push(r)));
+  const v = annexView(relay);
+  await ready(v);
+  for (let i = 0; i < RELAY_CALLS; i++) v.port.postMessage({ type: "request", v: 1, id: `c${i}`, method: "GET", path: "f" });
+  await settle();
+  const fresh = next(v.el);
+  await ready(fresh);
+  fresh.port.postMessage({ type: "request", v: 1, id: "n1", method: "GET", path: "f" });
+  await settle();
+  assert.equal(relay.calls.length, RELAY_CALLS, "the old load's calls still count");
+  assert.equal(fresh.got.at(-1).code, "busy");
+  waiting[0]({ status: 200, body: null });
+  await settle();
+  fresh.port.postMessage({ type: "request", v: 1, id: "n1", method: "GET", path: "f" });
+  await settle();
+  assert.equal(relay.calls.length, RELAY_CALLS + 1, "a settled call frees its place");
+  done(v);
+  fresh.port.close();
+});
+
+test("only a well formed call gets the relay's cap and leaves LOAD_MAX: a malformed one is held to MESSAGE_MAX and counts toward the load", async () => {
+  const junk = { type: "request", v: 1, id: "c1", method: "GET", path: "f", junk: "x".repeat(MESSAGE_MAX) };
+  assert.deepEqual(decode(junk), { type: "refused", code: "too-large" });
+  assert.deepEqual(decode({ ...junk, junk: "x" }), { type: "refused", code: "malformed" });
+  mock.timers.enable({ apis: ["Date"], now: 5_000_000 });
+  try {
+    const w = annexView(relayOf());
+    for (let i = 0; i < LOAD_MAX / RATE; i++) {
+      mock.timers.tick(1000);
+      for (let j = 0; j < RATE; j++) w.port.postMessage({ type: "ready", v: 1 });
+      await settle();
+    }
+    mock.timers.tick(1000);
+    w.port.postMessage({ type: "request", v: 99, junk: true });
+    await settle();
+    assert.equal(w.got.at(-1).code, "too-many");
+    done(w);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a new name, a new src and off each stop the old relay's streams", async () => {
+  for (const change of [
+    (el) => { el.setAttribute("name", "other"); el.attributeChangedCallback("name", "obeya", "other"); },
+    (el) => { el.setAttribute("src", "https://plugin-other.example.org/view/"); el.attributeChangedCallback("src", ANNEX, "https://plugin-other.example.org/view/"); },
+    (el) => { el.setAttribute("off", ""); el.attributeChangedCallback("off", null, ""); },
+  ]) {
+    const relay = relayOf();
+    const v = annexView(relay);
+    await ready(v);
+    v.port.postMessage(api("plugin-view-subscribe.sample.json"));
+    await settle();
+    change(v.el);
+    assert.equal(relay.streams[0].stopped, 1, String(change));
+    done(v);
+    assert.equal(relay.streams[0].stopped, 1, "once");
+  }
+});
+
+test("a part outside its grammar fails closed: no frame, no context, never a null that widens the scope", async () => {
+  const el = new View();
+  Object.assign(el.attrs, { name: "obeya", src: ANNEX, part: "<img src=x>" });
+  el.relay = relayOf();
+  el.connect();
+  assert.equal(frames(el).length, 0);
+  assert.equal(el.getAttribute("data-tehas-state"), "failed");
+  assert.equal(el.kids.find((k) => k.className === "tehas-plugin-view-note").textContent, "This view has no factory it may show.");
+  // Mending the part loads the view.
+  el.setAttribute("part", "acme");
+  el.attributeChangedCallback("part", "<img src=x>", "acme");
+  assert.equal(frames(el).length, 1);
+  const v = { el, ...next(el) };
+  await ready(v);
+  assert.equal(v.got.at(-2).part, "acme");
+  done(v);
+});
+
+test("the reload press takes only a person's click after a quiet half second, as a confirm does", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 6_000_000 });
+  try {
+    const v = annexView(relayOf(async () => ({ why: "reload" })));
+    await ready(v);
+    v.port.postMessage(api("plugin-view-request.sample.json"));
+    await settle();
+    const old = frames(v.el)[0];
+    const [press] = buttons(v.el.kids.find((k) => k.className === "tehas-plugin-view-reload"));
+    mock.timers.tick(CONFIRM_MS);
+    click(press, false);
+    assert.equal(frames(v.el)[0], old, "a script's click");
+    mock.timers.tick(CONFIRM_MS);
+    inWindow("scroll");
+    mock.timers.tick(CONFIRM_MS - 1);
+    click(press);
+    assert.equal(frames(v.el)[0], old, "a click within half a second of a scroll");
+    mock.timers.tick(CONFIRM_MS);
+    click(press);
+    assert.notEqual(frames(v.el)[0], old, "a person's click after a quiet half second");
+    assert.ok(!onWindow.length, "the note listens to the window no more once it goes");
+    done(v);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("the element refuses a path the page's relay could read as another: //, a percent-encoded dot, slash or backslash, a fullwidth dot, a byte order mark", () => {
+  for (const path of ["a//b", "a/%2e%2e/b", "%2E%2E/x", "a/%2fb", "a%5Cb", "a/．．/b", "a/\uFEFF../b", "a/b%2E"]) {
+    assert.deepEqual(decode({ type: "request", v: 1, id: "c", method: "GET", path }), { type: "refused", code: "malformed" }, path);
+    assert.deepEqual(decode({ type: "subscribe", v: 1, id: "s", path }), { type: "refused", code: "malformed" }, `subscribe ${path}`);
+  }
+  for (const path of ["f/1/t/2", "f/1/live?since=3", "a/b.c", "a/%20b", "a?x=1.2"]) {
+    assert.equal(decode({ type: "request", v: 1, id: "c", method: "GET", path }).type, "request", path);
   }
 });
