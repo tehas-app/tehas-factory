@@ -104,7 +104,10 @@ const EXAMPLES: &[(&str, &str, bool)] = &[
     (UPSTREAM, "https://upstream.test:65535", true),
     (UPSTREAM, "https://upstream", true),
     (UPSTREAM, "https://a-b.c-d.example", true),
-    (UPSTREAM, " https://upstream.test ", true),
+    (UPSTREAM, " https://upstream.test ", false),
+    (UPSTREAM, " https://upstream.test", false),
+    (UPSTREAM, " direct ", false),
+    (UPSTREAM, "   ", false),
     (UPSTREAM, "http://upstream.test", false),
     (UPSTREAM, "HTTPS://upstream.test", false),
     (UPSTREAM, "https://Upstream.test", false),
@@ -250,17 +253,12 @@ fn examples_of(setting: &str) {
     }
 }
 
-/// Unset, empty or `direct`: the direct path, and nothing more is read,
-/// so neither the pins nor the credentials, here both garbage, stop it.
+/// Unset, empty or `direct` exactly: the direct path, and nothing more
+/// is read, so neither the pins nor the credentials, here both garbage,
+/// stop it. A value with spaces is no direct path: the examples refuse it.
 #[test]
 fn an_unset_empty_or_direct_upstream_reads_nothing_more() {
-    for value in [
-        None,
-        Some(""),
-        Some("   "),
-        Some("direct"),
-        Some(" direct "),
-    ] {
+    for value in [None, Some(""), Some("direct")] {
         let asked = std::cell::RefCell::new(Vec::new());
         let lookup = |name: &str| {
             asked.borrow_mut().push(name.to_string());
