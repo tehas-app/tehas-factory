@@ -218,7 +218,7 @@ fn gone() -> Response {
     )
 }
 
-/// A file served at a version's path: kept for good, but a page, whose
+/// A file served at a version's path: sent immutable, but a page, whose
 /// import map and policy the gate makes on each request.
 fn immutable(mut r: Response) -> Response {
     let page = r
@@ -1035,9 +1035,9 @@ impl Gate {
     }
 
     /// `/_kit/_v/<version>/<file>`: a file of the kit at `version`, from one
-    /// read of the MANIFEST. Kept for good only when its bytes are the
+    /// read of the MANIFEST. Sent immutable only when its bytes are the
     /// sha256 and size that read lists, so a kit part way through an update
-    /// is never kept under a version.
+    /// is never sent immutable under a version.
     fn kit_of(&self, version: &str, file: &str) -> Response {
         let Some(m) = self.manifest() else {
             return gone();

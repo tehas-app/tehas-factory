@@ -283,8 +283,9 @@ with a 2.x view granted, and to a v1 plugin that asks for it.
 A view's files are served at two paths: their plain path, and the same
 path under `/_v/<version>/`, where the version is a digest of the view's
 contents, 16 lower-case hex digits. A refresh makes it when it puts a new
-view in place: the sha256 of one line `<path> NUL <sha256 of its bytes>`
-for each file the gate serves, sorted by path, its first 16 hex digits.
+view in place: the sha256 of one line
+`<path> NUL <sha256 of its bytes> LF` for each file the gate serves,
+sorted by path, its first 16 hex digits.
 It writes it in the view's `_tehas/version`, beside `_tehas/commit`, before
 the view's rename, so a refresh that changes any file changes the version,
 and one that leaves the same bytes keeps it. A view put in place by an

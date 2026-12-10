@@ -3226,6 +3226,11 @@ fn a_kit_file_not_of_its_manifest_is_never_served_for_good() {
     let mut r = f.gate.answer(&fetch(P, &t, &c), T0);
     assert_eq!((r.status, r.bytes()), (200, b"s2()".to_vec()));
     assert_eq!(r.header("Cache-Control"), Some(IMMUTABLE));
+    // Of the listed size, but not the listed bytes: not immutable.
+    std::fs::write(kit.join("vendor/solid.js"), "s3()").unwrap();
+    let mut r = f.gate.answer(&fetch(P, &t, &c), T0);
+    assert_eq!((r.status, r.bytes()), (200, b"s3()".to_vec()));
+    assert_eq!(r.header("Cache-Control"), Some("private, no-store"));
 }
 
 #[test]
