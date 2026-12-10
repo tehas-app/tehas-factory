@@ -520,14 +520,16 @@ fn a_rest_locator_from_the_adapter_is_refused_at_load() {
     let repository = all["repository"].as_str().expect("a repository");
     assert_eq!(repository, REPO);
     let cases = all["cases"].as_array().expect("a list of cases");
-    assert_eq!(cases.len(), 11);
+    assert_eq!(cases.len(), 13);
     for c in cases {
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
         let got = Table::load(table.as_bytes(), None, None, Some(REPO));
         match (c["loads"].as_bool().expect("loads or not"), got) {
             (true, Ok(_)) => {}
-            (false, Err(why)) => assert!(why.contains("the instance's repository"), "{what}: {why}"),
+            (false, Err(why)) => {
+                assert!(why.contains("the instance's repository"), "{what}: {why}")
+            }
             (true, Err(why)) => panic!("{what}: refused: {why}"),
             (false, Ok(_)) => panic!("{what}: loads"),
         }

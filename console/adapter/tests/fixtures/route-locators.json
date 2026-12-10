@@ -32,6 +32,16 @@
       "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/victim/widgets/issues", "pools": ["calls"], "credential": "none", "variables": []}
     },
     {
+      "case": "a literal path under another repository, its first segment in capitals",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/REPOS/victim/secret/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a literal path under another repository, its first segment percent encoded",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/%72epos/victim/secret/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
       "case": "a sink's owner from the argument",
       "loads": false,
       "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{owner}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "owner", "ty": "login", "source": "argument"}]}

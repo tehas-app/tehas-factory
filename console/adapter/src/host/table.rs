@@ -1,16 +1,19 @@
-// The route table of the installed adapter (#4569), read into what the
-// gate begins each port call with. Included by host.rs, so every item here
-// stays private to the host.
+// The route table of the installed adapter
+// (tehas-app/tehas-factory#4569), read into what the gate begins each port
+// call with. Included by host.rs, so every item here stays private to the
+// host.
 //
 // The host parses neither file itself: core's `read_adapter` runs
 // vetting's checks on `dist/routes.json` and `dist/operations.json` and
 // gives them back as data. Each persisted operation is made with the
 // sha256 the factory's own corpus gives its name, never the plugin's: an
 // operation the corpus does not name, or a text that is not of the
-// corpus's sha256, refuses the table. So does every route the gate's
-// rules refuse, checked here as each port method's call and each route a
-// method names none of, so a table is refused at load and never at a
-// call.
+// corpus's sha256, refuses the table. So does a route of any kind that
+// names a repository other than the instance's, and every route the
+// gate's rules refuse, checked here as each port method's call and each
+// route a method names none of, so a table is refused at load and never
+// at a call. A sink is no request the gate begins, so it is no route of
+// the plan: the blobs serve it.
 
 use std::collections::BTreeMap;
 
@@ -310,18 +313,21 @@ fn instance_word(name: &str, repository: Option<&str>) -> Result<String, String>
 }
 
 /// The gate's route of table route `r`, its operation made from `made`,
-/// or why there is none. A sink of no method or path makes none: the gate
-/// refuses its request as off the call's routes.
+/// or why there is none. A route of any kind that names a repository other
+/// than the instance's is refused (`located`). A sink makes none: it is
+/// no request the gate begins, and the gate refuses a request of it as
+/// off the call's routes.
 fn planned_of(
     r: &routes::Route,
     made: &BTreeMap<String, Operation>,
     repository: Option<&str>,
 ) -> Result<Option<Planned>, String> {
+    located(r, repository)?;
+    if r.kind == routes::RouteKind::Sink {
+        return Ok(None);
+    }
     let persisted = r.kind == routes::RouteKind::Graphql;
     let (Some(method), Some(path)) = (r.method, r.path.as_ref()) else {
-        if r.kind == routes::RouteKind::Sink {
-            return Ok(None);
-        }
         return Err("a route names its method and its path".to_string());
     };
     let method = method_of(method);
@@ -384,4 +390,81 @@ fn planned_of(
         },
         fills,
     }))
+}
+
+/// `key` with case and `_` aside, as the gate reads a variable's name.
+fn bare(key: &str) -> String {
+    key.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a variable is named like a repository's locator, as the gate's
+/// own rule names one: `owner`, `name`, `nameWithOwner`, or a name that
+/// starts `repo`.
+fn locator(key: &str) -> bool {
+    let key = bare(key);
+    matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
+}
+
+/// Why route `r`, of any kind, can name a repository other than the
+/// instance's, `repository` (10.3: the repository is the host's), or Ok.
+/// A locator variable whose source is not the instance is refused, `name`
+/// where it can name the repository: on a persisted route, or on a path
+/// that carries an owner and no repo, where a label's name is not one.
+/// On a path under `/repos/`, the owner and the repository segments are
+/// each the instance's own literal or a variable the instance fills.
+fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
+    let path = r.path.as_deref().unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').collect();
+    let named: Vec<String> = segments
+        .iter()
+        .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
+        .map(bare)
+        .collect();
+    let instance = |name: &str| {
+        r.variables
+            .iter()
+            .any(|v| v.name == name && v.source == routes::Source::Instance)
+    };
+    for v in &r.variables {
+        if v.source == routes::Source::Instance || !locator(&v.name) {
+            continue;
+        }
+        let label = bare(&v.name) == "name"
+            && r.kind != routes::RouteKind::Graphql
+            && !(named.iter().any(|n| n == "owner") && !named.iter().any(|n| n.starts_with("repo")));
+        if label {
+            continue;
+        }
+        return Err(format!(
+            "{}: a repository's from the instance, and a route names the instance's repository alone",
+            v.name
+        ));
+    }
+    let Some(first) = segments.get(1) else {
+        return Ok(());
+    };
+    if first.contains('%') {
+        return Err(format!(
+            "{path}: a path's first segment is plain, so the instance's repository is all it can name"
+        ));
+    }
+    if !first.eq_ignore_ascii_case("repos") {
+        return Ok(());
+    }
+    let own: Vec<&str> = repository.map(|r| r.split('/').collect()).unwrap_or_default();
+    for (k, segment) in segments.iter().skip(2).take(2).enumerate() {
+        let held = match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            Some(var) => instance(var),
+            None => own.get(k) == Some(segment),
+        };
+        if !held {
+            return Err(format!(
+                "{path}: a path under a repository that is not the instance's repository"
+            ));
+        }
+    }
+    Ok(())
 }
