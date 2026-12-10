@@ -25,6 +25,10 @@
   to end, within its call's deadline, and answers `timeout` if it does
   not end in time. A failed write of one run no longer leaves behind
   directories another run made.
+- A file call that runs past its deadline changes nothing after that
+  point, under `/out`, `/work` and `/state` alike: a write or remove
+  that answered `timeout` no longer lands later. A `/state` that is a
+  link answers `unavailable`.
 
 ### Adopter action
 
