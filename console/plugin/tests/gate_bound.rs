@@ -25,6 +25,11 @@ use tehas_plugin::gate::{csp, KIT_MAP};
 #[cfg(not(debug_assertions))]
 const VIEW_TIME: Duration = Duration::from_secs(60);
 
+/// How many policy records keep says it wrote.
+fn records(wrote: &std::collections::BTreeMap<String, Option<String>>) -> usize {
+    wrote.keys().filter(|k| k.starts_with("policy/")).count()
+}
+
 /// The tests here count the bytes held by the whole binary and time
 /// their work, so they run one at a time.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -50,7 +55,7 @@ fn every_page_at_the_cap_is_kept_in_bounded_time_and_memory() {
         std::fs::write(view.join("index.html"), &page).unwrap();
         let at = view.clone();
         let (n, took, peak): (usize, Duration, usize) =
-            measured(move || csp::keep(&at, KIT_MAP).unwrap());
+            measured(move || records(&csp::keep(&at, KIT_MAP).unwrap()));
         let kept = csp::kept(&view, page.as_bytes()).expect(name);
         let said = n == 1
             && match why {
@@ -79,7 +84,7 @@ fn a_page_of_8_mib_is_not_read() {
     let at = view.clone();
     let ((n, reads), took, peak) = measured(move || {
         let before = csp::reads();
-        let n = csp::keep(&at, KIT_MAP).unwrap();
+        let n = records(&csp::keep(&at, KIT_MAP).unwrap());
         (n, csp::reads() - before)
     });
     eprintln!(
@@ -113,7 +118,7 @@ fn a_view_of_16_mib_is_kept_in_bounded_time_and_memory() {
         std::fs::write(view.join(format!("p{i:02}.html")), page).unwrap();
     }
     let at = view.clone();
-    let (n, took, peak) = measured(move || csp::keep(&at, KIT_MAP).unwrap());
+    let (n, took, peak) = measured(move || records(&csp::keep(&at, KIT_MAP).unwrap()));
     eprintln!("16 MiB of pages: {took:?}, {} KiB", peak >> 10);
     assert_eq!(n, 32);
     for (i, page) in pages.iter().enumerate() {

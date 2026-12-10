@@ -11,13 +11,17 @@
 // an http: or https: page on another origin is kept.
 //
 // The frame is made on the first press, never at load, so the dashboard asks
-// a page's host for nothing until a person does. It may run scripts on its
-// own origin and open new tabs, never navigate this page, and is passed
-// nothing but its URL.
+// a page's host for nothing until a person does. An outside page of the
+// bridge may run scripts on its own origin and open new tabs, never navigate
+// this page, and is passed nothing but its URL. A plugin's view is framed by
+// <tehas-plugin-view> (kit/plugin-view.js, loaded on that first press), with
+// scripts alone: its origin is opaque, and it gets its port. A view that
+// failed to load, its module among them, loads again on the next press.
 (() => {
   const MAX = 4;
-  // As console/core/src/outside.rs, whose test holds them equal.
-  const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox";
+  // The sandbox of an outside page, as console/core/src/outside.rs, whose
+  // test holds them equal. A plugin's view is the element's, never this.
+  const OUTSIDE = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox";
   // A control character, or a line or paragraph separator, as host-bridge.js folds them.
   const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 
@@ -78,7 +82,7 @@
         if (!fits(label) || !url) continue;
         const id = `m-${p.name}-${v.id}`;
         if (items.some((i) => i.id === id)) continue;
-        items.push({ id, label, url, open: v.open === "page" ? "page" : "dock", group });
+        items.push({ id, label, url, open: v.open === "page" ? "page" : "dock", group, plugin: p.name });
       }
     }
     return items;
@@ -96,7 +100,31 @@
 
   let dock = null;
   let shown = null; // { item, link }
+  // Each item's frame, an iframe or a <tehas-plugin-view>, and its URL.
   const frames = new Map();
+
+  // A plugin's view in the element, or an outside page in a frame of its own.
+  function frame(item) {
+    if (item.plugin) {
+      const view = document.createElement("tehas-plugin-view");
+      view.setAttribute("name", item.plugin);
+      view.setAttribute("src", item.url);
+      view.addEventListener("tehas-plugin-view:state", hint);
+      import("./kit/plugin-view.js").catch(() => {
+        view.setAttribute("data-tehas-state", "failed");
+        view.textContent = "The view could not be loaded.";
+        hint();
+      });
+      return view;
+    }
+    const f = document.createElement("iframe");
+    f.title = item.label;
+    f.referrerPolicy = "no-referrer";
+    f.setAttribute("allow", "");
+    f.setAttribute("sandbox", OUTSIDE);
+    f.src = item.url;
+    return f;
+  }
 
   function make() {
     dock = el("aside", "dock");
@@ -114,7 +142,9 @@
     close.type = "button";
     close.addEventListener("click", hide);
     head.append(title, out, close);
-    dock.append(head, el("div", "dock-body"));
+    const tip = el("p", "dock-hint", "If it asks you to sign in, open it in a new tab, sign in there, then press it again.");
+    tip.hidden = true;
+    dock.append(head, tip, el("div", "dock-body"));
     // A key pressed inside the frame stays there: Escape works from this page.
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && shown) hide();
@@ -123,27 +153,32 @@
   }
 
   function show(item, link) {
-    if (shown && shown.item.id === item.id) return hide();
+    let held = frames.get(item.id);
+    if (held?.node.getAttribute("data-tehas-state") === "failed") {
+      held.node.remove();
+      held = null;
+    } else if (shown && shown.item.id === item.id) return hide();
     if (!dock) make();
     if (shown) shown.link.setAttribute("aria-expanded", "false");
     dock.querySelector(".dock-title").textContent = item.label;
     dock.querySelector(".dock-out").href = item.url;
-    let frame = frames.get(item.id);
-    if (!frame) {
-      frame = document.createElement("iframe");
-      frame.title = item.label;
-      frame.referrerPolicy = "no-referrer";
-      frame.setAttribute("allow", "");
-      frame.setAttribute("sandbox", SANDBOX);
-      frame.src = item.url;
-      frames.set(item.id, frame);
-      dock.querySelector(".dock-body").append(frame);
+    if (!held) {
+      held = { node: frame(item), url: item.url };
+      frames.set(item.id, held);
+      dock.querySelector(".dock-body").append(held.node);
     }
-    for (const [id, f] of frames) f.hidden = id !== item.id;
+    for (const [id, f] of frames) f.node.hidden = id !== item.id;
     dock.hidden = false;
     link.setAttribute("aria-expanded", "true");
     shown = { item, link };
+    hint();
     dock.querySelector(".dock-close").focus();
+  }
+
+  // A failed view may want a sign-in, which its frame cannot hold.
+  function hint() {
+    const v = shown && frames.get(shown.item.id)?.node;
+    dock.querySelector(".dock-hint").hidden = v?.getAttribute("data-tehas-state") !== "failed";
   }
 
   function hide() {
@@ -166,8 +201,8 @@
     }
     for (const [id, f] of frames) {
       const now = docked(id);
-      if (!now || f.src !== now.url) {
-        f.remove();
+      if (!now || f.url !== now.url) {
+        f.node.remove();
         frames.delete(id);
       }
     }

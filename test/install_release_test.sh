@@ -71,10 +71,8 @@ mv "$T/bin/store.body" "$T/bin/store"
 chmod 755 "$T/bin/store"
 pack_tree() { # [pack arguments]
   rm -rf "$T/dist" "$T/rel"
-  # No --arch, so the pack wants x86_64 programs: the header above is what makes
-  # these stubs pass. A pack that was refused writes no tarball for the unpack
-  # below to find, so its status is this function's; what a success prints names
-  # the two files, which no case here reads.
+  # No --arch, so the pack wants x86_64 programs, which the header above makes
+  # these stubs. A refused pack writes no tarball, so its status is this one's.
   TEHAS_PACK_ROOT=$T_ROOT "$T_ROOT/scripts/pack-release.sh" v9.9.9 "$T/dist" --console "$build/console" \
     --commit "$T_COMMIT" "$@" >/dev/null || return 1
   mkdir -p "$T/rel"
@@ -88,6 +86,8 @@ tree=$T/rel/tehas-v9.9.9
 
 t_case "a release's programs are installed as they are, and cargo is not asked"
 pack_tree --analytics "$build/analytics" --mcp "$build/mcp" --store "$build/store" --attach "$build/attach"
+# The adapter host and its component, put where the pack puts them: no fixture matches the pin.
+mkdir -p "$tree/libexec/adapter" && echo wasm >"$tree/libexec/adapter/adapter.wasm" && echo host >"$tree/libexec/tehas-adapter" && chmod 755 "$tree/libexec/tehas-adapter"
 fresh
 instance
 t_run "'$tree/install.sh'"
@@ -97,8 +97,8 @@ t_eq "$(cmp -s "$build/analytics" "$th/libexec/analytics" && echo same)" same
 t_eq "$(cmp -s "$build/mcp" "$th/libexec/tehas-mcp" && echo same)" same
 t_eq "$(cmp -s "$build/attach" "$th/libexec/attach" && echo same)" same
 t_eq "$(cmp -s "$T/bin/store" "$th/libexec/store" && echo same)" same
-# The store is run with what the release says it is: the tag, and the commit
-# from its COMMIT file.
+t_eq "$(cat "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm"; stat -c %a "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm")" "host"$'\n'"wasm"$'\n'755$'\n'644
+# The store is run with the release's tag and the commit of its COMMIT file.
 t_eq "$(t_calls store)" "init --version v9.9.9 --commit $T_COMMIT --instance instance --repo acme/widget --say"$'\n'"project-pin --show" # labels reads the pin of its write handle
 t_eq "$(cat "$th/libexec/console.stamp")" "release $(sha256sum <"$build/console" | cut -d' ' -f1)"
 t_eq "$(t_calls cargo)" ""

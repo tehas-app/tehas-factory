@@ -809,7 +809,9 @@ boundary.
     annex key or the person's credential, and the frame keeps
     `connect-src 'none'`. A path is relative to the annex's own API root,
     never an absolute address: the host refuses one that is not, and a
-    refused read ends its stream with `why` `refused`. `why` says `refused`,
+    refused read ends its stream with `why` `refused`. The annex's own API
+    root is the root the annex gives this factory, so a relayed path never
+    leaves the factory's scope. `why` says `refused`,
     `lost` (the annex's stream dropped), `closed` (the host closed it: a new
     load, off, sign out) or `down` (the annex is not reachable); a view
     reads a word it does not know as an end. Until the relay ships, the
@@ -863,7 +865,9 @@ boundary.
   (`.tehas-plugin-view-note`, `role="status"`) says it as text.
 - **Size.** The frame fills the element; the page sizes the element.
 
-No page of tehas uses it yet. `test/kit_plugin_view_test.mjs` and
+The dashboard's dock (`host/fun/dock.js`) frames each plugin's view in it, and
+loads the module on its first press; a view that failed loads again on the
+next press (`test/dock_view_test.mjs`). `test/kit_plugin_view_test.mjs` and
 `test/kit_view_channel_test.mjs` test it in node with a stub document and
 node's own ports, and `test/kit_plugin_view_fuzz_test.mjs` reads the fixed
 corpus of `fuzz/corpora/view_decoder_js/`.
@@ -1049,6 +1053,17 @@ The budgets for new work:
   `install.sh` does, and serves the stage, so the page is checked with the
   hashed names a home gets; it also fails when an address under `/fun/` has
   no file.
+  `node test/browser/plugin-view-check.mjs` frames views of another origin
+  through `<tehas-plugin-view>`, served as the plugin gate serves a view
+  under its version (its policy with `connect-src 'none'` and `sandbox
+  allow-scripts`, `Access-Control-Allow-Origin: *`), and checks that the
+  view's module and the kit's Solid run in the opaque frame and say ready
+  over the port, that the module's fetch is of origin `null` with no
+  cookie, that a fetch from the view to any origin is refused, that a view
+  served without the CORS header never runs, and that an element made
+  before the kit loaded is upgraded. Unlike the two above, the gate runs it
+  (`scripts/verify.sh`); where no Chromium is found it says `SKIPPED` and
+  the gate shows a skip line.
 - The kit's types are checked by the workspace test `update::types` in
   `console/ops/src/update/types.rs`. It runs TypeScript's native `tsc` at
   `TSC_VERSION` of `host/versions.env` (7.0.2)

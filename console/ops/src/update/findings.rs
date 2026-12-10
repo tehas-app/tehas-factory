@@ -440,20 +440,35 @@ mod tests {
         let (d, vars) = instance(&[
             (
                 "instance.env",
-                "TEHAS_REPO=acme/widget\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS=floorplan\n",
+                "TEHAS_REPO=acme/widget\nTEHAS_REMOTE_RUNNER=on\nTEHAS_REMOTE_ROOM=2\n",
             ),
             ("models.json", MODELS),
         ]);
         let file = format!("{}/instance.env", inst(&d));
-        let line = format!("tehas: TEHAS_PLUGIN is on and plugins is still being built in this release: set it to off or take the line out (see {file})");
+        let line = format!("tehas: TEHAS_REMOTE_RUNNER is on and remote-runner is still being built in this release: set it to off or take the line out (see {file})");
         let said = findings(vars, &me(), |_| Err(line.clone()));
         assert_eq!(
             said,
             [
                 line.clone(),
-                format!("tehas: TEHAS_PLUGINS is set and plugins is still being built in this release: take the line out (see {file})"),
+                format!("tehas: TEHAS_REMOTE_ROOM is set and remote-runner is still being built in this release: take the line out (see {file})"),
             ]
         );
+    }
+
+    #[test]
+    fn the_held_plugins_switch_is_listed_and_its_settings_are_not() {
+        let (d, vars) = instance(&[
+            (
+                "instance.env",
+                "TEHAS_REPO=acme/widget\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS_MAX=5\n",
+            ),
+            ("models.json", MODELS),
+        ]);
+        let file = format!("{}/instance.env", inst(&d));
+        let line = format!("tehas: TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out (see {file})");
+        let said = findings(vars, &me(), |_| Err(line.clone()));
+        assert_eq!(said, std::slice::from_ref(&line));
     }
 
     #[test]

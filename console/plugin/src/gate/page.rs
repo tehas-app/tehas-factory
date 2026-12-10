@@ -21,7 +21,9 @@ pub fn escape(s: &str) -> String {
     out
 }
 
-const STYLE: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:2em auto;padding:0 16px}li{margin:.5em 0}code{font-size:.9em}";
+// A page in a view's opaque frame is `framed` ([`POLL`]): it shows its
+// `frame` lines in place of its `top` ones.
+const STYLE: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:2em auto;padding:0 16px}li{margin:.5em 0}code{font-size:.9em}.frame,.framed .top{display:none}.framed .frame{display:block}";
 
 /// A page of `title` and `body`, which is HTML the gate made, with the
 /// gate's poll of the sign-in when `poll`: no block but those [`blocks`]
@@ -49,15 +51,20 @@ pub fn blocks() -> Blocks {
     }
 }
 
-/// Polls `/_session` every 3 seconds and reloads once it is signed in, as a
-/// frame of the dock waits for the sign-in in another tab.
-const POLL: &str = "setInterval(function(){fetch('/_session',{credentials:'same-origin'}).then(function(r){if(r.ok)location.reload()})},3000)";
+/// At the top level, polls `/_session` every 3 seconds and reloads once it
+/// is signed in, as the page waits for the sign-in in another tab. In a
+/// view's frame, whose origin is opaque, a poll could carry no cookie and
+/// the sandbox lets no link open the sign-in: the page is marked `framed`,
+/// which shows the prompt to open the view in a tab of its own, and asks
+/// nothing of the network.
+const POLL: &str = "if(self.origin==='null'){document.documentElement.className='framed'}else{setInterval(function(){fetch('/_session',{credentials:'same-origin'}).then(function(r){if(r.ok)location.reload()})},3000)}";
 
-/// The sign-in page of a plugin's name: a link that opens the sign-in in a
-/// tab of its own, `start`.
+/// The sign-in page of a plugin's name: at the top level, a link that opens
+/// the sign-in in a tab of its own, `start`; in a view's frame, a prompt to
+/// open the view in a tab of its own and sign in there.
 pub fn sign_in(label: &str, start: &str) -> Vec<u8> {
     let body = format!(
-        "<p>Sign in with GitHub to see {}.</p><p><a href=\"{}\" target=\"_blank\" rel=\"noopener\">Sign in with GitHub</a></p><p>The sign-in opens in a new tab. This page reloads when it is done.</p>",
+        "<p>Sign in with GitHub to see {}.</p><p class=\"top\"><a href=\"{}\" target=\"_blank\" rel=\"noopener\">Sign in with GitHub</a></p><p class=\"top\">The sign-in opens in a new tab. This page reloads when it is done.</p><p class=\"frame\">The sign-in does not open inside the dashboard. Open this view in a new tab, sign in there, then open it here again.</p>",
         escape(label),
         escape(start)
     );
@@ -109,4 +116,29 @@ pub fn findings(name: &str, pr: u64, file: &[u8]) -> Option<Vec<u8>> {
         body.push_str("</ul>");
     }
     Some(page(&format!("{name} on #{pr}"), &body, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At the top level the sign-in opens and the page polls its session;
+    /// in a view's opaque frame the page says to open the view in a tab of
+    /// its own, and asks nothing of the network.
+    #[test]
+    fn the_sign_in_runs_at_the_top_and_a_frame_shows_a_prompt_with_no_fetch() {
+        let doc = String::from_utf8(sign_in("floorplan", "https://p.example/_auth/start")).unwrap();
+        assert!(doc.contains(
+            "<a href=\"https://p.example/_auth/start\" target=\"_blank\" rel=\"noopener\">"
+        ));
+        assert!(doc.contains("<p class=\"frame\">"), "{doc}");
+        let (framed, top) = POLL.split_once("}else{").expect("two branches");
+        assert!(framed.starts_with("if(self.origin==='null'){"), "{POLL}");
+        assert!(!framed.contains("fetch"), "{POLL}");
+        assert!(
+            top.contains("fetch('/_session',{credentials:'same-origin'})"),
+            "{POLL}"
+        );
+        assert!(doc.contains(&format!("<script>{POLL}</script>")));
+    }
 }

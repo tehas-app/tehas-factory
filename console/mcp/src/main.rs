@@ -21,10 +21,12 @@
 //! must hold a key, and no key may be in both. One line per request on stderr
 //! names the key by fingerprint and the key's scope.
 //!
-//! The links of a repository come from the operator's adapter only when the
-//! adapter host is installed: the adapter is on, and the home's libexec
-//! directory holds `tehas-adapter`, where install.sh puts it.
-//! Then they come over the server's own caller socket
+//! The links of a repository come from the operator's adapter only where
+//! the adapter host is installed and the host's own units give the server
+//! its socket directory: the adapter is on and the home's libexec directory
+//! holds `tehas-adapter`, where install.sh puts it. This release's units
+//! give it none, so the server reads GitHub directly, as in 2.0. Where they
+//! do, the links come over the server's own caller socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection before the server listens, and a host that is down, silent or
 //! unreadable stops the command there. Otherwise, and in a test or lab build
@@ -32,7 +34,8 @@
 //! site made of the repository's own name, which asks GitHub nothing.
 //!
 //! Exit 78 when the keys or the arguments are wrong, or when the adapter
-//! host is installed and cannot be reached; 1 when it cannot listen.
+//! host is installed, its socket directory is given, and it is empty, not
+//! readable as text, or cannot be reached; 1 when it cannot listen.
 //!
 //!   tehas-mcp egress --listen <addr:port> [--allow <host:port>]...
 //!
@@ -188,13 +191,13 @@ fn main() {
     // container that one directory, so it is asked for no second one.
     let sessions_dir = dir(sessions, "--sessions");
     // The links' maker is settled before anything is served: where the
-    // adapter host is installed, the operator's realms are asked on the
-    // bare connection here, and a host that is down, silent or unreadable
-    // stops the server before the fetch socket is served and before it
-    // listens.
+    // adapter host is installed and its socket directory given, the
+    // operator's realms are asked on the bare connection here, and a host
+    // that is down, silent or unreadable stops the server before the fetch
+    // socket is served and before it listens.
     let home = tehas_core::home::Home::from_env();
     let home = home.as_ref().map(|h| h.root());
-    let links = match links_of(&|name| std::env::var(name).ok(), home, github_site) {
+    let links = match links_of(&tehas_core::features::env_lookup, home, github_site) {
         Ok(links) => links,
         Err(why) => stop(&format!("the adapter is not reachable: {why}")),
     };
@@ -266,20 +269,12 @@ fn main() {
     }
 }
 
-/// Whether the server takes the operator's adapter: only when the adapter
-/// host is installed, which is the adapter on, so that install.sh installs
-/// its program, and that program in `home`'s libexec. A release that still
-/// builds the adapter installs none, so it takes the direct path. So does a
-/// test or lab build that keeps the gh stub, and a server with no home.
-/// Installed, the adapter is taken even when it is not ready: the preflight
-/// stops then.
+/// Whether the server takes the operator's adapter host: only where it is
+/// installed and the host's own units give the server its socket directory,
+/// and otherwise it reads GitHub directly
+/// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
-    let get = |name: &str| lookup(name).unwrap_or_default();
-    !tehas_core::features::gh_stub_in(&get)
-        && tehas_core::features::installs_in(&get)
-            .0
-            .contains(&"tehas-adapter")
-        && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
+    tehas_core::features::adapter_host_in(lookup, home)
 }
 
 /// The site the operator's adapter gave at start-up, kept on the adapter
@@ -324,12 +319,13 @@ fn adapter_site(
 }
 
 /// The links' maker the server is served with: the operator's site over the
-/// server's own socket where the adapter host is installed in `home`, and
-/// `built_in` of the repository on the direct path. On the adapter branch the
-/// operator's site is preflighted and kept for the maker above, and the
-/// direct maker is never installed, so no site of a repository and no runner
-/// of gh is made at all. `lookup` and `home` are parameters so that a test
-/// hands the maker the directory of a host it serves itself.
+/// server's own socket where the adapter host is installed in `home` and
+/// its socket directory given, and `built_in` of the repository on the
+/// direct path. On the adapter branch the operator's site is preflighted
+/// and kept for the maker above, and the direct maker is never installed,
+/// so no site of a repository and no runner of gh is made at all. `lookup`
+/// and `home` are parameters so that a test hands the maker the directory
+/// of a host it serves itself.
 fn links_of(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
@@ -347,7 +343,8 @@ fn links_of(
 /// links with no request. The server asks GitHub nothing, so the site's
 /// runner of gh runs none, and no account of its own is named. The direct
 /// maker, which the server is served with where the adapter host is not
-/// installed or a test keeps the gh stub.
+/// installed, its socket directory is not given, or a test keeps the gh
+/// stub.
 fn github_site(repo: &str) -> Option<Arc<dyn tehas_ports::Site>> {
     let make: tehas_github::MakeRunner =
         Arc::new(|_| Ok(Box::new(NoCalls) as Box<dyn tehas_core::forge::GhRunner>));
@@ -559,31 +556,49 @@ mod tests {
     #[test]
     fn the_adapter_is_taken_only_where_its_host_is_installed() {
         // The truth table in this (test) build. The adapter is taken only
-        // when it is on, so install.sh installs its program, and the
-        // program is in the home; never under the gh stub. A release
-        // builds the adapter still, installs no program for it, and so
-        // takes the direct path on every line.
+        // when it is on, so install.sh installs its program, the program
+        // is in the home, and the host's own units give it its socket
+        // directory; never under the gh stub. The adapter is on by
+        // default; a checkout installs no program for it, and so takes
+        // the direct path, as does an install whose units give it none,
+        // as in this release.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
+        let sock = (SOCK_DIR, "/run/tehas-adapter");
         let (home, bare) = (installed(), temp("bare"));
         let (home, bare) = (Some(home.as_path()), Some(bare.as_path()));
         let cases: &[Case] = &[
-            // Still building and not named: not installed.
+            // On by default, its program in the home and its directory
+            // given: installed.
+            (&[sock], home, true),
+            (&[("TEHAS_ADAPTER", ""), sock], home, true),
+            (&[(named, "adapter-upstream"), sock], home, true),
+            // Installed, but the units give no directory: direct.
             (&[], home, false),
             (&[("TEHAS_ADAPTER", "")], home, false),
             (&[(named, "adapter-upstream")], home, false),
+            (&[NAMED], home, false),
+            // Given but empty: taken, and the preflight stops on it.
+            (&[(SOCK_DIR, "")], home, true),
+            (&[NAMED, (SOCK_DIR, "")], home, true),
+            // On by default, but its program is not in the home.
+            (&[], bare, false),
+            (&[sock], bare, false),
             // On, but its program is not in the home, or there is no home.
             (&[NAMED], bare, false),
+            (&[NAMED, sock], bare, false),
             (&[NAMED], None, false),
+            (&[NAMED, sock], None, false),
             // Installed.
-            (&[NAMED], home, true),
-            (&[NAMED, ("TEHAS_ADAPTER", "")], home, true),
-            (&[NAMED, (stub, "")], home, true),
-            (&[NAMED, (stub, " ")], home, true),
+            (&[NAMED, sock], home, true),
+            (&[NAMED, ("TEHAS_ADAPTER", ""), sock], home, true),
+            (&[NAMED, (stub, ""), sock], home, true),
+            (&[NAMED, (stub, " "), sock], home, true),
             // The selector given a value turns it off.
-            (&[NAMED, ("TEHAS_ADAPTER", "1")], home, false),
+            (&[NAMED, ("TEHAS_ADAPTER", "1"), sock], home, false),
             // The gh stub keeps the direct path.
-            (&[NAMED, (stub, "1")], home, false),
+            (&[NAMED, (stub, "1"), sock], home, false),
+            (&[(stub, "1"), sock], home, false),
             (&[(stub, "1")], home, false),
         ];
         for (pairs, at, want) in cases {
@@ -597,23 +612,56 @@ mod tests {
     }
 
     #[test]
-    fn an_adapter_not_installed_is_direct_and_one_not_ready_stops() {
+    fn an_adapter_not_installed_or_not_named_is_direct_and_one_not_ready_stops() {
+        // The rows of the links' maker. Installed, named and reachable is
+        // `the_server_takes_its_links_from_the_served_operator`, which
+        // alone keeps a site for the process.
         let home = installed();
-        // Not installed: still building, its program not in the home, or
+        // The gh stub: direct, whatever else is named.
+        let stub = (tehas_core::features::GH_STUB_VAR, "1");
+        let found = lookup(&[NAMED, stub, (SOCK_DIR, "")]);
+        let links = links_of(&found, Some(&home), github_site).expect("the gh stub");
+        assert!(direct(links));
+        // Installed, and the host's own units give no socket directory:
+        // direct, as every install is in this release.
+        let links = links_of(&lookup(&[]), Some(&home), github_site).expect("installed, unset");
+        assert!(direct(links));
+        let links = links_of(&lookup(&[NAMED]), Some(&home), github_site).expect("unset");
+        assert!(direct(links));
+        // Not installed: its program not in the home, by default too, or
         // no home. The direct path needs no socket directory.
-        let links = links_of(&lookup(&[]), Some(&home), github_site).expect("not named");
+        let links = links_of(&lookup(&[]), Some(&temp("bare")), github_site).expect("by default");
         assert!(direct(links));
         let bare = temp("bare");
         let links = links_of(&lookup(&[NAMED]), Some(&bare), github_site).expect("no program");
         assert!(direct(links));
         let links = links_of(&lookup(&[NAMED]), None, github_site).expect("no home");
         assert!(direct(links));
-        // Installed and not ready: no socket directory, or one where
-        // nothing listens. The server stops with the reason, never direct.
-        let Err(why) = links_of(&lookup(&[NAMED]), Some(&home), github_site) else {
-            panic!("an installed adapter with no socket directory ran direct");
+        // Installed and named empty: a stop with its own reason.
+        let found = lookup(&[NAMED, (SOCK_DIR, "")]);
+        let Err(why) = links_of(&found, Some(&home), github_site) else {
+            panic!("an installed adapter named empty ran direct");
         };
-        assert!(why.contains(SOCK_DIR), "{why}");
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
+        // Installed and set to bytes that are no text: a stop with the
+        // named reason, never direct, whatever the read of the variable.
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
+            .to_string_lossy()
+            .into_owned();
+        let found = lookup(&[NAMED, (SOCK_DIR, odd.as_str())]);
+        let Err(why) = links_of(&found, Some(&home), github_site) else {
+            panic!("an installed adapter set to bytes that are no text ran direct");
+        };
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is not readable as text")),
+            "{why}"
+        );
+        // Installed and not ready: a directory where nothing listens. The
+        // server stops with the reason, never direct.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&[NAMED, (SOCK_DIR, empty.to_str().unwrap())]);
@@ -764,10 +812,10 @@ mod tests {
         let w = World::new().named(REPO);
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
 
-        // Installed, and the operator gave no directory.
+        // Installed, and the operator named the directory empty.
         let home = installed();
         let at = Some(home.as_path());
-        let found = lookup(&[NAMED]);
+        let found = lookup(&[NAMED, (SOCK_DIR, "")]);
         assert!(links_of(&found, at, github_site).is_err());
 
         // A directory given that holds no sockets.

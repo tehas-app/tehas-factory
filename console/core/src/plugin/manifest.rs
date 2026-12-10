@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_name, params};
+use super::{is_action_id, is_name, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -562,20 +562,6 @@ fn numbers(s: &str, count: usize) -> Option<Vec<u32>> {
 }
 
 /// What [`numbers`] holds each number to, in a refusal's words.
-/// Caller input as a refusal shows it: as it is when it is on its
-/// grammar, else cut to 64 characters and quoted with every character
-/// that does not print escaped (controls, C1 controls, line and paragraph
-/// separators, format characters such as bidi overrides), so a broken or
-/// hostile value cannot shape the reason.
-fn shown(text: &str, plain: bool) -> String {
-    if plain {
-        text.to_string()
-    } else {
-        let cut: String = text.chars().take(64).collect();
-        format!("\"{}\"", cut.escape_debug())
-    }
-}
-
 fn numbers_rule() -> String {
     format!("each a whole number of at most {DIGITS_MAX} digits and no leading zero")
 }
@@ -585,8 +571,9 @@ fn numbers_rule() -> String {
 /// hyphen last. The word [`ANNEX`] is reserved and names no annex. The
 /// factory holds no list of annexes to check a name against: whether an
 /// annex of a name is on the host is answered where the need runs, in
-/// industry (#4479).
-fn is_annex_name(word: &str) -> bool {
+/// industry (#4479). The vetted module reads the annex names of industry's
+/// vouched set with it, so the two hold one grammar.
+pub(crate) fn is_annex_name(word: &str) -> bool {
     word != ANNEX
         && word.len() <= ANNEX_NAME_MAX
         && word.starts_with(|c: char| c.is_ascii_lowercase())
@@ -904,7 +891,9 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Manifest, Vec<String>> {
 /// `release`: zero keys, two, a key off the annex name grammar or naming
 /// another annex or naming a fixed part, a value that is no string or off
 /// the `<major>.<minor>` grammar, and a version unequal to the annex
-/// release are all refused, each with its own reason. `release` is held to
+/// release are all refused, each with its own reason. A `version`, when
+/// the manifest gives one, is refused unless its major and minor are the
+/// release's: the plugin has no version line of its own. `release` is held to
 /// that grammar and `annex` to the annex name grammar as caller input:
 /// off either, the read fails closed. `repo_id` and `commit` are shape
 /// checked (`commit`: 40 lowercase hex digits) and carried in the returned
@@ -1033,12 +1022,20 @@ fn read_at(
                 "read under {annex}: {annex} is a part, not an annex"
             ));
         }
-        if numbers(release, 2).is_none() {
-            out.say(format!(
+        match numbers(release, 2) {
+            None => out.say(format!(
                 "read under {named} at {}: not a release version, <major>.<minor>, {}",
                 shown(release, false),
                 numbers_rule()
-            ));
+            )),
+            // #4479: the plugin has no version line of its own.
+            Some(r) => {
+                if let (Some(v), Some(got)) = (&version, field("version")) {
+                    if [v.major, v.minor] != r[..] {
+                        out.say(format!("version {got}: not the annex release {release}"));
+                    }
+                }
+            }
         }
     }
     // #4145: the parts a plugin needs, read in the order of PARTS and then
@@ -4359,6 +4356,25 @@ mod tests {
             &claim(json!({"annex": "2.1"})),
             "requires.annex.annex: not an annex name",
         );
+    }
+
+    /// #4479: an embedded plugin has no version line of its own. A manifest
+    /// version off the annex release is refused; one of that release, or
+    /// none, reads.
+    #[test]
+    fn the_embedded_read_refuses_a_version_off_the_annex_release() {
+        let claimed = set(&bare(), "requires", json!({"annex": {"obeya": "2.1"}}));
+        for v in ["9.9.9", "2.2.0", "3.1.0", "1.1.0"] {
+            refuses_under(
+                &set(&claimed, "version", json!(v)),
+                &format!("version \"{v}\": not the annex release 2.1"),
+            );
+        }
+        for v in ["2.1.0", "2.1.7"] {
+            let (m, _) = reads_under(&set(&claimed, "version", json!(v)));
+            assert!(m.version.is_some());
+        }
+        assert!(reads_under(&claimed).0.version.is_none());
     }
 
     /// std4 §4: the built-from fields are shape checked. A claim may be

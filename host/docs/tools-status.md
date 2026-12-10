@@ -84,6 +84,20 @@ features  a lab build: TEHAS_TEST_FEATURES names no building feature
 features  TEHAS_TEST_FEATURES is set and this build does not read it: take it out
 ```
 
+The adapter is on by default. The `adapter` line says it is on when the
+adapter host is installed in `~/tehas/libexec`, and why it is not when an
+install from a checkout left it out:
+
+```
+adapter   on
+adapter   tehas-adapter is not installed: the adapter is on, but this tree carries no adapter component, which only a release carries
+```
+
+An `adapter` line of `on` says the adapter host is installed and the
+feature is selected, not that the callers use it: until the host's units
+give the dispatcher, the cycle supervisor, the MCP server and the plugins'
+gate their socket directory, they read GitHub directly.
+
 On a host that runs a release (`~/tehas/current`), the `platform` line names
 that release and the newest there is, instead of a commit:
 
@@ -125,7 +139,7 @@ api         1
 tehas       v0.8.0 (cb6912a)
 repo        tehas-app/tehas-factory
 features    status limit drain history export analytics state-move mcp-dashboard-keys clean disk state-check finish
-flags       plugins=off
+flags       plugins=off adapter=on
 millwright  none
 poll        last 24 s wall, 1.5 s CPU, 12 gh; last hour 14 polls, 41 s CPU
 ```

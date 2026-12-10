@@ -86,6 +86,7 @@ GATE_PATHS = [
     # The engine every factory runs plugins in: what builds and checks it.
     "console/xtask/src/engine.rs",
     "tools/engine/build.mjs",
+    "tools/engine/laws.mjs",
     "tools/engine/package-lock.json",
     "tools/engine/package.json",
     # The contract the engine is built for, and the one a plugin calls.

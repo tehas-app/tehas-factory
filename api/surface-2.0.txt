@@ -173,7 +173,6 @@ setting TEHAS_HOME
 setting TEHAS_HOST_ADDR
 setting TEHAS_INSTANCE_DIR
 setting TEHAS_ISSUE_TYPES
-setting TEHAS_LEAN
 setting TEHAS_MAX_AWAITING
 setting TEHAS_MAX_CYCLES
 setting TEHAS_MCP
@@ -250,7 +249,6 @@ field api.api
 field api.commit
 field api.features
 field api.flags
-field api.flags.lean
 field api.millwright
 field api.poll
 field api.poll.hour

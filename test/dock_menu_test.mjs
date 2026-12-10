@@ -22,11 +22,11 @@ test("no file, or not one, is no item", () => {
   }
 });
 
-test("each view of each plugin is an item under the plugin's label, in order", () => {
+test("each view of each plugin is an item under the plugin's label, in order, naming its plugin", () => {
   const items = plugins(file([plugin("floorplan", [view("map"), view("health", { open: "page" })])]), ORIGIN);
   assert.deepEqual(items, [
-    { id: "m-floorplan-map", label: "View map", url: `${BASE}/map/`, open: "dock", group: "Plugin floorplan" },
-    { id: "m-floorplan-health", label: "View health", url: `${BASE}/health/`, open: "page", group: "Plugin floorplan" },
+    { id: "m-floorplan-map", label: "View map", url: `${BASE}/map/`, open: "dock", group: "Plugin floorplan", plugin: "floorplan" },
+    { id: "m-floorplan-health", label: "View health", url: `${BASE}/health/`, open: "page", group: "Plugin floorplan", plugin: "floorplan" },
   ]);
 });
 

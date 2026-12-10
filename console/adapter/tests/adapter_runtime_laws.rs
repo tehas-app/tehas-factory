@@ -20,11 +20,12 @@ mod common;
 
 use std::fs;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Kind, Seen,
-    ShimData, ASKED, C, TIMEOUT, TIMEOUT_MAYBE,
+    bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Entered,
+    Kind, Seen, ShimData, ASKED, C, TIMEOUT, TIMEOUT_MAYBE,
 };
 use tehas_adapter::host;
 use tehas_adapter_api::bindings::tehas::adapter::{
@@ -265,6 +266,55 @@ fn every_entry_that_lets_guest_code_run_is_armed() {
         }
         drop(plain);
     }
+}
+
+/// The shim names the port method each call enters, and the call's typed
+/// values, to the store's data, which begins the gate with that method's
+/// call: `what_is` is `tickets.what_is` with the number it was given, and
+/// `count` is `tickets.count`, its filter giving no value; the making of
+/// the instance and of a handle are no port method's call.
+#[test]
+fn the_shim_names_each_port_method_it_enters() {
+    let data = ShimData::new();
+    let named = Arc::clone(&data.named);
+    let (_engine, adapter) = shim(data, Kind::Persisted("BoardOnePull"));
+    let mut h = adapter.tickets(&full(), C).expect("the handle opens");
+    let _ = h.what_is(NonZeroU64::new(7).expect("a number"));
+    let _ = h.count(&p::Filter::default());
+    let what_is = ("tickets.what_is".to_string(), Some(vec!["7".to_string()]));
+    let count = ("tickets.count".to_string(), None);
+    assert_eq!(
+        *named.lock().unwrap_or_else(|p| p.into_inner()),
+        vec![None, None, Some(what_is), Some(count)]
+    );
+}
+
+/// The shim names the words a composite argument fills
+/// (tehas-app/tehas-factory#4569): a
+/// ticket's history names its key as the route's `number`, and a call
+/// whose argument the route grammar cannot carry, eleven numbers of ten
+/// aliases, is held: it enters as no port method's call, so its every
+/// request is refused.
+#[test]
+fn the_shim_names_a_historys_number_and_holds_what_no_word_carries() {
+    let data = ShimData::new();
+    let named = Arc::clone(&data.named);
+    let (_engine, adapter) = shim(data, Kind::Graphql("IssueEvents"));
+    let mut t = adapter.tickets(&full(), C).expect("the handle opens");
+    let seven = p::TicketKey::Number(NonZeroU64::new(7).expect("a number"));
+    let _ = t.history(&seven, p::Window::Whole(bound(100)), None);
+    let mut c = adapter.code_host(&full(), C).expect("the handle opens");
+    let numbers = (1..=11).filter_map(p::ChangeNo::new).collect();
+    let eleven = p::ChangeFilter {
+        numbers,
+        ..p::ChangeFilter::default()
+    };
+    let _ = c.changes(&eleven, bound(100));
+    let history = ("tickets.history".to_string(), Some(vec!["7".to_string()]));
+    assert_eq!(
+        *named.lock().unwrap_or_else(|p| p.into_inner()),
+        vec![None, None, Some(history), None, None]
+    );
 }
 
 #[test]
@@ -614,7 +664,7 @@ impl Given for AskData {
     }
 
     /// The count is the call's own: it begins clean at every entry.
-    fn bounded(&mut self, end: At) {
+    fn bounded(&mut self, end: At, _call: Entered<'_>) {
         self.asked = false;
         self.end = Some(end);
     }

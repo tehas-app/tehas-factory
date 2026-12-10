@@ -435,7 +435,10 @@ certain:
   operations at `dist/operations.json`, read as
   `api/adapter-operations.schema.json` describes them, every object
   closed. The plugin renders both; tehas reads them only from the released
-  package, by its vetted hash.
+  package, by its vetted hash. Each route of kind `graphql` names an
+  operation of `dist/operations.json`, of the route's type, a query when
+  the route leaves it out. No operation is named twice, no port method or
+  intent field is given twice, and no route declares a variable twice.
   The files the manifest names (`driver`, each view's and hook's entry,
   each module) must be there. Nothing may sit in `dist/view/_kit/`, where
   the gate serves the kit. A file's name holds only ASCII letters, digits

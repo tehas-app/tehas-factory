@@ -4160,6 +4160,8 @@ name = "tehas-adapter"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "serde",
+ "serde_json",
  "tehas-adapter-api",
  "tehas-core",
  "tehas-ports",

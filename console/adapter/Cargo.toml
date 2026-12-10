@@ -17,8 +17,10 @@ name = "tehas-adapter"
 path = "src/main.rs"
 
 [dependencies]
-# The printing that ends quietly when stdout's reader has gone.
-tehas-core = { path = "../core" }
+# The printing that ends quietly when stdout's reader has gone, and
+# vetting's read of the installed adapter's route table and operations,
+# which core keeps behind its `mask` feature.
+tehas-core = { path = "../core", features = ["mask"] }
 # The wire profile, the socket table, the shim over the adapter's instance,
 # the served side of a caller socket, and the operator's seam.
 tehas-adapter-api = { path = "../adapter-api" }
@@ -37,3 +39,7 @@ rustix = { version = "1", default-features = false, features = ["std", "net", "p
 wat = "1"
 wit-component = { version = "0.263", default-features = false }
 wit-parser = { version = "0.263", default-features = false, features = ["std"] }
+# The plugin's laws read its recorded exchanges and the ports' samples
+# (src/host/plugin_laws_tests.rs).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

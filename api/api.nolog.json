@@ -38,12 +38,14 @@
     "questions",
     "events",
     "config-set",
+    "plugins",
+    "adapter",
     "lean"
   ],
   "flags": {
-    "lean": true,
     "plugins": false,
-    "adapter": false,
+    "adapter": true,
+    "lean": true,
     "adapter-upstream": false,
     "work-orders": false,
     "remote-runner": false

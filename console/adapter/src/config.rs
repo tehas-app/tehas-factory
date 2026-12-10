@@ -2,7 +2,7 @@
 //! socket directory it binds, the component it runs, the spool of the
 //! fetch-only run, and the peer every served connection must show (10.5).
 //!
-//! Nothing comes of a person's settings. On the host every name is what
+//! Nothing but the instance's repository comes of a person's settings. On the host every name is what
 //! the instance's bootstrap made: the process runs as `tehas-ad-` and the
 //! id it carries names its run directory under `/var/lib/tehas`, the
 //! record under `/etc/tehas/instances` names the instance directory, and
@@ -15,8 +15,11 @@
 //! bootstrap layout; the units set none of them, and the host's unit
 //! reads no environment file (10.5). [`LOGIN_UID`] is the fifth name and
 //! the one the unit renders in: without it the host has no callers to
-//! serve. The host never reads the login user's home: the settings, the
-//! state store and the keys live there, and the unit hides it besides.
+//! serve. The one setting the host reads is the instance's repository,
+//! `TEHAS_REPO`, from its environment: the route table's calls name it,
+//! and a host with a table and no repository holds the adapter. The host
+//! never reads the login user's home: the settings, the state store and
+//! the keys live there, and the unit hides it besides.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -45,6 +48,9 @@ const RECORDS: &str = "/etc/tehas/instances";
 const RUNS: &str = "/var/lib/tehas";
 /// The prefix of the adapter host's own user name.
 const USER_PREFIX: &str = "tehas-ad-";
+/// The instance's repository: the existing setting of that name, the one
+/// the route table's calls name (10.3: the repository is the host's).
+const REPO: &str = "TEHAS_REPO";
 
 /// What the host was told to be: every path it touches, and the peer it
 /// serves. The `load` of it makes no change anywhere.
@@ -64,6 +70,11 @@ pub struct Config {
     /// The `/etc/group` text the peer check reads the instance's group
     /// from.
     pub group_text: String,
+    /// The instance's repository, `owner/name`: the existing setting
+    /// `TEHAS_REPO`, as the host's environment gives it, trimmed. None
+    /// where it is not given; the host then holds an adapter whose route
+    /// table is installed (`host::Runtime::open`).
+    pub repo: Option<String>,
 }
 
 /// The user of the uid `uid`, as `/etc/passwd` text gives it: the name
@@ -180,6 +191,9 @@ pub fn load(
         })?)
         .ok_or_else(|| "the program sits where no component can sit beside it".to_string())?,
     };
+    let repo = lookup(REPO)
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty());
     Ok(Config {
         id,
         sock_dir,
@@ -187,6 +201,7 @@ pub fn load(
         run,
         peer,
         group_text: group.to_string(),
+        repo,
     })
 }
 
