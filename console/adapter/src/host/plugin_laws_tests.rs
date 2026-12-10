@@ -1405,10 +1405,40 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (Why::MayWrite, "tehas-app/tehas-plugin-github#57"),
         (Why::MarkerText, "tehas-app/tehas-plugin-github#58"),
         (Why::HostWords, "tehas-app/tehas-factory#4606"),
-        (Why::NotServed(NO_READER), NO_READER),
-        (Why::NotServed(NO_ISSUE_READ), NO_ISSUE_READ),
-        (Why::NotServed(NO_NEWEST_TAGS), NO_NEWEST_TAGS),
+        (
+            Why::NotServed("tehas-app/tehas-plugin-github#57"),
+            "tehas-app/tehas-plugin-github#57",
+        ),
+        (
+            Why::NotServed("tehas-app/tehas-factory#4603"),
+            "tehas-app/tehas-factory#4603",
+        ),
+        (
+            Why::NotServed("tehas-app/tehas-factory#4605"),
+            "tehas-app/tehas-factory#4605",
+        ),
     ];
+    // The rows the rulings name, each by its law and its issue.
+    let ruled_rows = [
+        (
+            "scopes",
+            "read_scope_fetches_and_writes_nothing",
+            Why::NotServed("tehas-app/tehas-plugin-github#57"),
+        ),
+        (
+            "code_host",
+            "a_change_gives_its_base_and_what_its_text_closes",
+            Why::NotServed("tehas-app/tehas-plugin-github#57"),
+        ),
+        ("lists", "last_n_is_never_cut", Why::Last),
+    ];
+    for (group, law, why) in ruled_rows {
+        let row = NOT_RUN
+            .iter()
+            .find(|(of, named, ..)| *of == group && matches!(named, Named::Law(l) if *l == law));
+        assert_eq!(row.map(|(.., w, _)| *w), Some(why), "{group} {law}");
+    }
+    assert!(Why::Last.line().ends_with(" tehas-app/tehas-factory#4540"));
     for (_, named, why, probes) in NOT_RUN {
         let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| *i);
         assert!(
@@ -2004,6 +2034,9 @@ fn code_host_laws() {
     let c = || s.code_host(&full(), C);
     let cw = || s.code_host_writes(&full(), C);
     let at = head();
+    // The release laws read the recorded releases host, so their rows'
+    // calls are asked there too.
+    score.site = Some(r);
     score.law("recent_tags_and_releases_are_newest_first", || {
         // The tag v1.1.0, tests/recorded/releases/fixture/tags.json.
         let mut h = open!("code_host", r.code_host(&full(), C));
@@ -2026,6 +2059,7 @@ fn code_host_laws() {
         let mut h = open!("code_host", r.code_host_writes(&full(), C));
         laws::code_host::a_release_gives_its_notes(h.as_mut(), &tag("v1.1.0"), &tag("v1.0.0"))
     });
+    score.site = Some(s);
     score.law("the_sites_way_merges_and_an_unknown_one_is_refused", || {
         let mut h = open!("code_host", cw());
         // Change 20, tests/recorded/code-host/widget/changes-OPEN.json; the
