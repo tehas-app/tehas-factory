@@ -244,6 +244,182 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   release gate of a release candidate (#4357), the proofs run last and
   no option of the tag task skips them (#4358), and Kani proofs for the
   decisions with weight (#4359). The review questions take std4's two new ones.
+- `tehas plugin check` and `tehas plugin review` now stand each answer beside what it did not check: that the engine parses each JavaScript file, that each WebAssembly module keeps its audit of part 1.1, that each vendor library holds the bytes its upstream holds, and that the plugin's tests pass, each with the command that checks it. The operator reads the modules and says which its engine could not parse, and a check or a review that gets no answer says so rather than keeping the file (#3301).
+- `tehas plugin review` now holds each vendor library to its upstream: it fetches each file the manifest lists, with no credentials, from the single address its `npm:` or `git:` form builds, and refuses the plugin when the bytes are not the ones the manifest's vendor names (#3301).
+- Plugins are managed on the host, with the settings they need:
+  `TEHAS_PLUGINS_MAX` bounds how many plugins `TEHAS_PLUGINS` may name
+  (default 42, where it was a hard 4), and `TEHAS_PLUGINS_OFF` names the
+  plugins the host keeps and does not build or serve. A plugin of that
+  list keeps its files and its state and lends nothing, to the gate or to
+  a chat's skills. Each plugin now also carries its own `enablement.json`
+  beside the fetch's `state.json`: only a record that reads as enabled
+  serves the plugin, so a record of off, a file dropped to nothing
+  readable, and no file at all each hold it (#3313).
+- The adapter host exists: `tehas-adapter`, the program of 10.5, runs the
+  adapter's world over its wasm instance and serves the five caller
+  sockets, checking each peer before it reads a frame. Nothing uses it
+  yet: the units of 10.5 skip it until it is installed, and it reaches a
+  host when the adapter ships (#3339).
+
+- Every call the adapter host enters is bounded: a component that loops
+  is cut at the bound of its call (the bound of the poll that caused it,
+  at most), whichever entry let it run, and a late call says whether the
+  gate had already sent its request, so a caller never retries a call
+  that may have sent one. The instance's memories are bounded together,
+  not one by one. A code host remote is read only when its URL is a plain
+  `https://host/path`, `ssh://user@host/path` or `user@host:path` that
+  names a host the site names: any other form, a percent escape or a
+  second `@` among them, is refused with nothing sent. A remote on a port
+  other than the default is not supported: it is refused, and the adapter
+  host says so on its error output.
+- An adapter's route table, `api/adapter-routes.schema.json`, gains a graphql route's `type`, `query` or `mutation`, and `methods`, each port method's credential kind, its most writes, the route operations it may send and for a write method its typed intent, each field by its name with its type; a route's operation may be a GraphQL document's own name; a variable's `ty` gains `bool`, `id`, `list(ty)` and a `?` for a value that may be null, and its `source` gains `intent`, a field of the call's typed intent. `tehas plugin check`, `tehas plugin review` and `tehas update` keep an adapter's persisted GraphQL operations at `dist/operations.json`, read as the new `api/adapter-operations.schema.json` describes them, every object closed, and refuse them at any other path or from a plugin that is not an adapter (#3341).
+- `tehas plugin --json` shows, beside each plugin's commit and state, `package_sha256`, the sha256 of the checksum file `tehas-package.sha256` an adapter's package carries of its own and the value a release pins, and `vetted_serial`, the serial of the vetted list the host accepted. Both are null while the factory reads no release package and has accepted no vetted list (#3345).
+- `tehas setup` records the repository's id in the state store; a run
+  again keeps an id that stands. The adapter's writes are now checked
+  against the id on record before anything is sent: the writes of a
+  site's ticket, blueprint and code host handles, the remote the code
+  host gives for a push, the console's ticket writes, and the writes and
+  the push remote a program makes through the adapter host. A name that
+  has moved to another repository writes nothing; a write whose check
+  GitHub cannot answer is refused too, and so is every write while the
+  state store cannot say what the id on record is, so the check fails
+  closed on its own read as it does on GitHub's. The tidy's own label
+  edits are not held to the id yet. An instance set up before this
+  release has no id on record, so its writes go by unpinned until an
+  operator runs `tehas setup` again (#3437).
+- `tehas update` holds what a version 2 plugin `requires` of `tehas` to the release the home runs, as `docs/version.txt` names it: a need `<major>.<minor>` is met by the same major at that minor or a later one, a pre-release included. An unmet need, or a home that names no release, leaves the plugin refused with the reason said. The `industry` and `obeya` needs stay industry's to check (#4145).
+- The plugins menu lists a ready plugin granted `menu` or the bare v1
+  word `view`: `tehas update` writes a plugin into `live/plugins.json`
+  when the plugin is ready and granted `menu` or `view`. A plugin
+  granted only v1's `view` is listed with that view, in place of a
+  panel, as 2.0 promised. A `view:<id>` is listed only when the plugin
+  is granted `menu`: granted without it, the view is still served
+  behind the sign-in but stays out of the menu (#4429).
+- A plugin named on `TEHAS_PLUGINS_OFF` now says so where a person reads:
+  `tehas plugin` lists it as `off` with the reason its enablement record
+  keeps, or the words that the setting is not applied until `tehas update`
+  when the record still reads as enabled, instead of `ready` from the
+  state the last update left, and
+  `tehas update` prints one line per off plugin, `plugin <name>: off:
+  <reason>`, instead of nothing at all. The off line is no refusal: the
+  update is not held by a plugin kept off on purpose (#4438).
+- The plugins' gate can read its ports from the operator's adapter: with
+  TEHAS_ADAPTER on (the adapter is still being built, and a release refuses
+  the setting), the gate asks its access questions over its own caller
+  socket instead of running them through the instance's gh shim, keeps the
+  sign-in's code exchange as its own over the App's client, and an adapter
+  that is down or broken stops the gate with 78 before it listens (#4440).
+- tehas now follows pi-rukas's 1.0 line (`PI_RUKAS_FOLLOW=release:1.0` in `versions.env`): an install from a checkout takes every 1.0.Z, and a 1.1 waits for a tehas change (#4445).
+- The classic driver runs as `pi-rukas-headless work-classic`. From pi-rukas 0.17 on, the bare `work` verb is the lean engine. The capabilities check before a cycle, the sandbox build's check of its base and the build's smoke run all ask for `work-classic`. Classic stays the default driver, and lean still runs as `work-lean` (#4445).
+- The plugin world's `budget` and `timeout` errors now say which one a
+  host call gets when the call's deadline is the run's remaining time:
+  the run's time answers `timeout`, whether it ran out during the call
+  or before it started, and `budget` names only the read, token and
+  module budgets a run can spend (#3297).
+- The plugin engine now answers the parse the vetting of a `dist/` asks
+  for: the engine component exports `tehas:engine/parse`, which reads one
+  file's JavaScript and answers the imports its source names, or names the
+  dynamic `import` it cannot name with its position, or answers its syntax
+  error with its position, running none of the source. A parse refuses
+  once any script has been loaded on the engine, so the operator
+  instantiates a fresh engine per vetting. The engine is built for the
+  `engine` world of `api/engine/`, which keeps what the plugin world gives
+  a plugin and adds this parse; a plugin cannot call it. `cargo xtask
+  engine-check` requires the export and its shape, so an engine whose
+  parse is missing or built differently is never published (#3301).
+- Each release now publishes two files beside the archives and their
+  signatures: `plugins-default`, the release's default vetted entries
+  (`api/plugins-default`), and `plugins-blessed`, its blessed list of
+  immutable repository ids (`api/plugins-blessed`), each with a `.minisig`
+  signed with the release key. A chain run of another repository can read
+  the adapter's default entry and the blessed list from a release alone.
+  The tag step now refuses a head that does not carry both files, or
+  carries one that does not parse, so no release is made without both
+  (tehas-app/tehas-factory#3345).
+- The adapter world's docs say what a component answers, not what the
+  Rust ports provide (#4378, #4382).
+- The second weighing of needs now holds a plugin the host keeps off by its
+  enablement record, weighed off, instead of leaving it out of the weighing.
+  Where needs are read, a dependant of such a plugin is refused as off:
+  "needs `x`, which is off", not as missing: "needs `x`, which is not in
+  TEHAS_PLUGINS". A manifest read today refuses the needs key, so no host
+  reaches that wording through `tehas update` yet; the change is the
+  groundwork its next reader will use, proved by a test that puts the need
+  on the weighing by hand. The resolver alone words the refusal (#4439).
+- The cycle supervisor can read its ports from the operator's adapter:
+  with TEHAS_ADAPTER on (the adapter is still being built, and a release
+  refuses the setting), its work, cycle, report and finish verbs take their
+  handles over the cycle caller's own socket instead of building a GitHub
+  site of their own, and an adapter that is down or broken stops the
+  command with 78 before any write (#4440).
+- The dispatcher can read its ports from the operator's adapter: with
+  TEHAS_ADAPTER on (the adapter is still being built, and a release refuses
+  the setting), the poll takes its handles, its board and its mark word map
+  over its own caller socket instead of building a GitHub site of its own,
+  and an adapter that is down or broken stops the poll with 78 before its
+  lock and before any write (#4440).
+- The MCP server can read its ports from the operator's adapter: with
+  TEHAS_ADAPTER on (the adapter is still being built, and a release refuses
+  the setting), the server takes the links of a repository over its own
+  caller socket instead of building a GitHub site of its own, and an adapter
+  that is down or broken stops the server with 78 before it listens
+  (#4440).
+- Only the accept rule merges a verified list into the accepted record, and a stored record is read only inside the vetted module, where an unknown or a missing key makes it corrupt (#4467).
+- A plugin's `requires` no longer names one annex: the parts are `tehas`,
+  `industry` and any annex by its name, held to the plugin standard's
+  annex name grammar. The word `annex` is reserved and names no part
+  (#4479).
+- A skill's `chats` may name an annex's chat by the annex's name, and
+  `tehas plugin skills --chat` takes an annex name the same way (#4479).
+- The vetted module answers whether a plugin's repository is blessed
+  through one source, the reader of the release's blessed list of
+  immutable repository ids. A vetted entry's blessed mark counts only
+  for a repository that list names by its immutable id; an absent or
+  empty list blesses nobody, and a list with a malformed line is
+  refused whole, blessing nobody. The plugin gate calls it when the
+  plugin switch opens (tehas-app/tehas-factory#4497) (#4479).
+- The contract now states the embedded annex plugin, the plugin an annex
+  carries in its own `plugin/` folder, signed and installed with the
+  annex and blessed with it: the operator spec says so, the manifest
+  schema gains the fields the annex's release workflow writes
+  (`requires.annex`, `repo_id` and `commit`), and the manifest reader
+  reads those fields only under the annex, refusing a manifest that names
+  them outside one. A manifest under an annex must carry the claim: the
+  read there refuses a manifest with no `requires.annex`, a claim value or
+  a given release that is not `<major>.<minor>`, and a fixed part named as
+  the annex. They are a claim: a plugin's standing comes from what the
+  industry vouches for, never from its own manifest (#4479).
+- The `requires` object of a manifest is bounded by a count again: at
+  most four keys, the parts it needs, one need of an annex by name, and
+  the annex claim (#4495).
+- The skills command says in its own help which chats `--chat` accepts:
+  the wizard, the assistant, the plugin chat, or an annex by its name, on
+  the plugin standard's grammar (#4495).
+- The manual no longer says an unknown chat refuses a skill: a chat name
+  is refused only when it is off that grammar, and a name on it is
+  accepted for an annex the host does not have, which industry answers
+  (#4495).
+- An embedded UI plugin's view may call its own annex through the host.
+  The view sends `request` and `subscribe` on its port, and the host
+  relays them to that plugin's own annex alone, answering with `response`,
+  one `event` per stream event and one `end` when a stream stops. A path
+  is relative to the annex's own API, the view never holds the annex key
+  or the person's credential, and no message names another site. This
+  release's element answers these calls `unknown` until the relay ships
+  (#4485).
+- A release carries the adapter host, `libexec/tehas-adapter`, and its
+  component, `libexec/adapter/adapter.wasm`. The component is the one the
+  github plugin released, never built by the factory: its tag and hashes
+  are pinned in `api/adapter/component.pin`, and the pack refuses a
+  component whose hash is not the pin's or that is not of the adapter's
+  world. `install.sh` installs both only while the adapter feature is on,
+  which a release still refuses.
+- The sandbox build reads the smoke run of an image built from pi-rukas
+  1.0. Its `work-classic` writes each event inside a `log` line, so the
+  build stopped with `failed its smoke run (silent)`. The smoke run now
+  stops at the first `step-started` line in either form, and a cycle's
+  log reads the steps, the branch and the progress a 1.0 runner writes
+  inside log lines.
 
 ### Adopter action
 
@@ -287,6 +463,15 @@ None. Nothing writes the field yet.
 None. Keep `TEHAS_ADAPTER` off, or leave the line out.
 
 Point a link or bookmark to `/floor` at `/`.
+
+Run `tehas setup` again to record the repository's id. Until it is
+recorded, writes are not pinned.
+
+None for a plugin that names no `tehas` need. A plugin that names one runs only on a home whose `docs/version.txt` names a release, as `install.sh` writes it.
+
+An instance whose `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line before 0.17 (for example `release:0.16`) must move it to `release:1.0`, or remove it to follow the line of `versions.env`. A pi-rukas before 0.17 has no `work-classic`, so every classic cycle on it is refused with 78. Run `tehas update` so the sandbox image is rebuilt on pi-rukas 1.0.
+
+None needed.
 
 ## v2.0.1 (2026-12-03)
 

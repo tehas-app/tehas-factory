@@ -98,7 +98,9 @@ pub const FEATURES: &[Feature] = &[
     // The adapter: the adapter host runs the adapter the selector names,
     // and unset or empty names the one the release ships as its default.
     // Its selector takes no value yet (settings/rules.rs). The host's
-    // program is built and a release packs it, but it has no unit yet.
+    // program is built, a release packs it and install.sh installs it
+    // while the adapter is on and the tree carries its component, but it
+    // has no unit yet.
     Feature {
         name: "adapter",
         stage: Stage::Shipped,
@@ -115,7 +117,8 @@ pub const FEATURES: &[Feature] = &[
     // names the upstream: unset or empty, the adapter speaks to GitHub
     // directly. Nothing reads them yet: the feature only reserves the
     // settings, so a line of one stops every command with 78 before any
-    // call to GitHub, Docker or git.
+    // call to GitHub, Docker or git. It has no program of its own: the
+    // adapter host is the adapter's.
     Feature {
         name: "adapter-upstream",
         stage: Stage::Building,
@@ -849,6 +852,29 @@ mod tests {
         assert!(found_in_with(b"TEHAS_ADAPTER=on\n", "f", &vars(&[])).is_empty());
         assert_eq!(installs_in(&vars(&[])), (vec!["tehas-adapter"], vec![]));
         assert_eq!(needs(name, "x", &vars(&[])), Ok(()));
+    }
+
+    #[test]
+    fn the_adapter_host_program_is_the_adapters_and_not_its_upstreams() {
+        assert_eq!(find("adapter").unwrap().programs, ["tehas-adapter"]);
+        assert_eq!(find("adapter-upstream").unwrap().programs, [] as [&str; 0]);
+        // Named with the selector unset or empty, the adapter installs it.
+        for pairs in [
+            &[(TEST_VAR, "adapter")][..],
+            &[(TEST_VAR, "adapter"), ("TEHAS_ADAPTER", "")][..],
+        ] {
+            assert_eq!(
+                installs_in(&vars(pairs)),
+                (vec!["tehas-adapter"], vec![]),
+                "{pairs:?}"
+            );
+        }
+        // The selector given a value turns the adapter off: nothing for it.
+        let refused = vars(&[(TEST_VAR, "adapter"), ("TEHAS_ADAPTER", "on")]);
+        assert_eq!(installs_in(&refused), (vec![], vec![]));
+        // Naming only the upstream adds nothing to what the adapter installs.
+        let upstream = vars(&[(TEST_VAR, "adapter-upstream")]);
+        assert_eq!(installs_in(&upstream), installs_in(&vars(&[])));
     }
 
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.

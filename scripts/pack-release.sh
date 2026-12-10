@@ -60,7 +60,7 @@
 #                libexec/tehas-plugin-gate: the gate of the plugins' views.
 #                install.sh installs it only while TEHAS_PLUGIN is on
 #   --adapter    the built tehas-adapter, copied to libexec/tehas-adapter: the
-#                adapter host. install.sh installs it only while TEHAS_ADAPTER
+#                adapter host. install.sh installs it only while the adapter
 #                is on. It needs --component, and --component needs it
 #   --component  the adapter's component, copied to libexec/adapter/adapter.wasm,
 #                where the host reads it. It is never built here: it is the one
