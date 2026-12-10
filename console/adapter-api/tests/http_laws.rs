@@ -677,6 +677,54 @@ fn writes_stop_at_the_calls_number_and_after_a_maybe() {
     assert_eq!(g.wire().seen.len(), 1);
 }
 
+/// 5.4: a write that is not idempotent, answered past the answer's cap,
+/// the wire's or the gate's own, may have been made: it is sent maybe and
+/// never made again. An idempotent write is made again as before.
+#[test]
+fn a_write_answered_past_either_cap_is_maybe_and_never_made_again() {
+    let small = Limits {
+        answer: 8,
+        ..Limits::default()
+    };
+    let past = |wire: bool| {
+        if wire {
+            Err(Fault::TooLarge)
+        } else {
+            Ok(ok(b"past the cap of the gate"))
+        }
+    };
+    for (limits, wire) in [(Limits::default(), true), (small, false)] {
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(
+            call(Credential::Factory, vec![label_route()], 3),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(past(wire));
+        assert_eq!(g.request(label("a")), Err(Error::TooLarge), "wire {wire}");
+        assert_eq!(refused(g.request(label("a"))), Rule::Writes, "wire {wire}");
+        assert_eq!(
+            g.wire().seen.len(),
+            1,
+            "wire {wire}: the write was made once"
+        );
+
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(
+            call(Credential::Factory, vec![lock_route()], 3),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(past(wire));
+        assert_eq!(g.request(lock("7")), Err(Error::TooLarge), "wire {wire}");
+        g.request(lock("7"))
+            .unwrap_or_else(|e| panic!("wire {wire}: the idempotent write goes again: {e:?}"));
+        assert_eq!(g.wire().seen.len(), 2, "wire {wire}");
+    }
+}
+
 fn lock_route() -> Route {
     Route {
         origin: s("api"),
