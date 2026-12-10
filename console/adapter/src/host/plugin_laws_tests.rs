@@ -25,7 +25,8 @@
 //! cursor word, each sample answered exactly from its first page alone)
 //! and the reads the plugin does not serve at this release (each under
 //! the issue of its row of the plugin's own list), each asserted to
-//! refuse.
+//! refuse; and the laws whose one request the recordings do not hold,
+//! each asserted to miss that request alone with nothing sent.
 //!
 //! The table the gate begins each call with is the plugin's own route
 //! table as it ships, with the harness's own `methods` map beside it
@@ -620,7 +621,8 @@ enum Why {
     Last,
     /// The samples' own calls the plugin does not serve at this release.
     Samples,
-    /// A sample's requests the recordings do not hold.
+    /// Requests the recordings do not hold: a sample's, or the one
+    /// request a law asks first.
     Unrecorded,
     /// The plugin serves no answer of whether an account may write.
     MayWrite,
@@ -653,7 +655,7 @@ impl Why {
             Why::Checks => "the checks are not served tehas-app/tehas-factory#4602",
             Why::Last => "a Last window is not served tehas-app/tehas-factory#4540",
             Why::Samples => "the sample's call is not served tehas-app/tehas-factory#4598",
-            Why::Unrecorded => "the sample's requests are not recorded tehas-app/tehas-factory#4606",
+            Why::Unrecorded => "the requests are not recorded tehas-app/tehas-factory#4606",
             Why::MayWrite => "whether an account may write is not served tehas-app/tehas-plugin-github#57",
             Why::MarkerText => "a blueprint's text, which holds the markers, is not served tehas-app/tehas-plugin-github#58",
             Why::HostWords => "the host gives no words for this route yet tehas-app/tehas-factory#4606",
@@ -664,9 +666,11 @@ impl Why {
 }
 
 /// A call the site must refuse for a law to be not run: the call its
-/// reason names, made on the project's host, with the law's own values.
+/// reason names, made on the host its group's score asks on (the
+/// project's, or the law's own fixture host), with the law's own values.
 /// A call of [`Why::HostWords`] must be refused invalid by the host's
-/// gate with nothing sent; any other, refused unsupported.
+/// gate with nothing sent; a call of [`Why::Unrecorded`] must miss its
+/// one request with nothing sent; any other, refused unsupported.
 #[derive(Clone, Copy, Debug)]
 enum Probe {
     /// The opening of a tickets write handle.
@@ -733,6 +737,11 @@ enum Probe {
     Conversation,
     /// Every change, with its body.
     ChangesWithBodies,
+    /// A remote to fetch, at read scope.
+    Remote,
+    /// The tickets closed since the epoch, the one request both closed
+    /// since laws ask first.
+    ClosedSince,
     /// Ticket 7 as a work item, with a window of history per kind.
     WorkItem,
     /// The open work, each with a window of its history.
@@ -909,6 +918,14 @@ impl Probe {
                     .and_then(|mut h| h.changes(&bodies, ALL_MAX))
                     .map(drop)
             }
+            Probe::Remote => s
+                .code_host(&Actor::Ours(Scope::Read), C)
+                .and_then(|mut h| h.remote(Access::Fetch))
+                .map(drop),
+            Probe::ClosedSince => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.closed_since(&Filter::default(), At::new(0), b(50)))
+                .map(drop),
             Probe::WorkItem => s
                 .board(&full(), C)
                 .and_then(|mut h| h.work_item(&k(7), &by_kind()))
@@ -917,6 +934,18 @@ impl Probe {
                 .board(&full(), C)
                 .and_then(|mut h| h.open_work(&with_history(), b(50)))
                 .map(drop),
+        }
+    }
+
+    /// The words of the one request a call of [`Why::Unrecorded`] asks,
+    /// which the recordings do not hold; none for any other call.
+    fn unrecorded(self) -> Option<&'static [&'static str]> {
+        match self {
+            Probe::ClosedSince => Some(&[
+                r#""operationName":"ClosedSince""#,
+                r#""since":"1970-01-01T00:00:00Z""#,
+            ]),
+            _ => None,
         }
     }
 }
@@ -946,11 +975,13 @@ use Probe as P;
 
 /// The one table of the laws and samples not run, each with its reason
 /// and issue. It holds the plugin's refusals, the host's missing words
-/// (`Why::HostWords`) and the plugin's unserved reads (`Why::NotServed`,
-/// each under its own issue). A law of a row is not run only where every
-/// call of its row is refused (`Score::refuses`): refused invalid by the
-/// host's gate with nothing sent for the host's missing words, refused
-/// unsupported for every other reason. A sample is not run only where its
+/// (`Why::HostWords`), the plugin's unserved reads (`Why::NotServed`,
+/// each under its own issue) and the requests the recordings do not hold
+/// (`Why::Unrecorded`). A law of a row is not run only where every call
+/// of its row is refused (`Score::refuses`): refused invalid by the
+/// host's gate with nothing sent for the host's missing words, answered
+/// unavailable with nothing sent from one miss of its one request for
+/// the requests not recorded, refused unsupported for every other reason. A sample is not run only where its
 /// own call is refused so; for a sample whose point is on a page the host
 /// gives no cursor word to ask, where its call answers exactly the row's
 /// outcome with one request sent, its first page; or, for a sample whose
@@ -1033,6 +1064,8 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("a_change_without_reviews_gives_none"), Why::NotServed(NO_READER), &[P::Reviews]),
     ("code_host", L("conversation_is_the_changes_conversation"), Why::NotServed(NO_READER), &[P::Conversation]),
     ("code_host", L("updated_is_at_or_after_every_time"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
+    ("code_host", L("a_change_gives_its_base_and_what_its_text_closes"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
+    ("scopes", L("read_scope_fetches_and_writes_nothing"), Why::NotServed(NO_READER), &[P::Remote]),
     ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
     ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
@@ -1043,6 +1076,8 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("blueprints", L("an_authors_relation_is_given"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
     ("blueprints", L("a_changes_number_is_no_blueprint"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
     ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::NotServed(NO_NEWEST_TAGS), &[P::RecentTags]),
+    ("tickets", L("recently_closed_is_newest_updated_first"), Why::Unrecorded, &[P::ClosedSince]),
+    ("tickets", L("several_lists_merged_as_closed_since"), Why::Unrecorded, &[P::ClosedSince]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
     ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
     ("samples/code-host-activity", Named::Last, Why::Last, &[]),
@@ -1067,7 +1102,9 @@ fn of_group(of: &str, group: &str) -> bool {
 struct Score<'a> {
     group: &'static str,
     log: &'a Log,
-    /// The project's site, where a law's row of [`NOT_RUN`] asks its calls.
+    /// The site a law's row of [`NOT_RUN`] asks its calls on: the
+    /// project's, or the host of the law's own fixture where it names
+    /// another.
     site: Option<&'a dyn Site>,
     failed: Vec<String>,
 }
@@ -1136,8 +1173,10 @@ impl<'a> Score<'a> {
 
     /// Whether `s` refuses the call of `probe` as `why` says it does. For
     /// the host's missing words: refused invalid, with every request of
-    /// the call refused by the gate on its route and none sent. For any
-    /// other reason: refused unsupported, or a handle whose opening is
+    /// the call refused by the gate on its route and none sent. For the
+    /// requests not recorded: answered unavailable with nothing sent, its
+    /// one request a miss of the request the probe names. For any other
+    /// reason: refused unsupported, or a handle whose opening is
     /// refused so, which is a closed handle. Else what it answered.
     fn refuses(&self, why: Why, probe: Probe, s: &dyn Site) -> Result<(), String> {
         let from = self.log.len();
@@ -1145,6 +1184,9 @@ impl<'a> Score<'a> {
         let asked = self.log.since(from);
         let refused = match why {
             Why::HostWords => host_refused(&got, &asked),
+            Why::Unrecorded => probe
+                .unrecorded()
+                .is_some_and(|words| one_miss_of(&got, &asked, words)),
             _ => matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
         };
         if refused {
@@ -1240,6 +1282,14 @@ fn host_refused<T>(got: &Got<T>, asked: &[String]) -> bool {
 /// or refused.
 fn first_page_alone<T>(got: &Got<T>, want: &Outcome, asked: &[String]) -> bool {
     got.as_ref().err() == Some(want) && matches!(asked, [one] if one.starts_with("hit "))
+}
+
+/// Whether `got` is a call's answer to the one request it asked, which
+/// the recordings do not hold: unavailable with nothing sent, and the
+/// only line `asked` a miss of the request holding each of `words`.
+fn one_miss_of<T>(got: &Got<T>, asked: &[String], words: &[&str]) -> bool {
+    matches!(got, Err(Outcome::Unavailable { sent: Sent::No, .. }))
+        && matches!(asked, [one] if one.starts_with("miss ") && words.iter().all(|w| one.contains(w)))
 }
 
 /// The table names the reasons and issues of the ruling alone, each row
@@ -1367,6 +1417,71 @@ fn a_first_page_line_stands_only_over_its_exact_answer_and_one_send() {
         }
     }
     assert_eq!(named, 2, "the first page rows name samples 10 and 18 alone");
+}
+
+/// A law line not run for a request the recordings do not hold stands
+/// only over its row's call answered unavailable with nothing sent, from
+/// exactly one request, a miss of the very request its probe names: a
+/// send, a hit, a second request, a miss of another request or of a
+/// later time, a request refused or held, none asked, or any other
+/// answer runs the law. Its law rows are the two closed since laws
+/// alone, each asking the tickets closed since the epoch.
+#[test]
+fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
+    let unsent: Got<()> = Err(Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::No,
+    });
+    let maybe: Got<()> = Err(Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::Maybe,
+    });
+    let unsupported: Got<()> = Err(Outcome::Refused(Refusal::Unsupported));
+    let words = P::ClosedSince
+        .unrecorded()
+        .expect("the probe names its request");
+    let epoch = r#"miss POST api /q {"operationName":"ClosedSince","variables":{"cursor":null,"since":"1970-01-01T00:00:00Z"}}"#.to_string();
+    let later = epoch.replace("1970-01-01", "2026-02-02");
+    let other = epoch.replace("ClosedSince", "IssueList");
+    let hit = epoch.replacen("miss ", "hit ", 1);
+    let gate = "refused Rule::Route POST api /q ClosedSince".to_string();
+    let held = "held POST api /q ClosedSince".to_string();
+    let one = std::slice::from_ref(&epoch);
+    assert!(one_miss_of(&unsent, one, words));
+    assert!(!one_miss_of(&maybe, one, words));
+    assert!(!one_miss_of(&unsupported, one, words));
+    assert!(!one_miss_of(&Ok(()), one, words));
+    assert!(!one_miss_of(&unsent, &[], words));
+    assert!(!one_miss_of(
+        &unsent,
+        &[epoch.clone(), epoch.clone()],
+        words
+    ));
+    for alone in [later, other, hit, gate, held] {
+        assert!(!one_miss_of(&unsent, std::slice::from_ref(&alone), words));
+        assert!(!one_miss_of(&unsent, &[epoch.clone(), alone], words));
+    }
+    assert!(P::Remote.unrecorded().is_none());
+    assert!(P::ChangesWithBodies.unrecorded().is_none());
+    let rows: Vec<&str> = NOT_RUN
+        .iter()
+        .filter(|(_, named, why, _)| *why == Why::Unrecorded && matches!(named, Named::Law(_)))
+        .map(|(of, named, _, probes)| {
+            assert_eq!(*of, "tickets");
+            assert!(matches!(probes, [P::ClosedSince]), "{named:?}");
+            match named {
+                Named::Law(l) => *l,
+                _ => unreachable!(),
+            }
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "recently_closed_is_newest_updated_first",
+            "several_lists_merged_as_closed_since"
+        ]
+    );
 }
 
 // The fixtures, named from the recorded project where it has the item.
@@ -1757,12 +1872,15 @@ fn code_host_laws() {
         laws::code_host::updated_is_at_or_after_every_time(h.as_mut())
     });
     score.law("a_change_gives_its_base_and_what_its_text_closes", || {
+        // Change 20 is open on the base `a0` twenty times, in
+        // tests/recorded/code-host/widget/changes-OPEN.json, whose closing
+        // references name number 7; its text is not recorded.
         let mut h = open!("code_host", c());
         laws::code_host::a_change_gives_its_base_and_what_its_text_closes(
             h.as_mut(),
-            cn(21),
-            &at,
-            &[Ref::Here(bp(8))],
+            cn(20),
+            &commit(&"a0".repeat(20)),
+            &[Ref::Here(bp(7))],
         )
     });
     score.law(
@@ -2143,7 +2261,9 @@ fn markers_laws() {
 fn scopes_laws() {
     let Some(laws) = Laws::start() else { return };
     let host = laws.serve(PROJECT);
+    let releases = laws.serve(RELEASES);
     let s = host.site.as_ref();
+    let r = releases.site.as_ref();
     let mut score = Score::new("scopes", &laws, Some(s));
     let by = |scope| Actor::Ours(scope);
     let head = head();
@@ -2231,8 +2351,12 @@ fn scopes_laws() {
             &marked,
         )
     });
+    // The law reads releases, so its fixture is the recorded releases
+    // host, tests/recorded/releases/fixture/releases-1.json; its row's
+    // call is asked there too.
+    score.site = Some(r);
     score.law("read_scope_fetches_and_writes_nothing", || {
-        laws::scopes::read_scope_fetches_and_writes_nothing(s, C)
+        laws::scopes::read_scope_fetches_and_writes_nothing(r, C)
     });
     score.end();
 }
