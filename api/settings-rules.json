@@ -379,16 +379,10 @@
     },
     {
       "name": "TEHAS_ADAPTER",
-      "rule": "one-of",
-      "when": "always",
-      "default": "0",
-      "words": [
-        "on",
-        "off",
-        "1",
-        "0"
-      ],
-      "reason": "expected on or off",
+      "rule": "selector",
+      "when": "given",
+      "default": null,
+      "reason": "expected no value: this release takes none yet; take the line out to run the default this release names",
       "building": true
     },
     {
