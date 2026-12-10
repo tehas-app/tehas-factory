@@ -182,7 +182,7 @@ t_case "the runner of the instance's units runs only its three verbs, and only o
 fresh
 t_run '. <(sed -n "/^plugin_unit_names=/p;/^plugin_units_do()/,/^}/p" "$T_ROOT/bootstrap.sh"); plug_id='"$a"' o=tehas-op-'"$a"'.service
 plugin_units_do try-restart tehas-af-'"$a"'.service tehas-af-'"$a"'.timer "$o" tehas-ad-'"$a"'.service && plugin_units_do enable --now "$o" && plugin_units_do is-enabled --quiet "$o" || exit 1
-for ask in daemon-reload "enable $o" "stop $o" "is-enabled $o" try-restart "is-enabled --quiet" "try-restart $o ssh.service" "enable --now tehas-op-'"$b"'.service" "try-restart tehas-op-'"$a"'.socket"; do ! plugin_units_do $ask || exit 1; done; for plug_id in "*" ""; do ! plugin_units_do try-restart "tehas-ad-$plug_id.service" || exit 1; done'
+for ask in daemon-reload "enable $o" "stop $o" "is-enabled $o" try-restart "is-enabled --quiet" "try-restart $o ssh.service" "enable --now tehas-op-'"$b"'.service" "try-restart tehas-op-'"$a"'.socket"; do ! plugin_units_do $ask || exit 1; done; for plug_id in "*" "" "'"$a"'*" "x'"$a"'"; do ! plugin_units_do try-restart "tehas-ad-$plug_id.service" || exit 1; done'
 t_eq "$t_rc:$(t_calls systemctl)" "0:try-restart tehas-af-$a.service tehas-af-$a.timer tehas-op-$a.service tehas-ad-$a.service
 enable --now tehas-op-$a.service
 is-enabled --quiet tehas-op-$a.service"
