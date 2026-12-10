@@ -1251,21 +1251,30 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
         .map_err(|e| format!("the vouched set does not read: {e}"))?;
     let mut set = BTreeMap::new();
     for (key, entry) in pairs {
-        let at = |why: String| format!("the vouched set's entry {key}: {why}");
-        if !super::manifest::is_annex_name(&key) {
+        let named = super::manifest::is_annex_name(&key);
+        let at = |why: String| {
+            format!(
+                "the vouched set's entry {}: {why}",
+                super::shown(&key, named)
+            )
+        };
+        if !named {
             return Err(at("not an annex name".to_string()));
         }
         if super::manifest::PARTS.contains(&key.as_str()) {
             return Err(at("a fixed part, not an annex".to_string()));
         }
         if entry.annex != key {
-            return Err(at(format!("names the annex {}", entry.annex)));
+            return Err(at(format!(
+                "names the annex {}",
+                super::shown(&entry.annex, super::manifest::is_annex_name(&entry.annex))
+            )));
         }
         if release_of(&entry.tag).is_none() {
             return Err(at(format!(
                 "the tag {} is no release tag: vX.Y.Z, with an optional -alpha.N, \
                  -beta.N or -rc.N",
-                entry.tag
+                super::shown(&entry.tag, false)
             )));
         }
         if !is_hex(&entry.key_sha256, 64) {
@@ -1276,7 +1285,7 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
             if !super::is_name(&p.name) || !names.insert(p.name.as_str()) {
                 return Err(at(format!(
                     "the plugin {} is no name or is there twice",
-                    p.name
+                    super::shown(&p.name, super::is_name(&p.name))
                 )));
             }
             if !is_repository_id(&p.repo_id) {

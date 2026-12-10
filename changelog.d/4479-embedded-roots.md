@@ -7,7 +7,7 @@
   follows a link, judging owner, group, mode, type and link count on
   the handle it reads. A folder or file of another owner or another
   group or writable by group or others, a link, a hard linked file, a device, fifo or
-  socket, anything the layout does not name, a root with no record, a
+  socket, a name holding a control or hidden character, anything the layout does not name, a root with no record, a
   missing key, over 1024 files or 64 MiB, an index that differs from
   the files, and a key, repository id, commit or package digest that
   differs from the set each leave the plugin or its annex standing
@@ -21,3 +21,6 @@
 - `tehas update` refuses `vouched.json` when its group may write it,
   whatever the group, and when it is hard linked, so no other account
   can write the vouched set.
+- A refusal of `vouched.json` or of an annex package shows the text it
+  copies from the file quoted, with every character that does not print
+  escaped, as the manifest reader does.

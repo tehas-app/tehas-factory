@@ -26,7 +26,7 @@
 
 use super::{Blessing, Vouched};
 use crate::plugin::manifest::{self, Manifest};
-use crate::plugin::{grant, is_name};
+use crate::plugin::{grant, is_name, shown};
 use crate::sum::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -140,8 +140,12 @@ impl Package {
         let mut why = Vec::new();
         let key_sha256 = key_sha256(key).map_err(|e| why.push(e)).ok();
         if super::release_of(tag).as_deref() != Some(release) {
+            let numbers =
+                !release.is_empty() && release.bytes().all(|b| b.is_ascii_digit() || b == b'.');
             why.push(format!(
-                "the tag {tag} is not a release tag of the release {release}"
+                "the tag {} is not a release tag of the release {}",
+                shown(tag, super::release_of(tag).is_some()),
+                shown(release, numbers)
             ));
         }
         let held = match folders(files) {
@@ -382,7 +386,10 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
             continue;
         };
         if !is_plain(path) {
-            return Err(format!("{path}: not a plain path in the package"));
+            return Err(format!(
+                "{}: not a plain path in the package",
+                shown(path, false)
+            ));
         }
         if !seen.insert(path.as_str()) {
             return Err(format!("{path}: given twice"));

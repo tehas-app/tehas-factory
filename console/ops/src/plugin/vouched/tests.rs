@@ -118,6 +118,15 @@ fn a_plugin_on_the_releases_named_list_keeps_its_blessing_through_held() {
 }
 
 #[test]
+fn a_refusal_prints_the_files_text_escaped() {
+    let text = r#"{"ob\neya\u001b[31m": {"annex": "x", "tag": "v2.0.0", "key_sha256": "s", "plugins": []}}"#;
+    let (dir, uid) = with("vouched-escape", text, 0o600);
+    let said = finding(&dir, uid).expect("refused");
+    assert!(!said.contains('\n') && !said.contains('\u{1b}'), "{said:?}");
+    assert!(said.contains(r#""ob\neya\u{1b}[31m""#), "{said}");
+}
+
+#[test]
 fn a_link_in_place_of_the_file_is_refused_never_followed() {
     let (target, uid) = with("vouched-target", &entry(), 0o600);
     let dir = TestDir::new("vouched-link");

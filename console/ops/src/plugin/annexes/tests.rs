@@ -536,6 +536,27 @@ fn a_plugin_root_holds_its_four_entries_and_nothing_else() {
 }
 
 #[test]
+fn a_name_off_the_printable_set_is_refused_and_never_copied() {
+    for path in [
+        "obeya/no\u{1b}[31mtes\n.txt",
+        "obeya/plugin/panel/dist/a\u{7f}.js",
+        "obeya/plugin/panel/dist/\u{202e}sj.txt",
+    ] {
+        let instance = world("annexes-unprintable");
+        file(&at(&instance, path), b"more\n");
+        let d = delivered(&instance);
+        refused(&d, OBEYA, "holds a name that is not printable");
+        for line in &d.lines {
+            assert!(
+                !line.chars().any(|c| c.is_control() || c == '\u{202e}'),
+                "{line:?}"
+            );
+        }
+        kanban_stands(&d);
+    }
+}
+
+#[test]
 fn a_root_no_record_vouches_for_refuses_the_annex() {
     let instance = world("annexes-unrecorded");
     let extra = root(OBEYA, "extra");

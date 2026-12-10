@@ -12,7 +12,9 @@
 //! judged on that handle: an entry another account or another group owns
 //! or that group or others can write, a link, a hard linked file, and anything that is no regular file
 //! or folder (a device, fifo or socket, never opened for reading) refuse
-//! the annex. So do a missing key, an entry the layout does not name, a
+//! the annex. So do an entry whose name is not UTF-8 or holds a control
+//! or hidden character, never copied into the reason, a missing key, an
+//! entry the layout does not name, a
 //! plugin root the vouched entry has no record of, and over 1024 files or
 //! 64 MiB under one annex's `plugin/`. What is read goes whole to the
 //! package reader of core, under the vouched tag's release, and each
@@ -36,6 +38,7 @@ use std::path::Path;
 use tehas_core::plugin::vetted::embedded::Package;
 use tehas_core::plugin::vetted::{Blessing, VouchedAnnex};
 use tehas_core::sum::sha256_hex;
+use tehas_core::text::hidden;
 
 /// The folder of the instance industry pushes the annexes into.
 const FOLDER: &str = "annexes";
@@ -369,6 +372,8 @@ fn regular(
 }
 
 /// The names the open folder `dir` holds, `.` and `..` left out, sorted.
+/// A name that is not UTF-8, or holds a control character or one
+/// [`hidden`] names, refuses the folder.
 fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
     let cannot = |e: Errno| format!("{shown} cannot be listed: {e}");
     let mut list = Dir::read_from(dir).map_err(cannot)?;
@@ -382,6 +387,11 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
         let Ok(name) = std::str::from_utf8(raw) else {
             return Err(format!("{shown} holds a name that is not UTF-8"));
         };
+        // Never copied into a reason: every name a reason shows prints
+        // as it is.
+        if name.chars().any(|c| c.is_control() || hidden(c)) {
+            return Err(format!("{shown} holds a name that is not printable"));
+        }
         if names.len() >= FILES_MAX + FOLDERS_MAX {
             return Err(format!(
                 "{shown} holds over {} entries",

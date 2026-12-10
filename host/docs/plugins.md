@@ -457,7 +457,8 @@ an annex off, industry removes its folder, pushes the set without it and
 runs `tehas update`. The update reads only the folders the set names and
 never follows a link. It refuses an annex whose folders or files are
 another account's, of another group or writable by group or others, that holds a link, a
-hard linked file, a device, fifo or socket, anything the layout does not
+hard linked file, a device, fifo or socket, an entry whose name holds a
+control or hidden character, anything the layout does not
 name or a root the set has no record of, that lacks `key.pub`, or that
 holds over 1024 files or 64 MiB under `plugin/`; an index that differs
 from the files, a half pushed root and a key, repository id, commit or
