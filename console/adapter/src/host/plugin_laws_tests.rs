@@ -25,8 +25,9 @@
 //! cursor word, each sample answered exactly from its first page alone)
 //! and the reads the plugin does not serve at this release (each under
 //! the issue of its row of the plugin's own list), each asserted to
-//! refuse; and the laws whose one request the recordings do not hold,
-//! each asserted to miss that request alone with nothing sent.
+//! refuse; and the laws and samples whose requests the recordings do not
+//! hold, each asserted to miss exactly its own requests with nothing
+//! sent: a law its one request, a sample the requests `MISSED` names.
 //!
 //! The table the gate begins each call with is the plugin's own route
 //! table as it ships, with the harness's own `methods` map beside it
@@ -965,9 +966,6 @@ enum Named {
     /// point is on a later page the host gives no cursor word to ask:
     /// each answered exactly its outcome here from its first page alone.
     FirstPage(&'static [(usize, Outcome)]),
-    /// Every sample whose call asked only requests the recordings do not
-    /// hold, and was answered unavailable with nothing sent.
-    Unrecorded,
 }
 
 use Named::Law as L;
@@ -985,7 +983,8 @@ use Probe as P;
 /// own call is refused so; for a sample whose point is on a page the host
 /// gives no cursor word to ask, where its call answers exactly the row's
 /// outcome with one request sent, its first page; or, for a sample whose
-/// requests are not recorded, where the wire missed each of them: so a
+/// requests are not recorded, listed by its place, where the wire missed
+/// exactly the requests [`MISSED`] names for it, with nothing sent: so a
 /// line not run never stands over a read the plugin serves and the host
 /// fills. Every other law and sample runs. The laws the host's own wiring
 /// keeps from a socket stay outside it (`NO_TOKENS`, `NO_WIRING`,
@@ -1087,13 +1086,86 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("samples/code-host-activity", Named::Samples(&[0, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13]), Why::HostWords, &[]),
     ("samples/tickets-labels", Named::Samples(&[0, 1, 2]), Why::HostWords, &[]),
     ("samples/code-host-changes", Named::FirstPage(&[(10, Outcome::Refused(Refusal::Unsupported)), (18, Outcome::Unread(Unread::Cut))]), Why::HostWords, &[]),
-    ("samples", Named::Unrecorded, Why::Unrecorded, &[]),
+    ("samples/board-open-changes", Named::Samples(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]), Why::Unrecorded, &[]),
+    ("samples/code-host-branch", Named::Samples(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), Why::Unrecorded, &[]),
+    ("samples/code-host-changes", Named::Samples(&[1, 4, 7, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27]), Why::Unrecorded, &[]),
+    ("samples/tickets-history", Named::Samples(&[0, 3, 4, 5, 6, 7, 8, 9]), Why::Unrecorded, &[]),
 ];
 
-/// Whether the row of group `of` names the group `group`: its own, or
-/// every sample file for `samples`.
-fn of_group(of: &str, group: &str) -> bool {
-    of == group || (of == "samples" && group.starts_with("samples/"))
+/// The one request each sample of a [`Why::Unrecorded`] row asks, which
+/// the recordings do not hold: its file, its place, and the request's body
+/// as the score prints it. The sample is not run only where its call
+/// missed exactly these requests, in order, with nothing sent.
+#[rustfmt::skip]
+const MISSED: &[(&str, usize, &str)] = &[
+    ("samples/board-open-changes", 0, r#"{"operationName":"BoardPullsFiles","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 1, r#"{"operationName":"BoardPullsFiles","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 2, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 3, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 4, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":"feature/issue-21","name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 5, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN","MERGED","CLOSED"]}}"#),
+    ("samples/board-open-changes", 6, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 7, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 8, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 9, r#"{"operationName":"BoardPullsFiles","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 10, r#"{"operationName":"BoardPullsFiles","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 11, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 12, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 13, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 14, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 15, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 16, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 17, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 18, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 19, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/board-open-changes", 20, r#"{"operationName":"BoardPulls","variables":{"cursor":null,"head":null,"name":"widget","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-branch", 0, r#"{"operationName":"Branch","variables":{"name":"live","owner":"tehas-sample","ref":"refs/heads/trunk"}}"#),
+    ("samples/code-host-branch", 1, r#"{"operationName":"Branch","variables":{"name":"live","owner":"tehas-sample","ref":"refs/heads/no-such-branch-here"}}"#),
+    ("samples/code-host-branch", 2, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/tehas/7-1"}}"#),
+    ("samples/code-host-branch", 3, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/other-name"}}"#),
+    ("samples/code-host-branch", 4, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/tag-target"}}"#),
+    ("samples/code-host-branch", 5, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/garbled"}}"#),
+    ("samples/code-host-branch", 6, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/gone"}}"#),
+    ("samples/code-host-branch", 7, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/limited"}}"#),
+    ("samples/code-host-branch", 8, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/forbidden"}}"#),
+    ("samples/code-host-branch", 9, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/server"}}"#),
+    ("samples/code-host-branch", 10, r#"{"operationName":"Branch","variables":{"name":"branch","owner":"tehas-sample","ref":"refs/heads/slow"}}"#),
+    ("samples/code-host-changes", 1, r#"{"operationName":"PullsListViewer","variables":{"after":null,"direction":"ASC","head":"tehas/issue-7","labels":null,"name":"widget","order":"CREATED_AT","owner":"acme","states":["OPEN","MERGED","CLOSED"]}}"#),
+    ("samples/code-host-changes", 4, r#"{"operationName":"PullsByNumber","variables":{"n0":21,"n1":22,"n2":0,"n3":0,"n4":0,"n5":0,"n6":0,"n7":0,"n8":0,"n9":0,"name":"widget","owner":"acme","use0":true,"use1":true,"use2":false,"use3":false,"use4":false,"use5":false,"use6":false,"use7":false,"use8":false,"use9":false}}"#),
+    ("samples/code-host-changes", 7, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"DESC","head":null,"labels":null,"name":"widget","order":"UPDATED_AT","owner":"acme","states":["MERGED"]}}"#),
+    ("samples/code-host-changes", 11, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"looping","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 12, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"short","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 13, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"forbidden","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 14, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"spent","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 15, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"down","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 16, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"slow","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 17, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"garbled","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 19, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"nameless","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 20, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"hollow","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 21, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"labelled","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 22, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"erring","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 23, r#"{"operationName":"PullsListViewer","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"crowded","order":"CREATED_AT","owner":"acme","states":["OPEN","MERGED","CLOSED"]}}"#),
+    ("samples/code-host-changes", 24, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"crowded","order":"CREATED_AT","owner":"acme","states":["OPEN","MERGED","CLOSED"]}}"#),
+    ("samples/code-host-changes", 25, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"gone","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 26, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"locked","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/code-host-changes", 27, r#"{"operationName":"PullsList","variables":{"after":null,"direction":"ASC","head":null,"labels":null,"name":"troubled","order":"CREATED_AT","owner":"acme","states":["OPEN"]}}"#),
+    ("samples/tickets-history", 0, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":7,"owner":"acme","types":["LABELED_EVENT","UNLABELED_EVENT"]}}"#),
+    ("samples/tickets-history", 3, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":7,"owner":"acme","types":["UNLABELED_EVENT"]}}"#),
+    ("samples/tickets-history", 4, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":7,"owner":"acme","types":["LABELED_EVENT","UNLABELED_EVENT"]}}"#),
+    ("samples/tickets-history", 5, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":8,"owner":"acme","types":["LABELED_EVENT","UNLABELED_EVENT"]}}"#),
+    ("samples/tickets-history", 6, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":9,"owner":"acme","types":["LABELED_EVENT","UNLABELED_EVENT"]}}"#),
+    ("samples/tickets-history", 7, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":10,"owner":"acme","types":["LABELED_EVENT","UNLABELED_EVENT"]}}"#),
+    ("samples/tickets-history", 8, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":11,"owner":"acme","types":["LABELED_EVENT","UNLABELED_EVENT"]}}"#),
+    ("samples/tickets-history", 9, r#"{"operationName":"IssueEvents","variables":{"cursor":null,"name":"widget","number":12,"owner":"acme","types":["LABELED_EVENT","UNLABELED_EVENT"]}}"#),
+];
+
+/// The requests of `MISSED` the sample at `at` of `group` asks, in order.
+fn missed(group: &str, at: usize) -> Vec<&'static str> {
+    MISSED
+        .iter()
+        .filter(|(of, i, _)| *of == group && *i == at)
+        .map(|(.., body)| *body)
+        .collect()
 }
 
 // The score.
@@ -1138,7 +1210,7 @@ impl<'a> Score<'a> {
     /// The rows of [`NOT_RUN`] of this group.
     fn rows(&self) -> impl Iterator<Item = &'static (&'static str, Named, Why, &'static [Probe])> {
         let group = self.group;
-        NOT_RUN.iter().filter(move |(of, ..)| of_group(of, group))
+        NOT_RUN.iter().filter(move |(of, ..)| *of == group)
     }
 
     /// Run one law and keep its line; a law of [`NOT_RUN`] is not run, its
@@ -1204,9 +1276,10 @@ impl<'a> Score<'a> {
 
     /// A sample, asked with `window` where it has one: the answer of its
     /// call through the socket against the sample's. A sample of a row of
-    /// [`NOT_RUN`] whose call is refused as unsupported is not run, and so
-    /// is one whose every request missed the recordings; any other answer
-    /// fails.
+    /// [`NOT_RUN`] whose call is refused as its row's reason says is not
+    /// run: a sample of a [`Why::Unrecorded`] row where its call missed
+    /// exactly its requests of [`MISSED`] with nothing sent; any other
+    /// answer fails.
     fn sample<T: PartialEq + std::fmt::Debug>(
         &mut self,
         name: &str,
@@ -1234,13 +1307,11 @@ impl<'a> Score<'a> {
         let refused = match listed {
             Some((_, Some(want))) => first_page_alone(&got, want, &asked),
             Some((Why::HostWords, None)) => host_refused(&got, &asked),
+            Some((Why::Unrecorded, None)) => {
+                at.is_some_and(|i| missed_alone(&got, &asked, &missed(self.group, i)))
+            }
             _ => matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
         };
-        let missed = !asked.is_empty() && asked.iter().all(|a| a.starts_with("miss "));
-        let unsent = matches!(got, Err(Outcome::Unavailable { sent: Sent::No, .. }));
-        let unrecorded = self
-            .rows()
-            .any(|(_, named, ..)| matches!(named, Named::Unrecorded));
         let got = format!("{got:?}");
         let got: String = got.chars().take(300).collect();
         match listed {
@@ -1248,9 +1319,6 @@ impl<'a> Score<'a> {
             Some((why, _)) => {
                 let what = format!("listed not run ({why:?}) but got {got}");
                 self.line(name, "fail", &what, from);
-            }
-            None if unrecorded && missed && unsent => {
-                self.line(name, "not run", &Why::Unrecorded.line(), from);
             }
             None => self.line(name, "fail", &format!("got {got}"), from),
         }
@@ -1290,6 +1358,22 @@ fn first_page_alone<T>(got: &Got<T>, want: &Outcome, asked: &[String]) -> bool {
 fn one_miss_of<T>(got: &Got<T>, asked: &[String], words: &[&str]) -> bool {
     matches!(got, Err(Outcome::Unavailable { sent: Sent::No, .. }))
         && matches!(asked, [one] if one.starts_with("miss ") && words.iter().all(|w| one.contains(w)))
+}
+
+/// Whether `got` is a sample's answer to the requests `bodies`, none of
+/// which the recordings hold: unavailable with nothing sent, and `asked`
+/// exactly one miss of each, in order, its body as the score prints it.
+fn missed_alone<T>(got: &Got<T>, asked: &[String], bodies: &[&str]) -> bool {
+    let a_miss_of = |line: &String, body: &&str| {
+        let mut parts = line.splitn(5, ' ');
+        let miss = parts.next() == Some("miss");
+        let request = parts.next().is_some() && parts.next().is_some() && parts.next().is_some();
+        miss && request && parts.next() == Some(*body)
+    };
+    matches!(got, Err(Outcome::Unavailable { sent: Sent::No, .. }))
+        && !bodies.is_empty()
+        && asked.len() == bodies.len()
+        && asked.iter().zip(bodies).all(|(a, b)| a_miss_of(a, b))
 }
 
 /// The table names the reasons and issues of the ruling alone, each row
@@ -1482,6 +1566,73 @@ fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
             "several_lists_merged_as_closed_since"
         ]
     );
+}
+
+/// A sample line not run for requests the recordings do not hold stands
+/// only over its call answered unavailable with nothing sent, from
+/// exactly its own requests of [`MISSED`], each a miss: another request,
+/// a hit, a send, a request refused or held, a second request, none
+/// asked, or any other answer runs the sample. The rows list each such
+/// sample by file and place, every one with its requests, and no other.
+#[test]
+fn an_unrecorded_sample_line_stands_only_over_its_own_misses() {
+    let unsent: Got<()> = Err(Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::No,
+    });
+    let maybe: Got<()> = Err(Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::Maybe,
+    });
+    let unsupported: Got<()> = Err(Outcome::Refused(Refusal::Unsupported));
+    let body = r#"{"operationName":"Branch","variables":{"name":"live"}}"#;
+    let miss = format!("miss POST api /q {body}");
+    let other = miss.replace("live", "dead");
+    let hit = "hit POST api /q Branch".to_string();
+    let gate = "refused Rule::Route POST api /q Branch".to_string();
+    let held = "held POST api /q Branch".to_string();
+    let one = std::slice::from_ref(&miss);
+    assert!(missed_alone(&unsent, one, &[body]));
+    assert!(!missed_alone(&maybe, one, &[body]));
+    assert!(!missed_alone(&unsupported, one, &[body]));
+    assert!(!missed_alone(&Ok(()), one, &[body]));
+    assert!(!missed_alone(&unsent, &[], &[body]));
+    assert!(!missed_alone(&unsent, one, &[]));
+    assert!(!missed_alone(
+        &unsent,
+        &[miss.clone(), miss.clone()],
+        &[body]
+    ));
+    for alone in [other, hit, gate, held] {
+        assert!(!missed_alone(
+            &unsent,
+            std::slice::from_ref(&alone),
+            &[body]
+        ));
+        assert!(!missed_alone(&unsent, &[miss.clone(), alone], &[body]));
+    }
+    let mut listed = Vec::new();
+    for (of, named, why, _) in NOT_RUN {
+        if *why != Why::Unrecorded || !of.starts_with("samples/") {
+            continue;
+        }
+        let Named::Samples(these) = named else {
+            panic!("{of}: {named:?}: an unrecorded sample is listed by its place");
+        };
+        for at in *these {
+            assert!(!missed(of, *at).is_empty(), "{of} {at}: no request");
+            listed.push((*of, *at));
+        }
+    }
+    for (of, at, _) in MISSED {
+        assert!(listed.contains(&(*of, *at)), "{of} {at}: not listed");
+    }
+    let count = |file: &str| listed.iter().filter(|(of, _)| *of == file).count();
+    assert_eq!(count("samples/board-open-changes"), 21);
+    assert_eq!(count("samples/code-host-changes"), 19);
+    assert_eq!(count("samples/code-host-branch"), 11);
+    assert_eq!(count("samples/tickets-history"), 8);
+    assert_eq!(listed.len(), 59);
 }
 
 // The fixtures, named from the recorded project where it has the item.
