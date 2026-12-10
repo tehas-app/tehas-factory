@@ -738,11 +738,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             let incoming = match got {
                 Err(fault) => {
+                    // An answer past its cap came after the request left:
+                    // a write may have been made (5.4).
                     let maybe = match fault {
                         Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => {
                             s == Sent::Maybe
                         }
-                        Fault::TooLarge => false,
+                        Fault::TooLarge => true,
                     };
                     if maybe && write && !hit.idempotent {
                         f.maybe.extend(hit.routes.iter().copied());
@@ -809,6 +811,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 continue;
             }
             if incoming.body.len() > self.limits.answer as usize {
+                // The write was answered: it may have been made, and is
+                // never made again (5.4).
+                if let Some(f) = self.call.as_mut().filter(|_| write && !hit.idempotent) {
+                    f.maybe.extend(hit.routes.iter().copied());
+                }
                 return Err(Error::TooLarge);
             }
             if self.holds_secret(&incoming, &carried) {
