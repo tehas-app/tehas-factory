@@ -155,7 +155,7 @@ settings, which root does not read. The adapter host's unit carries it as
 `Environment=TEHAS_REPO=<owner/name>`: the host serves a route table's calls
 for that repository only, and holds the adapter when a table is installed and
 the unit gives it none. The value is held to `owner/name` before anything is
-read or written: one slash, and each side one or more ASCII letters, digits,
+written: one slash, and each side one or more ASCII letters, digits,
 dots, dashes and underscores, the rule the host and the settings hold
 `TEHAS_REPO` to. Any other value, such as one with a space, a newline, a
 quote, a `$`, a `%`, a `;`, a backslash or a second slash, stops the run and
