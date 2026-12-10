@@ -17,9 +17,13 @@
 //! named, each test says so and passes, so the gate needs neither. With
 //! one named, each test prints one `score|` line per law or sample (pass,
 //! fail with what the law saw, or not run with its reason and issue from
-//! the one table `NOT_RUN`, only where the plugin refuses the call that
-//! reason names; and the requests the component asked) and fails if any
-//! law or sample it ran failed.
+//! the one table `NOT_RUN`, only where the call that reason names is
+//! refused; and the requests the component asked) and fails if any law
+//! or sample it ran failed. The table holds the plugin's refusals, the
+//! host's missing words (the routes whose variables the host does not
+//! fill yet, each call refused by the gate with nothing sent) and the
+//! reads the plugin does not serve at this release (each under the issue
+//! of its row of the plugin's own list), each asserted to refuse.
 //!
 //! The table the gate begins each call with is the plugin's own route
 //! table as it ships, with the harness's own `methods` map beside it
@@ -620,12 +624,25 @@ enum Why {
     MayWrite,
     /// The plugin serves no blueprint's text, which the markers are read in.
     MarkerText,
+    /// The host gives no words for the route of the call: its gate
+    /// refuses the request before any send.
+    HostWords,
+    /// A read the plugin does not serve at this release, under the issue
+    /// of its row in the plugin's own list of what it does not serve.
+    NotServed(&'static str),
 }
+
+/// The issues of the plugin's rows of the reads it does not serve that
+/// a law of [`NOT_RUN`] names: the readers not registered, the issue's
+/// own read, and the newest tags.
+const NO_READER: &str = "tehas-app/tehas-plugin-github#57";
+const NO_ISSUE_READ: &str = "tehas-app/tehas-factory#4603";
+const NO_NEWEST_TAGS: &str = "tehas-app/tehas-factory#4605";
 
 impl Why {
     /// The reason and its issue, as the score line gives them.
-    fn line(self) -> &'static str {
-        match self {
+    fn line(self) -> String {
+        let line = match self {
             Why::Writes => "the write handles refuse at their opening tehas-app/tehas-plugin-github#56",
             Why::Facts => "the facts are not served tehas-app/tehas-factory#4601",
             Why::Checks => "the checks are not served tehas-app/tehas-factory#4602",
@@ -634,12 +651,17 @@ impl Why {
             Why::Unrecorded => "the sample's requests are not recorded tehas-app/tehas-factory#4606",
             Why::MayWrite => "whether an account may write is not served tehas-app/tehas-plugin-github#57",
             Why::MarkerText => "a blueprint's text, which holds the markers, is not served tehas-app/tehas-plugin-github#58",
-        }
+            Why::HostWords => "the host gives no words for this route yet tehas-app/tehas-factory#4606",
+            Why::NotServed(issue) => return format!("a read the plugin does not serve at rc.5 {issue}"),
+        };
+        line.to_string()
     }
 }
 
 /// A call the site must refuse for a law to be not run: the call its
-/// reason names, made on the project's host.
+/// reason names, made on the project's host, with the law's own values.
+/// A call of [`Why::HostWords`] must be refused invalid by the host's
+/// gate with nothing sent; any other, refused unsupported.
 #[derive(Clone, Copy, Debug)]
 enum Probe {
     /// The opening of a tickets write handle.
@@ -658,14 +680,97 @@ enum Probe {
     MayWrite,
     /// Blueprint 7, its text.
     Text,
+    /// A search of the tickets' titles for `alpha`.
+    TicketSearch,
+    /// A search of the blueprints' titles for `alpha`.
+    BlueprintSearch,
+    /// The newest two tickets.
+    Recent,
+    /// The count of every ticket.
+    Count,
+    /// The list of the tickets carrying the epic mark.
+    CarryingOne,
+    /// The parts of ticket 7.
+    Parts,
+    /// The recorded tickets, several at once.
+    Several,
+    /// The recorded tickets, several at once, each with its closer.
+    SeveralWithClosers,
+    /// Every change carrying the refreshing mark.
+    ChangesCarrying,
+    /// Tickets 7 and 27 and change 21 as blockers.
+    AsBlockers,
+    /// The edits of blueprint 7's body.
+    BodyEdits,
+    /// The edits of the bodies of blueprints 7, 8, 9999 and 7 together.
+    BodyEditsTogether,
+    /// The account of the login `tehas-app`.
+    Account,
+    /// The standing of alice.
+    Standing,
+    /// The tickets' delta from the start.
+    TicketsDelta,
+    /// The blueprints' delta from the start.
+    BlueprintsDelta,
+    /// The changes' delta from the start.
+    ChangesDelta,
+    /// Ticket 7.
+    Ticket,
+    /// The attachments of blueprint 7.
+    Attachments,
+    /// The newest two tags.
+    RecentTags,
+    /// The latest release.
+    LatestRelease,
+    /// The reviews of change 21.
+    Reviews,
+    /// The conversation of change 21.
+    Conversation,
+    /// Every change, with its body.
+    ChangesWithBodies,
+    /// Ticket 7 as a work item, with a window of history per kind.
+    WorkItem,
+    /// The open work, each with a window of its history.
+    OpenWorkHistory,
+}
+
+/// The one answer of a read of several: the first answer that is not
+/// `each`, else `each`; an answer of none is done.
+fn of_several<K, T>(answers: Vec<(K, Got<T>)>, each: Outcome) -> Got<()> {
+    if answers.is_empty() {
+        return Ok(());
+    }
+    answers
+        .into_iter()
+        .map(|(_, a)| a.map(drop))
+        .find(|a| a.as_ref().err() != Some(&each))
+        .unwrap_or(Err(each))
 }
 
 impl Probe {
-    /// Whether `s` refuses the call as one it does not do: refused
-    /// unsupported, or a handle whose opening is refused so, which is a
-    /// closed handle. Else what it answered.
-    fn refused(self, s: &dyn Site) -> Result<(), String> {
-        let got: Got<()> = match self {
+    /// The call, asked of `s`; the opening of a handle refused is the
+    /// call refused.
+    fn ask(self, s: &dyn Site) -> Got<()> {
+        let invalid = || Outcome::Refused(Refusal::Invalid);
+        let every = || ChangeFilter {
+            states: ChangeStates::All,
+            ..Default::default()
+        };
+        let by_kind = || {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.history = Some(Window::Last(n32(2)));
+            ask.history_by_kind = vec![
+                (HappenedKind::Marked, Window::Whole(b(50))),
+                (HappenedKind::Unmarked, Window::Last(n32(1))),
+            ];
+            ask
+        };
+        let with_history = || {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.history = Some(Window::Whole(b(3)));
+            ask
+        };
+        match self {
             Probe::TicketWrites => s.ticket_writes(&full(), C).map(drop),
             Probe::BlueprintWrites => s.blueprint_writes(&full(), C).map(drop),
             Probe::CodeHostWrites => s.code_host_writes(&full(), C).map(drop),
@@ -689,10 +794,124 @@ impl Probe {
                 .blueprints(&full(), C)
                 .and_then(|mut h| h.blueprint(bp(7), Depth::Cut { notes: 0 }))
                 .map(drop),
-        };
-        match got {
-            Err(Outcome::Refused(Refusal::Unsupported)) => Ok(()),
-            other => Err(format!("{self:?} answered {other:?}")),
+            Probe::TicketSearch => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.search("alpha", Within::Titles, None, n32(50)))
+                .map(drop),
+            Probe::BlueprintSearch => s
+                .blueprints(&full(), C)
+                .and_then(|mut h| h.search("alpha", Within::Titles, None, n32(50)))
+                .map(drop),
+            Probe::Recent => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.recent(&Filter::default(), n32(2)))
+                .map(drop),
+            Probe::Count => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.count(&Filter::default()))
+                .map(drop),
+            Probe::CarryingOne => {
+                let one = Filter {
+                    carrying: vec![Mark::Epic],
+                    ..Filter::default()
+                };
+                s.tickets(&full(), C)
+                    .and_then(|mut h| h.list(&one, b(50)))
+                    .map(drop)
+            }
+            Probe::Parts => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.parts(&k(7)))
+                .map(drop),
+            Probe::Several => s
+                .tickets(&full(), C)
+                .and_then(|mut h| of_several(h.several(&keys()), invalid())),
+            Probe::SeveralWithClosers => s
+                .tickets(&full(), C)
+                .and_then(|mut h| of_several(h.several_with_closers(&keys()), invalid())),
+            Probe::ChangesCarrying => {
+                let carrying = ChangeFilter {
+                    carrying: vec![Mark::State(State::Refreshing)],
+                    ..every()
+                };
+                s.code_host(&full(), C)
+                    .and_then(|mut h| h.changes(&carrying, ALL_MAX))
+                    .map(drop)
+            }
+            Probe::AsBlockers => {
+                let n = |x| NonZeroU64::new(x).unwrap();
+                s.board(&full(), C)
+                    .and_then(|mut h| of_several(h.as_blockers(&[n(7), n(27), n(21)]), invalid()))
+            }
+            Probe::BodyEdits => s
+                .blueprints(&full(), C)
+                .and_then(|mut h| h.body_edits(bp(7), ALL_MAX))
+                .map(drop),
+            Probe::BodyEditsTogether => s
+                .blueprints(&full(), C)
+                .and_then(|mut h| h.body_edits_together(&[bp(7), bp(8), bp(9999), bp(7)], ALL_MAX))
+                .map(drop),
+            Probe::Account => s
+                .identity(&full(), C)
+                .and_then(|mut h| h.account_by_login(&Login::new("tehas-app")))
+                .map(drop),
+            Probe::Standing => s
+                .identity(&full(), C)
+                .and_then(|mut h| h.standing(&AccountId::new("id-alice")))
+                .map(drop),
+            Probe::TicketsDelta => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.delta(None, b(1)))
+                .map(drop),
+            Probe::BlueprintsDelta => s
+                .blueprints(&full(), C)
+                .and_then(|mut h| h.delta(None, b(1)))
+                .map(drop),
+            Probe::ChangesDelta => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.delta(None, b(1)))
+                .map(drop),
+            Probe::Ticket => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.ticket(&k(7), Depth::Cut { notes: 0 }, None))
+                .map(drop),
+            Probe::Attachments => s
+                .blueprints(&full(), C)
+                .and_then(|mut h| h.attachments(bp(7)))
+                .map(drop),
+            Probe::RecentTags => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.recent_tags(n32(2)))
+                .map(drop),
+            Probe::LatestRelease => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.latest_release())
+                .map(drop),
+            Probe::Reviews => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.reviews(cn(21), ALL_MAX))
+                .map(drop),
+            Probe::Conversation => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.conversation(cn(21), ALL_MAX))
+                .map(drop),
+            Probe::ChangesWithBodies => {
+                let bodies = ChangeFilter {
+                    bodies: true,
+                    ..every()
+                };
+                s.code_host(&full(), C)
+                    .and_then(|mut h| h.changes(&bodies, ALL_MAX))
+                    .map(drop)
+            }
+            Probe::WorkItem => s
+                .board(&full(), C)
+                .and_then(|mut h| h.work_item(&k(7), &by_kind()))
+                .map(drop),
+            Probe::OpenWorkHistory => s
+                .board(&full(), C)
+                .and_then(|mut h| h.open_work(&with_history(), b(50)))
+                .map(drop),
         }
     }
 }
@@ -706,6 +925,8 @@ enum Named {
     Every,
     /// Every sample of the file asked with a `Last` window.
     Last,
+    /// The samples of the file at these places, counted from 0.
+    Samples(&'static [usize]),
     /// Every sample whose call asked only requests the recordings do not
     /// hold, and was answered unavailable with nothing sent.
     Unrecorded,
@@ -715,13 +936,17 @@ use Named::Law as L;
 use Probe as P;
 
 /// The one table of the laws and samples not run, each with its reason
-/// and issue. A law of a row is not run only where every call of its
-/// row is refused as unsupported (`Probe::refused`), and a sample only
-/// where its own call is, or, for a sample whose requests are not
+/// and issue. It holds the plugin's refusals, the host's missing words
+/// (`Why::HostWords`) and the plugin's unserved reads (`Why::NotServed`,
+/// each under its own issue). A law of a row is not run only where every
+/// call of its row is refused (`Score::refuses`): refused invalid by the
+/// host's gate with nothing sent for the host's missing words, refused
+/// unsupported for every other reason. A sample is not run only where its
+/// own call is refused so, or, for a sample whose requests are not
 /// recorded, where the wire missed each of them: so a line not run never
-/// stands over a read the plugin serves. Every other law and sample runs.
-/// The laws the host's own wiring keeps from a socket stay outside it
-/// (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
+/// stands over a read the plugin serves and the host fills. Every other
+/// law and sample runs. The laws the host's own wiring keeps from a
+/// socket stay outside it (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
 #[rustfmt::skip]
 const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
@@ -769,11 +994,50 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("pin", L("facts_give_the_projects_id"), Why::Facts, &[P::Facts]),
     ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
     ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
+    ("tickets", L("count_is_the_lists_length"), Why::HostWords, &[P::Count]),
+    ("tickets", L("carrying_any_takes_any_of_the_marks"), Why::HostWords, &[P::CarryingOne]),
+    ("tickets", L("a_parent_holds_its_parts"), Why::HostWords, &[P::Parts]),
+    ("tickets", L("a_stable_id_survives_a_move"), Why::HostWords, &[P::Several]),
+    ("tickets", L("stable_ids_are_each_ones"), Why::HostWords, &[P::Several]),
+    ("tickets", L("every_digest_answers_parent_or_refuses"), Why::HostWords, &[P::Parts]),
+    ("tickets", L("every_label_is_in_labels_in_order"), Why::HostWords, &[P::Several]),
+    ("tickets", L("several_carries_each_closer"), Why::HostWords, &[P::Several, P::SeveralWithClosers]),
+    ("search", L("first_n_by_relevance"), Why::HostWords, &[P::BlueprintSearch]),
+    ("search", L("titles_only_matches_titles"), Why::HostWords, &[P::BlueprintSearch]),
+    ("search", L("words_never_widen"), Why::HostWords, &[P::TicketSearch]),
+    ("board", L("as_blockers_name_each_number"), Why::HostWords, &[P::AsBlockers]),
+    ("blueprints", L("several_edits_are_each_ones"), Why::HostWords, &[P::BodyEdits, P::BodyEditsTogether]),
+    ("code_host", L("carrying_takes_changes_with_every_mark"), Why::HostWords, &[P::ChangesCarrying]),
+    ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::NotServed(NO_READER), &[P::Account]),
+    ("identity", L("standings_are_ranked"), Why::NotServed(NO_READER), &[P::Standing]),
+    ("delta", L("tickets_page_on"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
+    ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
+    ("delta", L("changes_page_on"), Why::NotServed(NO_READER), &[P::ChangesDelta]),
+    ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
+    ("code_host", L("the_marked_release_is_the_latest"), Why::NotServed(NO_READER), &[P::LatestRelease]),
+    ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
+    ("code_host", L("a_change_without_reviews_gives_none"), Why::NotServed(NO_READER), &[P::Reviews]),
+    ("code_host", L("conversation_is_the_changes_conversation"), Why::NotServed(NO_READER), &[P::Conversation]),
+    ("code_host", L("updated_is_at_or_after_every_time"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
+    ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
+    ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
+    ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
+    ("cites", L("a_link_is_the_items_own"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket, P::Text]),
+    ("tickets", L("a_ticket_names_its_target_as_targets_does"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
+    ("history", L("oldest_first"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
+    ("blueprints", L("attachments_in_a_text_are_the_blueprints"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
+    ("blueprints", L("an_authors_relation_is_given"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
+    ("blueprints", L("a_changes_number_is_no_blueprint"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
+    ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::NotServed(NO_NEWEST_TAGS), &[P::RecentTags]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
     ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
     ("samples/code-host-activity", Named::Last, Why::Last, &[]),
     ("samples/tickets-history", Named::Last, Why::Last, &[]),
     ("samples/tickets-marks", Named::Every, Why::Samples, &[]),
+    ("samples/blueprints-search", Named::Samples(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]), Why::HostWords, &[]),
+    ("samples/code-host-activity", Named::Samples(&[0, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13]), Why::HostWords, &[]),
+    ("samples/tickets-labels", Named::Samples(&[0, 1, 2]), Why::HostWords, &[]),
     ("samples", Named::Unrecorded, Why::Unrecorded, &[]),
 ];
 
@@ -837,10 +1101,10 @@ impl<'a> Score<'a> {
             let site = self.site.expect("a group of a law not run serves a host");
             let served: Vec<String> = probes
                 .iter()
-                .filter_map(|p| p.refused(site).err())
+                .filter_map(|p| self.refuses(*why, *p, site).err())
                 .collect();
             if served.is_empty() {
-                self.line(name, "not run", why.line(), from);
+                self.line(name, "not run", &why.line(), from);
             } else {
                 let what = format!("listed not run ({why:?}) but {}", served.join("; "));
                 self.line(name, "fail", &what, from);
@@ -853,6 +1117,26 @@ impl<'a> Score<'a> {
                 let what = format!("{}: {}", e.law, e.what).replace('\n', " ");
                 self.line(name, "fail", &what, from);
             }
+        }
+    }
+
+    /// Whether `s` refuses the call of `probe` as `why` says it does. For
+    /// the host's missing words: refused invalid, with every request of
+    /// the call refused by the gate on its route and none sent. For any
+    /// other reason: refused unsupported, or a handle whose opening is
+    /// refused so, which is a closed handle. Else what it answered.
+    fn refuses(&self, why: Why, probe: Probe, s: &dyn Site) -> Result<(), String> {
+        let from = self.log.len();
+        let got = probe.ask(s);
+        let asked = self.log.since(from);
+        let refused = match why {
+            Why::HostWords => host_refused(&got, &asked),
+            _ => matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
+        };
+        if refused {
+            Ok(())
+        } else {
+            Err(format!("{probe:?} answered {got:?} asked {}", asked.len()))
         }
     }
 
@@ -880,13 +1164,18 @@ impl<'a> Score<'a> {
             return self.line(name, "pass", "", from);
         }
         let last = matches!(window, Some(Window::Last(_)));
+        let at = name.split(' ').next().and_then(|i| i.parse::<usize>().ok());
         let listed = self.rows().find_map(|(_, named, why, _)| match named {
             Named::Every => Some(*why),
             Named::Last if last => Some(*why),
+            Named::Samples(these) if at.is_some_and(|i| these.contains(&i)) => Some(*why),
             _ => None,
         });
-        let refused = matches!(got, Err(Outcome::Refused(Refusal::Unsupported)));
         let asked = self.log.since(from);
+        let refused = match listed {
+            Some(Why::HostWords) => host_refused(&got, &asked),
+            _ => matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
+        };
         let missed = !asked.is_empty() && asked.iter().all(|a| a.starts_with("miss "));
         let unsent = matches!(got, Err(Outcome::Unavailable { sent: Sent::No, .. }));
         let unrecorded = self
@@ -895,13 +1184,13 @@ impl<'a> Score<'a> {
         let got = format!("{got:?}");
         let got: String = got.chars().take(300).collect();
         match listed {
-            Some(why) if refused => self.line(name, "not run", why.line(), from),
+            Some(why) if refused => self.line(name, "not run", &why.line(), from),
             Some(why) => {
                 let what = format!("listed not run ({why:?}) but got {got}");
                 self.line(name, "fail", &what, from);
             }
             None if unrecorded && missed && unsent => {
-                self.line(name, "not run", Why::Unrecorded.line(), from);
+                self.line(name, "not run", &Why::Unrecorded.line(), from);
             }
             None => self.line(name, "fail", &format!("got {got}"), from),
         }
@@ -918,6 +1207,15 @@ impl<'a> Score<'a> {
     }
 }
 
+/// Whether `got` is the host's refusal of a call it gives no words for:
+/// refused invalid, with each request `asked` refused by the gate on its
+/// route and none sent, held or missed.
+fn host_refused<T>(got: &Got<T>, asked: &[String]) -> bool {
+    matches!(got, Err(Outcome::Refused(Refusal::Invalid)))
+        && !asked.is_empty()
+        && asked.iter().all(|a| a.starts_with("refused Rule::Route "))
+}
+
 /// The table names the reasons and issues of the ruling alone, each row
 /// a group the harness scores, and its samples' rows sample files.
 #[test]
@@ -931,6 +1229,10 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (Why::Unrecorded, "tehas-app/tehas-factory#4606"),
         (Why::MayWrite, "tehas-app/tehas-plugin-github#57"),
         (Why::MarkerText, "tehas-app/tehas-plugin-github#58"),
+        (Why::HostWords, "tehas-app/tehas-factory#4606"),
+        (Why::NotServed(NO_READER), NO_READER),
+        (Why::NotServed(NO_ISSUE_READ), NO_ISSUE_READ),
+        (Why::NotServed(NO_NEWEST_TAGS), NO_NEWEST_TAGS),
     ];
     for (_, named, why, probes) in NOT_RUN {
         let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| *i);
@@ -946,6 +1248,55 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
     for (of, named, ..) in NOT_RUN {
         let sample = of.starts_with("samples");
         assert_eq!(sample, !matches!(named, Named::Law(_)), "{of}: {named:?}");
+    }
+}
+
+/// A line of the host's missing words stands only over a call the gate
+/// refused on its route with nothing sent: a request sent, missed or
+/// held, none asked, or another answer runs the law. A line of a read
+/// not served stands only over a refusal as unsupported, under the issue
+/// of the plugin's row, and each such issue has its own lines.
+#[test]
+fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
+    let invalid: Got<()> = Err(Outcome::Refused(Refusal::Invalid));
+    let gate = "refused Rule::Route POST api /graphql SearchIssues".to_string();
+    let hit = "hit POST api /graphql IssueList".to_string();
+    let miss = "miss POST api /graphql {}".to_string();
+    let held = "held POST api /graphql IssueList".to_string();
+    assert!(host_refused(&invalid, std::slice::from_ref(&gate)));
+    assert!(host_refused(&invalid, &[gate.clone(), gate.clone()]));
+    assert!(!host_refused(&invalid, &[]));
+    assert!(!host_refused(&invalid, &[gate.clone(), hit]));
+    assert!(!host_refused(&invalid, &[miss]));
+    assert!(!host_refused(&invalid, &[held]));
+    let unsupported: Got<()> = Err(Outcome::Refused(Refusal::Unsupported));
+    assert!(!host_refused(&unsupported, std::slice::from_ref(&gate)));
+    assert!(!host_refused(&Ok(()), std::slice::from_ref(&gate)));
+    let each = || Outcome::Refused(Refusal::Invalid);
+    assert_eq!(
+        of_several(vec![(1, invalid.clone()), (2, invalid.clone())], each()),
+        invalid
+    );
+    assert_eq!(
+        of_several(vec![(1, invalid.clone()), (2, Ok(()))], each()),
+        Ok(())
+    );
+    assert_eq!(of_several(Vec::<(u8, Got<()>)>::new(), each()), Ok(()));
+    let host = NOT_RUN.iter().filter(|(.., why, _)| *why == Why::HostWords);
+    for (of, named, ..) in host {
+        assert!(
+            !matches!(named, Named::Every),
+            "{of}: every sample is no host words row"
+        );
+    }
+    for issue in [NO_READER, NO_ISSUE_READ, NO_NEWEST_TAGS] {
+        let rows = NOT_RUN
+            .iter()
+            .filter(|(.., why, _)| *why == Why::NotServed(issue));
+        assert!(rows.count() > 0, "{issue} names no row");
+        assert!(Why::NotServed(issue)
+            .line()
+            .starts_with("a read the plugin does not serve at rc.5 "));
     }
 }
 
