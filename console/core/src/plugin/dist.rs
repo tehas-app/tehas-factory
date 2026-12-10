@@ -1104,7 +1104,8 @@ mod tests {
 
     /// The sample's route table with its route of kind GraphQL bent, and
     /// the port method that sends it naming its new operation.
-    fn graphql_route(field: &str, v: Value) -> String {
+    fn graphql_route(field: &str, word: &str) -> String {
+        let v = json!(word);
         let mut t: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
         if field == "operation" {
             t["methods"]["tickets.extras"]["operations"][1] = v.clone();
@@ -1129,7 +1130,7 @@ mod tests {
     /// not there and a type that differs.
     #[test]
     fn a_graphql_route_names_an_operation_of_the_list() {
-        let missing = graphql_route("operation", json!("TicketNotes"));
+        let missing = graphql_route("operation", "TicketNotes");
         let refused =
             |r: &str, o: Option<&str>| read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
         assert_eq!(
@@ -1137,7 +1138,7 @@ mod tests {
             Some(UNNAMED)
         );
         assert_eq!(refused(SAMPLE_ROUTES, None).as_deref(), Some(UNNAMED));
-        let mutation = graphql_route("type", json!("mutation"));
+        let mutation = graphql_route("type", "mutation");
         assert_eq!(
             refused(&mutation, Some(SAMPLE_OPS)).as_deref(),
             Some(RETYPED)
@@ -1146,7 +1147,7 @@ mod tests {
         let mut untyped: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
         untyped["routes"][2].as_object_mut().unwrap().remove("type");
         assert_eq!(refused(&untyped.to_string(), Some(SAMPLE_OPS)), None);
-        let label_add = graphql_route("operation", json!("LabelAdd"));
+        let label_add = graphql_route("operation", "LabelAdd");
         assert_eq!(
             refused(&label_add, Some(SAMPLE_OPS)).as_deref(),
             Some(RETYPED)
@@ -1163,8 +1164,8 @@ mod tests {
                 "pools": ["calls"], "credential": "factory"}]}"#;
         let bad_routes = SAMPLE_ROUTES.replace("\"mapping\": 1", "\"mapping\": 2");
         let bad_ops = SAMPLE_OPS.replace("\"corpus\": 1", "\"corpus\": 2");
-        let missing = graphql_route("operation", json!("TicketNotes"));
-        let mutation = graphql_route("type", json!("mutation"));
+        let missing = graphql_route("operation", "TicketNotes");
+        let mutation = graphql_route("type", "mutation");
         let cases: [(&str, Option<&str>, Option<&str>); 10] = [
             (SAMPLE_ROUTES, Some(SAMPLE_OPS), None),
             (rest_only, None, None),

@@ -513,7 +513,7 @@ mod tests {
                 extras.path.as_deref(),
                 extras.origin.as_str()
             ),
-            (Some(Method::Post), Some("/graphql"), "api")
+            (Some(Method::Post), Some(endpoint().as_str()), "api")
         );
         assert!(extras.keys.is_empty());
         let vars: Vec<_> = extras
