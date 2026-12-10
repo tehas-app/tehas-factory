@@ -79,6 +79,10 @@ const ID = /^[A-Za-z0-9_-]{1,32}$/;
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 const PATH = /^[A-Za-z0-9][^\u0000-\u001F\u007F-\u009F\s:*\\#]*$/;
 const DOTS = /(^|[/?])\.\.?([/?]|$)/;
+// What a reader of the path could take for another path once it decodes it:
+// an empty segment, a percent-encoded dot, slash or backslash, a fullwidth
+// dot and a byte order mark. The page's relay checks the decoded path too.
+const BENT = /\/\/|%2e|%2f|%5c|\uFF0E|\uFEFF/i;
 const EVENT = /^[A-Za-z0-9._-]{1,64}$/;
 const WHY = /^[a-z][a-z-]{0,31}$/;
 // The context's words, by api/plugin-view-context.schema.json. A value the
@@ -262,7 +266,7 @@ function relayed(data) {
  * @returns {path is string}
  */
 function relative(path) {
-  return typeof path === "string" && path.length <= 2048 && PATH.test(path) && !DOTS.test(path);
+  return typeof path === "string" && path.length <= 2048 && PATH.test(path) && !DOTS.test(path) && !BENT.test(path);
 }
 
 /**
@@ -276,10 +280,22 @@ function relative(path) {
  */
 export function decode(data, ports = []) {
   if (ports.length) return { type: "refused", code: "malformed" };
-  const max = relayed(data) ? RELAY_MAX : MESSAGE_MAX;
-  const bytes = measure(data, max);
+  // Only a well formed call may be up to RELAY_MAX; anything else, a
+  // malformed call among them, is held to MESSAGE_MAX.
+  const bytes = measure(data, relayed(data) ? RELAY_MAX : MESSAGE_MAX);
   if (bytes < 0) return { type: "refused", code: "malformed" };
-  if (bytes > max) return { type: "refused", code: "too-large" };
+  if (bytes > RELAY_MAX) return { type: "refused", code: "too-large" };
+  const m = read(data);
+  if (bytes > MESSAGE_MAX && m.type !== "request" && m.type !== "subscribe") return { type: "refused", code: "too-large" };
+  return m;
+}
+
+/**
+ * A message of plain JSON data within RELAY_MAX, read by its schema.
+ * @param {unknown} data
+ * @returns {Heard}
+ */
+function read(data) {
   if (!plain(data) || typeof data.type !== "string" || data.v !== VERSION) {
     return { type: "refused", code: "malformed" };
   }
@@ -388,6 +404,19 @@ function readReply(id, reply) {
 }
 
 /**
+ * The page's stop of a stream, called once; a stop that throws ends nothing
+ * more, and never throws back into the relay or the element.
+ * @param {() => void} stop
+ */
+function halt(stop) {
+  try {
+    stop();
+  } catch {
+    // The page's stop failed; the stream is gone from the view all the same.
+  }
+}
+
+/**
  * A value of the page's attribute when it is a word of its grammar, or null.
  * @param {string | null} value
  * @param {RegExp} grammar
@@ -429,7 +458,7 @@ class Load {
 }
 
 class PluginView extends HTMLElement {
-  static observedAttributes = ["name", "src", "off"];
+  static observedAttributes = ["name", "src", "off", "part"];
   // The elements connected now, and those with a confirm showing.
   /** @type {Set<PluginView>} */
   static #views = new Set();
@@ -459,6 +488,14 @@ class PluginView extends HTMLElement {
   // last cancel or discard: a confirm takes a click only CONFIRM_MS after both.
   #pointer = -Infinity;
   #cancelled = -Infinity;
+  // The relayed calls in flight on any load, counted until the page's relay
+  // settles them: a view that loads its frame again cannot pile up more.
+  #calls = 0;
+  // While the reload press tells the page, a new `src` is the same plugin's.
+  #reloading = false;
+  // The reload note's guard of the window, while the note shows.
+  /** @type {(() => void) | null} */
+  #unguard = null;
   // An upgrade tells the attributes before the connect; only the connect loads.
   #connected = false;
   /**
@@ -504,8 +541,11 @@ class PluginView extends HTMLElement {
    */
   attributeChangedCallback(attr, before, after) {
     if (before === after) return;
-    // Another plugin in this element gets nothing of the one before it.
-    if (attr !== "off" && before !== null) {
+    // Another plugin, or another factory, in this element gets nothing of the
+    // one before it. A new `src` set while the reload press tells the page is
+    // the same plugin at its current version.
+    const same = attr === "off" || (attr === "src" && this.#reloading);
+    if (!same && before !== null) {
       this.#output = { run: null, files: {} };
       this.driver = null;
       this.relay = null;
@@ -534,6 +574,10 @@ class PluginView extends HTMLElement {
     const name = this.getAttribute("name") ?? "";
     const src = address(this.getAttribute("src"), location.origin);
     if (!NAME.test(name) || !src) return this.#state("failed", "This view has no address it may load.");
+    // A part the page gave outside its grammar is a page's mistake; sending
+    // null would say industry shows the view, so nothing loads.
+    const part = this.getAttribute("part");
+    if (part !== null && !PART.test(part)) return this.#state("failed", "This view has no factory it may show.");
     if (this.hasAttribute("off")) return this.#state("off", `${name} is off.`);
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", SANDBOX);
@@ -577,13 +621,16 @@ class PluginView extends HTMLElement {
    */
   #hear(load, data, ports, name) {
     if (this.#load !== load) return;
-    if (!relayed(data)) load.count += 1;
-    if (load.count > LOAD_MAX && !relayed(data)) return this.#refuse(load, "too-many");
     const now = Date.now();
     load.times.push(now);
     while (load.times.length && load.times[0] <= now - 1000) load.times.shift();
     if (load.times.length > RATE) return this.#refuse(load, "too-many");
     const m = decode(data, ports);
+    // A well formed call is past LOAD_MAX; every other message counts.
+    if (m.type !== "request" && m.type !== "subscribe") {
+      load.count += 1;
+      if (load.count > LOAD_MAX) return this.#refuse(load, "too-many");
+    }
     if (m.type === "refused") return this.#refuse(load, m.code);
     if (m.type === "ready") {
       if (!load.ready) {
@@ -597,7 +644,7 @@ class PluginView extends HTMLElement {
     if (m.type === "request" || m.type === "subscribe") {
       if (load.calls.has(m.id) || load.streams.has(m.id)) return this.#refuse(load, "malformed");
       if (m.type === "request") {
-        if (load.calls.size >= RELAY_CALLS) return this.#refuse(load, "busy");
+        if (this.#calls >= RELAY_CALLS) return this.#refuse(load, "busy");
         return this.#request(load, m);
       }
       if (load.streams.size >= RELAY_STREAMS) return this.#refuse(load, "busy");
@@ -720,6 +767,51 @@ class PluginView extends HTMLElement {
     const shown = Date.now();
     const frame = this.#frame;
     if (frame) frame.hidden = true;
+    /** @type {{ takes: (e: Event) => boolean, stop: () => void } | null} */
+    let guard = null;
+    return new Promise((resolve) => {
+      /** @param {boolean} yes */
+      const settle = (yes) => {
+        if (this.#settle !== settle) return;
+        this.#settle = null;
+        guard?.stop();
+        box.remove();
+        if (frame) frame.hidden = false;
+        PluginView.#confirming.delete(this);
+        PluginView.#cover();
+        resolve(yes);
+      };
+      this.#settle = settle;
+      words.forEach((word, i) => {
+        const button = document.createElement("button");
+        button.setAttribute("type", "button");
+        button.textContent = word;
+        button.addEventListener("click", (e) => {
+          if (!guard?.takes(e)) return;
+          if (i !== 0) this.#cancelled = Date.now();
+          settle(i === 0 && this.#load === load);
+        });
+        box.append(button);
+      });
+      this.append(box);
+      PluginView.#confirming.add(this);
+      PluginView.#cover();
+      guard = this.#guard(box, shown);
+    });
+  }
+
+  // What keeps a click meant for something else off a box the element drew
+  // in this page, a confirm or the reload note: while the box shows it hears
+  // HEARD in the window and checks the box's place at each draw and each
+  // press. `takes` is true only for a person's click whose gesture began
+  // CONFIRM_MS after the box was drawn and after every one of those events,
+  // move of the box and cancel. `stop` ends the listening.
+  /**
+   * @param {HTMLElement} box
+   * @param {number} shown
+   * @returns {{ takes: (e: Event) => boolean, stop: () => void }}
+   */
+  #guard(box, shown) {
     // Whether the gesture under way began after a quiet CONFIRM_MS: set by its
     // pointerdown, or by its click when no pointerdown came (a key).
     let quiet = false;
@@ -750,37 +842,15 @@ class PluginView extends HTMLElement {
       drawing = requestAnimationFrame(draw);
     };
     for (const type of HEARD) globalThis.addEventListener(type, hear, true);
-    return new Promise((resolve) => {
-      /** @param {boolean} yes */
-      const settle = (yes) => {
-        if (this.#settle !== settle) return;
-        this.#settle = null;
+    moved();
+    drawing = requestAnimationFrame(draw);
+    return {
+      takes: (e) => e.isTrusted && quiet,
+      stop: () => {
         for (const type of HEARD) globalThis.removeEventListener(type, hear, true);
         cancelAnimationFrame(drawing);
-        box.remove();
-        if (frame) frame.hidden = false;
-        PluginView.#confirming.delete(this);
-        PluginView.#cover();
-        resolve(yes);
-      };
-      this.#settle = settle;
-      words.forEach((word, i) => {
-        const button = document.createElement("button");
-        button.setAttribute("type", "button");
-        button.textContent = word;
-        button.addEventListener("click", (e) => {
-          if (!e.isTrusted || !quiet) return;
-          if (i !== 0) this.#cancelled = Date.now();
-          settle(i === 0 && this.#load === load);
-        });
-        box.append(button);
-      });
-      this.append(box);
-      PluginView.#confirming.add(this);
-      PluginView.#cover();
-      moved();
-      drawing = requestAnimationFrame(draw);
-    });
+      },
+    };
   }
 
   // The host's context to a ready load: what the page gave in its
@@ -810,6 +880,7 @@ class PluginView extends HTMLElement {
     const relay = this.relay;
     if (!relay) return this.#send(load, { type: "end", v: VERSION, id: m.id, why: "no-relay" });
     load.calls.add(m.id);
+    this.#calls += 1;
     /** @type {Call} */
     const call = { method: m.method, path: m.path, framed: this.#framed };
     if (Object.hasOwn(m, "body")) call.body = m.body;
@@ -819,6 +890,8 @@ class PluginView extends HTMLElement {
       reply = await relay.request(call);
     } catch {
       reply = null;
+    } finally {
+      this.#calls -= 1;
     }
     if (this.#load !== load) return;
     load.calls.delete(m.id);
@@ -846,7 +919,7 @@ class PluginView extends HTMLElement {
     };
     load.streams.set(m.id, () => {
       open = false;
-      stop();
+      halt(stop);
     });
     /** @type {Sink} */
     const sink = {
@@ -855,7 +928,7 @@ class PluginView extends HTMLElement {
         const event = { type: "event", v: VERSION, id: m.id, name, data };
         if (typeof name !== "string" || !EVENT.test(name) || typeof data !== "string" || measure(event, HOST_MAX) > HOST_MAX) {
           end("failed");
-          return stop();
+          return halt(stop);
         }
         load.port.postMessage(event);
       },
@@ -871,6 +944,8 @@ class PluginView extends HTMLElement {
     // A stream with no stop cannot be closed, so it ends now.
     if (typeof got !== "function") return end("failed");
     stop = /** @type {() => void} */ (got);
+    // Ended before the relay gave its stop: stop it now, or nothing will.
+    if (!open) halt(stop);
   }
 
   // A relay message to the view; a `reload` end also draws the element's
@@ -896,18 +971,28 @@ class PluginView extends HTMLElement {
     const press = document.createElement("button");
     press.setAttribute("type", "button");
     press.textContent = "Reload";
-    press.addEventListener("click", () => {
-      const src = this.getAttribute("src");
-      this.#dropReload();
-      this.dispatchEvent(new CustomEvent("tehas-plugin-view:reload", { bubbles: true, detail: { framed: this.#framed } }));
-      if (this.#connected && this.getAttribute("src") === src) this.#show();
-    });
     box.append(say, press);
     this.#reload = box;
     this.append(box);
+    const guard = this.#guard(box, Date.now());
+    this.#unguard = guard.stop;
+    press.addEventListener("click", (e) => {
+      if (!guard.takes(e)) return;
+      const src = this.getAttribute("src");
+      this.#dropReload();
+      this.#reloading = true;
+      try {
+        this.dispatchEvent(new CustomEvent("tehas-plugin-view:reload", { bubbles: true, detail: { framed: this.#framed } }));
+      } finally {
+        this.#reloading = false;
+      }
+      if (this.#connected && this.getAttribute("src") === src) this.#show();
+    });
   }
 
   #dropReload() {
+    this.#unguard?.();
+    this.#unguard = null;
     this.#reload?.remove();
     this.#reload = null;
   }
@@ -944,13 +1029,7 @@ class PluginView extends HTMLElement {
   #revoke() {
     const load = this.#load;
     if (load) {
-      for (const stop of load.streams.values()) {
-        try {
-          stop();
-        } catch {
-          // The page's stop failed; the load is gone all the same.
-        }
-      }
+      for (const stop of load.streams.values()) halt(stop);
       load.streams.clear();
     }
     this.#load?.port.close();
