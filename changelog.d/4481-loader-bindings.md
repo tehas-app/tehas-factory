@@ -92,7 +92,7 @@
     doubled what the load cost: 19 levels of `(a=`, 160 bytes, trapped
     the instance, and 18 left 114 MiB of the 128 MiB a run is given; at
     2 levels, within every cap, the shapes measured highest left up to
-    93 MiB;
+    125 MiB;
   - a number literal of more than 1024 UTF-16 code units, in any base, a
     BigInt or not;
   - in module form, a hashbang line at its start, which the loader's
@@ -183,8 +183,8 @@
   calls, three times each,
   each time on an engine of its own; the highest a law measured is
   113 MiB, and the highest any measured source within the caps left is
-  115 MiB. 16300 class expressions in the defaults of two nested
-  arrows are now refused at the 2049th class. The build holds a table
+  125 MiB, under the limit of 128 MiB. 16300 class expressions in the
+  defaults of two nested arrows are now refused at the 2049th class. The build holds a table
   of every node type the pinned parser makes, with the cap that counts
   it or the most memory measured for as many of it as the caps admit,
   and fails where the parser makes a type the table does not list. In StarlingMonkey the loader refuses every
