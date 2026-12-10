@@ -77,14 +77,13 @@ fn a_socket_directory_of_unreadable_bytes_stops_the_poll_at_78_and_no_panic() {
             ),
         ],
     );
+    // 78 with the reason. A panic of the start would exit 101, and no
+    // panic word may show in the stop's own words.
     assert_eq!(rc, 78, "exit and stderr:\n{err}");
     assert!(
         err.contains("TEHAS_ADAPTER_SOCK_DIR is not readable as text"),
         "the stop names the variable and its bytes:\n{err}"
     );
-    assert!(
-        !err.contains("panicked") && !err.contains("101"),
-        "no panic in the start:\n{err}"
-    );
+    assert!(!err.contains("panicked"), "no panic in the start:\n{err}");
     let _ = std::fs::remove_dir_all(&home);
 }
