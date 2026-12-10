@@ -712,13 +712,17 @@ plugin_plan() { # <user>
   if [ -e "$path" ] && ! runuser -u "$user" -- test -O "$path"; then
     die "$path is not $user's, so it is not the instance of $user; nothing was changed"
   fi
-  # A recorded instance whose directory is gone is taken only by the user it
-  # was made for: its rule names that user, or its view is that user's.
-  if [ ! -e "$path" ]; then
+  # A recorded instance is taken only by the user it was made for: its rule
+  # names that user, or its view is that user's. With the directory there, a
+  # view of another user's is refused below; with no view, a directory made
+  # again by another user is no proof, so root clears the record first.
+  if [ "$plug_new" = 0 ] && [ "$(plugin_rule_user "$plug_id")" != "$user" ]; then
     o=$(owner_of "$plugin_var/$plug_id/view")
-    if [ "$(plugin_rule_user "$plug_id")" != "$user" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
+    if [ ! -e "$path" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
       die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user; nothing was changed"
     fi
+    [ -n "$o" ] ||
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, remove $plugin_records/$plug_id with its users, its group, its units and its rule, then run this again; nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -816,6 +820,13 @@ plugin_apply() { # <user>
     [ -n "$(passwd_of "tehas-$role-$id")" ] ||
       useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
         --comment "tehas $role $id" "tehas-$role-$id" || die "could not make the user tehas-$role-$id"
+  done
+  # The group is the login user's alone: a user the instance was made for
+  # before it moved to this one leaves it.
+  for o in $(group_of "tehas-$id" | cut -d: -f4 | tr , ' '); do
+    [ "$o" = "$user" ] && continue
+    gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
+    echo "bootstrap: $o is no longer in the group tehas-$id"
   done
   case ",$(group_of "tehas-$id" | cut -d: -f4)," in
     *",$user,"*) ;;

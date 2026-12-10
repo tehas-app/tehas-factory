@@ -19,6 +19,7 @@ t_stub getent 'line=$(grep "^$2:" "$T/db/$1") || exit 2; printf "%s\n" "$line"'
 t_stub groupadd 'n=$(($(wc -l <"$T/db/group") + 900)); echo "${!#}:x:$n:" >>"$T/db/group"'
 t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; do [ "$1" != --comment ] || c=$2; shift; done
 echo "$1:x:$n:$n:$c:/nonexistent:/usr/sbin/nologin" >>"$T/db/passwd"; echo "$1:x:$n:" >>"$T/db/group"'
+t_stub gpasswd 'sed -i -e "/^$3:/{s/\([:,]\)$2\(,\|\$\)/\1/;s/,\$//}" "$T/db/group"'
 t_stub usermod 'sed -i -e "/^$2:/{s/:\$/:$3/;t" -e "s/\$/,$3/}" "$T/db/group"'
 # runuser runs the command as the user it names: test -O below answers for that
 # user, and timeout runs what it is given.
@@ -66,7 +67,7 @@ getent_db() { grep "^$2:" "$db/$1" | cut -d: -f"$3"; }
 # What the host holds: every account, group, owner and file of the part.
 state() { cat "$db/passwd" "$db/group"; grep -r . "$db/own" "$etc" | sort; }
 # What a run changed; asking about a unit changes nothing.
-changes() { for c in useradd groupadd usermod chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
+changes() { for c in useradd groupadd usermod gpasswd chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
 
 a=$(id_of "$T/srv/a")
 b=$(id_of "$T/srv/a-3p")
@@ -343,6 +344,19 @@ for gone in "" "$etc/sudoers.d/tehas-$a" "$var/tehas/$a/view"; do
   t_eq "$t_rc" "$([ "$gone" = "$var/tehas/$a/view" ] && echo 1 || echo 0)"
   rm -f "$etc/sudoers.d/tehas-$a"
 done
+
+t_case "an instance whose directory and view are gone is not taken by a user who makes the directory again"
+fresh
+t_run "$bootstrap plugins alice"
+rm -rf "$T/srv/a" "$var/tehas/$a/view" && mkdir "$T/srv/a" && own "$T/srv/a" "1002 1002 755" && instance bob "$T/srv/a"
+before=$(state) && rm -f "$T"/calls/*
+t_run "$bootstrap plugins bob"
+t_eq "$t_rc:$(changes):$(state)" "1::$before"
+t_contains "$t_out" "remove $etc/tehas/instances/$a"
+# Root gives bob the directory and a view: the instance moves to bob, and alice leaves its group.
+mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750"
+t_run "$bootstrap plugins bob"
+t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u)" "0:bob:bob"
 
 t_case "the pointer is read as the user, trimmed as the settings trim it, and only from a regular file"
 fresh
