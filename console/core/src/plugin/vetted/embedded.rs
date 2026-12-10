@@ -547,11 +547,17 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
     };
     let mut named: Vec<&str> = Vec::new();
     for line in body.split('\n') {
-        let malformed = || {
-            format!(
+        // A line that begins with a digest shows what follows it, where
+        // the fault then lies.
+        let malformed = || match line.get(..64).filter(|s| super::is_hex(s, 64)) {
+            Some(_) => format!(
+                "{INDEX} holds a line that is not sha256sum's after its digest: {}",
+                shown(&line[64..], false)
+            ),
+            None => format!(
                 "{INDEX} holds a line that is not sha256sum's: {}",
                 shown(line, false)
-            )
+            ),
         };
         let (sum, path) = line.split_at_checked(64).ok_or_else(malformed)?;
         let path = path.strip_prefix("  ").ok_or_else(malformed)?;

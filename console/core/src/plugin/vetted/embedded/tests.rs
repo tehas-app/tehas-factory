@@ -1177,3 +1177,40 @@ fn a_zero_width_character_in_a_path_is_shown_escaped() {
         );
     }
 }
+
+/// The reason the package reader gives for the one line `line` in the
+/// index of a root that holds only its manifest.
+fn malformed(line: &str) -> String {
+    let index = format!("{line}\n{}", manifest_line());
+    refusals(&indexed(&index, &[]))
+        .into_iter()
+        .find(|e| e.contains("not sha256sum's"))
+        .expect("the malformed line is said")
+}
+
+#[test]
+fn a_malformed_index_line_shows_where_its_fault_lies() {
+    let sum = sha256_hex(b"x");
+    let why = malformed(&format!("{sum}  dist/a\u{1b}[2Jb.js"));
+    assert!(
+        why.contains(r#""  dist/a\u{1b}[2Jb.js""#) && !why.contains('\u{1b}'),
+        "{why:?}"
+    );
+    let why = malformed(&format!("{sum}  dist/{}\u{1b}", "a".repeat(100_000)));
+    assert!(why.chars().count() < 200, "{} characters", why.len());
+}
+
+#[test]
+fn a_malformed_index_line_prints_no_control_or_format_character() {
+    for line in [
+        "\u{1b}[2J\u{202e}sj.tsid".to_string(),
+        format!("{}\u{1b}[2J\u{202e}", "a".repeat(10)),
+    ] {
+        let why = malformed(&line);
+        assert!(
+            !why.contains('\u{1b}') && !why.contains('\u{202e}'),
+            "{why:?}"
+        );
+        assert!(why.contains(r"\u{1b}[2J\u{202e}"), "{why:?}");
+    }
+}
