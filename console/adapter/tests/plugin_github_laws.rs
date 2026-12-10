@@ -407,7 +407,7 @@ impl Served {
             group_text: String::new(),
         };
         let made = shared.clone();
-        let _threads = host::bind_and_serve_with(&cfg, move || {
+        let _threads = host::bind_and_serve_with(&cfg, move |_: &_| {
             let data = Replay {
                 shared: made.clone(),
                 files: Files::default(),
