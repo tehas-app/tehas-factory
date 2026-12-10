@@ -732,7 +732,7 @@ struct Gone {
     limits: Limits,
     pause: Duration,
     writes: u32,
-    route: Route,
+    routes: Vec<Route>,
     req: fn() -> Outbound,
     script: Vec<Result<Incoming, Fault>>,
     want: Error,
@@ -752,6 +752,10 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
     let none = Duration::ZERO;
     let unlock_route = || item_route("unlock", true, false);
     let to = |n: u32| redirect_to(&format!("/spaces/acme/widgets/items/{n}/unlock"));
+    // A hop past the first onto a write route of its own, so that what
+    // ends it is the hop and not the route the first hop left on.
+    let close = |n: u32| redirect_to(&format!("/spaces/acme/widgets/items/{n}/close"));
+    let both = || vec![unlock_route(), item_route("close", true, false)];
     let seven = || unlock("7");
     let marked = || label("x");
     let after = Error::RefusedAfterSend;
@@ -761,7 +765,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Ok(answer(
                 303,
@@ -775,7 +779,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Ok(answer(
                 302,
@@ -789,7 +793,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Ok(ok(format!("{{\"t\":\"{FACTORY}\"}}").as_bytes()))],
             want: after(Rule::Secret),
@@ -799,7 +803,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Ok(answer(200, &[("ETag", "the-app-key")], b""))],
             want: after(Rule::Secret),
@@ -809,7 +813,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Err(Fault::TooLarge)],
             want: Error::TooLarge,
@@ -819,7 +823,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: Limits { answer: 8, ..d },
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Ok(ok(b"past the cap of the gate"))],
             want: Error::TooLarge,
@@ -829,7 +833,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Err(Fault::Timeout(Sent::Maybe))],
             want: Error::Timeout(WSent::Maybe),
@@ -839,19 +843,19 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: label_route(),
+            routes: vec![label_route()],
             req: marked,
             script: vec![Err(Fault::Upstream(Sent::No, Cause::Supplier))],
             want: Error::Unavailable(WSent::Maybe),
         },
         Gone {
             name: "a write redirected past the redirects",
-            limits: d,
+            limits: Limits { redirects: 1, ..d },
             pause: none,
             writes: 5,
-            route: unlock_route(),
+            routes: both(),
             req: seven,
-            script: vec![to(8), to(9), to(10)],
+            script: vec![close(8), close(9)],
             want: after(Rule::Redirect),
         },
         Gone {
@@ -859,7 +863,7 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 1,
-            route: unlock_route(),
+            routes: vec![unlock_route()],
             req: seven,
             script: vec![to(8)],
             want: after(Rule::Writes),
@@ -872,9 +876,9 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             },
             pause: Duration::from_millis(100),
             writes: 5,
-            route: unlock_route(),
+            routes: both(),
             req: seven,
-            script: vec![to(8)],
+            script: vec![close(8)],
             want: Error::Timeout(WSent::Maybe),
         },
         Gone {
@@ -885,9 +889,9 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             },
             pause: none,
             writes: 5,
-            route: unlock_route(),
+            routes: both(),
             req: seven,
-            script: vec![to(8)],
+            script: vec![close(8)],
             want: Error::Unavailable(WSent::Maybe),
         },
         Gone {
@@ -895,9 +899,9 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: unlock_route(),
+            routes: both(),
             req: seven,
-            script: vec![to(8), Err(Fault::Unavailable(Sent::No))],
+            script: vec![close(8), Err(Fault::Unavailable(Sent::No))],
             want: Error::Unavailable(WSent::Maybe),
         },
         Gone {
@@ -905,9 +909,9 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
             limits: d,
             pause: none,
             writes: 5,
-            route: unlock_route(),
+            routes: both(),
             req: seven,
-            script: vec![to(8), Err(Fault::Timeout(Sent::No))],
+            script: vec![close(8), Err(Fault::Timeout(Sent::No))],
             want: Error::Timeout(WSent::Maybe),
         },
     ];
@@ -915,12 +919,8 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
     for c in cases {
         let name = c.name;
         let mut g = gate_with(c.limits, vec![token(FACTORY, 3600)]);
-        g.begin(
-            call(Credential::Factory, vec![c.route], c.writes),
-            soon(),
-            None,
-        )
-        .unwrap();
+        g.begin(call(Credential::Factory, c.routes, c.writes), soon(), None)
+            .unwrap();
         g.wire_mut().pause = c.pause;
         g.wire_mut().script.extend(c.script);
         assert_eq!(g.request((c.req)()), Err(c.want), "{name}");
@@ -968,6 +968,34 @@ fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
     g.request(lock("7"))
         .unwrap_or_else(|e| panic!("the idempotent write goes again: {e:?}"));
     assert_eq!(g.wire().seen.len(), 2);
+}
+
+/// 5.4 within one request: a write that is not idempotent on a read
+/// method, redirected onto a route one of its hops already left on, may
+/// already have been made. The hop is held and never sent, however many
+/// redirects the supplier answers, and the same write is not made again
+/// in the call.
+#[test]
+fn a_write_redirected_onto_a_route_it_left_on_is_sent_once() {
+    let mut g = gate();
+    g.begin(
+        call(
+            Credential::Factory,
+            vec![item_route("unlock", true, false)],
+            5,
+        ),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let again = || redirect_to("/spaces/acme/widgets/items/7/unlock");
+    g.wire_mut()
+        .script
+        .extend([again(), again(), Ok(ok(b"{}"))]);
+    assert_eq!(after_send(g.request(unlock("7"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1, "the write left once");
+    assert_eq!(refused(g.request(unlock("7"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1, "and is not made again");
 }
 
 fn lock_route() -> Route {
