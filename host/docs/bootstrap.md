@@ -110,8 +110,9 @@ Before step 2 it runs the `plugins` part below for the user's instance, and
 it checks that part whole before it installs the first package, so a part
 that would stop stops the run before anything is changed. It checks it again
 just before it makes it, after the slice. `--repo <owner/name>` and
-`--move <id> <path>` are the `plugins` part's: once the user has an
-instance, `root` stops without `--repo` as `plugins` does.
+`--move <id> <path>` are the `plugins` part's: without `--repo`, `root`
+keeps the repository the installed unit carries, and stops where there is
+none, as `plugins` does.
 
 ### `plugins <user> [--repo <owner/name>] [--move <id> <path>]`
 
@@ -158,11 +159,20 @@ read or written: one slash, and each side one or more ASCII letters, digits,
 dots, dashes and underscores, the rule the host and the settings hold
 `TEHAS_REPO` to. Any other value, such as one with a space, a newline, a
 quote, a `$`, a `%`, a `;`, a backslash or a second slash, stops the run and
-changes nothing. Without `--repo` the run stops before any change once the
-user has an instance; a user with no instance yet needs none. After the first
-install, `install.sh` prints the command with the instance's `TEHAS_REPO`
-filled in. A renamed repository means running `plugins` again with the new
-name; the unit is written again and restarted if it runs.
+changes nothing. Without `--repo`, a run keeps the repository the
+instance's installed `tehas-ad-<id>.service` already carries, so only the
+first run, and the first after the change that brought `--repo`, needs it.
+Root reads that unit only when it is a regular file, not a link, owned by
+root and not writable by its group or others; it takes only its one
+`Environment=TEHAS_REPO=` line and holds the value to the same `owner/name`
+rule. A unit in any other state, or with no such line, more than one or a
+value of another shape, gives no repository, and the run stops before any
+change, names the command with `--repo` and says which of these it met. A
+`--repo` given wins over the unit. A user with no instance yet needs none.
+After the first install, `install.sh` prints the command with the
+instance's `TEHAS_REPO` filled in. A renamed repository means running
+`plugins` again with the new name; the unit is written again and restarted
+if it runs.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
