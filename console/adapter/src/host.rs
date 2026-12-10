@@ -42,8 +42,11 @@
 //! repository holds the adapter. An entry of no port method, and one of a
 //! method the table routes nothing of, begins the call of no route, so
 //! every request of it is refused as off its routes, the answer the gate
-//! gives a request past its grant. The wire sends nothing yet: the
-//! adapter's upstream comes with its settings (10.5). A remote answers
+//! gives a request past its grant. The wire is the upstream's where the
+//! host's settings name one (`egress::config`, 10.4, 10.5): each request
+//! leaves through it on a connection of its own, to an address core
+//! resolved for its name; with none named, the wire sends nothing, and
+//! neither path falls back to the other. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
 //! own origin rule (10.7); with no site named yet, no remote crosses.
 
@@ -229,8 +232,9 @@ impl Data {
         desk: Desk,
         upstream: Option<&Upstream>,
     ) -> Result<Data, String> {
-        // The table's origins are granted, and the wire sends nothing yet:
-        // the egress connection comes with the adapter's upstream settings.
+        // The table's origins are granted. The wire is the upstream's
+        // where the settings name one, and sends nothing where they name
+        // none: no fallback in either direction.
         let wire = upstream.map_or_else(
             || Box::new(NoWire) as Box<dyn Wire + Send>,
             |u| Box::new(u.clone()),
@@ -860,8 +864,8 @@ mod tests {
     /// neither falls back to the other.
     #[test]
     fn a_host_with_an_upstream_sends_through_it() {
-        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/upstream");
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upstream");
         let dir = std::env::temp_dir().join(format!("host-up-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
         for (id, name) in [
@@ -883,10 +887,16 @@ mod tests {
         let up = up.expect("the upstream loads").expect("an upstream");
         let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), Some(&up))
             .expect("the data starts");
-        assert!(d.gate.wire().upstream(), "the pass sends through the upstream");
+        assert!(
+            d.gate.wire().upstream(),
+            "the pass sends through the upstream"
+        );
         let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
             .expect("the data starts");
-        assert!(!d.gate.wire().upstream(), "no upstream, the wire sends nothing");
+        assert!(
+            !d.gate.wire().upstream(),
+            "no upstream, the wire sends nothing"
+        );
     }
 
     /// A wire that answers as its script says, and sends nothing.
@@ -944,10 +954,7 @@ mod tests {
                 method: "GET".to_string(),
                 path: "/items".to_string(),
                 vars: Vec::new(),
-                query: vec![(
-                    "q".to_string(),
-                    tehas_adapter_api::http::grant::Type::Ref,
-                )],
+                query: vec![("q".to_string(), tehas_adapter_api::http::grant::Type::Ref)],
                 body: None,
                 write: false,
                 idempotent: true,

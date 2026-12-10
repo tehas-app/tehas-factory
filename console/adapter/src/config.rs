@@ -2,7 +2,8 @@
 //! socket directory it binds, the component it runs, the spool of the
 //! fetch-only run, and the peer every served connection must show (10.5).
 //!
-//! Nothing but the instance's repository comes of a person's settings. On the host every name is what
+//! Nothing but the instance's repository and its upstream comes of a
+//! person's settings. On the host every name is what
 //! the instance's bootstrap made: the process runs as `tehas-ad-` and the
 //! id it carries names its run directory under `/var/lib/tehas`, the
 //! record under `/etc/tehas/instances` names the instance directory, and
@@ -15,9 +16,16 @@
 //! bootstrap layout; the units set none of them, and the host's unit
 //! reads no environment file (10.5). [`LOGIN_UID`] is the fifth name and
 //! the one the unit renders in: without it the host has no callers to
-//! serve. The one setting the host reads is the instance's repository,
-//! `TEHAS_REPO`, from its environment: the route table's calls name it,
-//! and a host with a table and no repository holds the adapter. The host
+//! serve. The host reads three settings from its environment, the
+//! `Environment=` lines of its unit: the instance's repository,
+//! `TEHAS_REPO`, which the route table's calls name, so a host with a
+//! table and no repository holds the adapter; and the upstream every
+//! request leaves through, `TEHAS_ADAPTER_UPSTREAM`, with its pinned keys,
+//! `TEHAS_ADAPTER_UPSTREAM_SPKI` (`egress::config`). It reads two
+//! credentials, the upstream's client certificate and its key, from the
+//! directory systemd loads them into, `CREDENTIALS_DIRECTORY`. A setting
+//! of the upstream path that is no UTF-8, or one that does not read,
+//! stops the host: never read as unset, which is the direct path. The host
 //! never reads the login user's home: the settings, the state store and
 //! the keys live there, and the unit hides it besides.
 

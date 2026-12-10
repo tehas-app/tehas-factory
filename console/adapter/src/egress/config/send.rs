@@ -269,7 +269,8 @@ async fn exchange(
 /// given at most `CONNECT_MAX`; the call's deadline bounds them all.
 async fn dial(port: u16, addresses: &[IpAddr]) -> Result<(TcpStream, IpAddr), Fault> {
     for &ip in addresses {
-        let tried = tokio::time::timeout(CONNECT_MAX, TcpStream::connect(SocketAddr::new(ip, port)));
+        let tried =
+            tokio::time::timeout(CONNECT_MAX, TcpStream::connect(SocketAddr::new(ip, port)));
         if let Ok(Ok(tcp)) = tried.await {
             let _ = tcp.set_nodelay(true);
             return Ok((tcp, ip));
@@ -412,7 +413,10 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
     let mut own: Vec<(&'static str, HeaderValue)> = vec![
         ("host", value(&inner.authority)?),
         ("tehas-request-id", value(&super::hex(id))?),
-        ("tehas-deadline", value(&tehas_core::time::iso(secs as i64))?),
+        (
+            "tehas-deadline",
+            value(&tehas_core::time::iso(secs as i64))?,
+        ),
         ("tehas-port-method", value(call)?),
     ];
     if out.class == Credential::Factory {
@@ -445,7 +449,10 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
     if !agent {
         headers.append(hyper::header::USER_AGENT, HeaderValue::from_static(AGENT));
     }
-    headers.append(hyper::header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    headers.append(
+        hyper::header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip"),
+    );
     headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
     let length = match out.body {
         Some(body) => Some(body.len()),

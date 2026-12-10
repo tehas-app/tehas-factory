@@ -768,7 +768,11 @@ fn no_cause_rides_an_answer_or_the_next_call() {
 #[test]
 fn a_mapped_address_reads_as_its_v4_form() {
     let rig = Rig::start();
-    for mapped in ["::ffff:0.0.0.0", "::ffff:224.0.0.1", "::ffff:255.255.255.255"] {
+    for mapped in [
+        "::ffff:0.0.0.0",
+        "::ffff:224.0.0.1",
+        "::ffff:255.255.255.255",
+    ] {
         let mut conn = rig.connect(Socket::Dispatch);
         let got = try_open(
             &mut conn,

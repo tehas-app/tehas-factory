@@ -239,8 +239,10 @@ fn build(
     key: &[u8],
     clock: fn() -> SystemTime,
 ) -> Result<Upstream, String> {
-    let bad_cert = || format!("the upstream credential {CERT} holds no PEM certificate whose dates read");
-    let bad_key = || format!("the upstream credential {KEY} holds no PEM private key the client can use");
+    let bad_cert =
+        || format!("the upstream credential {CERT} holds no PEM certificate whose dates read");
+    let bad_key =
+        || format!("the upstream credential {KEY} holds no PEM private key the client can use");
     let chain = CertificateDer::pem_slice_iter(cert)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| bad_cert())?;
@@ -259,9 +261,8 @@ fn build(
         .map_err(|_| format!("the upstream credentials {CERT} and {KEY} are no pair"))?;
     let name = ServerName::try_from(host.clone())
         .map_err(|_| format!("{UPSTREAM} names no host the handshake can show"))?;
-    let tls = client(provider, name.clone(), pins.clone(), chain, key, clock).map_err(|_| {
-        format!("the upstream client does not build from {CERT} and {KEY}")
-    })?;
+    let tls = client(provider, name.clone(), pins.clone(), chain, key, clock)
+        .map_err(|_| format!("the upstream client does not build from {CERT} and {KEY}"))?;
     let authority = if port == HTTPS_PORT {
         host.clone()
     } else {
@@ -286,7 +287,10 @@ fn leaf_of(der: &[u8]) -> Option<([u8; 32], (SystemTime, SystemTime))> {
     let spki = cert.tbs_certificate.subject_public_key_info.to_der().ok()?;
     let pin: [u8; 32] = Sha256::digest(&spki).into();
     let v = &cert.tbs_certificate.validity;
-    Some((pin, (v.not_before.to_system_time(), v.not_after.to_system_time())))
+    Some((
+        pin,
+        (v.not_before.to_system_time(), v.not_after.to_system_time()),
+    ))
 }
 
 /// The suites the client offers, the upstream's own: TLS 1.3, and TLS 1.2
@@ -380,7 +384,8 @@ impl ServerCertVerifier for Pinned {
         _ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        let refused = || Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
+        let refused =
+            || Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
         if *server_name != self.name {
             return Err(refused());
         }

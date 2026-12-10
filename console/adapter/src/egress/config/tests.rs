@@ -12,10 +12,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DistinguishedName, HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
-use tehas_adapter_api::bindings::tehas::adapter::http::{Error as WError, Host as _, Outbound, Rule};
+use tehas_adapter_api::bindings::tehas::adapter::http::{
+    Error as WError, Host as _, Outbound, Rule,
+};
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
-use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire};
+use tehas_adapter_api::http::wire::{
+    Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
+};
 use tehas_adapter_api::http::Gate;
 use tehas_ports::{At, Secret, Sent, Token};
 
@@ -124,46 +128,90 @@ const EXAMPLES: &[(&str, &str, bool)] = &[
     (UPSTREAM, "https://upstream_test", false),
     (UPSTREAM, "upstream.test", false),
     (UPSTREAM_SPKI, PIN_A, true),
-    (UPSTREAM_SPKI, concat!(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        " ",
-        "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-    ), true),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " ",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        ),
+        true,
+    ),
     (UPSTREAM_SPKI, "", false),
-    (UPSTREAM_SPKI, concat!(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        " ",
-        "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
-        " ",
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    ), false),
-    (UPSTREAM_SPKI, "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF", false),
-    (UPSTREAM_SPKI, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeef", false),
-    (UPSTREAM_SPKI, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff0", false),
-    (UPSTREAM_SPKI, concat!(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        "  ",
-        "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-    ), false),
-    (UPSTREAM_SPKI, concat!(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        "\t",
-        "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-    ), false),
-    (UPSTREAM_SPKI, concat!(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        " ",
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-    ), false),
-    (UPSTREAM_SPKI, concat!(
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        " "
-    ), false),
-    (UPSTREAM_SPKI, concat!(
-        " ",
-        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-    ), false),
-    (UPSTREAM_SPKI, "sha256/ABEiM0RVZneImaq7zN3u/wARIjNEVWZ3iJmqu8zd7v8=", false),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " ",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+            " ",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF",
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeef",
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff0",
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "  ",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "\t",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " ",
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " "
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            " ",
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "sha256/ABEiM0RVZneImaq7zN3u/wARIjNEVWZ3iJmqu8zd7v8=",
+        false,
+    ),
 ];
 
 /// Every example of `setting` through the host's load, the other setting
@@ -186,10 +234,16 @@ fn examples_of(setting: &str) {
             assert!(!up.0.host.is_empty(), "{value:?}");
         } else {
             let why = got.expect_err(&format!("{name} {value:?} is refused"));
-            assert!(why.contains(name), "{value:?}: the refusal names {name}: {why}");
+            assert!(
+                why.contains(name),
+                "{value:?}: the refusal names {name}: {why}"
+            );
             let value = value.trim();
             if value.len() > 8 {
-                assert!(!why.contains(value), "{value:?}: the refusal echoes it: {why}");
+                assert!(
+                    !why.contains(value),
+                    "{value:?}: the refusal echoes it: {why}"
+                );
             }
         }
     }
@@ -199,7 +253,13 @@ fn examples_of(setting: &str) {
 /// so neither the pins nor the credentials, here both garbage, stop it.
 #[test]
 fn an_unset_empty_or_direct_upstream_reads_nothing_more() {
-    for value in [None, Some(""), Some("   "), Some("direct"), Some(" direct ")] {
+    for value in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("direct"),
+        Some(" direct "),
+    ] {
         let asked = std::cell::RefCell::new(Vec::new());
         let lookup = |name: &str| {
             asked.borrow_mut().push(name.to_string());
@@ -224,8 +284,18 @@ fn the_upstream_url_takes_host_and_port_alone() {
     examples_of(UPSTREAM);
     let dir = long();
     for (url, host, port, authority) in [
-        ("https://upstream.test", "upstream.test", 443, "upstream.test"),
-        ("https://upstream.test:443", "upstream.test", 443, "upstream.test"),
+        (
+            "https://upstream.test",
+            "upstream.test",
+            443,
+            "upstream.test",
+        ),
+        (
+            "https://upstream.test:443",
+            "upstream.test",
+            443,
+            "upstream.test",
+        ),
         (
             "https://upstream.test:8443",
             "upstream.test",
@@ -281,7 +351,8 @@ fn a_missing_or_malformed_client_credential_stops_at_start() {
     let cert = fixture("client-long.pem");
     let key = fixture("client-long-key.pem");
     let planted = format!("-----BEGIN PRIVATE KEY-----\n{PLANTED}\n-----END PRIVATE KEY-----\n");
-    let planted_cert = format!("-----BEGIN CERTIFICATE-----\n{PLANTED}\n-----END CERTIFICATE-----\n");
+    let planted_cert =
+        format!("-----BEGIN CERTIFICATE-----\n{PLANTED}\n-----END CERTIFICATE-----\n");
     let mut cases: Vec<(&str, Temp, &str)> = Vec::new();
     let only_key = temp();
     fs::write(only_key.0.join(KEY), &key).expect("written");
@@ -366,7 +437,10 @@ fn no_error_and_no_debug_holds_the_key() {
     assert!(!text.contains("PRIVATE"), "{text}");
     // A pair that does not match names both credentials, and neither's
     // bytes.
-    let bad = credentials(&fixture("client-long.pem"), &fixture("client-short-key.pem"));
+    let bad = credentials(
+        &fixture("client-long.pem"),
+        &fixture("client-short-key.pem"),
+    );
     let why = load(&settings("https://upstream.test", PIN_A, &bad.0)).expect_err("no pair");
     assert!(why.contains(CERT) && why.contains(KEY), "{why}");
     for line in key.lines().filter(|l| l.len() > 8) {
@@ -388,7 +462,8 @@ fn the_built_client_reads_back_its_settings() {
     let tls = &up.0.tls;
     let text = format!("{tls:?}");
     assert!(
-        text.contains("versions: [TLSv1_2, TLSv1_3]") || text.contains("versions: [TLSv1_3, TLSv1_2]"),
+        text.contains("versions: [TLSv1_2, TLSv1_3]")
+            || text.contains("versions: [TLSv1_3, TLSv1_2]"),
         "the versions are 1.3 and 1.2 alone: {text}"
     );
     let suites: Vec<String> = tls
@@ -434,7 +509,10 @@ fn the_built_client_reads_back_its_settings() {
 /// host: the upstream loads and every call holds (the laws of the wire).
 #[test]
 fn a_client_certificate_outside_its_dates_loads() {
-    let short = credentials(&fixture("client-short.pem"), &fixture("client-short-key.pem"));
+    let short = credentials(
+        &fixture("client-short.pem"),
+        &fixture("client-short-key.pem"),
+    );
     let up = load(&settings("https://upstream.test", PIN_A, &short.0))
         .expect("an expired certificate is no stop")
         .expect("an upstream");
@@ -456,7 +534,6 @@ fn a_client_certificate_outside_its_dates_loads() {
 fn year_2200() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(7_258_118_400)
 }
-
 
 /// The upstream's name in the laws, as the setting and core both write it.
 const NAME: &str = "upstream.test";
@@ -579,8 +656,8 @@ fn server_tls(side: Side) -> Arc<ServerConfig> {
     let chain = CertificateDer::pem_slice_iter(&fixture(&format!("{}.pem", side.cert)))
         .collect::<Result<Vec<_>, _>>()
         .expect("a certificate");
-    let key = PrivateKeyDer::from_pem_slice(&fixture(&format!("{}-key.pem", side.cert)))
-        .expect("a key");
+    let key =
+        PrivateKeyDer::from_pem_slice(&fixture(&format!("{}-key.pem", side.cert))).expect("a key");
     let clients = Arc::new(ClientPins(
         vec![pin("client-long"), pin("client-short")],
         provider.signature_verification_algorithms,
@@ -761,14 +838,22 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
         }
         Act::Slow(bytes, gap) => {
             for b in bytes {
-                if stream.write_all(&[b]).and_then(|()| stream.flush()).is_err() {
+                if stream
+                    .write_all(&[b])
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
                     return;
                 }
                 std::thread::sleep(gap);
             }
         }
         Act::Flood(bytes) => {
-            while stream.write_all(&bytes).and_then(|()| stream.flush()).is_ok() {}
+            while stream
+                .write_all(&bytes)
+                .and_then(|()| stream.flush())
+                .is_ok()
+            {}
         }
         Act::Reset => {
             let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
@@ -789,7 +874,11 @@ fn answer_bytes(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
 
 /// A plain answer of `FINE`.
 fn fine() -> Act {
-    Act::Answer(answer_bytes(FINE, &[("content-type", "text/plain")], b"fine"))
+    Act::Answer(answer_bytes(
+        FINE,
+        &[("content-type", "text/plain")],
+        b"fine",
+    ))
 }
 
 /// One request as a law writes it; the wire's `Outgoing` is made of it.
@@ -977,7 +1066,13 @@ fn either_pin_of_the_set_is_taken() {
 /// is held: the step came out of order.
 #[test]
 fn a_step_out_of_rotation_order_holds() {
-    let f = fake(Side { cert: "upstream-b", ..A }, vec![fine()]);
+    let f = fake(
+        Side {
+            cert: "upstream-b",
+            ..A
+        },
+        vec![fine()],
+    );
     let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
     let got = send(&mut up, &spec()).map(|_| ());
     assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)));
@@ -989,7 +1084,13 @@ fn a_step_out_of_rotation_order_holds() {
 /// record says why and core is told the cause.
 #[test]
 fn a_wrong_pin_is_key_mismatch_sent_no() {
-    let f = fake(Side { cert: "upstream-c", ..A }, vec![fine(), fine()]);
+    let f = fake(
+        Side {
+            cert: "upstream-c",
+            ..A
+        },
+        vec![fine(), fine()],
+    );
     let mut up = upstream_on(f.port, &["upstream-a", "upstream-b"], "client-long", today);
     let got = send(&mut up, &spec()).map(|_| ());
     assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)));
@@ -1008,7 +1109,13 @@ fn a_wrong_pin_is_key_mismatch_sent_no() {
 /// and the name are both the upstream's.
 #[test]
 fn a_pinned_key_for_another_name_is_refused() {
-    let f = fake(Side { cert: "upstream-elsewhere", ..A }, vec![fine()]);
+    let f = fake(
+        Side {
+            cert: "upstream-elsewhere",
+            ..A
+        },
+        vec![fine()],
+    );
     let mut up = upstream_on(f.port, &["upstream-elsewhere"], "client-long", today);
     let got = send(&mut up, &spec()).map(|_| ());
     assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)));
@@ -1019,7 +1126,13 @@ fn a_pinned_key_for_another_name_is_refused() {
 /// is pinned.
 #[test]
 fn an_upstream_certificate_out_of_its_dates_is_refused() {
-    let f = fake(Side { cert: "upstream-short", ..A }, vec![fine()]);
+    let f = fake(
+        Side {
+            cert: "upstream-short",
+            ..A
+        },
+        vec![fine()],
+    );
     let mut up = upstream_on(f.port, &["upstream-short"], "client-long", year_2200);
     // The deadline on the same clock: an hour past 2200.
     let s = Spec {
@@ -1067,7 +1180,10 @@ fn a_client_the_upstream_does_not_pin_is_refused() {
     );
     let mut up = upstream_on(f.port, &["upstream-a"], "client-other", today);
     let got = send(&mut up, &spec()).map(|_| ());
-    assert_eq!(got, Err(Fault::Upstream(Sent::No, Cause::CertificateRefused)));
+    assert_eq!(
+        got,
+        Err(Fault::Upstream(Sent::No, Cause::CertificateRefused))
+    );
 }
 
 /// The extensions of a ClientHello, by type, from the first record of a
@@ -1135,13 +1251,7 @@ fn the_client_hello_offers_tls13_and_12_aead_and_http11_alone() {
 /// ClientHello offers no key of the first.
 #[test]
 fn no_session_is_resumed_and_no_early_data_is_sent() {
-    let f = fake(
-        Side {
-            tickets: true,
-            ..A
-        },
-        vec![fine(), fine()],
-    );
+    let f = fake(Side { tickets: true, ..A }, vec![fine(), fine()]);
     let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
     send(&mut up, &spec()).expect("the first is answered");
     send(&mut up, &spec()).expect("the second is answered");
@@ -1252,7 +1362,11 @@ fn no_fallback_to_direct_or_another_address() {
     assert_eq!(got.peer, Some(IpAddr::V4(HERE)));
     assert_eq!(f.accepts(), 1);
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(elsewhere.load(Ordering::SeqCst), 0, "no other name was dialled");
+    assert_eq!(
+        elsewhere.load(Ordering::SeqCst),
+        0,
+        "no other name was dialled"
+    );
 }
 
 /// No entry for the upstream's name, or one of no address the wire can
@@ -1325,7 +1439,11 @@ fn a_silent_upstream_times_out_unsent() {
     let began = Instant::now();
     let got = send(&mut up, &s).map(|_| ());
     assert_eq!(got, Err(Fault::Timeout(Sent::No)));
-    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 /// The host looks up no name: core resolves the upstream's, and the
@@ -1488,7 +1606,10 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
         ..spec()
     };
     let mut cases: Vec<(String, Spec)> = vec![
-        ("a line in a value".into(), header("x-a", "a\r\nX-Smuggled: y")),
+        (
+            "a line in a value".into(),
+            header("x-a", "a\r\nX-Smuggled: y"),
+        ),
         ("a line feed".into(), header("x-a", "a\nb")),
         ("a NUL".into(), header("x-a", "a\0b")),
         ("a DEL".into(), header("x-a", "a\u{7f}b")),
@@ -1496,16 +1617,37 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
         ("a name of a space".into(), header("x a", "b")),
         ("a name of a colon".into(), header("x:a", "b")),
         ("no name".into(), header("", "b")),
-        ("a URL with a port".into(), url("https://api.example.com:8443/items")),
+        (
+            "a URL with a port".into(),
+            url("https://api.example.com:8443/items"),
+        ),
         ("an address".into(), url("https://192.0.2.1/items")),
-        ("an address of six".into(), url("https://[2001:db8::1]/items")),
+        (
+            "an address of six".into(),
+            url("https://[2001:db8::1]/items"),
+        ),
         ("a user".into(), url("https://user@api.example.com/items")),
-        ("a password".into(), url("https://user:pw@api.example.com/items")),
+        (
+            "a password".into(),
+            url("https://user:pw@api.example.com/items"),
+        ),
         ("a fragment".into(), url("https://api.example.com/items#f")),
         ("plain http".into(), url("http://api.example.com/items")),
         ("one label".into(), url("https://localhost/items")),
-        ("TRACE".into(), Spec { method: "TRACE", ..spec() }),
-        ("CONNECT".into(), Spec { method: "CONNECT", ..spec() }),
+        (
+            "TRACE".into(),
+            Spec {
+                method: "TRACE",
+                ..spec()
+            },
+        ),
+        (
+            "CONNECT".into(),
+            Spec {
+                method: "CONNECT",
+                ..spec()
+            },
+        ),
         (
             "a body past 4 MiB".into(),
             Spec {
@@ -1549,8 +1691,14 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
             "a bound naming one twice".into(),
             adapter(Some(vec![("contents", "read"), ("contents", "write")])),
         ),
-        ("a level of neither".into(), adapter(Some(vec![("contents", "admin")]))),
-        ("a name in capitals".into(), adapter(Some(vec![("Contents", "read")]))),
+        (
+            "a level of neither".into(),
+            adapter(Some(vec![("contents", "admin")])),
+        ),
+        (
+            "a name in capitals".into(),
+            adapter(Some(vec![("Contents", "read")])),
+        ),
         (
             "no request id".into(),
             Spec {
@@ -1660,7 +1808,9 @@ fn an_answer_returns_with_its_headers_as_it_came() {
 /// status with no word is the supplier's answer.
 #[test]
 fn each_gateway_word_folds_through_the_gate() {
-    let supplier = ["connect", "tls", "answer", "encoding", "body-cap", "resolve", "address"];
+    let supplier = [
+        "connect", "tls", "answer", "encoding", "body-cap", "resolve", "address",
+    ];
     let mut rows: Vec<(u16, &str, Cause)> = supplier
         .iter()
         .map(|w| (GATEWAY, *w, Cause::Supplier))
@@ -1675,11 +1825,19 @@ fn each_gateway_word_folds_through_the_gate() {
         (UNSERVED, "zzz", Cause::Other),
     ]);
     for (status, word, cause) in rows {
-        let act = Act::Answer(answer_bytes(status, &[("tehas-upstream-error", word)], b"{}"));
+        let act = Act::Answer(answer_bytes(
+            status,
+            &[("tehas-upstream-error", word)],
+            b"{}",
+        ));
         let f = fake(A, vec![act]);
         let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
         let got = g.request(outbound("GET")).map(|_| ());
-        assert_eq!(got, Err(WError::Unavailable(WSent::Maybe)), "{status} {word}");
+        assert_eq!(
+            got,
+            Err(WError::Unavailable(WSent::Maybe)),
+            "{status} {word}"
+        );
         assert_eq!(
             last(&g),
             Decision::Failed(Fault::Upstream(Sent::Maybe, cause)),
@@ -1688,7 +1846,11 @@ fn each_gateway_word_folds_through_the_gate() {
         assert_eq!(g.keys().failed, vec![cause], "{status} {word}");
     }
     for status in [UNSERVED, LATE] {
-        let act = Act::Answer(answer_bytes(status, &[("tehas-upstream-error", "deadline")], b""));
+        let act = Act::Answer(answer_bytes(
+            status,
+            &[("tehas-upstream-error", "deadline")],
+            b"",
+        ));
         let f = fake(A, vec![act]);
         let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
         let got = g.request(outbound("GET")).map(|_| ());
@@ -1730,7 +1892,11 @@ fn a_gzip_bomb_is_cut_at_the_cap() {
     let began = Instant::now();
     let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
-    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 /// Only gzip, or identity, is taken, once, in one header.
@@ -1751,7 +1917,11 @@ fn an_encoding_other_than_gzip_or_identity_is_refused() {
             "{headers:?}"
         );
     }
-    let act = Act::Answer(answer_bytes(FINE, &[("content-encoding", "identity")], b"as is"));
+    let act = Act::Answer(answer_bytes(
+        FINE,
+        &[("content-encoding", "identity")],
+        b"as is",
+    ));
     let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
     assert_eq!(body_of(&got.expect("identity is as is")), "as is");
     let mut bytes = format!("HTTP/1.1 {FINE} x\r\n").into_bytes();
@@ -1770,7 +1940,11 @@ fn an_encoding_other_than_gzip_or_identity_is_refused() {
 fn the_body_cap_counts_the_compressed_bytes_too() {
     let empty = gzip(b"");
     let members: Vec<u8> = empty.repeat(4000 / empty.len() + 1);
-    let act = Act::Answer(answer_bytes(FINE, &[("content-encoding", "gzip")], &members));
+    let act = Act::Answer(answer_bytes(
+        FINE,
+        &[("content-encoding", "gzip")],
+        &members,
+    ));
     let (got, _) = answered_by(act, 1000, Duration::from_secs(10));
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
     let act = Act::Answer(answer_bytes(FINE, &[], &[b'x'; 1001]));
@@ -1788,12 +1962,18 @@ fn an_oversized_head_is_refused() {
     let long = "x".repeat(70 << 10);
     let act = Act::Answer(answer_bytes(FINE, &[("x-long", &long)], b""));
     let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
-    assert_eq!(got.map(|_| ()), Err(Fault::Upstream(Sent::Maybe, Cause::Other)));
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::Upstream(Sent::Maybe, Cause::Other))
+    );
     let names: Vec<String> = (0..101).map(|i| format!("x-h{i}")).collect();
     let many: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "v")).collect();
     let act = Act::Answer(answer_bytes(FINE, &many, b""));
     let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
-    assert_eq!(got.map(|_| ()), Err(Fault::Upstream(Sent::Maybe, Cause::Other)));
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::Upstream(Sent::Maybe, Cause::Other))
+    );
 }
 
 /// An upstream that answers a byte at a time is ended by the call's
@@ -1830,7 +2010,8 @@ fn a_1xx_flood_ends_at_the_deadline() {
 /// answer the host cannot read, sent maybe.
 #[test]
 fn an_upgrade_or_http10_answer_is_refused() {
-    let switch = format!("HTTP/1.1 {SWITCH} x\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n");
+    let switch =
+        format!("HTTP/1.1 {SWITCH} x\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n");
     let upgrade = format!("HTTP/1.1 {FINE} x\r\nupgrade: h2c\r\ncontent-length: 0\r\n\r\n");
     let old = format!("HTTP/1.0 {FINE} x\r\ncontent-length: 2\r\n\r\nok");
     for bytes in [switch, upgrade, old] {
@@ -1853,7 +2034,10 @@ fn an_upgrade_or_http10_answer_is_refused() {
 #[test]
 fn a_reset_after_the_first_byte_is_maybe() {
     let (got, f) = answered_by(Act::Reset, 1 << 20, Duration::from_secs(10));
-    assert_eq!(got.map(|_| ()), Err(Fault::Upstream(Sent::Maybe, Cause::Down)));
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::Upstream(Sent::Maybe, Cause::Down))
+    );
     assert!(!f.plain().is_empty(), "the request left");
     let f = fake(A, vec![Act::Reset, fine()]);
     let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
@@ -1876,9 +2060,10 @@ fn a_redirect_is_returned_not_followed() {
     let (got, f) = answered_by(act, 1 << 20, Duration::from_secs(10));
     let got = got.expect("the redirect returns");
     assert_eq!(got.status, FOUND);
-    assert!(got
-        .headers
-        .contains(&("location".to_string(), "https://elsewhere.test/items".to_string())));
+    assert!(got.headers.contains(&(
+        "location".to_string(),
+        "https://elsewhere.test/items".to_string()
+    )));
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(f.accepts(), 1, "nothing followed it");
 }

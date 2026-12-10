@@ -126,7 +126,8 @@ pub enum Cause {
     Down,
     /// The call brought no address for the upstream.
     NoAddress,
-    /// The request lacked what the upstream needs to take it.
+    /// The request lacked what the upstream needs to take it, or the
+    /// upstream refused its form (`protocol`).
     Unformed,
     /// The upstream refused the destination.
     Destination,
@@ -138,7 +139,8 @@ pub enum Cause {
     Supplier,
     /// The factory's mint through the upstream failed.
     MintFailed,
-    /// Any other error the upstream named.
+    /// Any other error the upstream named, or an answer the host cannot
+    /// read.
     Other,
 }
 

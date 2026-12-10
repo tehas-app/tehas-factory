@@ -14,6 +14,9 @@
 //!   a connection to `tehas_adapter_api::serve`.
 //! - `fetch`: the fetch-only one-shot of 10.8.
 //!
+//! The client toward an upstream (5.2, 10.4) is `egress`: its settings,
+//! its TLS and every request through it, built once at start.
+//!
 //! The host reads nothing of the login user's home: not the settings,
 //! not the state store, not the keys (10.5; the unit hides the home
 //! besides). Its laws are in `tests/adapter_host_laws.rs`.
