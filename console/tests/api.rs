@@ -346,7 +346,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":false,"plugins":false,"adapter":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":false,"plugins":false,"adapter":false,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
     assert_eq!(
@@ -356,7 +356,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     let r = api(&w, &[]);
     has(
         &r.out,
-        "flags       lean=off plugins=off adapter=off work-orders=off remote-runner=off",
+        "flags       lean=off plugins=off adapter=off adapter-upstream=off work-orders=off remote-runner=off",
     );
 }
 
@@ -370,7 +370,7 @@ fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":true,"plugins":false,"adapter":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":true,"plugins":false,"adapter":false,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
 }
