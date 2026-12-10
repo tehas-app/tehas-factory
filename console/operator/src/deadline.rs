@@ -4,7 +4,8 @@
 //! its own limits. An abandoned call holds its run's slot until it ends,
 //! so the cap on runs at once bounds them too, and a run has at most
 //! `CALLS` of them. The call's thread knows its deadline ([`until`]), so
-//! a port it runs changes nothing once the call has answered `timeout`.
+//! a port it runs starts no change to the disk once the call's deadline
+//! has passed.
 
 use std::cell::Cell;
 use std::sync::mpsc::{self, RecvTimeoutError};

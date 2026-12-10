@@ -20,7 +20,9 @@
 //! operator cannot count `/state` for answers `unavailable`. A write or
 //! remove answers `timeout` when another run holds `/state` past the
 //! call's deadline, or when the deadline passes before a step that
-//! changes the disk: past it the call changes nothing, under any root.
+//! changes the disk: past it the call starts no change to the disk,
+//! under any root. A step already started may still finish after the
+//! answer.
 
 use std::collections::BTreeMap;
 use std::fs;
