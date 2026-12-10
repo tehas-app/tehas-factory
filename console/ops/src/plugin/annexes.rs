@@ -114,7 +114,7 @@ pub(super) fn read(
     for name in present.difference(&named) {
         out.lines.push(format!(
             "plugins: {} has no vouched entry, and is not read",
-            quoted(&format!("{FOLDER}/{name}"))
+            under(FOLDER, name)
         ));
     }
     for v in &vouched {
@@ -410,20 +410,30 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
 /// bound in tehas-core.
 const SHOWN_MAX: usize = 48;
 
-/// A path or name read from the folder as a reason shows it, by the rule
-/// the package reader shows the paths it copies with: quoted, every
-/// character that does not print escaped, the zero width space and joiners
+/// A name read from the folder as a reason shows it, by the rule the
+/// package reader shows the text it copies with: quoted, every character
+/// that does not print escaped, the zero width space and joiners
 /// [`hidden`] lets through among them, and cut so that at most
 /// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut. A
-/// name on disk is up to 255 bytes and a path 16 folders deep.
+/// name on disk is up to 255 bytes.
 fn quoted(text: &str) -> String {
     let (pieces, over) = fit(text.chars(), SHOWN_MAX);
-    let mut out = format!("\"{}", pieces.concat());
-    if over {
-        out.push('…');
-    }
-    out.push('"');
-    out
+    format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
+}
+
+/// `path` read from the folder, under the fixed `prefix` of the reader's
+/// own words, as a reason shows it: quoted whole, the prefix as it is and
+/// the path by the rule of [`quoted`], but cut to keep its end, where the
+/// entry at fault is, with the `…` at its start. A path is up to 16
+/// folders deep.
+fn under(prefix: &str, path: &str) -> String {
+    let (mut pieces, over) = fit(path.chars().rev(), SHOWN_MAX);
+    pieces.reverse();
+    format!(
+        "\"{prefix}/{}{}\"",
+        if over { "…" } else { "" },
+        pieces.concat()
+    )
 }
 
 /// The printed form of each of `chars` while they fit in `room`, and
@@ -525,7 +535,7 @@ impl Walk {
     /// entry has a record of.
     fn plugins(&mut self, dir: &OwnedFd, records: &BTreeSet<&str>) -> Result<(), String> {
         for name in entries(dir, &self.shown)? {
-            let at = quoted(&format!("{}/{name}", self.shown));
+            let at = under(&self.shown, &name);
             match judge(dir, &name, &at, self.who) {
                 Ok((Kind::Folder, _)) => {}
                 Ok((Kind::File, _)) => {
@@ -547,7 +557,7 @@ impl Walk {
     /// One plugin root: only its manifest, its index, `dist/` and
     /// `skills/`, the two folders walked whole.
     fn root(&mut self, dir: &OwnedFd, name: &str) -> Result<(), String> {
-        let shown = quoted(&format!("{}/{name}", self.shown));
+        let shown = under(&self.shown, name);
         for entry in entries(dir, &shown)? {
             let path = format!("{name}/{entry}");
             match entry.as_str() {
@@ -573,7 +583,7 @@ impl Walk {
         path: &str,
         depth: usize,
     ) -> Result<(), String> {
-        let shown = quoted(&format!("{}/{path}", self.shown));
+        let shown = under(&self.shown, path);
         self.folders += 1;
         if self.folders > FOLDERS_MAX || depth > DEPTH_MAX {
             return Err(format!(
@@ -584,7 +594,7 @@ impl Walk {
         let fd = folder(dir, name, &shown, self.who).map_err(|f| f.why(&shown))?;
         for entry in entries(&fd, &shown)? {
             let inner = format!("{path}/{entry}");
-            let at = quoted(&format!("{}/{inner}", self.shown));
+            let at = under(&self.shown, &inner);
             match judge(&fd, &entry, &at, self.who) {
                 Ok((Kind::Folder, _)) => self.folder(&fd, &entry, &inner, depth + 1)?,
                 Ok((Kind::File, _)) => self.file(&fd, &entry, &inner)?,
@@ -597,7 +607,7 @@ impl Walk {
     /// A file of a root, `path` in `plugin/`, counted against the caps
     /// before it is read.
     fn file(&mut self, dir: &OwnedFd, name: &str, path: &str) -> Result<(), String> {
-        let shown = quoted(&format!("{}/{path}", self.shown));
+        let shown = under(&self.shown, path);
         self.files += 1;
         if self.files > FILES_MAX {
             return Err(format!("{} holds over {FILES_MAX} files", self.shown));
@@ -642,6 +652,34 @@ mod tests {
             .into_iter()
             .filter(|(t, want)| quoted(t) != format!("\"{want}\""))
             .map(|(t, want)| format!("{} gives {}, not \"{want}\"", t.escape_debug(), quoted(&t)))
+            .collect();
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// Paths cut to keep their end, and how each prints between its
+    /// quotes: the same table the package reader holds against its copy.
+    fn tail_cases() -> Vec<(String, String)> {
+        let n = |s: &str, k: usize| s.repeat(k);
+        vec![
+            ("dist/a.js".into(), "dist/a.js".into()),
+            (
+                format!("{}/x.js", n("a", 60)),
+                format!("…{}/x.js", n("a", 42)),
+            ),
+            (
+                format!("{}x.js", n("\u{202e}", 60)),
+                format!("…{}x.js", n(r"\u{202e}", 5)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_copied_path_keeps_its_end_as_the_package_reader_keeps_it() {
+        let got: Vec<String> = tail_cases()
+            .into_iter()
+            .map(|(t, want)| (under("p", &t), format!("\"p/{want}\"")))
+            .filter(|(got, want)| got != want)
+            .map(|(got, want)| format!("{got}, not {want}"))
             .collect();
         assert!(got.is_empty(), "{got:#?}");
     }

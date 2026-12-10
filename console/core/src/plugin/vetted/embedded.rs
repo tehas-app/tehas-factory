@@ -26,7 +26,7 @@
 
 use super::{Blessing, Vouched};
 use crate::plugin::manifest::{self, Manifest};
-use crate::plugin::{grant, is_name, shown};
+use crate::plugin::{grant, is_name, quoted, shown, Keep};
 use crate::sum::sha256_hex;
 use crate::text::hidden;
 use std::collections::{BTreeMap, BTreeSet};
@@ -374,6 +374,42 @@ fn is_plain(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// The byte offset of the first fault of a malformed index line: a digest
+/// that is not 64 lowercase hex, other than two spaces after it, a
+/// character [`is_plain`] refuses or a backslash, an empty, `.` or `..`
+/// part, or the index naming itself.
+fn fault_at(line: &str) -> usize {
+    let hex = line
+        .bytes()
+        .take(64)
+        .take_while(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        .count();
+    if hex < 64 {
+        return hex;
+    }
+    if !line[64..].starts_with("  ") {
+        return 64;
+    }
+    let path = &line[66..];
+    let char_at = path
+        .char_indices()
+        .find(|(_, c)| c.is_control() || hidden(*c) || *c == '\\')
+        .map(|(i, _)| i);
+    let mut part_at = None;
+    let mut i = 0;
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            part_at = Some(i);
+            break;
+        }
+        i += part.len() + 1;
+    }
+    66 + match (char_at, part_at) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b).unwrap_or(0),
+    }
+}
+
 /// The first two paths of `paths`, or of the folders that hold them, that
 /// differ and are equal once case folded (`to_lowercase` of the whole
 /// path): on a disk that folds case one would take the other's place.
@@ -547,17 +583,11 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
     };
     let mut named: Vec<&str> = Vec::new();
     for line in body.split('\n') {
-        // A line that begins with a digest shows what follows it, where
-        // the fault then lies.
-        let malformed = || match line.get(..64).filter(|s| super::is_hex(s, 64)) {
-            Some(_) => format!(
-                "{INDEX} holds a line that is not sha256sum's after its digest: {}",
-                shown(&line[64..], false)
-            ),
-            None => format!(
+        let malformed = || {
+            format!(
                 "{INDEX} holds a line that is not sha256sum's: {}",
-                shown(line, false)
-            ),
+                quoted(line, Keep::Near(fault_at(line)))
+            )
         };
         let (sum, path) = line.split_at_checked(64).ok_or_else(malformed)?;
         let path = path.strip_prefix("  ").ok_or_else(malformed)?;

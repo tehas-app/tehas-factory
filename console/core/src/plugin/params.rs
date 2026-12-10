@@ -78,7 +78,7 @@ fn walk(s: &Value, at: &str, depth: usize, out: &mut Vec<String>) {
     let here = if at.is_empty() {
         "the top level".to_string()
     } else {
-        super::shown(at, false)
+        super::quoted(at, super::Keep::Tail)
     };
     if depth > DEPTH_MAX {
         out.push(format!("{here}: nested deeper than {DEPTH_MAX}"));
@@ -378,8 +378,9 @@ mod tests {
         assert_eq!(rules(&nest(DEPTH_MAX)), Vec::<String>::new());
         assert_eq!(
             rules(&nest(DEPTH_MAX + 1)),
-            // Over 48 characters, the path is shown quoted and cut.
-            ["\"properties.a.properties.a.properties.a.properti…\": nested deeper than 6"]
+            // Over 48 characters, the path is shown quoted and cut to
+            // keep its end, the key at fault.
+            ["\"…erties.a.properties.a.properties.a.properties.a\": nested deeper than 6"]
         );
         let mut items = json!({"type": "object"});
         for _ in 0..DEPTH_MAX {
@@ -553,6 +554,20 @@ mod tests {
         assert_eq!(
             check(&pad(fits + 1), &open),
             Err("the arguments are over 2048 bytes".to_string())
+        );
+    }
+
+    /// A path cut to the bound keeps its tail, the key at fault.
+    #[test]
+    fn a_long_path_keeps_the_key_at_fault() {
+        let mut s = json!({"type": "object"});
+        for k in ["zz", "b", "a", "a", "a", "a"] {
+            s = json!({"type": "object", "properties": {k: s}});
+        }
+        let why = rules(&s);
+        assert!(
+            why.len() == 1 && why[0].contains("properties.zz\": nested deeper"),
+            "{why:?}"
         );
     }
 }

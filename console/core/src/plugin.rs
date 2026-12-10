@@ -39,27 +39,63 @@ const SHOWN_MAX: usize = 48;
 
 /// Text from a file or a caller as a refusal shows it: as it is when it
 /// has passed its field's own grammar (`plain`) and is at most
-/// [`SHOWN_MAX`] characters, else quoted as [`cut`] prints it, so a broken
-/// or hostile value cannot shape the reason. The manifest reader, the
-/// vouched set and the annex package reader all show text with it.
+/// [`SHOWN_MAX`] characters, else quoted as [`cut`] prints its start, so a
+/// broken or hostile value cannot shape the reason. The manifest reader,
+/// the vouched set and the annex package reader all show text with it.
 fn shown(text: &str, plain: bool) -> String {
     if plain && text.chars().count() <= SHOWN_MAX {
         return text.to_string();
     }
-    format!("\"{}\"", cut(text))
+    quoted(text, Keep::Head)
 }
 
+/// `text` quoted, as [`cut`] prints the part `keep` names.
+fn quoted(text: &str, keep: Keep) -> String {
+    format!("\"{}\"", cut(text, keep))
+}
+
+/// The part of a text a cut keeps.
+#[derive(Clone, Copy)]
+enum Keep {
+    Head,
+    /// The end, where the key or the entry at fault is in a path.
+    Tail,
+    /// From a few characters before the byte offset given, where a fault
+    /// lies.
+    Near(usize),
+}
+
+/// How many characters [`Keep::Near`] keeps before the fault.
+const BEFORE: usize = 16;
+
 /// `text` as it prints between quotes: every character that does not print
-/// escaped, cut so that at most [`SHOWN_MAX`] characters print, the last
-/// of them `…` when it is cut. The annex walk of the update holds a copy
-/// of this rule.
-fn cut(text: &str) -> String {
-    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
-    let mut out = pieces.concat();
-    if over {
-        out.push('…');
+/// escaped, cut to the part `keep` names so that at most [`SHOWN_MAX`]
+/// characters print, a `…` standing for each end cut away. The annex walk
+/// of the update holds a copy of this rule for the head and the tail.
+fn cut(text: &str, keep: Keep) -> String {
+    match keep {
+        Keep::Head => {
+            let (pieces, over) = fit(text.chars(), SHOWN_MAX);
+            pieces.concat() + if over { "…" } else { "" }
+        }
+        Keep::Tail => {
+            let (mut pieces, over) = fit(text.chars().rev(), SHOWN_MAX);
+            pieces.reverse();
+            String::from(if over { "…" } else { "" }) + &pieces.concat()
+        }
+        Keep::Near(at) => {
+            let from = text[..at]
+                .char_indices()
+                .rev()
+                .nth(BEFORE - 1)
+                .map_or(0, |(i, _)| i);
+            if from == 0 {
+                return cut(text, Keep::Head);
+            }
+            let (pieces, over) = fit(text[from..].chars(), SHOWN_MAX - 1);
+            format!("…{}{}", pieces.concat(), if over { "…" } else { "" })
+        }
     }
-    out
 }
 
 /// The printed form of each of `chars` while they fit in `room`, and
@@ -1164,6 +1200,34 @@ mod tests {
                 got.push(format!("{}: {inner} characters, {s}", t.escape_debug()));
             }
         }
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// Paths cut to keep their end, and how each prints between its
+    /// quotes: the same table the annex walk holds against its copy.
+    fn tail_cases() -> Vec<(String, String)> {
+        let n = |s: &str, k: usize| s.repeat(k);
+        vec![
+            ("dist/a.js".into(), "dist/a.js".into()),
+            (
+                format!("{}/x.js", n("a", 60)),
+                format!("…{}/x.js", n("a", 42)),
+            ),
+            (
+                format!("{}x.js", n("\u{202e}", 60)),
+                format!("…{}x.js", n(r"\u{202e}", 5)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_copied_path_keeps_its_end_as_the_annex_walk_keeps_it() {
+        let got: Vec<String> = tail_cases()
+            .into_iter()
+            .map(|(t, want)| (quoted(&t, Keep::Tail), format!("\"{want}\"")))
+            .filter(|(got, want)| got != want)
+            .map(|(got, want)| format!("{got}, not {want}"))
+            .collect();
         assert!(got.is_empty(), "{got:#?}");
     }
 }

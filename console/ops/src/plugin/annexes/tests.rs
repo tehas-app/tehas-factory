@@ -911,3 +911,29 @@ fn a_zero_width_character_in_a_name_is_shown_escaped() {
         d.lines
     );
 }
+
+#[test]
+fn a_long_path_keeps_the_entry_at_fault() {
+    let long = "a".repeat(255);
+    let mut got = Vec::new();
+    let instance = world("annexes-long-tail");
+    let x = at(&instance, &format!("obeya/plugin/panel/dist/{long}/x.js"));
+    file(&x, b"more\n");
+    chmod(x.parent().unwrap(), 0o755);
+    chmod(&x, 0o666);
+    let why = reasons(&instance);
+    if !why.iter().any(|e| e.contains("x.js\" is writable")) {
+        got.push(format!("writable: {why:?}"));
+    }
+    let instance = world("annexes-long-tail");
+    let y = at(&instance, &format!("obeya/plugin/panel/dist/{long}/y.js"));
+    file(&at(&instance, "obeya/plugin/panel/dist/z.js"), b"more\n");
+    fs::create_dir_all(y.parent().unwrap()).unwrap();
+    chmod(y.parent().unwrap(), 0o755);
+    symlink(at(&instance, "obeya/plugin/panel/dist/z.js"), &y).unwrap();
+    let why = reasons(&instance);
+    if !why.iter().any(|e| e.contains("y.js\" is a symbolic link")) {
+        got.push(format!("link: {why:?}"));
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}

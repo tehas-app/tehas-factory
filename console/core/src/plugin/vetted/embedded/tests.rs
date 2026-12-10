@@ -1192,10 +1192,8 @@ fn malformed(line: &str) -> String {
 fn a_malformed_index_line_shows_where_its_fault_lies() {
     let sum = sha256_hex(b"x");
     let why = malformed(&format!("{sum}  dist/a\u{1b}[2Jb.js"));
-    assert!(
-        why.contains(r#""  dist/a\u{1b}[2Jb.js""#) && !why.contains('\u{1b}'),
-        "{why:?}"
-    );
+    let near = format!(r#""…{}  dist/a\u{{1b}}[2Jb.js""#, &sum[56..]);
+    assert!(why.contains(&near) && !why.contains('\u{1b}'), "{why:?}");
     let why = malformed(&format!("{sum}  dist/{}\u{1b}", "a".repeat(100_000)));
     assert!(why.chars().count() < 200, "{} characters", why.len());
 }
@@ -1230,6 +1228,30 @@ fn a_path_that_escapes_long_is_cut_by_its_printed_length() {
                 got.push(format!("{what}: {} characters, {e}", e.chars().count()))
             }
             Some(_) => {}
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}
+
+#[test]
+fn a_malformed_index_line_shows_its_first_fault() {
+    let sum = sha256_hex(b"x");
+    let a = "a".repeat(100);
+    let mut got = Vec::new();
+    for (what, line, fault) in [
+        (
+            "a control character",
+            format!("{sum}  dist/{a}\u{1b}x"),
+            r"\u{1b}x",
+        ),
+        ("a .. part", format!("{sum}  dist/{a}/../x"), "/../x"),
+        ("a backslash", format!("{sum}  dist/{a}\\x"), r"\\x"),
+        ("one space", format!("{sum} dist/{a}"), " dist/"),
+        ("an empty part", format!("{sum}  dist/{a}//x"), "//x"),
+    ] {
+        let why = malformed(&line);
+        if !why.contains(fault) || why.chars().count() >= 200 {
+            got.push(format!("{what}: {why}"));
         }
     }
     assert!(got.is_empty(), "{got:#?}");
