@@ -14,7 +14,7 @@
     "features": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}},
     "flags": {
       "type": "object",
-      "required": [],
+      "required": ["plugins", "adapter"],
       "additionalProperties": false,
       "properties": {
         "lean": {"type": "boolean"},
