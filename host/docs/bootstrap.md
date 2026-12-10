@@ -41,7 +41,7 @@ sudo git clone <the platform repository> /opt/tehas   # root's own copy: see bel
 cd /opt/tehas
 sudo ./bootstrap.sh root boss     # 1. as root, naming the tehas user; runs step 2 as boss too
 sudo ./bootstrap.sh slice         # only if step 1 could not install the slice, or it changed
-sudo ./bootstrap.sh plugins boss  # after the first install.sh: the plugin users and units of boss's instance
+sudo ./bootstrap.sh plugins boss --repo <owner/name>  # after the first install.sh: the plugin users and units of boss's instance
 sudo ./bootstrap.sh dev boss alice   # optional: let the account alice type "tehas dev"
 sudo ./bootstrap.sh clock         # optional, for a host that is a VM: see below
 ```
@@ -109,10 +109,12 @@ umask, is. `--root-only` stops before step 2, for running it by hand later.
 Before step 2 it runs the `plugins` part below for the user's instance, and
 it checks that part whole before it installs the first package, so a part
 that would stop stops the run before anything is changed. It checks it again
-just before it makes it, after the slice. `--move <id> <path>` is the
-`plugins` part's.
+just before it makes it, after the slice. `--repo <owner/name>` and
+`--move <id> <path>` are the `plugins` part's: without `--repo`, `root`
+keeps the repository the installed unit carries, and stops where there is
+none, as `plugins` does.
 
-### `plugins <user> [--move <id> <path>]`
+### `plugins <user> [--repo <owner/name>] [--move <id> <path>]`
 
 The system users and units that run plugins for the instance of `<user>`,
 apart from that user. `root` runs it too; run it alone after the first
@@ -147,6 +149,30 @@ From then on the record counts, not the hash. For each instance it makes:
   adapter host and the operator, and start the fetch-only run, as one full
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
   them through it.
+
+`--repo` names the instance's repository, the `TEHAS_REPO` of its
+settings, which root does not read. The adapter host's unit carries it as
+`Environment=TEHAS_REPO=<owner/name>`: the host serves a route table's calls
+for that repository only, and holds the adapter when a table is installed and
+the unit gives it none. The value is held to `owner/name` before anything is
+written: one slash, and each side one or more ASCII letters, digits,
+dots, dashes and underscores, the rule the host and the settings hold
+`TEHAS_REPO` to. Any other value, such as one with a space, a newline, a
+quote, a `$`, a `%`, a `;`, a backslash or a second slash, stops the run and
+changes nothing. Without `--repo`, a run keeps the repository the
+instance's installed `tehas-ad-<id>.service` already carries, so only the
+first run, and the first after the change that brought `--repo`, needs it.
+Root reads that unit only when it is a regular file, not a link, owned by
+root and not writable by its group or others; it takes only its one
+`Environment=TEHAS_REPO=` line and holds the value to the same `owner/name`
+rule. A unit in any other state, or with no such line, more than one or a
+value of another shape, gives no repository, and the run stops before any
+change, names the command with `--repo` and says which of these it met. A
+`--repo` given wins over the unit. A user with no instance yet needs none.
+After the first install, `install.sh` prints the command with the
+instance's `TEHAS_REPO` filled in. A renamed repository means running
+`plugins` again with the new name; the unit is written again and restarted
+if it runs.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
