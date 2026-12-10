@@ -10,18 +10,25 @@
   The optional call `eval?.()` is refused too, and the answer says it is
   an indirect eval refused for caution. The loader refuses each of these
   reaches as well, in the module it compiles, with the parse's reason,
-  and so it does a dynamic `import()` whose argument is no string
-  literal, which the parse already refused: before, such a module loaded
-  and could call an interface of the world its list did not name.
+  and so it does a dynamic `import()` whose argument names no
+  specifier, anything but a string literal or a template literal with no
+  substitution, which the parse already refused: before, such a module
+  loaded and could call an interface of the world its list did not name.
 - The loader now takes code compiled from strings away before a plugin's
   module runs: the `Function` constructor, the async, generator and async
   generator function constructors, reached as globals or as the
   `constructor` of any function, and `eval` each throw "code compiled
   from a string at run time, which the engine refuses", and a plugin
-  cannot put them back. Only those slots change: `Function.prototype` is
-  the realm's own, so every function is still an `instanceof Function`,
-  and `call`, `apply`, `bind` and `toString` of `Function.prototype` work
-  as before. Before, a plugin could build a string that the
+  cannot put them back. Each is replaced by a function of its own with
+  the name and the length of the one it replaces, and the prototype of
+  the constructor it replaces, so `instanceof` each kind of function, a
+  function's `constructor.name`, and `Function.prototype` with its
+  `call`, `apply`, `bind` and `toString` answer as before. Two things
+  change for code that compiles no string: the slots take no write, so
+  in strict code an assignment to a function's `constructor`, or to
+  `Function` or `eval`, throws a `TypeError`; and `toString` of those
+  constructors and of `eval` gives the text of the function that throws.
+  Before, a plugin could build a string that the
   engine's own `import()` compiled into a reach of any interface of the
   world, which the parse's list did not name. The host's check of each
   call against the plugin's grants stood behind it then and still does.
@@ -83,7 +90,9 @@
     arrow functions, their defaults and patterns among them.
     StarlingMonkey reads an arrow's parameters twice, so each level
     doubled what the load cost: 19 levels of `(a=`, 160 bytes, trapped
-    the instance, and 18 left 114 MiB of the 128 MiB a run is given;
+    the instance, and 18 left 114 MiB of the 128 MiB a run is given; at
+    2 levels, within every cap, the shapes measured highest left up to
+    93 MiB;
   - a number literal of more than 1024 UTF-16 code units, in any base, a
     BigInt or not;
   - in module form, a hashbang line at its start, which the loader's
@@ -101,19 +110,25 @@
   times. A `let` of many names no longer takes the parser a time that
   grows with the square of the names.
 - A plugin file is also refused, in the same way, when it holds more
-  than 8192 declared names, more than 18432 identifier tokens or more
-  than 8192 statements. Declared names are every name a scope declares,
+  than 8192 declared names, more than 18432 identifier tokens, more
+  than 8192 statements or more than 2048 elements. Declared names are
+  every name a scope declares,
   each name of a function or class expression and each specifier of an
   export list, in every scope; a `var` counts once in each scope from its
   block out to its function or the module, so names times depth is
   bounded too. Identifier tokens are the tokens the
   parser reads as a name or a private name, keywords used as property
   names, as in `.catch` or `.default`, among them. Statements are every
-  statement and declaration, in every scope. Without these caps the load
+  statement and declaration, in every scope. Elements are each class,
+  each element of a class (a field, a method, an accessor, a static
+  block), each element of an array pattern, holes among them, and each
+  spread or rest element. Without these caps the load
   of a module of about a MiB of declared names, or of uses of them, went
   past the 128 MiB the operator gives a run, and so did a `var` of 8191
-  names 62 blocks deep. The largest admitted real files measured hold
-  3858 names, 17776 identifier tokens and 5241 statements, so the cap on
+  names 62 blocks deep, 127 classes of 256 numeric fields in the default
+  of one arrow (140 MiB) and an array pattern of 65517 holes (183 MiB).
+  The largest admitted real files measured hold 3858 names, 17776
+  identifier tokens, 5241 statements and 871 elements, so the cap on
   identifier tokens sits close over the
   largest real file. A refused file, a vendored library among them, is
   the `unnamed-import` error whose message names the cap it passed. A
@@ -141,10 +156,15 @@
   A second load after a script replaced `JSON.stringify` or methods of
   strings and arrays is refused with nothing reached, and a script that
   writes `Function` is refused. After a load, functions are instances
-  of `Function` and the methods of `Function.prototype` work, and a
+  of `Function` and the methods of `Function.prototype` work, a
   module that compiles no string leaves what it leaves where nothing is
-  sealed. An `import()` whose argument is no string literal is refused
-  by both faces with one reason, before any call of the world. Both
+  sealed, `instanceof` each of the four function constructors, the
+  constructor's name and co's `isGeneratorFunction` answer for each kind
+  of function as where nothing is sealed, and in strict code an
+  assignment to a function's `constructor` throws a `TypeError`. An
+  `import()` of a world interface through a concatenation, a join, a
+  template with a substitution or a variable is refused by both faces
+  with one reason, before any call of the world. Both
   faces answer within a fixed
   bound a module of about a MiB with 8191 import declarations, a regular
   expression of 130001 alternatives that each name one group, refused,
@@ -158,10 +178,16 @@
   each face to the 128 MiB the operator gives a run, and load the five
   modules of names and their uses measured highest, one of them filled
   to the cap of identifier tokens and one a `var` 62 blocks deep at the
-  caps, and 16300 class expressions in the defaults of two nested
-  arrows, at the cap of arrows, three times each,
-  each time on an engine of its own; the highest measured is about
-  115 MiB. In StarlingMonkey the loader refuses every
+  caps, and five modules at the cap of elements, filled with literals
+  to the cap of tokens, at the top, in arrows and in arrows the module
+  calls, three times each,
+  each time on an engine of its own; the highest a law measured is
+  113 MiB, and the highest any measured source within the caps left is
+  115 MiB. 16300 class expressions in the defaults of two nested
+  arrows are now refused at the 2049th class. The build holds a table
+  of every node type the pinned parser makes, with the cap that counts
+  it or the most memory measured for as many of it as the caps admit,
+  and fails where the parser makes a type the table does not list. In StarlingMonkey the loader refuses every
   property escape today, where the parse reads them. A failed law no
   longer leaves its temporary copy of the engine behind (#4481).
 
@@ -173,8 +199,11 @@ file, or trim what it bundles, until it fits; a raise of a cap goes with
 tehas-app/tehas-factory#4537. A plugin that builds code from a string
 at run time, with `Function`, `eval` or the like, now fails where it
 does so: ship that code as written in the module instead. A plugin
-whose module calls `import()` with anything but a string literal, which
-the vetting already refused, now fails to load too: write each
-specifier as a string literal. Code that never compiles a string runs
-as before: `Function.prototype`, `instanceof Function` and the methods
-of functions are unchanged.
+whose module calls `import()` with anything but a string literal or a
+template literal with no substitution, which the vetting already
+refused, now fails to load too: write each specifier as a string
+literal. Code that never compiles a string runs as before, with two
+changes: in strict code an assignment to a function's `constructor`,
+or to `Function` or `eval`, now throws a `TypeError`, because those
+slots are locked; and `toString` of the function constructors and of
+`eval` gives the text of the function that throws.
