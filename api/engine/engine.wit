@@ -121,7 +121,7 @@ interface parse {
   ///   compiling what they hold costs: 19 levels of defaults trapped the
   ///   instance in the load, 18 left 114 MiB, and at 3 levels 16300 class
   ///   expressions in the defaults left up to 114 MiB; at 2 levels,
-  ///   within every cap, the shapes measured highest left up to 93 MiB;
+  ///   within every cap, the shapes measured highest left up to 125 MiB;
   /// - a number literal of more than 1024 UTF-16 code units, in any base,
   ///   a BigInt or not, at the literal;
   /// - more than 8192 declared names, at the name that passes the cap:

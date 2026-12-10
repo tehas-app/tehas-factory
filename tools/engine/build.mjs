@@ -515,7 +515,7 @@ const $CLASS_WEIGHT = 5;
 // of \`(a=\` around \`0\` and as many \`)=>0\` trapped the instance, and
 // 18 left 114 MiB. At 3, 16300 class expressions in the defaults left
 // up to 114 MiB, at 2 up to 80, before $MAX_ELEMENTS refused them. At 2,
-// within every cap, the shapes measured highest left up to 93 MiB. Real
+// within every cap, the shapes measured highest left up to 125 MiB. Real
 // code nests at most 2 deep.
 const $MAX_ARROW_DEPTH = 2;
 // The longest number literal, in UTF-16 code units, any base, BigInt or
