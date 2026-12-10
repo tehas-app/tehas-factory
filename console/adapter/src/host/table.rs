@@ -408,13 +408,29 @@ fn locator(key: &str) -> bool {
     matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
 }
 
+/// Whether a query key is named like a repository's or an account's
+/// locator: a `locator`, or a name that starts `owner`, `org`, `user`,
+/// `login` or `account`.
+fn account_key(key: &str) -> bool {
+    let bare = bare(key);
+    locator(key)
+        || ["owner", "org", "user", "login", "account"]
+            .iter()
+            .any(|p| bare.starts_with(p))
+}
+
 /// Why route `r`, of any kind, can name a repository other than the
 /// instance's, `repository` (10.3: the repository is the host's), or Ok.
 /// A locator variable whose source is not the instance is refused, `name`
 /// where it can name the repository: on a persisted route, or on a path
 /// that carries an owner and no repo, where a label's name is not one.
 /// On a path under `/repos/`, the owner and the repository segments are
-/// each the instance's own literal or a variable the instance fills.
+/// each the instance's own literal or a variable the instance fills. A
+/// path under `/repositories/` finds a repository by an id the host cannot
+/// hold to the instance's, so it is refused; under `/users/`, `/orgs/` or
+/// `/organizations/` the account is the instance's owner, and under
+/// `/user/` no id finds an account. A query key named for a repository or
+/// an account (`account_key`) is refused: the adapter gives its value.
 fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
     let path = r.path.as_deref().unwrap_or_default();
     let segments: Vec<&str> = path.split('/').collect();
@@ -443,6 +459,11 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
             v.name
         ));
     }
+    if let Some((k, _)) = r.keys.iter().find(|(k, _)| account_key(k)) {
+        return Err(format!(
+            "{k}: a query key that names a repository or an account, and a route names the instance's repository alone"
+        ));
+    }
     let Some(first) = segments.get(1) else {
         return Ok(());
     };
@@ -451,10 +472,27 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
             "{path}: a path's first segment is plain, so the instance's repository is all it can name"
         ));
     }
-    if !first.eq_ignore_ascii_case("repos") {
-        return Ok(());
-    }
     let own: Vec<&str> = repository.map(|r| r.split('/').collect()).unwrap_or_default();
+    let lower = first.to_ascii_lowercase();
+    if lower != "repos" {
+        let account = segments
+            .get(2)
+            .map(|a| (a.strip_prefix('{').and_then(|v| v.strip_suffix('}')), *a));
+        let held = match (lower.as_str(), account) {
+            ("repositories", _) => false,
+            ("users" | "orgs" | "organizations" | "user", None) => true,
+            ("users" | "orgs" | "organizations" | "user", Some((Some(var), _))) => instance(var),
+            ("users" | "orgs" | "organizations", Some((None, a))) => own.first() == Some(&a),
+            ("user", Some((None, a))) => !a.chars().all(|c| c.is_ascii_digit()),
+            _ => true,
+        };
+        return match held {
+            true => Ok(()),
+            false => Err(format!(
+                "{path}: a path that finds a repository by its id or an account, which the host cannot hold to the instance's repository"
+            )),
+        };
+    }
     for (k, segment) in segments.iter().skip(2).take(2).enumerate() {
         let held = match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             Some(var) => instance(var),
