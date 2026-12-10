@@ -47,7 +47,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
-use tehas_adapter_api::http::grant::{Call, Credential, Grant, Limits, Origin};
+use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
@@ -59,6 +59,8 @@ use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::config::Config;
 use crate::peer;
+
+include!("host/table.rs");
 
 /// The linear memory of one instance of the adapter, all of its memories
 /// together (10.9): a component growing past it is refused the growth,
@@ -614,6 +616,9 @@ pub mod sent_tests;
 
 #[cfg(test)]
 mod deadline_tests;
+
+#[cfg(test)]
+mod table_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,379 @@
+// The route table of the installed adapter (#4569), read into what the
+// gate begins each port call with. Included by host.rs, so every item here
+// stays private to the host.
+//
+// The host parses neither file itself: core's `read_adapter` runs
+// vetting's checks on `dist/routes.json` and `dist/operations.json` and
+// gives them back as data. Each persisted operation is made with the
+// sha256 the factory's own corpus gives its name, never the plugin's: an
+// operation the corpus does not name, or a text that is not of the
+// corpus's sha256, refuses the table. So does every route the gate's
+// rules refuse, checked here as each port method's call and each route a
+// method names none of, so a table is refused at load and never at a
+// call.
+
+use std::collections::BTreeMap;
+
+use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
+use tehas_core::plugin::dist::{self, operations, routes};
+
+/// The factory's corpus of the GitHub adapter's documents, compiled in:
+/// the sha256 of each persisted operation, by its name.
+const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
+
+/// The cap of a persisted operation's body: the schema states none, so
+/// the host sets it.
+const PERSISTED_BODY: u32 = 20480;
+
+/// Where a variable of a route takes its value at a port call's entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fill {
+    /// Fixed when the table was loaded: the instance's, or the adapter's.
+    Loaded,
+    /// The port call's argument of the variable's name; `null` where the
+    /// table's ty takes a null.
+    Argument { null: bool },
+    /// The port call's list argument of the variable's name.
+    Arguments,
+    /// The port call's typed intent, its field of the variable's name.
+    Intent,
+}
+
+/// One route of the table as the gate takes it, its variables filled by
+/// `fills` at each call.
+#[derive(Clone, Debug)]
+struct Planned {
+    operation: String,
+    route: Route,
+    fills: Vec<Fill>,
+}
+
+/// One port method of the table.
+#[derive(Clone, Debug)]
+struct Routed {
+    credential: Credential,
+    writes: u32,
+    routes: Vec<Planned>,
+}
+
+/// The installed adapter's table, loaded: the origins the gate is granted,
+/// the instance's repository, and each port method's routes.
+#[derive(Clone, Debug)]
+struct Table {
+    origins: Vec<Origin>,
+    repository: Option<String>,
+    methods: BTreeMap<String, Routed>,
+}
+
+impl Table {
+    /// The table of `routes` and `operations`, the files of the installed
+    /// adapter, for the instance whose repository, `owner/name`, is
+    /// `repository`, or why it is refused. `routes_sha256` is the routes
+    /// hash of the signed vetted entry, where the host has the entry.
+    fn load(
+        routes: &[u8],
+        operations: Option<&[u8]>,
+        routes_sha256: Option<&str>,
+        repository: Option<&str>,
+    ) -> Result<Table, String> {
+        if let Some(vetted) = routes_sha256 {
+            if tehas_core::sum::sha256_hex(routes) != vetted {
+                return Err(format!(
+                    "{}: not the route table of the vetted entry's sha256",
+                    routes::ROUTES
+                ));
+            }
+        }
+        let read = dist::read_adapter(routes, operations)?;
+        let corpus = operations::read(CORPUS)
+            .map_err(|why| format!("the host's corpus does not read: {why}"))?;
+        let mut made: BTreeMap<String, Operation> = BTreeMap::new();
+        for o in read.operations.iter().flat_map(|l| &l.operations) {
+            let Some(held) = corpus.operations.iter().find(|c| c.name == o.name) else {
+                return Err(format!(
+                    "{}: {}: an operation the host's corpus does not name",
+                    operations::OPERATIONS,
+                    o.name
+                ));
+            };
+            let op = Operation::new(&o.name, kind_of(o.op_type), &held.sha256, &o.text)
+                .map_err(|why| format!("{}: {why}", operations::OPERATIONS))?;
+            made.insert(o.name.clone(), op);
+        }
+        let mut planned = Vec::new();
+        for r in &read.routes.routes {
+            let p = planned_of(r, &made, repository)
+                .map_err(|why| format!("{}: {}: {why}", routes::ROUTES, r.operation))?;
+            planned.extend(p);
+        }
+        let mut origins = Vec::new();
+        for o in &read.routes.origins {
+            let on: Vec<&Planned> = planned.iter().filter(|p| p.route.origin == o.id).collect();
+            let mut methods: Vec<&str> = Vec::new();
+            for p in &on {
+                if !methods.contains(&p.route.method.as_str()) {
+                    methods.push(&p.route.method);
+                }
+            }
+            if methods.is_empty() {
+                continue;
+            }
+            let body = if on.iter().any(|p| p.route.body.is_some()) {
+                Body::Bounded(PERSISTED_BODY)
+            } else {
+                Body::None
+            };
+            let url = format!("https://{}", o.host);
+            let credential = o.credential != routes::Credential::None;
+            origins.push(
+                Origin::new(&o.id, &url, credential, &methods, body)
+                    .map_err(|why| format!("{}: {why}", routes::ROUTES))?,
+            );
+        }
+        let grant = Grant::new(origins.clone(), &[], &[])?;
+        let mut methods = BTreeMap::new();
+        for (name, m) in read.routes.methods.iter().flatten() {
+            let routes: Vec<Planned> = planned
+                .iter()
+                .filter(|p| m.operations.contains(&p.operation))
+                .cloned()
+                .collect();
+            let routed = Routed {
+                credential: credential_of(m.credential),
+                writes: m.writes,
+                routes,
+            };
+            whole(name, &routed)
+                .check(&grant)
+                .map_err(|why| format!("{}: {why}", routes::ROUTES))?;
+            methods.insert(name.to_string(), routed);
+        }
+        // A route no method names is held to the same rules, as a call of
+        // its own.
+        for p in &planned {
+            let named = methods
+                .values()
+                .any(|m| m.routes.iter().any(|q| q.operation == p.operation));
+            if named {
+                continue;
+            }
+            let alone = Routed {
+                credential: Credential::None,
+                writes: u32::from(p.route.write),
+                routes: vec![p.clone()],
+            };
+            whole(&p.operation, &alone)
+                .check(&grant)
+                .map_err(|why| format!("{}: {why}", routes::ROUTES))?;
+        }
+        Ok(Table {
+            origins,
+            repository: repository.map(str::to_string),
+            methods,
+        })
+    }
+
+    /// The call port method `method` begins the gate with, each variable
+    /// filled from `args`, the call's typed values by name: one value, or
+    /// none for a null, for an argument or a field of the intent; every
+    /// value for a list. A route whose value the call does not give is
+    /// left out of the call, so its request is refused as one off the
+    /// call's routes. None for a method the table routes nothing of.
+    fn call(&self, method: &str, args: &dyn Fn(&str) -> Option<Vec<String>>) -> Option<Call> {
+        let m = self.methods.get(method)?;
+        let routes = m.routes.iter().filter_map(|p| filled(p, args)).collect();
+        Some(Call {
+            method: method.to_string(),
+            credential: m.credential,
+            routes,
+            writes: m.writes,
+        })
+    }
+}
+
+/// The call of every route of `m`, as loaded, the gate's rules to check.
+fn whole(method: &str, m: &Routed) -> Call {
+    Call {
+        method: method.to_string(),
+        credential: m.credential,
+        routes: m.routes.iter().map(|p| p.route.clone()).collect(),
+        writes: m.writes,
+    }
+}
+
+/// Route `p` with each variable filled from `args`, or None where the
+/// call does not give one of them.
+fn filled(p: &Planned, args: &dyn Fn(&str) -> Option<Vec<String>>) -> Option<Route> {
+    let mut route = p.route.clone();
+    for ((name, var), fill) in route.vars.iter_mut().zip(&p.fills) {
+        *var = match (fill, &*var) {
+            (Fill::Loaded, _) => continue,
+            (Fill::Argument { null }, Var::Argument(ty, _)) => {
+                let mut given = args(name).unwrap_or_default();
+                match (given.pop(), given.is_empty(), null) {
+                    (Some(v), true, _) => Var::Argument(*ty, Some(v)),
+                    (None, _, true) => Var::Argument(*ty, None),
+                    _ => return None,
+                }
+            }
+            (Fill::Arguments, Var::Arguments(ty, _)) => Var::Arguments(*ty, args(name)?),
+            (Fill::Intent, Var::Intent(_)) => match args(name)?.as_slice() {
+                [v] => Var::Intent(v.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+    }
+    Some(route)
+}
+
+fn kind_of(t: operations::OperationType) -> Kind {
+    match t {
+        operations::OperationType::Query => Kind::Query,
+        operations::OperationType::Mutation => Kind::Mutation,
+    }
+}
+
+fn credential_of(c: routes::Credential) -> Credential {
+    match c {
+        routes::Credential::Factory => Credential::Factory,
+        routes::Credential::Person => Credential::Person,
+        routes::Credential::None => Credential::None,
+    }
+}
+
+fn method_of(m: routes::Method) -> &'static str {
+    match m {
+        routes::Method::Get => "GET",
+        routes::Method::Post => "POST",
+        routes::Method::Patch => "PATCH",
+        routes::Method::Put => "PUT",
+        routes::Method::Delete => "DELETE",
+    }
+}
+
+/// The gate's type of a table's ty word, whether it takes a null, and
+/// whether it is a list of values. A list of values that may be null, and
+/// a word the gate has no type of (`id`), are refused.
+fn typed(word: &str) -> Result<(Type, bool, bool), String> {
+    let (bare, null) = match word.strip_suffix('?') {
+        Some(b) => (b, true),
+        None => (word, false),
+    };
+    let (item, list) = match bare.strip_prefix("list(").and_then(|r| r.strip_suffix(')')) {
+        Some(item) => (item, true),
+        None => (bare, false),
+    };
+    let ty = match item {
+        "number" => Type::Number,
+        "bigid" => Type::BigId,
+        "sha" => Type::Sha,
+        "ref" => Type::Ref,
+        "tag" => Type::Tag,
+        "label" => Type::Label,
+        "login" => Type::Login,
+        "datetime" => Type::Datetime,
+        "bool" => Type::Bool,
+        _ => match item
+            .strip_prefix("text(")
+            .and_then(|r| r.strip_suffix(')'))
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            Some(n) => Type::Text(n),
+            None => return Err(format!("the ty {word} has no type of the gate")),
+        },
+    };
+    Ok((ty, null, list))
+}
+
+/// The value of the instance word `name`: the repository's owner for
+/// `owner`, its name for `name` or `repo`.
+fn instance_word(name: &str, repository: Option<&str>) -> Result<String, String> {
+    let Some((owner, repo)) = repository.and_then(|r| r.split_once('/')) else {
+        return Err(format!(
+            "{name} comes from the instance, and the host knows no repository of it"
+        ));
+    };
+    match name {
+        "owner" => Ok(owner.to_string()),
+        "name" | "repo" => Ok(repo.to_string()),
+        _ => Err(format!("the instance gives no {name}")),
+    }
+}
+
+/// The gate's route of table route `r`, its operation made from `made`,
+/// or why there is none. A sink of no method or path makes none: the gate
+/// refuses its request as off the call's routes.
+fn planned_of(
+    r: &routes::Route,
+    made: &BTreeMap<String, Operation>,
+    repository: Option<&str>,
+) -> Result<Option<Planned>, String> {
+    let persisted = r.kind == routes::RouteKind::Graphql;
+    let (Some(method), Some(path)) = (r.method, r.path.as_ref()) else {
+        if r.kind == routes::RouteKind::Sink {
+            return Ok(None);
+        }
+        return Err("a route names its method and its path".to_string());
+    };
+    let method = method_of(method);
+    let mut vars = Vec::new();
+    let mut fills = Vec::new();
+    for v in &r.variables {
+        let (ty, null, list) = typed(&v.ty)?;
+        let (var, fill) = match (v.source, persisted, list) {
+            (routes::Source::Instance, _, false) => (
+                Var::Instance(instance_word(&v.name, repository)?),
+                Fill::Loaded,
+            ),
+            (routes::Source::Argument, true, false) => {
+                (Var::Argument(ty, None), Fill::Argument { null })
+            }
+            (routes::Source::Argument, true, true) => {
+                (Var::Arguments(ty, Vec::new()), Fill::Arguments)
+            }
+            // On a route of no persisted operation the adapter gives the
+            // value, held to its type: the gate fills no call's argument
+            // there.
+            (routes::Source::Argument, false, false) => (Var::Adapter(ty), Fill::Loaded),
+            (routes::Source::Intent, _, false) => (Var::Intent(String::new()), Fill::Intent),
+            (_, _, true) => return Err(format!("{}: a list the gate cannot fill", v.name)),
+        };
+        vars.push((v.name.clone(), var));
+        fills.push(fill);
+    }
+    let mut query = Vec::new();
+    for (k, ty) in &r.keys {
+        match typed(ty)? {
+            (ty, _, false) => query.push((k.clone(), ty)),
+            _ => return Err(format!("{k}: a query key of a list")),
+        }
+    }
+    let op = if persisted {
+        let Some(op) = made.get(&r.operation) else {
+            return Err("an operation of no persisted text".to_string());
+        };
+        Some(op.clone())
+    } else {
+        None
+    };
+    let write = match &op {
+        Some(_) => r.op_type == Some(operations::OperationType::Mutation),
+        None => method != "GET",
+    };
+    Ok(Some(Planned {
+        operation: r.operation.clone(),
+        route: Route {
+            origin: r.origin.clone(),
+            method: method.to_string(),
+            path: path.clone(),
+            vars,
+            query,
+            body: persisted.then_some(PERSISTED_BODY),
+            write,
+            idempotent: !write || matches!(method, "PUT" | "DELETE"),
+            persisted: op,
+        },
+        fills,
+    }))
+}
