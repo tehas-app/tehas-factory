@@ -18,6 +18,8 @@
 //! tests' other hooks. A release never reads it, and the load refuses the
 //! variable in instance.env and in ~/.config/tehas/env.
 
+use std::path::Path;
+
 use crate::settings::rules::switch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +193,24 @@ pub fn gh_stub_in(get: &dyn Fn(&str) -> String) -> bool {
 /// `tested` is whether this build reads [`TEST_VAR`].
 fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
     tested && !get(GH_STUB_VAR).trim().is_empty()
+}
+
+/// The variable the operator names the adapter host's socket directory in.
+/// The adapter API reads the same name as its `operator::SOCK_DIR`; the
+/// dispatcher's tests hold the two equal.
+pub const ADAPTER_SOCK_VAR: &str = "TEHAS_ADAPTER_SOCK_DIR";
+
+/// Whether a caller takes the adapter host rather than reading GitHub
+/// directly: not under the gh stub, the adapter on so that install.sh
+/// installs its program, that program in `home`'s libexec, and
+/// [`ADAPTER_SOCK_VAR`] present in `lookup`. Present but empty counts: the
+/// caller's preflight then stops with 78. Only unset is direct.
+pub fn adapter_host_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
+    let get = |name: &str| lookup(name).unwrap_or_default();
+    !gh_stub_in(&get)
+        && installs_in(&get).0.contains(&"tehas-adapter")
+        && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
+        && lookup(ADAPTER_SOCK_VAR).is_some()
 }
 
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
@@ -875,6 +895,55 @@ mod tests {
         // Naming only the upstream adds nothing to what the adapter installs.
         let upstream = vars(&[(TEST_VAR, "adapter-upstream")]);
         assert_eq!(installs_in(&upstream), installs_in(&vars(&[])));
+    }
+
+    #[test]
+    fn the_adapter_host_is_taken_only_installed_and_with_its_socket_directory_named() {
+        let home = std::env::temp_dir().join(format!("fe-{}-home", std::process::id()));
+        std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
+        std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
+        let bare = std::env::temp_dir().join(format!("fe-{}-bare", std::process::id()));
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        // (variables, home, taken). Set but empty is taken: the caller's
+        // preflight stops on it. Only unset is direct.
+        type Row<'a> = (
+            &'static [(&'static str, &'static str)],
+            Option<&'a Path>,
+            bool,
+        );
+        let cases: &[Row] = &[
+            (
+                &[(GH_STUB_VAR, "1"), (ADAPTER_SOCK_VAR, "/run/x")],
+                Some(&home),
+                false,
+            ),
+            (&[(ADAPTER_SOCK_VAR, "/run/x")], Some(&bare), false),
+            (&[(ADAPTER_SOCK_VAR, "/run/x")], None, false),
+            (&[], Some(&home), false),
+            (
+                &[(ADAPTER_SOCK_VAR, "/run/x"), ("TEHAS_ADAPTER", "on")],
+                Some(&home),
+                false,
+            ),
+            (&[(ADAPTER_SOCK_VAR, "/run/x")], Some(&home), true),
+            (&[(ADAPTER_SOCK_VAR, "")], Some(&home), true),
+            (&[(ADAPTER_SOCK_VAR, " ")], Some(&home), true),
+        ];
+        for (pairs, at, want) in cases {
+            assert_eq!(
+                adapter_host_in(&lookup(pairs), *at),
+                *want,
+                "{pairs:?} {at:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.

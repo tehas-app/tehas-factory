@@ -308,6 +308,20 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
     assert_eq!(site.ticket_writes(&full(), C).err(), Some(unreached));
     let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None);
     assert!(down.err().is_some_and(|d| d.why.contains(SOCK_DIR)));
+    // Set but empty or blank has its own reason, which names the variable.
+    for blank in ["", " "] {
+        let down = operator::connect_with(
+            &|name| (name == SOCK_DIR).then(|| blank.to_string()),
+            Socket::Dispatch,
+            Ok(None),
+            None,
+        );
+        let why = down.err().expect("a blank directory is down").why;
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
+    }
     // A directory with no host in it is the same.
     let empty = dir();
     assert!(AdapterSite::connect(&empty, Socket::Dispatch, Ok(None)).is_err());

@@ -28,7 +28,12 @@ pub const SOCK_DIR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down> {
     match lookup(SOCK_DIR) {
         Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
-        _ => Err(Down {
+        Some(_) => Err(Down {
+            why: format!(
+                "{SOCK_DIR} is set but empty: name the adapter host's socket directory, or unset it to read GitHub directly"
+            ),
+        }),
+        None => Err(Down {
             why: format!("the operator gave no adapter socket directory ({SOCK_DIR})"),
         }),
     }
