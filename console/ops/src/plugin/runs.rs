@@ -32,18 +32,32 @@ fn view_version_file(view: &Path) -> PathBuf {
 /// The hex digits of a view's version.
 const VERSION_LEN: usize = 16;
 
+/// The most entries and bytes of a refresh's out, as the tar reader takes
+/// it (docs/specs/2026-11-21-plugins-security.md).
+const MADE_ENTRIES: usize = 5000;
+const MADE_BYTES: u64 = 256 << 20;
+
 /// The version of the files of the view at `view` the gate serves, every
 /// regular file whose first segment does not start with `_`: the sha256 of
 /// one line `<path> NUL <sha256 of its bytes> LF` for each, sorted by the
 /// bytes of its path, `/` between segments, its first [`VERSION_LEN`]
-/// lower-case hex digits. A link is not served, so not counted.
+/// lower-case hex digits. A link is not served, so not counted. More than
+/// [`MADE_ENTRIES`] entries or [`MADE_BYTES`] bytes is an error.
 fn digest(view: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let (mut entries, mut left) = (0, MADE_BYTES);
     let mut files = Vec::new();
     let mut todo = vec![(view.to_path_buf(), Vec::new())];
     while let Some((dir, rel)) = todo.pop() {
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
+            entries += 1;
+            if entries > MADE_ENTRIES {
+                return Err(std::io::Error::other(format!(
+                    "the view has more than {MADE_ENTRIES} entries"
+                )));
+            }
             let name = entry.file_name();
             let name = name.as_encoded_bytes();
             if rel.is_empty() && name.starts_with(b"_") {
@@ -58,8 +72,19 @@ fn digest(view: &Path) -> std::io::Result<String> {
             if kind.is_dir() {
                 todo.push((entry.path(), path));
             } else if kind.is_file() {
+                let too_big = || {
+                    std::io::Error::other(format!(
+                        "the view has more than {} MiB",
+                        MADE_BYTES >> 20
+                    ))
+                };
+                if entry.metadata()?.len() > left {
+                    return Err(too_big());
+                }
                 let mut sum = Sha256::new();
-                std::io::copy(&mut std::fs::File::open(entry.path())?, &mut sum)?;
+                let file = std::fs::File::open(entry.path())?;
+                let read = std::io::copy(&mut file.take(left + 1), &mut sum)?;
+                left = left.checked_sub(read).ok_or_else(too_big)?;
                 let hex = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
                 files.push((path, hex));
             }
@@ -86,16 +111,38 @@ fn digest_of(mut files: Vec<(Vec<u8>, String)>) -> String {
 /// The refresh's last step: writes `_tehas/commit` and `_tehas/version`
 /// into `made`, the new view, and renames it to `view/` in place of the
 /// one before. `made` is beside `view/`, on the same file system. Returns
-/// the version.
+/// the version. `made` is the plugin's out: a `_tehas` that is not a
+/// directory, a stamp already in it, or a made over the tar reader's limits
+/// is refused before anything is written.
 pub fn put_view(home: &Path, name: &str, made: &Path, commit: &str) -> std::io::Result<String> {
-    let version = digest(made)?;
     let own = made.join("_tehas");
-    std::fs::create_dir_all(&own)?;
-    if !std::fs::symlink_metadata(&own)?.is_dir() {
-        return Err(std::io::Error::other("_tehas is not a directory"));
+    let there = match std::fs::symlink_metadata(&own) {
+        Ok(m) if !m.is_dir() => return Err(std::io::Error::other("_tehas is not a directory")),
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    for stamp in [view_commit(made), view_version_file(made)] {
+        if there && std::fs::symlink_metadata(&stamp).is_ok() {
+            return Err(std::io::Error::other(format!(
+                "{} is already in the view",
+                stamp.strip_prefix(made).unwrap_or(&stamp).display()
+            )));
+        }
     }
-    std::fs::write(view_commit(made), format!("{commit}\n"))?;
-    std::fs::write(view_version_file(made), format!("{version}\n"))?;
+    let version = digest(made)?;
+    if !there {
+        std::fs::create_dir(&own)?;
+    }
+    let stamp = |at: PathBuf, text: String| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(at)?
+            .write_all(text.as_bytes())
+    };
+    stamp(view_commit(made), format!("{commit}\n"))?;
+    stamp(view_version_file(made), format!("{version}\n"))?;
     let view = view(home, name);
     if std::fs::symlink_metadata(&view).is_ok() {
         let old = view.with_file_name("view.old");
@@ -111,12 +158,30 @@ pub fn put_view(home: &Path, name: &str, made: &Path, commit: &str) -> std::io::
     Ok(version)
 }
 
-/// The version `view/` says, if it says one.
-pub fn view_version(home: &Path, name: &str) -> Option<String> {
+/// At most 64 bytes of the regular file at `at`; a link, a directory or
+/// any other kind reads as none.
+fn stamp_text(at: &Path) -> Option<String> {
     use std::io::Read;
-    let file = std::fs::File::open(view_version_file(&view(home, name))).ok()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    if !std::fs::symlink_metadata(at).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(at)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut text = String::new();
     file.take(64).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// The version `view/` says, if it says one.
+pub fn view_version(home: &Path, name: &str) -> Option<String> {
+    let text = stamp_text(&view_version_file(&view(home, name)))?;
     let v = text.trim_end_matches('\n');
     let hex = v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     (v.len() == VERSION_LEN && hex).then(|| v.to_string())
@@ -124,7 +189,7 @@ pub fn view_version(home: &Path, name: &str) -> Option<String> {
 
 /// The commit `view/` was made at, if it says one.
 pub fn view_made_at(home: &Path, name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(view_commit(&view(home, name))).ok()?;
+    let text = stamp_text(&view_commit(&view(home, name)))?;
     let c = text.trim();
     commit_id(c).then(|| c.to_string())
 }
@@ -275,5 +340,83 @@ mod tests {
         assert_eq!(view_version(&home, "floorplan"), None);
         std::fs::remove_file(view(&home, "floorplan").join("_tehas/version")).unwrap();
         assert_eq!(view_version(&home, "floorplan"), None);
+    }
+
+    /// A home with a view of `<p>1</p>` in place and a file outside it.
+    fn home_with_view(name: &str) -> (tehas_core::testdir::TestDir, PathBuf, PathBuf, String) {
+        let home = tehas_core::testdir::TestDir::new(name);
+        let made = prepare::dir(&home, "floorplan").join("view.made");
+        write(&made, &[("index.html", b"<p>1</p>")]);
+        let v1 = put_view(&home, "floorplan", &made, "c1").unwrap();
+        let outside = home.join("victim.txt");
+        std::fs::write(&outside, "precious\n").unwrap();
+        write(&made, &[("index.html", b"<p>2</p>")]);
+        (home, made, outside, v1)
+    }
+
+    fn view_unchanged(home: &Path, v1: &str) {
+        let read = std::fs::read(view(home, "floorplan").join("index.html")).unwrap();
+        assert_eq!(read, b"<p>1</p>");
+        assert_eq!(view_version(home, "floorplan").as_deref(), Some(v1));
+    }
+
+    #[test]
+    fn a_stamp_already_in_made_is_refused_and_nothing_is_written() {
+        for leaf in ["version", "commit"] {
+            let (home, made, outside, v1) = home_with_view(&format!("runs-link-{leaf}"));
+            std::fs::create_dir_all(made.join("_tehas")).unwrap();
+            std::os::unix::fs::symlink(&outside, made.join("_tehas").join(leaf)).unwrap();
+            let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+            assert!(e.to_string().contains(leaf), "{e}");
+            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "precious\n");
+            view_unchanged(&home, &v1);
+        }
+        let (home, made, _, v1) = home_with_view("runs-plain-version");
+        write(&made, &[("_tehas/version", b"0123456789abcdef\n")]);
+        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        assert!(e.to_string().contains("version"), "{e}");
+        view_unchanged(&home, &v1);
+    }
+
+    #[test]
+    fn a_made_over_the_tar_reader_s_limits_is_refused() {
+        let (home, made, _, v1) = home_with_view("runs-cap-entries");
+        for i in 1..MADE_ENTRIES {
+            std::fs::write(made.join(format!("f{i}")), "").unwrap();
+        }
+        assert_eq!(digest(&made).map(|v| v.len()).ok(), Some(VERSION_LEN));
+        std::fs::write(made.join("one-more"), "").unwrap();
+        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        assert!(e.to_string().contains("entries"), "{e}");
+        assert!(!made.join("_tehas").exists());
+        view_unchanged(&home, &v1);
+        let (home, made, _, v1) = home_with_view("runs-cap-bytes");
+        let big = std::fs::File::create(made.join("big.bin")).unwrap();
+        big.set_len(MADE_BYTES).unwrap();
+        let e = put_view(&home, "floorplan", &made, "c2").unwrap_err();
+        assert!(e.to_string().contains("MiB"), "{e}");
+        assert!(!made.join("_tehas").exists());
+        view_unchanged(&home, &v1);
+    }
+
+    #[test]
+    fn a_stamp_that_is_not_a_regular_file_reads_as_none() {
+        let (home, _, outside, _) = home_with_view("runs-read-link");
+        let stamps = view(&home, "floorplan").join("_tehas");
+        std::fs::write(&outside, "fedcba9876543210\n").unwrap();
+        std::fs::remove_file(stamps.join("version")).unwrap();
+        std::os::unix::fs::symlink(&outside, stamps.join("version")).unwrap();
+        assert_eq!(view_version(&home, "floorplan"), None);
+        std::fs::remove_file(stamps.join("version")).unwrap();
+        std::fs::create_dir(stamps.join("version")).unwrap();
+        assert_eq!(view_version(&home, "floorplan"), None);
+        let c = "0123456789012345678901234567890123456789";
+        std::fs::write(&outside, format!("{c}\n")).unwrap();
+        std::fs::remove_file(stamps.join("commit")).unwrap();
+        std::os::unix::fs::symlink(&outside, stamps.join("commit")).unwrap();
+        assert_eq!(view_made_at(&home, "floorplan"), None);
+        std::fs::remove_file(stamps.join("commit")).unwrap();
+        std::fs::write(stamps.join("commit"), format!("{c}\n")).unwrap();
+        assert_eq!(view_made_at(&home, "floorplan").as_deref(), Some(c));
     }
 }

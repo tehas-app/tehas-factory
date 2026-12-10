@@ -3100,6 +3100,22 @@ fn a_view_from_an_older_refresh_has_no_version_and_is_served_plain() {
 }
 
 #[test]
+fn a_version_stamp_through_a_link_is_no_version() {
+    let (f, d) = fixture_pinned("gate-v-link");
+    refresh(&f, &d, &[("map/index.html", "<p>map</p>")]);
+    let stamp = f.dir.join("plugins/floorplan/view/_tehas/version");
+    let outside = f.dir.join("outside");
+    std::fs::write(&outside, "fedcba9876543210\n").unwrap();
+    std::fs::remove_file(&stamp).unwrap();
+    std::os::unix::fs::symlink(&outside, &stamp).unwrap();
+    let c = sign_in(&f, P, T0);
+    let r = f.gate.answer(&nav(P, "/map/", &c), T0);
+    assert_eq!(r.status, 200);
+    let r = f.gate.answer(&nav(P, "/_v/fedcba9876543210/map/", &c), T0);
+    assert_ne!(r.status, 200);
+}
+
+#[test]
 fn a_navigation_to_a_version_not_installed_goes_to_the_installed_one() {
     let f = fixture_v();
     let c = sign_in(&f, P, T0);
