@@ -523,7 +523,16 @@ fn locators(law: Option<&str>) -> usize {
         held += 1;
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
-        let got = Table::load(table.as_bytes(), None, None, Some(REPO));
+        let ops = (c["route"]["kind"] == "graphql").then(|| {
+            let op = c["route"]["operation"].as_str().expect("an operation");
+            operations_file(&[Op::of(op)])
+        });
+        let got = Table::load(
+            table.as_bytes(),
+            ops.as_deref().map(str::as_bytes),
+            None,
+            Some(REPO),
+        );
         match (c["loads"].as_bool().expect("loads or not"), got) {
             (true, Ok(_)) => {}
             (false, Err(why)) => {
