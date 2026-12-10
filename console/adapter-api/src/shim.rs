@@ -54,7 +54,11 @@
 //! its name in the route table (`tickets.what_is`), with the call's typed
 //! values (`Entry`), so the gate of the call begins that method's call
 //! (#4569); an entry of no port method, a handle's making or release, a
-//! cite, the reports, names none.
+//! cite, the reports, names none. An argument of a shape of its own gives
+//! the route words the GitHub adapter's fill makes of it (`words`), and
+//! one that narrows a read where no word carries the narrowing holds the
+//! call: it enters as no port method's, so its every request is refused
+//! and nothing is sent.
 
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -88,6 +92,8 @@ use crate::bindings::tehas::adapter::outcome as w;
 use crate::blobs::Given;
 use crate::cross::{from, to};
 use crate::http::grant;
+
+mod words;
 
 /// What a call that trapped answers. The adapter may have sent its
 /// request before it trapped, so a write is never taken as not sent.
@@ -365,8 +371,8 @@ fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&En
 fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) -> At {
     let end = cap(until);
     match entry {
-        Some(e) => data.bounded(end, Some((e.method, &|name: &str| e.value(name)))),
-        None => data.bounded(end, None),
+        Some(e) if !e.held => data.bounded(end, Some((e.method, &|name: &str| e.value(name)))),
+        _ => data.bounded(end, None),
     }
     end
 }
@@ -376,17 +382,34 @@ fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) 
 /// and the call's typed values by the names of its arguments (#4569): a
 /// number, a key or an id as its text, a time as RFC 3339 in UTC, a list
 /// as each of its values, and none for an absent one. An argument of a
-/// shape of its own (a filter, a window, an intent) gives no value here,
-/// so a route that needs one is left out of the call and its request is
-/// refused, as one off the call's routes is.
+/// shape of its own gives the route words `words` makes of it (`with`);
+/// one it makes none of (a window, a depth, a mark, an intent, a rev)
+/// gives no value, so a route that needs one is left out of
+/// the call and its request is refused, as one off the call's routes is.
+/// A held entry names no method: the call begins with no route.
 struct Entry {
     method: &'static str,
     values: Vec<(&'static str, Vec<String>)>,
+    held: bool,
 }
 
 impl Entry {
     fn of(method: &'static str, values: Vec<(&'static str, Vec<String>)>) -> Entry {
-        Entry { method, values }
+        Entry {
+            method,
+            values,
+            held: false,
+        }
+    }
+
+    /// The entry with the route words of an argument of a shape of its
+    /// own beside its values; held where the argument gives none (None).
+    fn with(mut self, words: Option<words::Words>) -> Entry {
+        match words {
+            Some(w) => self.values.extend(w),
+            None => self.held = true,
+        }
+        self
     }
 
     /// The values of the argument `name`; None where the call has none.
@@ -1278,7 +1301,8 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
-        let entry = Entry::of("tickets.list", vec![("bound", as_number(bound.get()))]);
+        let entry = Entry::of("tickets.list", vec![("bound", as_number(bound.get()))])
+            .with(words::filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1372,7 +1396,11 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
         window: Window,
         only: Option<&[HappenedKind]>,
     ) -> Got<Took<TicketEvent>> {
-        let entry = Entry::of("tickets.history", vec![("key", as_key(key))]);
+        let entry = Entry::of(
+            "tickets.history",
+            vec![("key", as_key(key)), ("number", as_key(key))],
+        )
+        .with(Some(words::history_types(only)));
         let key = to::ticket_key(key);
         let asked = Some(window);
         let window = to::window(&window);
@@ -2875,7 +2903,8 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
-        let entry = Entry::of("code-host.branch", vec![("name", as_text(name.as_str()))]);
+        let entry = Entry::of("code-host.branch", vec![("name", as_text(name.as_str()))])
+            .with(Some(words::branch_ref(name)));
         let name = name.as_str().to_string();
         self.0.ask(
             &entry,
@@ -2930,7 +2959,8 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     }
 
     fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
-        let entry = Entry::of("code-host.changes", vec![("bound", as_number(bound.get()))]);
+        let entry = Entry::of("code-host.changes", vec![("bound", as_number(bound.get()))])
+            .with(words::change_filter(filter));
         let filter = to::change_filter(filter);
         self.0.ask(
             &entry,
@@ -3140,7 +3170,8 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
         let entry = Entry::of(
             "code-host.resolve_tag",
             vec![("name", as_text(name.as_str()))],
-        );
+        )
+        .with(Some(words::tag_ref(name)));
         let name = name.as_str().to_string();
         self.0.ask(
             &entry,
@@ -3938,7 +3969,8 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
         let entry = Entry::of(
             "board.open_changes",
             vec![("bound", as_number(bound.get()))],
-        );
+        )
+        .with(words::change_ask(ask));
         let held = ask;
         let ask = to::change_ask(ask);
         self.0.ask(

@@ -37,8 +37,9 @@ enum Fill {
     /// The port call's argument of the variable's name; `null` where the
     /// table's ty takes a null.
     Argument { null: bool },
-    /// The port call's list argument of the variable's name.
-    Arguments,
+    /// The port call's list argument of the variable's name; `null` where
+    /// the table's ty takes a null and the call gives none.
+    Arguments { null: bool },
     /// The port call's typed intent, its field of the variable's name.
     Intent,
 }
@@ -218,7 +219,11 @@ fn filled(p: &Planned, args: Values<'_>) -> Option<Route> {
                     _ => return None,
                 }
             }
-            (Fill::Arguments, Var::Arguments(ty, _)) => Var::Arguments(*ty, args(name)?),
+            (Fill::Arguments { null }, Var::Arguments(ty, _)) => match (args(name), null) {
+                (Some(given), _) => Var::Arguments(*ty, given),
+                (None, true) => Var::Argument(*ty, None),
+                (None, false) => return None,
+            },
             (Fill::Intent, Var::Intent(_)) => match args(name)?.as_slice() {
                 [v] => Var::Intent(v.clone()),
                 _ => return None,
@@ -255,8 +260,9 @@ fn method_of(m: routes::Method) -> &'static str {
 }
 
 /// The gate's type of a table's ty word, whether it takes a null, and
-/// whether it is a list of values. A list of values that may be null, and
-/// a word the gate has no type of (`id`), are refused.
+/// whether it is a list of values. A word the gate has no type of (`id`)
+/// is refused. A list that may be null is sent as null where the call
+/// gives no list.
 fn typed(word: &str) -> Result<(Type, bool, bool), String> {
     let (bare, null) = match word.strip_suffix('?') {
         Some(b) => (b, true),
@@ -332,7 +338,7 @@ fn planned_of(
                 (Var::Argument(ty, None), Fill::Argument { null })
             }
             (routes::Source::Argument, true, true) => {
-                (Var::Arguments(ty, Vec::new()), Fill::Arguments)
+                (Var::Arguments(ty, Vec::new()), Fill::Arguments { null })
             }
             // On a route of no persisted operation the adapter gives the
             // value, held to its type: the gate fills no call's argument
