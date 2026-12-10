@@ -9,13 +9,19 @@
   named in a list; the answer is the error at the position of the reach.
   The optional call `eval?.()` is refused too, and the answer says it is
   an indirect eval refused for caution. The loader refuses each of these
-  reaches as well, in the module it compiles, with the parse's reason.
+  reaches as well, in the module it compiles, with the parse's reason,
+  and so it does a dynamic `import()` whose argument is no string
+  literal, which the parse already refused: before, such a module loaded
+  and could call an interface of the world its list did not name.
 - The loader now takes code compiled from strings away before a plugin's
   module runs: the `Function` constructor, the async, generator and async
   generator function constructors, reached as globals or as the
   `constructor` of any function, and `eval` each throw "code compiled
   from a string at run time, which the engine refuses", and a plugin
-  cannot put them back. Before, a plugin could build a string that the
+  cannot put them back. Only those slots change: `Function.prototype` is
+  the realm's own, so every function is still an `instanceof Function`,
+  and `call`, `apply`, `bind` and `toString` of `Function.prototype` work
+  as before. Before, a plugin could build a string that the
   engine's own `import()` compiled into a reach of any interface of the
   world, which the parse's list did not name. The host's check of each
   call against the plugin's grants stood behind it then and still does.
@@ -63,16 +69,29 @@
     them, or classes nested more than 32 deep, through computed keys too;
   - expressions nested more than 256 levels deep, the statements and
     classes around them counted: parentheses, brackets, braces and
-    templates, calls, chains of members and calls, conditionals, unary
-    and binary operators, arrows, functions and binding patterns each
-    count, weighted by what each costs the compile in StarlingMonkey,
-    which failed on 80 nested parentheses after the parse read them;
+    templates, calls, `import()` and the parameters of functions, chains
+    of members, optional links and calls, conditionals, unary and binary
+    operators, arrows, functions and binding patterns each count,
+    weighted by what each costs the compile in StarlingMonkey, which
+    failed on 80 nested parentheses after the parse read them. Every
+    nesting the load in StarlingMonkey was measured to fail on, by
+    running out of stack, a trap, memory or time, counts at least 342,
+    over the cap of 256, save arrows nested in the parameters of arrows,
+    which the next cap holds, and a run of one operator, which the parse
+    refuses where it runs out of its own stack;
+  - arrow functions nested more than 2 deep through the parameters of
+    arrow functions, their defaults and patterns among them.
+    StarlingMonkey reads an arrow's parameters twice, so each level
+    doubled what the load cost: 19 levels of `(a=`, 160 bytes, trapped
+    the instance, and 18 left 114 MiB of the 128 MiB a run is given;
   - a number literal of more than 1024 UTF-16 code units, in any base, a
     BigInt or not;
-  - a hashbang line at its start, which the loader's body does not hold.
+  - in module form, a hashbang line at its start, which the loader's
+    body does not hold.
   The largest regular expression text measured in real plugin and
-  library code is about 84000 code units in one file, and the deepest
-  real expression counts 194. A source nested past the cap of expression
+  library code is about 84000 code units in one file, the deepest real
+  expression counts 194, and real arrows nest at most 2 deep through the
+  parameters of arrows. A source nested past the cap of expression
   depth, or one that runs the parser out of stack all the same, is the
   `unnamed-import` error, never the `syntax` error. The loader also
   refuses a body it writes longer than 32 times the module plus 64 code
@@ -121,7 +140,12 @@
   functions, by any route, and know the engine's own module namespaces.
   A second load after a script replaced `JSON.stringify` or methods of
   strings and arrays is refused with nothing reached, and a script that
-  writes `Function` is refused. Both faces answer within a fixed
+  writes `Function` is refused. After a load, functions are instances
+  of `Function` and the methods of `Function.prototype` work, and a
+  module that compiles no string leaves what it leaves where nothing is
+  sealed. An `import()` whose argument is no string literal is refused
+  by both faces with one reason, before any call of the world. Both
+  faces answer within a fixed
   bound a module of about a MiB with 8191 import declarations, a regular
   expression of 130001 alternatives that each name one group, refused,
   one of 64 named groups and fifty thousand alternatives, read, the same
@@ -134,8 +158,10 @@
   each face to the 128 MiB the operator gives a run, and load the five
   modules of names and their uses measured highest, one of them filled
   to the cap of identifier tokens and one a `var` 62 blocks deep at the
-  caps, three times each, each time on an engine of its own; the highest
-  measured is about 115 MiB. In StarlingMonkey the loader refuses every
+  caps, and 16300 class expressions in the defaults of two nested
+  arrows, at the cap of arrows, three times each,
+  each time on an engine of its own; the highest measured is about
+  115 MiB. In StarlingMonkey the loader refuses every
   property escape today, where the parse reads them. A failed law no
   longer leaves its temporary copy of the engine behind (#4481).
 
@@ -146,4 +172,9 @@ vendored library among them, and the refusal names the cap. Split the
 file, or trim what it bundles, until it fits; a raise of a cap goes with
 tehas-app/tehas-factory#4537. A plugin that builds code from a string
 at run time, with `Function`, `eval` or the like, now fails where it
-does so: ship that code as written in the module instead.
+does so: ship that code as written in the module instead. A plugin
+whose module calls `import()` with anything but a string literal, which
+the vetting already refused, now fails to load too: write each
+specifier as a string literal. Code that never compiles a string runs
+as before: `Function.prototype`, `instanceof Function` and the methods
+of functions are unchanged.
