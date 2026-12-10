@@ -43,7 +43,7 @@ plugin_host tehas-operator no
 t_run "$install"
 t_eq "$t_rc" 0
 t_eq "$(t_calls sudo)" ""
-t_contains "$t_out" "later: sudo <root-owned copy>/bootstrap.sh plugins"
+t_contains "$t_out" "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo acme/widget   ("
 
 t_case "a restart the rule refuses is a later line, not a failed install"
 fresh
