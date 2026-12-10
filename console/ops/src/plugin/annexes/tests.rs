@@ -210,7 +210,7 @@ fn gid(instance: &Path) -> Option<u32> {
 /// The reader run over `instance` as the update runs it, as the account
 /// `uid` of the group `gid`.
 fn delivered_as(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Delivered {
-    let (blessing, said) = super::vouched::held(instance, uid, gid);
+    let (blessing, said) = super::vouched::held(instance, uid);
     assert_eq!(said, None, "the vouched set reads");
     read(instance, &blessing, uid, gid)
 }
@@ -369,7 +369,7 @@ fn a_tree_of_another_owner_is_refused() {
     // folder and file of the tree is another owner's.
     let instance = world("annexes-owner");
     let other = uid(&instance).map(|u| u + 1);
-    let blessing = super::vouched::held(&instance, uid(&instance), gid(&instance)).0;
+    let blessing = super::vouched::held(&instance, uid(&instance)).0;
     let d = read(&instance, &blessing, other, gid(&instance));
     for annex in [OBEYA, KANBAN] {
         refused(&d, annex, "annexes is not owned by this account");
@@ -386,7 +386,7 @@ fn a_tree_of_the_right_user_and_another_group_is_refused() {
     // group's (the layout: owned by the factory user and group).
     let instance = world("annexes-group");
     let (uid, other) = (uid(&instance), gid(&instance).map(|g| g + 1));
-    let blessing = super::vouched::held(&instance, uid, gid(&instance)).0;
+    let blessing = super::vouched::held(&instance, uid).0;
     let d = read(&instance, &blessing, uid, other);
     for annex in [OBEYA, KANBAN] {
         refused(&d, annex, "annexes is not of this account's group");

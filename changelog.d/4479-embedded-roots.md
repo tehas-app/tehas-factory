@@ -18,3 +18,6 @@
   `ready` and `embedded`, or `refused` and `none` with the reason. The
   schema of `tehas plugin --json` gains `annex` and a `url` that may be
   null (#4479).
+- `tehas update` refuses `vouched.json` when its group may write it,
+  whatever the group, and when it is hard linked, so no other account
+  can write the vouched set.

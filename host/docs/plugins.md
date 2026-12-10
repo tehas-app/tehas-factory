@@ -437,9 +437,9 @@ own whose manifest names an annex is refused at the read.
 Industry pushes the vouched set as `vouched.json` into the instance
 folder, as the factory's account, mode 600, and that push is all the
 trust it has. `tehas update` reads it with plugins on and refuses it
-unless it is a regular file owned by this account, not writable by
-everyone, and writable by its group only when that group is the
-account's own; a link in its place is refused. A refused file is said by the
+unless it is a regular file owned by this account, of one link and
+writable by neither its group nor others, so no other account can write
+it; a link or a hard link in its place is refused. A refused file is said by the
 update with its reason, leaves no plugin standing embedded, and changes
 nothing else. `tehas plugin --json` shows each plugin's `standing` and
 `standing_why`. A plugin of `TEHAS_PLUGINS` always stands `none`: it is

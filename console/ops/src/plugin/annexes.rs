@@ -255,7 +255,7 @@ fn judge(dir: &OwnedFd, name: &str, shown: &str, who: Account) -> Result<(Kind, 
 
 /// The rules of the instance files on one handle's stat: a link, anything
 /// but a regular file or a folder, another owner, another group, a mode
-/// group or others can write, and a file with more than one link are
+/// group or others can write, and a file whose link count is not 1 are
 /// refused.
 fn held(st: &Stat, shown: &str, who: Account) -> Result<Kind, String> {
     let kind = match FileType::from_raw_mode(st.st_mode) {
@@ -281,7 +281,7 @@ fn held(st: &Stat, shown: &str, who: Account) -> Result<Kind, String> {
     if st.st_mode & 0o022 != 0 {
         return Err(format!("{shown} is writable by group or others"));
     }
-    if kind == Kind::File && st.st_nlink > 1 {
+    if kind == Kind::File && !super::one_link(st.st_nlink) {
         return Err(format!("{shown} is hard linked ({} links)", st.st_nlink));
     }
     Ok(kind)

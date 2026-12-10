@@ -270,7 +270,7 @@ pub fn rows(
 /// or a refused one, vouches for nothing and lists none. `uid` and `gid`
 /// are this account's.
 fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
-    let (blessing, _) = vouched::held(instance, uid, gid);
+    let (blessing, _) = vouched::held(instance, uid);
     annexes::read(instance, &blessing, uid, gid)
         .plugins
         .into_iter()
@@ -310,6 +310,15 @@ fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
 /// record keeps it. The words of the listing and of the update step. A
 /// record that still reads as enabled means the next `tehas update` has
 /// not rewritten it yet: the host still serves the plugin until it does.
+/// Whether a file of the instance folder industry pushes is held by
+/// exactly one link: a hard link to another file of the account, or a
+/// file unlinked while it is read, is refused. Judged on the handle that
+/// is read, by the vouched set's reader and the annex folders' reader
+/// alike.
+fn one_link(nlink: u64) -> bool {
+    nlink == 1
+}
+
 fn off_reason(kept: Option<Enablement>) -> String {
     match kept {
         Some(e) if e.enabled => {

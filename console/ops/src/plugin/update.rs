@@ -117,7 +117,7 @@ pub fn step(x: &mut dyn Exec, home: &Path, instance: &Path, get: &dyn Fn(&str) -
     }
     plugins(x, home, get, &mut said);
     let (uid, gid) = (crate::account::uid(), crate::account::gid());
-    let (blessing, finding) = super::vouched::held(instance, uid, gid);
+    let (blessing, finding) = super::vouched::held(instance, uid);
     said.lines.extend(finding);
     said.lines
         .extend(super::annexes::read(instance, &blessing, uid, gid).lines);
