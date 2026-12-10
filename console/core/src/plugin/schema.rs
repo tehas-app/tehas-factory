@@ -309,6 +309,12 @@ fn a_plugin_an_annex_delivered_fits_the_schema_of_tehas_plugin() {
     let mut object = embedded.clone();
     object["plugins"][0]["annex"] = json!({"name": "obeya"});
     assert!(!fits(&object, &s), "an annex that is no name");
+    let mut why = embedded.clone();
+    why["plugins"][0]["standing_why"] = json!("a reason");
+    assert!(!fits(&why, &s), "embedded with a reason");
+    let mut bare = none.clone();
+    bare["plugins"][0]["standing_why"] = json!(null);
+    assert!(!fits(&bare, &s), "none with no reason");
 }
 
 #[test]
