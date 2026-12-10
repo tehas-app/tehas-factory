@@ -11,10 +11,16 @@
 // `data-tehas-state` and the event `tehas-plugin-view:state`; the note says
 // it as text.
 //
-// The channel (api/plugin-view-*.schema.json): the view sends `ready` and
-// `press`; the element sends `output`, `answer` and `error`. A message of
-// the view that fits none of its two, is over a limit or comes on a revoked
-// port is dropped, and the element tells the view why with `error`. A press
+// The channel (api/plugin-view-*.schema.json): the view sends `ready`,
+// `press`, `request` and `subscribe`; the element sends `context`, `output`,
+// `answer`, `response`, `event`, `end` and `error`. A message of the view
+// that fits none of its four, is over a limit or comes on a revoked port is
+// dropped, and the element tells the view why with `error`. Each ready is
+// answered with the host's context and the output. A `request` or a
+// `subscribe` goes to the page's `relay`, never to the network: the element
+// makes no call of its own, and the page's relay answers with the part's
+// API. A relayed `reload` draws the element's own note, outside the frame,
+// whose press builds the frame again. A press
 // names an action of the page's `driver`, uses the single use nonce the
 // element issued last on that load, and its answer goes to that load alone.
 // A confirm is the element's own, drawn in this page outside the frame: one
@@ -26,11 +32,19 @@ export const SANDBOX = "allow-scripts";
 export const READY_MS = 10000;
 // The channel's version, `v` of every message.
 export const VERSION = 1;
-// The most bytes of a view's message, as JSON text.
+// The most bytes of a view's message, as JSON text; a relayed call, a
+// `request` or a `subscribe`, may be up to RELAY_MAX, the relay contract's cap.
 export const MESSAGE_MAX = 65536;
-// The most messages of a view in any second, and in one load.
+export const RELAY_MAX = 16777216;
+// The most messages of a view in any second, and in one load. A relayed call
+// counts toward RATE but not LOAD_MAX, so a room open all day is not cut off;
+// the element's own messages, a stream's events among them, count toward
+// neither.
 export const RATE = 20;
 export const LOAD_MAX = 2000;
+// The most relayed calls in flight on a load, and open streams.
+export const RELAY_CALLS = 8;
+export const RELAY_STREAMS = 4;
 // The most bytes of an output or an answer, as JSON text.
 export const HOST_MAX = 1048576;
 // The deepest a view's message nests arrays and objects.
@@ -46,9 +60,9 @@ export const CONFIRM_MS = 500;
 export const CODES = Object.freeze({
   malformed: "The message is not one a view may send.",
   unknown: "A view does not send a message of this type.",
-  "too-large": "The message is over 65536 bytes.",
+  "too-large": "The message is over 65536 bytes, or a call over 16777216.",
   "too-many": "Too many messages: at most 20 a second and 2000 a load.",
-  busy: "A press is already in flight.",
+  busy: "A press is in flight, or 8 calls or 4 streams are open.",
   nonce: "The nonce is not the one this load was given last.",
   action: "The plugin has no such action.",
   refused: "The press was not confirmed.",
@@ -60,6 +74,21 @@ const ACTION = /^[a-z-]{1,16}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const RUN = /^[A-Za-z0-9._-]{1,64}$/;
 const AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+// The relay's words, by api/plugin-view-request.schema.json and its siblings.
+const ID = /^[A-Za-z0-9_-]{1,32}$/;
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+const PATH = /^[A-Za-z0-9][^\u0000-\u001F\u007F-\u009F\s:*\\#]*$/;
+const DOTS = /(^|[/?])\.\.?([/?]|$)/;
+const EVENT = /^[A-Za-z0-9._-]{1,64}$/;
+const WHY = /^[a-z][a-z-]{0,31}$/;
+// The context's words, by api/plugin-view-context.schema.json. A value the
+// page gave outside its grammar is sent as null.
+const PART = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const VIEW = /^[a-z-]{1,16}$/;
+const THEME = /^[a-z][a-z0-9-]{0,31}$/;
+const LOCALE = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,8}$/;
+// The version in a frame's /_v/<version>/ path.
+const FRAMED = /^\/_v\/([0-9A-Za-z][0-9A-Za-z.+-]{0,63})\//;
 // What a confirm hears in the window while it shows: a press of a pointer, and
 // focus moving or the page scrolling, which a press inside a frame can cause.
 const HEARD = ["pointerdown", "pointerup", "click", "blur", "focus", "scroll"];
@@ -90,6 +119,34 @@ const HEARD = ["pointerdown", "pointerup", "click", "blur", "focus", "scroll"];
  * }} Driver
  */
 /**
+ * A relayed call as the element hands it to the page's relay, with the
+ * framed version, the `/_v/<version>/` the frame was loaded from, or null.
+ * @typedef {{ method: string, path: string, body?: unknown, framed: string | null }} Call
+ */
+/**
+ * A relayed stream's opening, as the element hands it to the page's relay.
+ * @typedef {{ path: string, framed: string | null }} Watch
+ */
+/**
+ * What the page's relay answers a call with: the part's status and body, or
+ * a word why there is none (`reload` for a framed version the part does not
+ * serve).
+ * @typedef {{ status: number, body: unknown } | { why: string }} Reply
+ */
+/**
+ * Where the page's relay sends a stream: each event, and one end with why.
+ * @typedef {{ event: (name: string, data: string) => void, end: (why: string) => void }} Sink
+ */
+/**
+ * What the page gives the element to relay a view's calls with. The page
+ * calls the part's API with its own credentials; the view holds none.
+ * `subscribe` answers a stop, which the element calls when the load goes.
+ * @typedef {{
+ *   request: (call: Call) => Promise<Reply>,
+ *   subscribe: (watch: Watch, sink: Sink) => (() => void),
+ * }} Relay
+ */
+/**
  * The output the page gives the element: the last run, or null, and its files.
  * @typedef {{ run: { id: string, at: string } | null, files: Record<string, string> }} Output
  */
@@ -97,6 +154,8 @@ const HEARD = ["pointerdown", "pointerup", "click", "blur", "focus", "scroll"];
  * A view's message the element takes, or why it refused one.
  * @typedef {{ type: "ready" }
  *   | { type: "press", action: string, nonce: string, args: Record<string, unknown> }
+ *   | { type: "request", id: string, method: string, path: string, body?: unknown }
+ *   | { type: "subscribe", id: string, path: string }
  *   | { type: "refused", code: string }} Heard
  */
 
@@ -190,18 +249,37 @@ function exactly(m, keys) {
 }
 
 /**
- * A message of a view, read by api/plugin-view-ready.schema.json and
- * api/plugin-view-press.schema.json, or the code it is refused with. `ports`
- * are those it transferred: a view transfers none.
+ * Whether `data` says it is a relayed call, a `request` or a `subscribe`.
+ * @param {unknown} data
+ * @returns {boolean}
+ */
+function relayed(data) {
+  return plain(data) && (data.type === "request" || data.type === "subscribe");
+}
+
+/**
+ * @param {unknown} path
+ * @returns {path is string}
+ */
+function relative(path) {
+  return typeof path === "string" && path.length <= 2048 && PATH.test(path) && !DOTS.test(path);
+}
+
+/**
+ * A message of a view, read by api/plugin-view-ready.schema.json,
+ * api/plugin-view-press.schema.json, api/plugin-view-request.schema.json and
+ * api/plugin-view-subscribe.schema.json, or the code it is refused with.
+ * `ports` are those it transferred: a view transfers none.
  * @param {unknown} data
  * @param {readonly unknown[]} [ports]
  * @returns {Heard}
  */
 export function decode(data, ports = []) {
   if (ports.length) return { type: "refused", code: "malformed" };
-  const bytes = measure(data, MESSAGE_MAX);
+  const max = relayed(data) ? RELAY_MAX : MESSAGE_MAX;
+  const bytes = measure(data, max);
   if (bytes < 0) return { type: "refused", code: "malformed" };
-  if (bytes > MESSAGE_MAX) return { type: "refused", code: "too-large" };
+  if (bytes > max) return { type: "refused", code: "too-large" };
   if (!plain(data) || typeof data.type !== "string" || data.v !== VERSION) {
     return { type: "refused", code: "malformed" };
   }
@@ -221,6 +299,29 @@ export function decode(data, ports = []) {
       return { type: "refused", code: "malformed" };
     }
     return { type: "press", action, nonce, args };
+  }
+  if (data.type === "request") {
+    const { id, method, path } = data;
+    const keys = ["type", "v", "id", "method", "path"];
+    if (Object.hasOwn(data, "body")) keys.push("body");
+    if (
+      !exactly(data, keys) ||
+      typeof id !== "string" ||
+      !ID.test(id) ||
+      typeof method !== "string" ||
+      !METHODS.includes(method) ||
+      !relative(path)
+    ) {
+      return { type: "refused", code: "malformed" };
+    }
+    return Object.hasOwn(data, "body") ? { type: "request", id, method, path, body: data.body } : { type: "request", id, method, path };
+  }
+  if (data.type === "subscribe") {
+    const { id, path } = data;
+    if (!exactly(data, ["type", "v", "id", "path"]) || typeof id !== "string" || !ID.test(id) || !relative(path)) {
+      return { type: "refused", code: "malformed" };
+    }
+    return { type: "subscribe", id, path };
   }
   return { type: "refused", code: "unknown" };
 }
@@ -266,8 +367,47 @@ function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// One load of the frame: its port, the one nonce it may press with, and its
-// messages so far and their times.
+/**
+ * The page's answer to a relayed call as the message to the view, or the
+ * end of the call when it is no answer or past HOST_MAX.
+ * @param {string} id
+ * @param {unknown} reply
+ * @returns {Record<string, unknown>}
+ */
+function readReply(id, reply) {
+  const failed = { type: "end", v: VERSION, id, why: "failed" };
+  if (!plain(reply)) return failed;
+  if (exactly(reply, ["why"])) {
+    return typeof reply.why === "string" && WHY.test(reply.why) ? { type: "end", v: VERSION, id, why: reply.why } : failed;
+  }
+  const { status } = reply;
+  if (!exactly(reply, ["status", "body"]) || !Number.isInteger(status) || Number(status) < 100 || Number(status) > 599) return failed;
+  const response = { type: "response", v: VERSION, id, status, body: reply.body };
+  const bytes = measure(response, HOST_MAX);
+  return bytes < 0 || bytes > HOST_MAX ? failed : response;
+}
+
+/**
+ * A value of the page's attribute when it is a word of its grammar, or null.
+ * @param {string | null} value
+ * @param {RegExp} grammar
+ * @returns {string | null}
+ */
+function word(value, grammar) {
+  return value !== null && grammar.test(value) ? value : null;
+}
+
+/**
+ * The version of a frame's `/_v/<version>/` address, or null.
+ * @param {string} src
+ * @returns {string | null}
+ */
+function framedOf(src) {
+  return FRAMED.exec(new URL(src).pathname)?.[1] ?? null;
+}
+
+// One load of the frame: its port, the one nonce it may press with, its
+// messages so far and their times, and its relayed calls and streams open.
 class Load {
   /** @param {MessagePort} port */
   constructor(port) {
@@ -278,6 +418,13 @@ class Load {
     /** @type {number[]} */
     this.times = [];
     this.ready = false;
+    /** @type {Set<string>} */
+    this.calls = new Set();
+    /**
+     * Each open stream's stop.
+     * @type {Map<string, () => void>}
+     */
+    this.streams = new Map();
   }
 }
 
@@ -296,6 +443,11 @@ class PluginView extends HTMLElement {
   #timer = undefined;
   /** @type {HTMLParagraphElement | null} */
   #note = null;
+  /** @type {HTMLDivElement | null} */
+  #reload = null;
+  // The version of the frame's /_v/<version>/ address, or null.
+  /** @type {string | null} */
+  #framed = null;
   /** @type {Output} */
   #output = { run: null, files: {} };
   /** @type {((yes: boolean) => void) | null} */
@@ -314,6 +466,12 @@ class PluginView extends HTMLElement {
    * @type {Driver | null}
    */
   driver = null;
+  /**
+   * What relays this view's requests and streams to its part; with none,
+   * each ends `no-relay`.
+   * @type {Relay | null}
+   */
+  relay = null;
 
   connectedCallback() {
     this.#connected = true;
@@ -350,6 +508,7 @@ class PluginView extends HTMLElement {
     if (attr !== "off" && before !== null) {
       this.#output = { run: null, files: {} };
       this.driver = null;
+      this.relay = null;
     }
     if (this.#connected) this.#show();
   }
@@ -383,6 +542,7 @@ class PluginView extends HTMLElement {
     Object.assign(frame.style, { border: "0", width: "100%", height: "100%" });
     frame.addEventListener("load", () => this.#begin(frame, name));
     frame.src = src;
+    this.#framed = framedOf(src);
     this.#frame = frame;
     this.append(frame);
     PluginView.#cover();
@@ -417,8 +577,8 @@ class PluginView extends HTMLElement {
    */
   #hear(load, data, ports, name) {
     if (this.#load !== load) return;
-    load.count += 1;
-    if (load.count > LOAD_MAX) return this.#refuse(load, "too-many");
+    if (!relayed(data)) load.count += 1;
+    if (load.count > LOAD_MAX && !relayed(data)) return this.#refuse(load, "too-many");
     const now = Date.now();
     load.times.push(now);
     while (load.times.length && load.times[0] <= now - 1000) load.times.shift();
@@ -431,7 +591,17 @@ class PluginView extends HTMLElement {
         clearTimeout(this.#timer);
         this.#state("ready", "");
       }
+      this.#context(load);
       return this.#push(load);
+    }
+    if (m.type === "request" || m.type === "subscribe") {
+      if (load.calls.has(m.id) || load.streams.has(m.id)) return this.#refuse(load, "malformed");
+      if (m.type === "request") {
+        if (load.calls.size >= RELAY_CALLS) return this.#refuse(load, "busy");
+        return this.#request(load, m);
+      }
+      if (load.streams.size >= RELAY_STREAMS) return this.#refuse(load, "busy");
+      return this.#subscribe(load, m);
     }
     if (this.#flight) return this.#refuse(load, "busy");
     if (load.nonce === null || m.nonce !== load.nonce) return this.#refuse(load, "nonce");
@@ -613,6 +783,135 @@ class PluginView extends HTMLElement {
     });
   }
 
+  // The host's context to a ready load: what the page gave in its
+  // attributes, the channel's version and the framed version. Nothing of the
+  // person: no name, no session, no token.
+  /** @param {Load} load */
+  #context(load) {
+    load.port.postMessage({
+      type: "context",
+      v: VERSION,
+      part: word(this.getAttribute("part"), PART),
+      view: word(this.getAttribute("view"), VIEW),
+      theme: word(this.getAttribute("theme"), THEME),
+      locale: word(this.getAttribute("locale"), LOCALE),
+      protocol: VERSION,
+      framed: this.#framed,
+    });
+  }
+
+  // A relayed call, handed to the page's relay; its answer goes to this load
+  // alone, while it is the load.
+  /**
+   * @param {Load} load
+   * @param {{ id: string, method: string, path: string, body?: unknown }} m
+   */
+  async #request(load, m) {
+    const relay = this.relay;
+    if (!relay) return this.#send(load, { type: "end", v: VERSION, id: m.id, why: "no-relay" });
+    load.calls.add(m.id);
+    /** @type {Call} */
+    const call = { method: m.method, path: m.path, framed: this.#framed };
+    if (Object.hasOwn(m, "body")) call.body = m.body;
+    /** @type {unknown} */
+    let reply;
+    try {
+      reply = await relay.request(call);
+    } catch {
+      reply = null;
+    }
+    if (this.#load !== load) return;
+    load.calls.delete(m.id);
+    this.#send(load, readReply(m.id, reply));
+  }
+
+  // A relayed stream: each event the page's relay sends while it is open,
+  // then one end. A new load or leaving the page stops it.
+  /**
+   * @param {Load} load
+   * @param {{ id: string, path: string }} m
+   */
+  #subscribe(load, m) {
+    const relay = this.relay;
+    if (!relay) return this.#send(load, { type: "end", v: VERSION, id: m.id, why: "no-relay" });
+    let open = true;
+    /** @type {() => void} */
+    let stop = () => {};
+    /** @param {string} why */
+    const end = (why) => {
+      if (!open) return;
+      open = false;
+      load.streams.delete(m.id);
+      if (this.#load === load) this.#send(load, { type: "end", v: VERSION, id: m.id, why: WHY.test(why) ? why : "failed" });
+    };
+    load.streams.set(m.id, () => {
+      open = false;
+      stop();
+    });
+    /** @type {Sink} */
+    const sink = {
+      event: (name, data) => {
+        if (!open || this.#load !== load) return;
+        const event = { type: "event", v: VERSION, id: m.id, name, data };
+        if (typeof name !== "string" || !EVENT.test(name) || typeof data !== "string" || measure(event, HOST_MAX) > HOST_MAX) {
+          end("failed");
+          return stop();
+        }
+        load.port.postMessage(event);
+      },
+      end: (why) => end(typeof why === "string" ? why : "failed"),
+    };
+    /** @type {unknown} */
+    let got;
+    try {
+      got = relay.subscribe({ path: m.path, framed: this.#framed }, sink);
+    } catch {
+      return end("failed");
+    }
+    // A stream with no stop cannot be closed, so it ends now.
+    if (typeof got !== "function") return end("failed");
+    stop = /** @type {() => void} */ (got);
+  }
+
+  // A relay message to the view; a `reload` end also draws the element's
+  // note, outside the frame.
+  /**
+   * @param {Load} load
+   * @param {Record<string, unknown>} message
+   */
+  #send(load, message) {
+    load.port.postMessage(message);
+    if (message.type === "end" && message.why === "reload") this.#offerReload();
+  }
+
+  // "A newer version is ready", drawn by the element in this page. Its press
+  // tells the page, which may set a new `src`, and builds the frame again.
+  #offerReload() {
+    if (this.#reload) return;
+    const box = document.createElement("div");
+    box.className = "tehas-plugin-view-reload";
+    box.setAttribute("role", "status");
+    const say = document.createElement("p");
+    say.textContent = "A newer version is ready.";
+    const press = document.createElement("button");
+    press.setAttribute("type", "button");
+    press.textContent = "Reload";
+    press.addEventListener("click", () => {
+      const src = this.getAttribute("src");
+      this.#dropReload();
+      this.dispatchEvent(new CustomEvent("tehas-plugin-view:reload", { bubbles: true, detail: { framed: this.#framed } }));
+      if (this.#connected && this.getAttribute("src") === src) this.#show();
+    });
+    box.append(say, press);
+    this.#reload = box;
+    this.append(box);
+  }
+
+  #dropReload() {
+    this.#reload?.remove();
+    this.#reload = null;
+  }
+
   // The output to a ready load, with a fresh nonce that revokes the last.
   /** @param {Load} load */
   #push(load) {
@@ -640,8 +939,20 @@ class PluginView extends HTMLElement {
     }, READY_MS);
   }
 
-  // The load's port closed, its nonce gone with it, and its confirm said no.
+  // The load's port closed, its nonce gone with it, its streams stopped, and
+  // its confirm said no.
   #revoke() {
+    const load = this.#load;
+    if (load) {
+      for (const stop of load.streams.values()) {
+        try {
+          stop();
+        } catch {
+          // The page's stop failed; the load is gone all the same.
+        }
+      }
+      load.streams.clear();
+    }
     this.#load?.port.close();
     this.#load = null;
     this.#settle?.(false);
@@ -650,6 +961,7 @@ class PluginView extends HTMLElement {
   #close() {
     clearTimeout(this.#timer);
     this.#revoke();
+    this.#dropReload();
     this.#frame?.remove();
     this.#frame = null;
   }
