@@ -698,7 +698,7 @@ plugin_plan() { # <user>
     fi
     for i in "${!rec_ids[@]}"; do
       [ -e "${rec_paths[$i]}" ] ||
-        die "the instance ${rec_ids[$i]} was at ${rec_paths[$i]}, which is gone. If $path is that directory moved, run: sudo ./bootstrap.sh root $user --move ${rec_ids[$i]} $path (or remove $plugin_records/${rec_ids[$i]} when that instance is gone for good); nothing was changed"
+        die "the instance ${rec_ids[$i]} was at ${rec_paths[$i]}, which is gone. If $path is that directory moved, run: sudo ./bootstrap.sh root $user --move ${rec_ids[$i]} $path (or clear that instance as host/docs/bootstrap.md gives when it is gone for good); nothing was changed"
     done
     plug_id=$(plugin_id_of "$path")
     [ ! -e "$plugin_records/$plug_id" ] ||
@@ -722,7 +722,7 @@ plugin_plan() { # <user>
       die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
     fi
     [ -n "$o" ] ||
-      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end the programs of every user that was in the group tehas-$plug_id (loginctl terminate-user <user>) or reboot, since a freed group id is handed to the next group made; then remove the group tehas-$plug_id, $plugin_var/$plug_id and the record $plugin_records/$plug_id; then run this again. Nothing was changed"
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group, since a freed group id is handed to the next group made; then remove the group tehas-$plug_id and the record $plugin_records/$plug_id; then run this again. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -832,7 +832,7 @@ plugin_apply() { # <user>
     gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
     uid=$(passwd_of "$o" | cut -d: -f3)
     if [ -n "$uid" ]; then
-      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; ending its user manager, user@$uid.service, and every session it has open (loginctl terminate-user $o) or a reboot does it; bootstrap ends none of them"
+      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -group tehas-$id -perm -2000 -print); bootstrap ends none of them"
     else
       echo "bootstrap: $o is no longer in the group tehas-$id"
     fi

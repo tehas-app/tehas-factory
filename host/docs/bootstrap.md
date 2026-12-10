@@ -178,29 +178,40 @@ instance of `<user>`'s, and its record is written only once every other check
 holds. When the instance moves to another login user, the user it was made
 for before leaves the group `tehas-<id>` at once in `/etc/group`, and
 bootstrap says so. Its programs that run now keep the group `tehas-<id>`
-until they end; ending its user manager and every session it has open
-(`loginctl terminate-user <user>`) or a reboot does it; bootstrap ends none of
-them. The programs of its login sessions (ssh, console, tmux or screen, nohup,
-cron) run in session scopes, not under its user manager, so stopping
-`user@<uid>.service` alone ends none of them. Until they end they still reach
-the instance's `fetch` and `staged` directories under `/var/lib/tehas/<id>`.
+until they end, and until then they still reach the instance's `fetch` and
+`staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them.
+`loginctl terminate-user <user>` ends its user manager and every session it
+has open. The programs of its login sessions (ssh, console, tmux or screen,
+nohup) run in session scopes, not under its user manager, so stopping
+`user@<uid>.service` alone ends none of them. Its cron and at jobs run outside
+its sessions, so `terminate-user` does not end them; a reboot does. A set group
+ID file of the group `tehas-<id>` that it made while it was a member gives the
+group to whoever runs it, past both: root finds those with
+`find / -path /proc -prune -o -gid <gid> -perm -2000 -print` and removes them.
+No program holds the group any more when
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/status` prints nothing.
 They do not reach the adapter host's sockets once the run has restarted the
 units: the units carry the login user's uid, they are written again for the
 new user and restarted if they run, and the adapter host closes a connection
 from any other uid.
 
-To clear an instance that is gone for good, as root, with `<id>` its id:
-first remove the rule `/etc/sudoers.d/tehas-<id>`, so no user can start a unit
-again; `systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
+To clear an instance that is gone for good, as root, with `<id>` its id and
+`<gid>` the number of its group (`getent group tehas-<id>`): first remove the
+rule `/etc/sudoers.d/tehas-<id>`, so no user can start a unit again;
+`systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
 tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
 `/etc/systemd/system` and run `systemctl daemon-reload`;
-`userdel tehas-ad-<id>` and `userdel tehas-op-<id>`; end the programs that
-may still hold the group, those of the login user the instance was made for
-and of any user dropped from it (`loginctl terminate-user <user>` for each),
-or do the `groupdel` only after a reboot; `groupdel tehas-<id>`;
-`rm -rf /var/lib/tehas/<id>`; and last remove the record
+`rm -rf /var/lib/tehas/<id>`; take every member out of the group,
+`gpasswd -M '' tehas-<id>`, so no new login gets it;
+`userdel tehas-ad-<id>` and `userdel tehas-op-<id>`; end every program that
+still holds the group: `loginctl terminate-user <user>` for each user that was
+in it, and their cron and at jobs, or reboot; remove each set group ID file of
+the group (`find / -path /proc -prune -o -gid <gid> -perm -2000 -print`);
+check that `grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/status` prints
+nothing; then `groupdel tehas-<id>`; and last remove the record
 `/etc/tehas/instances/<id>`. A freed group id is handed to the next group
-made, so a program still holding it would reach that instance's directories.
+made, so a program or file still holding it would reach that instance's
+directories.
 
 ### `slice`
 
