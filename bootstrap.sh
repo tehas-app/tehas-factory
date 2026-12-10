@@ -788,7 +788,9 @@ plugin_plan() { # <user>
 plugin_units_do() {
   local words=1 unit name
   case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
-  [ -n "$plug_id" ] && [ "$#" -gt "$words" ] || return 2
+  # The id has the shape every instance id has, so no glob or empty id makes
+  # a unit name that matches units of other instances.
+  [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
   for unit in "${@:words+1}"; do
     for name in "${plugin_unit_names[@]}"; do
       [ "$unit" != "tehas-${name%%.*}-$plug_id.${name#*.}" ] || continue 2
