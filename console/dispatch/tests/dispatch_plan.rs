@@ -125,6 +125,46 @@ fn a_turn_that_hands_back_a_plan_for_its_issue_writes_it_there_and_ends_the_sess
 }
 
 #[test]
+fn a_poll_that_writes_a_plan_reads_an_environment_of_bytes_that_are_no_text() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    let w = World::new("plan");
+    w.to_plan();
+    w.fx_json(
+        "plan-result.json",
+        &json!({"session": "abc-123", "text": "This issue now holds the plan.\n\n> # Faster search",
+            "question": null,
+            "update": {"title": "feat: faster search", "body": "## Outcome\n\nSearch returns results faster."}}),
+    );
+    // A variable of the environment that is no text, beside the poll's
+    // own: the write runs through the mask, the mask reads the whole
+    // environment, and no variable may panic it. The load keeps names
+    // outside TEHAS_, so this one reaches the poll as a host's would.
+    w.odd.borrow_mut().push((
+        OsString::from("ODD_NO_TEXT"),
+        OsString::from(OsStr::from_bytes(b"/run/\xff")),
+    ));
+    let r = w.poll();
+    // A panic of the poll would exit 101 and say the panic word.
+    assert!(
+        !r.out.contains("panicked"),
+        "no panic word in the poll:\n{}",
+        r.out
+    );
+    assert_eq!(r.rc, 0, "the poll went through:\n{}", r.out);
+    // The write went through the mask: the plan is on the issue.
+    assert!(
+        w.wrote(
+            7,
+            Some("feat: faster search"),
+            "## Outcome\n\nSearch returns results faster."
+        ),
+        "{:?}",
+        w.patched(7)
+    );
+}
+
+#[test]
 fn a_plan_that_cannot_be_written_onto_its_issue_is_written_by_the_next_poll_and_the_session_ends_then(
 ) {
     let w = World::new("plan");
