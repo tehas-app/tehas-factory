@@ -783,6 +783,45 @@ mod tests {
         }
     }
 
+    /// A wire that says whether it sends through an upstream, and sends
+    /// nothing.
+    struct Says(bool);
+
+    impl Wire for Says {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            Err(Fault::Unavailable(Sent::No))
+        }
+        fn upstream(&self) -> bool {
+            self.0
+        }
+    }
+
+    /// The gate's way out says what its wire says: a way that said less
+    /// would send the upstream's requests as direct ones.
+    #[test]
+    fn the_way_says_upstream_as_its_wire_does() {
+        for up in [true, false] {
+            assert_eq!(Way(Box::new(Says(up))).upstream(), up);
+            let d = Data::with_wire(
+                "p",
+                "i",
+                Vec::new(),
+                None,
+                Box::new(Says(up)),
+                &[],
+                Desk::new(limits().renew),
+            )
+            .expect("the data starts");
+            assert_eq!(d.gate.wire().upstream(), up);
+        }
+        assert!(!NoWire.upstream());
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
+        assert!(
+            !d.gate.wire().upstream(),
+            "the host's own wire sends direct"
+        );
+    }
+
     /// 10.4: a token is renewed while it has fewer than ten minutes left,
     /// and a token past the renewal window outlasts any one request.
     #[test]

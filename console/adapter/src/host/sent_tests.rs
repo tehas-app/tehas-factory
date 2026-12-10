@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::blobs::Given;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Origin, Route};
-use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Cause, Fault, Incoming, Outgoing, Wire};
 use tehas_ports::{self as p, At, Outcome, Sent, Site};
 
 use tehas_adapter_api::lend::Desk;
@@ -31,6 +31,10 @@ enum Case {
     TimesOutMaybe,
     TooLarge,
     FailsUnsent,
+    /// The upstream path failed after the request's first byte.
+    UpstreamMaybe,
+    /// The upstream path failed before the request's first byte.
+    UpstreamUnsent,
     /// The call names no route of the request, so the gate refuses it and the
     /// wire is never asked.
     Refused,
@@ -51,6 +55,8 @@ impl Wire for Answering {
             Case::TimesOutMaybe => Err(Fault::Timeout(Sent::Maybe)),
             Case::TooLarge => Err(Fault::TooLarge),
             Case::FailsUnsent => Err(Fault::Unavailable(Sent::No)),
+            Case::UpstreamMaybe => Err(Fault::Upstream(Sent::Maybe, Cause::Down)),
+            Case::UpstreamUnsent => Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)),
             Case::Refused => panic!("the gate asked the wire of a request it refuses"),
         }
     }
@@ -163,4 +169,10 @@ fn a_request_the_wire_answered_too_large_counts_as_sent() {
 fn a_request_that_never_left_counts_as_unsent() {
     unsent(Case::FailsUnsent);
     unsent(Case::Refused);
+}
+
+#[test]
+fn an_upstream_fault_after_the_first_byte_counts_as_sent_and_before_it_does_not() {
+    sent(Case::UpstreamMaybe);
+    unsent(Case::UpstreamUnsent);
 }
