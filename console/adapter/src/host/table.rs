@@ -93,7 +93,7 @@ impl Table {
         let corpus = operations::read(CORPUS)
             .map_err(|why| format!("the host's corpus does not read: {why}"))?;
         let mut made: BTreeMap<String, Operation> = BTreeMap::new();
-        for o in read.operations.iter().flat_map(|l| &l.operations) {
+        for o in read.operations().into_iter().flat_map(|l| &l.operations) {
             let Some(held) = corpus.operations.iter().find(|c| c.name == o.name) else {
                 return Err(format!(
                     "{}: {}: an operation the host's corpus does not name",
@@ -106,13 +106,13 @@ impl Table {
             made.insert(o.name.clone(), op);
         }
         let mut planned = Vec::new();
-        for r in &read.routes.routes {
+        for r in &read.routes().routes {
             let p = planned_of(r, &made, repository)
                 .map_err(|why| format!("{}: {}: {why}", routes::ROUTES, r.operation))?;
             planned.extend(p);
         }
         let mut origins = Vec::new();
-        for o in &read.routes.origins {
+        for o in &read.routes().origins {
             let on: Vec<&Planned> = planned.iter().filter(|p| p.route.origin == o.id).collect();
             let mut methods: Vec<&str> = Vec::new();
             for p in &on {
@@ -137,7 +137,7 @@ impl Table {
         }
         let grant = Grant::new(origins.clone(), &[], &[])?;
         let mut methods = BTreeMap::new();
-        for (name, m) in read.routes.methods.iter().flatten() {
+        for (name, m) in read.routes().methods.iter().flatten() {
             let routes: Vec<Planned> = planned
                 .iter()
                 .filter(|p| m.operations.contains(&p.operation))
