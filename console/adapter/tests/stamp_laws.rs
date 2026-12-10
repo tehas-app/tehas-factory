@@ -48,6 +48,11 @@ struct Turn {
     wire_fails: bool,
     /// Whether the handle answers unavailable rather than open.
     unavailable: bool,
+    /// The word the upstream names its own error by, on an answer of the
+    /// wire: the wire answers with it rather than failing.
+    word: Option<&'static str>,
+    /// Whether the handle answers the deadline passing rather than open.
+    late: bool,
 }
 
 /// What the probe saw in one port call.
@@ -67,8 +72,14 @@ struct Look {
 /// byte, and keeps what each request carried.
 struct Up {
     fails: bool,
+    word: Option<&'static str>,
     seen: Vec<Carried>,
 }
+
+/// The status of the wire's answers: the upstream's word decides them.
+const FINE: u16 = 200;
+/// The status the upstream names its own errors on.
+const UNSERVED: u16 = 503;
 
 impl Wire for Up {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
@@ -80,8 +91,16 @@ impl Wire for Up {
         if self.fails {
             return Err(Fault::Upstream(p::Sent::No, Cause::KeyMismatch));
         }
+        if let Some(word) = self.word {
+            return Ok(Incoming {
+                status: UNSERVED,
+                headers: vec![("tehas-upstream-error".to_string(), word.to_string())],
+                body: Vec::new(),
+                peer: None,
+            });
+        }
         Ok(Incoming {
-            status: 200,
+            status: FINE,
             headers: Vec::new(),
             body: Vec::new(),
             peer: None,
@@ -118,6 +137,7 @@ impl Probe {
         let grant = Grant::new(vec![origin], &[], &[]).expect("the grant is kept");
         let wire = Up {
             fails: turn.wire_fails,
+            word: turn.word,
             seen: Vec::new(),
         };
         let mut gate = Gate::new(
@@ -166,6 +186,9 @@ impl Probe {
             wire,
             sent,
         });
+        if turn.late {
+            return Err(LATE);
+        }
         if turn.unavailable {
             return Err(p::Outcome::Unavailable {
                 why: p::Passing::Unreachable,
@@ -625,7 +648,14 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
             (format!("n{n}.example"), Item::List(all))
         })
         .collect();
-    let edge = format!("{}.example", "a".repeat(245));
+    // 253 bytes, each label within its 63.
+    let edge = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
     let end = open(
         &mut conn,
         Port::Tickets,
@@ -659,6 +689,12 @@ const UNREACHED: p::Outcome = p::Outcome::Unavailable {
     sent: p::Sent::No,
 };
 
+/// The deadline passing, after the request may have gone.
+const LATE: p::Outcome = p::Outcome::Unavailable {
+    why: p::Passing::Timeout,
+    sent: p::Sent::Maybe,
+};
+
 /// 10.7: the cause the upstream path failed for reaches the caller in
 /// the call's end, in the host's own words.
 #[test]
@@ -668,6 +704,7 @@ fn a_named_upstream_cause_rides_the_end_frame() {
     rig.turn(Turn {
         wire_fails: true,
         unavailable: true,
+        ..Turn::default()
     });
     let end = open(&mut conn, Port::Tickets, sendable());
     assert_eq!(
@@ -678,6 +715,7 @@ fn a_named_upstream_cause_rides_the_end_frame() {
     rig.turn(Turn {
         wire_fails: false,
         unavailable: true,
+        ..Turn::default()
     });
     let end = open(
         &mut conn,
@@ -703,12 +741,14 @@ fn no_cause_rides_an_answer_or_the_next_call() {
     rig.turn(Turn {
         wire_fails: true,
         unavailable: false,
+        ..Turn::default()
     });
     let end = open(&mut conn, Port::Tickets, sendable());
     assert!(opened(&end), "{end:?}");
     rig.turn(Turn {
         wire_fails: false,
         unavailable: true,
+        ..Turn::default()
     });
     let end = open(&mut conn, Port::Tickets, sendable());
     assert_eq!(end, End::Outcome(UNREACHED, None));
@@ -719,4 +759,115 @@ fn no_cause_rides_an_answer_or_the_next_call() {
     let looks = rig.looks();
     assert_eq!(looks.len(), 2);
     assert_eq!(looks[1].sent, Ok(()));
+}
+
+/// The address core resolved, read in its canonical form before it is
+/// judged: an address of four written in six is the address of four, so
+/// the unspecified, multicast and broadcast ones are refused in either
+/// form, and the one taken reaches the stamp as four.
+#[test]
+fn a_mapped_address_reads_as_its_v4_form() {
+    let rig = Rig::start();
+    for mapped in ["::ffff:0.0.0.0", "::ffff:224.0.0.1", "::ffff:255.255.255.255"] {
+        let mut conn = rig.connect(Socket::Dispatch);
+        let got = try_open(
+            &mut conn,
+            Port::Tickets,
+            vec![("resolved", names(&[("up.example", &[mapped])]))],
+        );
+        assert_eq!(
+            got,
+            Ok(End::Outcome(p::Outcome::Refused(p::Refusal::Invalid), None)),
+            "{mapped}"
+        );
+    }
+    assert!(rig.looks().is_empty(), "the site was never asked");
+    let mut conn = rig.connect(Socket::Dispatch);
+    let end = open(
+        &mut conn,
+        Port::Tickets,
+        vec![("resolved", names(&[("up.example", &["::ffff:127.0.0.1"])]))],
+    );
+    assert!(opened(&end), "{end:?}");
+    assert_eq!(
+        rig.looks()[0].stamp.resolved,
+        vec![("up.example".to_string(), vec![ip("127.0.0.1")])]
+    );
+}
+
+/// 10.7: a timeout's end names no cause: the upstream's word `deadline`
+/// is the deadline passing, which the host tells as a timeout and no
+/// more, while an upstream that does not serve the call is told as such.
+#[test]
+fn a_timeout_end_carries_no_cause() {
+    let rig = Rig::start();
+    let mut conn = rig.connect(Socket::Dispatch);
+    rig.turn(Turn {
+        word: Some("deadline"),
+        late: true,
+        ..Turn::default()
+    });
+    let end = open(&mut conn, Port::Tickets, sendable());
+    assert_eq!(end, End::Outcome(LATE, None));
+    rig.turn(Turn {
+        word: Some("not-served"),
+        unavailable: true,
+        ..Turn::default()
+    });
+    let end = open(&mut conn, Port::Tickets, sendable());
+    assert_eq!(
+        end,
+        End::Outcome(UNREACHED, Some("upstream does not serve it".to_string()))
+    );
+}
+
+/// The names core resolves an address under keep the labels of a host
+/// name: none empty, none past 63 bytes, none beginning or ending with a
+/// hyphen, 253 bytes at most, and a last label that is not all digits,
+/// so an address is no name. A single label is a name.
+#[test]
+fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
+    let rig = Rig::start();
+    let long_label = format!("{}.example", "a".repeat(64));
+    let long_name = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(62)
+    );
+    for name in [
+        "a..b",
+        ".a",
+        "a.",
+        "-a.b",
+        "a-.b",
+        "a.b-",
+        long_label.as_str(),
+        long_name.as_str(),
+        "1.2.3.4",
+        "192.0.2.1",
+    ] {
+        let mut conn = rig.connect(Socket::Dispatch);
+        let got = try_open(
+            &mut conn,
+            Port::Tickets,
+            vec![("resolved", names(&[(name, &["192.0.2.1"])]))],
+        );
+        assert_eq!(
+            got,
+            Ok(End::Outcome(p::Outcome::Refused(p::Refusal::Invalid), None)),
+            "{name}"
+        );
+    }
+    assert!(rig.looks().is_empty(), "the site was never asked");
+    let mut conn = rig.connect(Socket::Dispatch);
+    for name in ["localhost", "upstream.test", "a-b.c1.example", "1a.example"] {
+        let end = open(
+            &mut conn,
+            Port::Tickets,
+            vec![("resolved", names(&[(name, &["192.0.2.1"])]))],
+        );
+        assert!(opened(&end), "{name}: {end:?}");
+    }
 }

@@ -364,6 +364,15 @@ impl wh::Host for Data {
     }
 }
 
+impl Data {
+    /// The operator's lines of the upstream path's causes among the
+    /// gate's records from `from` on: one per change of cause.
+    fn told(&mut self, from: usize) -> Vec<String> {
+        let _ = from;
+        Vec::new()
+    }
+}
+
 impl wb::Host for Data {
     fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
         wb::Host::read(&mut self.files, file, at, len)
@@ -880,6 +889,108 @@ mod tests {
         let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
             .expect("the data starts");
         assert!(!d.gate.wire().upstream(), "no upstream, the wire sends nothing");
+    }
+
+    /// A wire that answers as its script says, and sends nothing.
+    struct Scripted(std::collections::VecDeque<Result<Incoming, Fault>>);
+
+    impl Wire for Scripted {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            self.0
+                .pop_front()
+                .unwrap_or(Err(Fault::Unavailable(Sent::No)))
+        }
+        fn upstream(&self) -> bool {
+            false
+        }
+    }
+
+    /// 10.7: the operator is told the upstream path's cause once per
+    /// change, as `call origin: cause` in the host's own words: never a
+    /// query, a value or a word the upstream wrote.
+    #[test]
+    fn the_host_tells_an_upstream_cause_once_per_change() {
+        /// A success, which the upstream's word makes no success.
+        const FINE: u16 = 200;
+        let down = || Err(Fault::Upstream(Sent::No, Cause::Down));
+        let worded = Ok(Incoming {
+            status: FINE,
+            headers: vec![("tehas-upstream-error".to_string(), "zzz-word".to_string())],
+            body: Vec::new(),
+            peer: None,
+        });
+        let script = vec![
+            down(),
+            down(),
+            Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)),
+            down(),
+            worded,
+        ];
+        let granted = Origin::new("up", "https://up.example", false, &["GET"], Body::None)
+            .expect("the origin is exact");
+        let mut d = Data::with_wire(
+            "p",
+            "i",
+            vec![granted],
+            None,
+            Box::new(Scripted(script.into())),
+            &[],
+            Desk::new(limits().renew),
+        )
+        .expect("the data starts");
+        d.call = Call {
+            method: "tickets.list".to_string(),
+            credential: Credential::None,
+            routes: vec![tehas_adapter_api::http::grant::Route {
+                origin: "up".to_string(),
+                method: "GET".to_string(),
+                path: "/items".to_string(),
+                vars: Vec::new(),
+                query: vec![(
+                    "q".to_string(),
+                    tehas_adapter_api::http::grant::Type::Ref,
+                )],
+                body: None,
+                write: false,
+                idempotent: true,
+                persisted: None,
+            }],
+            writes: 0,
+        };
+        d.bounded(At::new(now_secs() + 30), None);
+        let asked = || wh::Outbound {
+            origin: "up".to_string(),
+            method: "GET".to_string(),
+            path: "/items".to_string(),
+            args: Vec::new(),
+            query: vec![("q".to_string(), "secret".to_string())],
+            headers: Vec::new(),
+            body: None,
+        };
+        let mut lines = Vec::new();
+        for _ in 0..4 {
+            let before = d.gate.records().len();
+            let _ = wh::Host::request(&mut d.gate, asked());
+            lines.extend(d.told(before));
+        }
+        assert_eq!(
+            lines,
+            [
+                "tickets.list up: upstream down",
+                "tickets.list up: upstream key mismatch",
+                "tickets.list up: upstream down",
+            ]
+        );
+        let before = d.gate.records().len();
+        let _ = wh::Host::request(&mut d.gate, asked());
+        lines.extend(d.told(before));
+        // A fault carries no text of the upstream's: an answer that bore
+        // its word reaches no line but through a cause of the host's own.
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for line in &lines {
+            assert!(!line.contains("secret"), "{line}");
+            assert!(!line.contains("zzz-word"), "{line}");
+        }
     }
 
     /// 10.4: a token is renewed while it has fewer than ten minutes left,
