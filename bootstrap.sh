@@ -719,10 +719,10 @@ plugin_plan() { # <user>
   if [ "$plug_new" = 0 ] && [ "$(plugin_rule_user "$plug_id")" != "$user" ]; then
     o=$(owner_of "$plugin_var/$plug_id/view")
     if [ ! -e "$path" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
-      die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user; nothing was changed"
+      die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
     fi
     [ -n "$o" ] ||
-      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, remove what was made for it, in the order host/docs/bootstrap.md gives: the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service, stopped first, the rule $plugin_sudoers/tehas-$plug_id, the users tehas-ad-$plug_id and tehas-op-$plug_id, the group tehas-$plug_id, $plugin_var/$plug_id and the record $plugin_records/$plug_id; then run this again. Nothing was changed"
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end the programs of every user that was in the group tehas-$plug_id (loginctl terminate-user <user>) or reboot, since a freed group id is handed to the next group made; then remove the group tehas-$plug_id, $plugin_var/$plug_id and the record $plugin_records/$plug_id; then run this again. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -832,7 +832,7 @@ plugin_apply() { # <user>
     gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
     uid=$(passwd_of "$o" | cut -d: -f3)
     if [ -n "$uid" ]; then
-      echo "bootstrap: $o is no longer in the group tehas-$id; its running programs keep it until its user manager, user@$uid.service, stops (a reboot does it)"
+      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; ending its user manager, user@$uid.service, and every session it has open (loginctl terminate-user $o) or a reboot does it; bootstrap ends none of them"
     else
       echo "bootstrap: $o is no longer in the group tehas-$id"
     fi

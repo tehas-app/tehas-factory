@@ -333,7 +333,7 @@ for gone in "$T/srv/a" "$var/tehas/$a/view"; do
   before=$(state) && rm -f "$T"/calls/*
   t_run "$bootstrap plugins bob"
   t_eq "$t_rc" 1
-  t_contains "$t_out" "$T/srv/a is gone, and neither the rule nor the view of the instance $a is bob's"
+  t_contains "$t_out" "$T/srv/a is gone, and neither the rule nor the view of the instance $a is bob's, so it is not the instance of bob. If that instance is gone for good, clear it as host/docs/bootstrap.md gives"
   t_eq "$(changes)" ""
   t_eq "$(state)" "$before"
 done
@@ -352,11 +352,11 @@ rm -rf "$T/srv/a" "$var/tehas/$a/view" && mkdir "$T/srv/a" && own "$T/srv/a" "10
 before=$(state) && rm -f "$T"/calls/*
 t_run "$bootstrap plugins bob"
 t_eq "$t_rc:$(changes):$(state)" "1::$before"
-t_contains "$t_out" "the users tehas-ad-$a and tehas-op-$a, the group tehas-$a, $var/tehas/$a and the record $etc/tehas/instances/$a"
+t_contains "$t_out" "remove the rule $etc/sudoers.d/tehas-$a; stop and remove the units tehas-ad-$a.service, tehas-af-$a.service, tehas-af-$a.timer and tehas-op-$a.service; remove the users tehas-ad-$a and tehas-op-$a; end the programs of every user that was in the group tehas-$a (loginctl terminate-user <user>) or reboot, since a freed group id is handed to the next group made; then remove the group tehas-$a, $var/tehas/$a and the record $etc/tehas/instances/$a"
 # Root gives bob the directory and a view: the instance moves to bob, and alice, an empty member and a member named * leave its group.
 mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,,*/" "$db/group"
 t_run "cd $T && $bootstrap plugins bob"
-t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its running programs keep it until its user manager, user@1001.service, stops (a reboot does it)" <<<"$t_out")" "0:bob:bob:1"
+t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its programs that run now keep the group tehas-$a until they end, and with it $var/tehas/$a/fetch and $var/tehas/$a/staged; ending its user manager, user@1001.service, and every session it has open (loginctl terminate-user alice) or a reboot does it; bootstrap ends none of them" <<<"$t_out")" "0:bob:bob:1"
 
 t_case "the pointer is read as the user, trimmed as the settings trim it, and only from a regular file"
 fresh
