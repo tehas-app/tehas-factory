@@ -78,7 +78,7 @@ fn walk(s: &Value, at: &str, depth: usize, out: &mut Vec<String>) {
     let here = if at.is_empty() {
         "the top level".to_string()
     } else {
-        super::told(at)
+        super::told(at, false)
     };
     if depth > DEPTH_MAX {
         out.push(format!("{here}: nested deeper than {DEPTH_MAX}"));
@@ -89,7 +89,7 @@ fn walk(s: &Value, at: &str, depth: usize, out: &mut Vec<String>) {
         return;
     };
     for k in m.keys().filter(|k| !KEYWORDS.contains(&k.as_str())) {
-        out.push(format!("{here}: {} is not allowed", super::told(k)));
+        out.push(format!("{here}: {} is not allowed", super::told(k, false)));
     }
     let Ok(admits) = types(m) else {
         out.push(format!(
@@ -336,13 +336,13 @@ mod tests {
             s[k] = json!({});
             assert_eq!(
                 rules(&s),
-                [format!("the top level: {k} is not allowed")],
+                [format!("the top level: \"{k}\" is not allowed")],
                 "{k}"
             );
         }
         let mut s = find_doc();
         s["properties"]["q"]["format"] = json!("email");
-        assert_eq!(rules(&s), ["properties.q: format is not allowed"]);
+        assert_eq!(rules(&s), ["\"properties.q\": \"format\" is not allowed"]);
     }
 
     #[test]
@@ -401,19 +401,19 @@ mod tests {
         let with = |q: Value| json!({"type": "object", "properties": {"q": q}});
         assert_eq!(
             rules(&with(json!({"type": "string"}))),
-            ["properties.q: a string needs maxLength"]
+            ["\"properties.q\": a string needs maxLength"]
         );
         assert_eq!(
             rules(&with(
                 json!({"type": "array", "items": {"type": "integer"}})
             )),
-            ["properties.q: an array needs maxItems"]
+            ["\"properties.q\": an array needs maxItems"]
         );
         assert_eq!(
             rules(&with(json!({}))),
             [
-                "properties.q: a string needs maxLength",
-                "properties.q: an array needs maxItems"
+                "\"properties.q\": a string needs maxLength",
+                "\"properties.q\": an array needs maxItems"
             ]
         );
         assert_eq!(
@@ -424,31 +424,31 @@ mod tests {
             rules(&with(
                 json!({"type": "array", "maxItems": 2, "items": {"type": "string"}})
             )),
-            ["properties.q.items: a string needs maxLength"]
+            ["\"properties.q.items\": a string needs maxLength"]
         );
     }
 
     #[test]
     fn a_pattern_is_refused_when_the_manifest_is_read() {
         let s = json!({"type": "object", "properties": {"q": {"type": "string", "maxLength": 9, "pattern": "^a"}}});
-        assert_eq!(rules(&s), ["properties.q: pattern is not allowed"]);
+        assert_eq!(rules(&s), ["\"properties.q\": \"pattern\" is not allowed"]);
     }
 
     #[test]
     fn a_keyword_of_the_wrong_shape_is_refused() {
         let cases = [
-            (json!({"type": "date"}), "properties.a.type: expected one of object, string, integer, number, boolean, array, null, or a list of them"),
-            (json!({"type": []}), "properties.a.type: expected one of object, string, integer, number, boolean, array, null, or a list of them"),
-            (json!({"type": ["null", "null"]}), "properties.a.type: expected one of object, string, integer, number, boolean, array, null, or a list of them"),
-            (json!({"type": "object", "additionalProperties": {}}), "properties.a.additionalProperties: expected true or false"),
-            (json!({"type": "array", "maxItems": 2, "items": [{"type": "null"}]}), "properties.a.items: expected a single schema"),
-            (json!({"type": "array", "maxItems": -1}), "properties.a.maxItems: expected a whole number"),
-            (json!({"type": "integer", "minimum": "1"}), "properties.a.minimum: expected a number"),
-            (json!({"type": "object", "required": ["x", "x"]}), "properties.a.required: expected names, each once"),
-            (json!({"type": "object", "properties": []}), "properties.a.properties: expected an object"),
-            (json!({"type": "null", "title": 1}), "properties.a.title: expected a string"),
-            (json!({"type": "null", "enum": "x"}), "properties.a.enum: expected a list"),
-            (json!(true), "properties.a: expected a schema, an object"),
+            (json!({"type": "date"}), "\"properties.a\".type: expected one of object, string, integer, number, boolean, array, null, or a list of them"),
+            (json!({"type": []}), "\"properties.a\".type: expected one of object, string, integer, number, boolean, array, null, or a list of them"),
+            (json!({"type": ["null", "null"]}), "\"properties.a\".type: expected one of object, string, integer, number, boolean, array, null, or a list of them"),
+            (json!({"type": "object", "additionalProperties": {}}), "\"properties.a\".additionalProperties: expected true or false"),
+            (json!({"type": "array", "maxItems": 2, "items": [{"type": "null"}]}), "\"properties.a\".items: expected a single schema"),
+            (json!({"type": "array", "maxItems": -1}), "\"properties.a\".maxItems: expected a whole number"),
+            (json!({"type": "integer", "minimum": "1"}), "\"properties.a\".minimum: expected a number"),
+            (json!({"type": "object", "required": ["x", "x"]}), "\"properties.a\".required: expected names, each once"),
+            (json!({"type": "object", "properties": []}), "\"properties.a\".properties: expected an object"),
+            (json!({"type": "null", "title": 1}), "\"properties.a\".title: expected a string"),
+            (json!({"type": "null", "enum": "x"}), "\"properties.a\".enum: expected a list"),
+            (json!(true), "\"properties.a\": expected a schema, an object"),
         ];
         for (a, why) in cases {
             let s = json!({"type": "object", "properties": {"a": a}});

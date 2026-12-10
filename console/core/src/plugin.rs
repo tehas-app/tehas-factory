@@ -57,16 +57,12 @@ fn shown(text: &str, plain: bool) -> String {
 }
 
 /// Text a plugin's manifest gives, as a refusal shows it: as it is when it
-/// is at most 64 characters of printable ASCII with no quote or backslash,
-/// else as [`shown`] shows text off its grammar, cut to 48 characters. A
-/// refusal of an ask copies the word and the grant module's reason, which
-/// may copy part of it again, and both must fit.
-fn told(text: &str) -> String {
-    let plain = text.len() <= 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\');
-    if plain {
+/// has passed its field's own grammar (`plain`) and is at most 64
+/// characters, else as [`shown`] shows text off its grammar, cut to 48
+/// characters. A refusal of an ask copies the word and the grant module's
+/// reason, which may copy part of it again, and both must fit.
+fn told(text: &str, plain: bool) -> String {
+    if plain && text.chars().count() <= 64 {
         return text.to_string();
     }
     shown(&text.chars().take(48).collect::<String>(), false)

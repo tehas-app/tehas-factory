@@ -92,13 +92,13 @@ pub fn check(word: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!(
             "{}: wants a value after the colon",
-            super::told(front)
+            super::told(front, is_value(front))
         ));
     }
     if value.len() > VALUE_MAX && front != "clock" {
         return Err(format!(
             "{}: its value is over {VALUE_MAX} characters",
-            super::told(front)
+            super::told(front, is_value(front))
         ));
     }
     match front {
@@ -114,7 +114,7 @@ pub fn check(word: &str) -> Result<(), String> {
         "live" if LIVE.contains(&value) => Ok(()),
         "live" => Err(format!(
             "live: {} is not one of {}",
-            super::told(value),
+            super::told(value, is_value(value)),
             LIVE.join(", ")
         )),
         // :219.
@@ -193,7 +193,7 @@ fn every(v: &str) -> Result<u32, String> {
     if unit.is_empty() {
         return Err(format!(
             "every: {} has no unit, and means every:{v}h",
-            super::told(v)
+            super::told(v, true)
         ));
     }
     let per = match unit {
@@ -202,7 +202,7 @@ fn every(v: &str) -> Result<u32, String> {
         _ => {
             return Err(format!(
                 "every: the unit is m or h, not {}",
-                super::told(unit)
+                super::told(unit, false)
             ))
         }
     };
@@ -240,7 +240,7 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(format!(
                     "clock: {} is not daily, a day of mon to sun or a range of them",
-                    super::told(item)
+                    super::told(item, false)
                 ));
             };
             if item.contains('-') && a >= b {
@@ -261,8 +261,12 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
         ));
     }
     for t in times.split(',') {
-        let m = time(t)
-            .ok_or_else(|| format!("clock: {} is not a time of 00:00 to 23:59", super::told(t)))?;
+        let m = time(t).ok_or_else(|| {
+            format!(
+                "clock: {} is not a time of 00:00 to 23:59",
+                super::told(t, is_hh_mm(t))
+            )
+        })?;
         if minutes.contains(&m) {
             return Err(format!("clock: {t} is named twice"));
         }
@@ -273,6 +277,12 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
 
 fn day(s: &str) -> Option<usize> {
     DAYS.iter().position(|d| *d == s)
+}
+
+/// Two digits, a colon and two digits: a time's shape, in range or not.
+fn is_hh_mm(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() == 5 && b[2] == b':' && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
 }
 
 /// `HH:MM`, 24-hour, as minutes of the day.
