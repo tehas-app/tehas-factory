@@ -1432,13 +1432,22 @@ fn a_silent_upstream_times_out_unsent() {
         drop(held);
     });
     let mut up = upstream_on(port, &["upstream-a"], "client-long", today);
+    // The wire's own wait is half a second; the deadline the upstream is
+    // told stays a minute ahead, so no second of it floors away and the
+    // wire dials.
     let s = Spec {
         wait: Duration::from_millis(500),
+        until: Some(SystemTime::now() + Duration::from_secs(60)),
         ..spec()
     };
     let began = Instant::now();
     let got = send(&mut up, &s).map(|_| ());
     assert_eq!(got, Err(Fault::Timeout(Sent::No)));
+    assert!(
+        began.elapsed() >= Duration::from_millis(400),
+        "the wire waited for the upstream: {:?}",
+        began.elapsed()
+    );
     assert!(
         began.elapsed() < Duration::from_secs(2),
         "{:?}",
