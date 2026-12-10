@@ -674,7 +674,8 @@ impl Why {
 /// project's, or the law's own fixture host), with the law's own values.
 /// A call of [`Why::HostWords`] must be refused invalid by the host's
 /// gate with nothing sent; a call of [`Why::Unrecorded`] must miss its
-/// one request with nothing sent; any other, refused unsupported.
+/// one request with nothing sent; any other, refused unsupported with
+/// nothing sent.
 #[derive(Clone, Copy, Debug)]
 enum Probe {
     /// The opening of a tickets write handle.
@@ -981,17 +982,17 @@ use Probe as P;
 /// (`Why::Unrecorded`). A law of a row is not run only where every call
 /// of its row is refused (`Score::refuses`): refused invalid by the
 /// host's gate with nothing sent for the host's missing words, answered
-/// unavailable with nothing sent from one miss of its one request for
-/// the requests not recorded, refused unsupported for every other reason. A sample is not run only where its
-/// own call is refused so; for a sample whose point is on a page the host
-/// gives no cursor word to ask, where its call answers exactly the row's
-/// outcome with one request sent, its first page; or, for a sample whose
-/// requests are not recorded, listed by its place, where the wire missed
-/// exactly the requests [`MISSED`] names for it, with nothing sent: so a
-/// line not run never stands over a read the plugin serves and the host
-/// fills. Every other law and sample runs. The laws the host's own wiring
-/// keeps from a socket stay outside it (`NO_TOKENS`, `NO_WIRING`,
-/// `NO_LEDGER`).
+/// unavailable with nothing sent from one miss of its one request for the
+/// requests not recorded, refused unsupported with nothing sent for every
+/// other reason. A sample is not run only where its own call is refused
+/// so; for a sample whose point is on a page the host gives no cursor
+/// word to ask, where its call answers exactly the row's outcome with one
+/// request sent, its first page; or, for a sample whose requests are not
+/// recorded, listed by its place, where the wire missed exactly the
+/// requests [`MISSED`] names for it, with nothing sent: so a line not run
+/// never stands over a read the plugin serves and the host fills. Every
+/// other law and sample runs. The laws the host's own wiring keeps from a
+/// socket stay outside it (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
 #[rustfmt::skip]
 const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
@@ -1252,7 +1253,8 @@ impl<'a> Score<'a> {
     /// requests not recorded: answered unavailable with nothing sent, its
     /// one request a miss of the request the probe names. For any other
     /// reason: refused unsupported, or a handle whose opening is
-    /// refused so, which is a closed handle. Else what it answered.
+    /// refused so, which is a closed handle, with nothing sent. Else what
+    /// it answered.
     fn refuses(&self, why: Why, probe: Probe, s: &dyn Site) -> Result<(), String> {
         let from = self.log.len();
         let got = probe.ask(s);
@@ -1262,7 +1264,7 @@ impl<'a> Score<'a> {
             Why::Unrecorded => probe
                 .unrecorded()
                 .is_some_and(|words| one_miss_of(&got, &asked, words)),
-            _ => matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
+            _ => refused_unsent(&got, &asked),
         };
         if refused {
             Ok(())
@@ -1313,7 +1315,7 @@ impl<'a> Score<'a> {
             Some((Why::Unrecorded, None)) => {
                 at.is_some_and(|i| missed_alone(&got, &asked, &missed(self.group, i)))
             }
-            _ => matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
+            _ => refused_unsent(&got, &asked),
         };
         let got = format!("{got:?}");
         let got: String = got.chars().take(300).collect();
@@ -1345,6 +1347,16 @@ fn host_refused<T>(got: &Got<T>, asked: &[String]) -> bool {
     matches!(got, Err(Outcome::Refused(Refusal::Invalid)))
         && !asked.is_empty()
         && asked.iter().all(|a| a.starts_with("refused Rule::Route "))
+}
+
+/// Whether `got` is a refusal as unsupported of a call that sent
+/// nothing: no request of it `asked` was answered by the recordings,
+/// missed them, or was refused by the gate after its send.
+fn refused_unsent<T>(got: &Got<T>, asked: &[String]) -> bool {
+    let sent = |a: &String| {
+        a.starts_with("hit ") || a.starts_with("miss ") || a.starts_with("refused after send ")
+    };
+    matches!(got, Err(Outcome::Refused(Refusal::Unsupported))) && !asked.iter().any(sent)
 }
 
 /// Whether `got` is the outcome `want` of a sample read from its first
@@ -1569,6 +1581,44 @@ fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
             "several_lists_merged_as_closed_since"
         ]
     );
+}
+
+/// A line not run for any reason but the host's words and the requests
+/// not recorded (the plugin's write handles, facts, checks, `Last`
+/// windows, samples' calls, whether an account may write, a blueprint's
+/// text and the reads not served) stands only over a refusal as
+/// unsupported of a call that sent nothing: a call refused so after a
+/// send the recordings answered or missed, or after the gate's own
+/// send, runs the law or the sample.
+#[test]
+fn a_line_not_run_for_a_refusal_stands_only_over_a_call_that_sent_nothing() {
+    let unsupported: Got<()> = Err(Outcome::Refused(Refusal::Unsupported));
+    let invalid: Got<()> = Err(Outcome::Refused(Refusal::Invalid));
+    let hit = "hit POST api /q PullsListViewer".to_string();
+    let miss = "miss POST api /q {}".to_string();
+    let after = "refused after send Rule::Route POST api /q PullsList".to_string();
+    assert!(refused_unsent(&unsupported, &[]));
+    assert!(!refused_unsent(&invalid, &[]));
+    assert!(!refused_unsent(&Ok(()), &[]));
+    for sent in [hit, miss, after] {
+        assert!(!refused_unsent(&unsupported, std::slice::from_ref(&sent)));
+    }
+    let refused = NOT_RUN
+        .iter()
+        .filter(|(.., why, _)| !matches!(why, Why::HostWords | Why::Unrecorded));
+    for (_, _, why, _) in refused {
+        assert!(matches!(
+            why,
+            Why::Writes
+                | Why::Facts
+                | Why::Checks
+                | Why::Last
+                | Why::Samples
+                | Why::MayWrite
+                | Why::MarkerText
+                | Why::NotServed(_)
+        ));
+    }
 }
 
 /// A sample line not run for requests the recordings do not hold stands
