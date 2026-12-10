@@ -435,13 +435,19 @@ mod tests {
                 "unit tehas-plugin-gate.service"
             ]
         );
-        // On, the adapter host is installed and its component beside it.
+        // Named with its selector unset, the adapter is on: its host is
+        // installed and its component beside it.
+        assert_eq!(
+            featured(&get(&[("TEHAS_TEST_FEATURES", "adapter")])),
+            ["program tehas-adapter", "file libexec/adapter/adapter.wasm"]
+        );
+        // The selector given a value turns it off: nothing for it.
         assert_eq!(
             featured(&get(&[
                 ("TEHAS_ADAPTER", "on"),
                 ("TEHAS_TEST_FEATURES", "adapter")
             ])),
-            ["program tehas-adapter", "file libexec/adapter/adapter.wasm"]
+            none
         );
         assert_eq!(featured_verb(&["x".to_string()]), 64);
     }

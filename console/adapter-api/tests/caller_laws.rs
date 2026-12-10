@@ -10,14 +10,15 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tehas_adapter_api::caller::{Connection, End, HOST_NOT_MERGEABLE};
 use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use tehas_adapter_api::site::AdapterSite;
+use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_ports::Site as _;
-use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Sent, Unread};
+use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Secret, Sent, Token, Unread};
 
 /// A counter keeps the temporary directories apart, so the laws can run
 /// side by side under `RUST_TEST_THREADS`.
@@ -118,8 +119,8 @@ impl Host {
 }
 
 fn refused() -> impl FnMut(u64) -> Option<Item> {
-    // The caller mints no tokens while the keyring stays core's: the
-    // renewal question is answered refused (10.2).
+    // A caller with no lender has no token to give: the renewal question
+    // is answered refused (10.2).
     |_id: u64| None
 }
 
@@ -435,9 +436,8 @@ fn a_silent_host_is_a_timeout_and_never_an_answer() {
 
 #[test]
 fn the_token_question_answered_refused_ends_the_call_signed_out() {
-    // The caller mints no tokens while the keyring stays core's (10.4):
-    // the renewal is refused on the call's own id, and the host ends the
-    // call signed out.
+    // A caller with no lender refuses the renewal on the call's own id
+    // (10.4), and this host ends the call signed out.
     let (dir, listener) = listening("token", Socket::Dispatch);
     let mut conn = connect(&dir);
     let mut host = Host::accept(&listener);
@@ -1053,5 +1053,154 @@ fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
     );
     assert!(!broken, "nothing went out, so nothing is out of step");
     assert_eq!(second, Ok(End::Answer(Item::Int(1))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lender that lends its tokens in order, and counts what it was asked.
+struct Lends {
+    tokens: Mutex<Vec<(&'static str, i64)>>,
+    asked: AtomicU32,
+}
+
+impl Lender for Lends {
+    fn lend(&self) -> Option<Token> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let mut tokens = self.tokens.lock().expect("one lock");
+        (!tokens.is_empty()).then(|| {
+            let (secret, until) = tokens.remove(0);
+            Token::new(Secret::new(secret), At::new(until))
+        })
+    }
+}
+
+/// The operator's site lends from the lender a program gives it, and
+/// lends nothing where it gives none: a port call carries the lender's
+/// handle, or no token at all.
+#[test]
+fn the_operators_site_lends_from_the_lender_it_is_given_and_none_without() {
+    for lends in [true, false] {
+        let (dir, listener) = listening("operator-lend", Socket::Dispatch);
+        let keys = Arc::new(Lends {
+            tokens: Mutex::new(vec![("tok-op", 2_000_000_000)]),
+            asked: AtomicU32::new(0),
+        });
+        let given = lends.then(|| keys.clone() as Arc<dyn Lender>);
+        let site_dir = dir.clone();
+        let site = std::thread::spawn(move || {
+            let lookup = move |name: &str| {
+                (name == tehas_adapter_api::operator::SOCK_DIR)
+                    .then(|| site_dir.display().to_string())
+            };
+            let site = tehas_adapter_api::operator::connect_with(
+                &lookup,
+                Socket::Dispatch,
+                Ok(None),
+                given,
+            )
+            .expect("the site connects");
+            site.tickets(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test.operator"),
+            )
+            .map(|_| ())
+        });
+        let mut host = Host::accept(&listener);
+        let realms = host.recv();
+        host.end_ok(
+            realms.call,
+            Item::List(vec![Item::Text("issues".to_string())]),
+        );
+        let open = host.recv();
+        assert_eq!(open.body.text("method"), Some("open"));
+        let secret = open
+            .body
+            .get("token")
+            .and_then(|t| t.get("secret").and_then(Item::text).map(str::to_string));
+        assert_eq!(secret, lends.then(|| "tok-op".to_string()), "{lends}");
+        assert_eq!(keys.asked.load(Ordering::Relaxed), u32::from(lends));
+        drop(host);
+        let _ = site.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_caller_lends_a_handle_with_each_port_call_and_renews_only_that_one() {
+    // 10.4: the token travels with the port call as a handle with its
+    // expiry, and the caller answers a renewal for the handle of the call
+    // in flight alone; a question about any other handle is refused.
+    let (dir, listener) = listening("lend", Socket::Dispatch);
+    let keys = Arc::new(Lends {
+        tokens: Mutex::new(vec![("tok-1", 2_000_000_000), ("tok-2", 2_000_000_600)]),
+        asked: AtomicU32::new(0),
+    });
+    let site_dir = dir.clone();
+    let lent = keys.clone();
+    let site = std::thread::spawn(move || {
+        let site = AdapterSite::connect_lending(&site_dir, Socket::Dispatch, Ok(None), lent)
+            .expect("the site connects");
+        site.tickets(
+            &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+            tehas_ports::Caller::new("test.lend"),
+        )
+        .map(|_| ())
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    assert_eq!(realms.body.text("port"), Some("site"));
+    assert_eq!(
+        realms.body.get("token"),
+        None,
+        "a site question carries no token"
+    );
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    let open = host.recv();
+    assert_eq!(open.body.text("method"), Some("open"));
+    let token = open
+        .body
+        .get("token")
+        .expect("the port call carries a handle");
+    let id = token
+        .get("id")
+        .and_then(Item::int)
+        .expect("the handle has an id");
+    assert_eq!(token.get("secret").and_then(Item::text), Some("tok-1"));
+    assert_eq!(token.get("until").and_then(Item::int), Some(2_000_000_000));
+    let ask = |id: i64| {
+        Body::map(vec![
+            ("why".to_string(), Item::Text("token".to_string())),
+            ("id".to_string(), Item::Int(id)),
+        ])
+    };
+    host.send(Kind::Callback, open.call, ask(id + 1000));
+    let back = host.recv();
+    assert_eq!(back.kind, Kind::Callback);
+    assert_eq!(
+        back.body.get("refused"),
+        Some(Item::Bool(true)),
+        "a handle this call did not lend is not renewed"
+    );
+    host.send(Kind::Callback, open.call, ask(id));
+    let fresh = host.recv();
+    assert_eq!(fresh.kind, Kind::Callback);
+    assert_eq!(fresh.body.text("secret"), Some("tok-2"));
+    assert_eq!(fresh.body.int("until"), Some(2_000_000_600));
+    assert_ne!(
+        fresh.body.int("id"),
+        Some(id),
+        "a renewal is a fresh handle"
+    );
+    host.end_ok(open.call, Item::Int(0));
+    site.join()
+        .expect("the site returns")
+        .expect("the handle opens");
+    assert_eq!(
+        keys.asked.load(Ordering::Relaxed),
+        2,
+        "one lend, one renewal"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
