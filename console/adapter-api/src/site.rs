@@ -28,7 +28,7 @@ use tehas_ports as p;
 
 use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
-use crate::lend::handle_item;
+use crate::lend::{handle_item, Book};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -47,6 +47,9 @@ struct Inner {
     pin: Result<Option<p::ProjectId>, String>,
     /// Where the tokens this caller lends come from; None lends none.
     keys: Option<Arc<dyn Lender>>,
+    /// Where the links each board call carries come from; None sends
+    /// same-item.
+    book: Option<Arc<dyn LinkBook>>,
     /// The id of the next handle lent.
     lent: AtomicU64,
 }
@@ -356,6 +359,16 @@ pub trait Lender: Send + Sync {
     fn lend(&self) -> Option<p::Token>;
 }
 
+/// Where a caller takes the links each board call carries (10.2): the
+/// store's book of which blueprints each ticket's approval covers. A
+/// program that connects with none sends same-item, which is right on
+/// every setup where ticket and blueprint are one item.
+pub trait LinkBook: Send + Sync {
+    /// The links as the store holds them now; Err where they cannot be
+    /// read, and the board call is then not sent.
+    fn book(&self) -> Result<Book, String>;
+}
+
 /// One caller's site over the adapter host's socket: what the programs
 /// take their ports from.
 pub struct AdapterSite {
@@ -394,11 +407,34 @@ impl AdapterSite {
         AdapterSite::connect_with(sock_dir, socket, pin, None)
     }
 
+    /// As [`AdapterSite::connect`], lending a token from `keys` where it
+    /// gives one, and sending with each board call the links `book`
+    /// holds at that call. A book that cannot be read sends nothing.
+    pub fn connect_linked(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
+        book: Arc<dyn LinkBook>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, Some(book))
+    }
+
     fn connect_with(
         sock_dir: &Path,
         socket: Socket,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, None)
+    }
+
+    fn connect_all(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
+        book: Option<Arc<dyn LinkBook>>,
     ) -> Result<AdapterSite, Down> {
         // The realm question is the preflight, asked on the bare
         // connection before any handle opens and before the command
@@ -454,6 +490,7 @@ impl AdapterSite {
                     realms,
                     pin,
                     keys,
+                    book,
                     lent: AtomicU64::new(0),
                 }),
                 until: None,

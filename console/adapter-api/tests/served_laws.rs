@@ -11,10 +11,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+// The probe the laws of `tests/laws` run through: the served laws of the
+// links take the adapter the host makes of it, and read none of the rest.
+#[allow(dead_code)]
+#[path = "probe/mod.rs"]
+mod probe;
+
+use tehas_adapter_api::caller::{Connection, End};
+use tehas_adapter_api::frame::Item as Wire;
+use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::operator::{self, Unreached, SOCK_DIR};
 use tehas_adapter_api::serve::Served;
-use tehas_adapter_api::site::AdapterSite;
-use tehas_adapter_api::sockets::Socket;
+use tehas_adapter_api::site::{AdapterSite, LinkBook};
+use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_adapter_api::typed::{decode, encode};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::laws;
 use tehas_ports::*;
@@ -1064,4 +1074,348 @@ fn a_directory_others_may_write_to_or_a_link_is_refused() {
     assert!(std::fs::read_dir(&real).unwrap().next().is_none());
     let _ = std::fs::remove_file(&link);
     let _ = std::fs::remove_dir_all(&real);
+}
+
+// The links a board call carries (10.2, tehas-app/tehas-factory#4494).
+
+/// What the board's `open` answers where the probe leaves the board to
+/// the host.
+const LEFT: Outcome = Outcome::Refused(Refusal::Unsupported);
+
+/// The most rows of links one call carries, as the socket bounds them.
+const MAX_LINKS: usize = 2048;
+
+fn bp(n: u64) -> BlueprintNo {
+    BlueprintNo::new(n).unwrap()
+}
+
+/// A book of the caller's that gives `book` at every call.
+struct Gives(Book);
+
+impl LinkBook for Gives {
+    fn book(&self) -> Result<Book, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// `w` served by the probe whose `board.open` leaves the board to the
+/// host, one adapter for each connection, its links the desk's: the links
+/// the call in flight carried. The caller's site sends `book`.
+fn left_to_the_host(w: &World, book: Book) -> (Served, AdapterSite) {
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |desk| {
+        Arc::new(probe::linked(
+            FakeSite::new(&world),
+            probe::Lie::Board(LEFT),
+            desk.links(),
+        ))
+    })
+    .expect("the sockets bind");
+    let site = AdapterSite::connect_linked(
+        served.dir(),
+        Socket::Dispatch,
+        Ok(None),
+        None,
+        Arc::new(Gives(book)),
+    )
+    .expect("the site connects");
+    (served, site)
+}
+
+/// A split setup whose numbers lie: ticket PROJ-7 is linked to blueprint
+/// 12, ticket #12 is there with no link, and an open change closes
+/// blueprint 12. Joined by number, #12 would be blueprint 12's ticket.
+fn numbers_that_lie() -> World {
+    let w = World::split()
+        .ticket(7, |t| t.title("the linked ticket"))
+        .ticket(12, |t| t.title("a ticket of the same number"));
+    assert!(w.move_ticket(&w.key(12), TicketKey::Number(n(12))));
+    w.blueprint(12, |b| b.title("the plan").body("Do it."))
+        .change(501, "work", |c| c.title("the work").closes(12))
+        .link(7, 12)
+}
+
+fn n(x: u64) -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(x).unwrap()
+}
+
+fn closing() -> ChangeAsk {
+    ChangeAsk {
+        filter: ChangeFilter::default(),
+        files: None,
+        closing: true,
+        siblings: None,
+        activity: None,
+    }
+}
+
+fn blueprint_nos(item: &Got<WorkItem>) -> Vec<u64> {
+    item.as_ref()
+        .expect("the item reads")
+        .blueprints
+        .iter()
+        .map(|b| b.no.get())
+        .collect()
+}
+
+#[test]
+fn a_board_left_to_the_host_joins_a_ticket_and_its_blueprint_through_the_callers_links_not_by_number(
+) {
+    let w = numbers_that_lie();
+    let linked = w.key(7);
+    let same_number = TicketKey::Number(n(12));
+    let book = Book::Rows(vec![(linked.clone(), bp(12))]);
+    let (_served, site) = left_to_the_host(&w, book);
+    let mut h = site.board(&full(), C).expect("the board opens");
+    let ask = BoardAsk::new(Depth::All);
+    let item = h.work_item(&linked, &ask);
+    assert_eq!(blueprint_nos(&item), vec![12], "the linked ticket's plan");
+    let other = h.work_item(&same_number, &ask);
+    assert_eq!(
+        blueprint_nos(&other),
+        Vec::<u64>::new(),
+        "a ticket that shares the number has no plan"
+    );
+    let work = h.open_work(&ask, b(50)).expect("the open work reads");
+    let mut seen = 0;
+    for (key, got) in work.items.items() {
+        let want: Vec<u64> = if *key == linked { vec![12] } else { vec![] };
+        assert_eq!(blueprint_nos(got), want, "{key:?} in the open work");
+        seen += 1;
+    }
+    assert_eq!(seen, 2, "both open tickets");
+    let changes = h.open_changes(&closing(), b(50)).expect("the changes read");
+    let [change] = changes.items() else {
+        panic!("one open change: {changes:?}");
+    };
+    let [(plan, ticket)] = change.closing.as_slice() else {
+        panic!("the change closes one plan: {:?}", change.closing);
+    };
+    assert_eq!(plan.no, bp(12));
+    assert_eq!(
+        ticket.as_ref().map(|d| d.key.clone()),
+        Some(linked),
+        "the plan's ticket is the linked one, never the ticket of its number"
+    );
+}
+
+#[test]
+fn a_board_left_to_the_host_on_a_same_item_setup_answers_as_before() {
+    let w = World::same_item();
+    let at = w.now();
+    let w = w
+        .ticket(1, |t| t.title("open").events(2, at))
+        .ticket(2, |t| t.title("closed").closed(CloseReason::Done))
+        .blueprint(1, |b| b.title("open").body("Do it."))
+        .change(50, "work", |c| c.title("the work").closes(1));
+    let direct = FakeSite::new(&w);
+    let mut want = direct.board(&full(), C).unwrap();
+    let (_served, site) = left_to_the_host(&w, Book::SameItem);
+    let mut h = site.board(&full(), C).expect("the board opens");
+    let ask = BoardAsk::new(Depth::All);
+    let item = h.work_item(&w.key(1), &ask);
+    assert_eq!(blueprint_nos(&item), vec![1], "one item, its own plan");
+    assert!(item == want.work_item(&w.key(1), &ask));
+    assert!(h.open_work(&ask, b(50)) == want.open_work(&ask, b(50)));
+    let got = h.open_changes(&closing(), b(50));
+    assert!(got == want.open_changes(&closing(), b(50)), "{got:?}");
+    assert_eq!(
+        got.unwrap().items()[0].closing[0]
+            .1
+            .as_ref()
+            .map(|d| d.key.clone()),
+        Some(w.key(1))
+    );
+}
+
+/// A raw connection to `served`'s dispatch socket, as a caller that
+/// writes its own frames.
+fn raw(served: &Served) -> Connection {
+    Connection::connect(served.dir(), Socket::Dispatch).expect("the laws may connect")
+}
+
+/// One call on `conn` with `entries`, the host's end back.
+fn call(conn: &mut Connection, method: &str, entries: Vec<(&str, Wire)>) -> End {
+    let entries = entries
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    conn.call(Port::Board, method, entries, None, None, &mut |_| None)
+        .expect("the call is answered")
+}
+
+/// The entries of a board `open` as the caller's site writes them, and
+/// `links`.
+fn open_with(links: Option<Wire>) -> Vec<(&'static str, Wire)> {
+    let mut entries = vec![
+        ("by", encode(&full()).unwrap()),
+        ("caller", Wire::Text(C.as_str().to_string())),
+    ];
+    entries.extend(links.map(|l| ("links", l)));
+    entries
+}
+
+fn row(ticket: Wire, blueprint: i64) -> Wire {
+    Wire::Map(vec![
+        ("ticket".to_string(), ticket),
+        ("blueprint".to_string(), Wire::Int(blueprint)),
+    ])
+}
+
+fn key_item(key: &TicketKey) -> Wire {
+    encode(key).unwrap()
+}
+
+#[test]
+fn links_that_do_not_read_refuse_the_board_call_before_anything_runs() {
+    let w = numbers_that_lie();
+    let (served, _site) = left_to_the_host(&w, Book::SameItem);
+    let mut conn = raw(&served);
+    let k7 = key_item(&w.key(7));
+    let many = (1..=MAX_LINKS as i64 + 1)
+        .map(|n| {
+            row(
+                key_item(&TicketKey::Number(
+                    std::num::NonZeroU64::new(n as u64).unwrap(),
+                )),
+                n,
+            )
+        })
+        .collect();
+    let bad = [
+        ("a number", Wire::Int(1)),
+        ("another word", Wire::Text("split".to_string())),
+        ("a row that is no map", Wire::List(vec![Wire::Int(12)])),
+        (
+            "a ticket that is no key",
+            Wire::List(vec![row(Wire::Text("PROJ-7".to_string()), 12)]),
+        ),
+        (
+            "an empty key",
+            Wire::List(vec![row(
+                Wire::Map(vec![("Key".to_string(), Wire::Text(String::new()))]),
+                12,
+            )]),
+        ),
+        ("blueprint 0", Wire::List(vec![row(k7.clone(), 0)])),
+        (
+            "a blueprint below 0",
+            Wire::List(vec![row(k7.clone(), -12)]),
+        ),
+        (
+            "no blueprint",
+            Wire::List(vec![Wire::Map(vec![("ticket".to_string(), k7.clone())])]),
+        ),
+        (
+            "a blueprint linked twice",
+            Wire::List(vec![
+                row(k7.clone(), 12),
+                row(key_item(&TicketKey::Number(n(12))), 12),
+            ]),
+        ),
+        ("past the bound", Wire::List(many)),
+    ];
+    for (what, links) in bad {
+        let end = call(&mut conn, "open", open_with(Some(links)));
+        assert!(
+            matches!(end, End::Outcome(Outcome::Refused(Refusal::Invalid), _)),
+            "{what}: {end:?}"
+        );
+    }
+    // Nothing ran: no handle was made for any of them, so the first one
+    // made on the connection is the first number.
+    let end = call(
+        &mut conn,
+        "open",
+        open_with(Some(Wire::Text("same-item".to_string()))),
+    );
+    assert!(matches!(end, End::Answer(Wire::Int(0))), "{end:?}");
+    // Rows at the bound read.
+    let rows = (1..=MAX_LINKS as i64)
+        .map(|n| {
+            row(
+                key_item(&TicketKey::Number(
+                    std::num::NonZeroU64::new(n as u64).unwrap(),
+                )),
+                n,
+            )
+        })
+        .collect();
+    let end = call(&mut conn, "open", open_with(Some(Wire::List(rows))));
+    assert!(matches!(end, End::Answer(Wire::Int(1))), "{end:?}");
+}
+
+#[test]
+fn links_are_the_calls_alone_over_the_socket() {
+    let w = numbers_that_lie();
+    let linked = w.key(7);
+    let (served, _site) = left_to_the_host(&w, Book::SameItem);
+    let mut conn = raw(&served);
+    let rows = Wire::List(vec![row(key_item(&linked), 12)]);
+    let end = call(&mut conn, "open", open_with(Some(rows.clone())));
+    assert!(matches!(end, End::Answer(Wire::Int(0))), "{end:?}");
+    let ask = BoardAsk::new(Depth::All);
+    let work_item = |conn: &mut Connection, links: Option<Wire>| {
+        let mut entries = vec![
+            ("handle", Wire::Int(0)),
+            ("args", encode(&(&linked, &ask)).unwrap()),
+        ];
+        entries.extend(links.map(|l| ("links", l)));
+        match call(conn, "work-item", entries) {
+            End::Answer(item) => decode::<Got<WorkItem>>(&item).expect("the answer reads"),
+            End::Outcome(o, _) => Err(o),
+        }
+    };
+    assert_eq!(
+        blueprint_nos(&work_item(&mut conn, Some(rows.clone()))),
+        vec![12]
+    );
+    // A later call that carries no links reads none of the earlier call's,
+    // and none by number.
+    assert_eq!(
+        work_item(&mut conn, None).map(|_| ()),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    // Without links the open work fails item by item, and the changes
+    // that close a plan fail whole.
+    let entries = vec![
+        ("handle", Wire::Int(0)),
+        ("args", encode(&(&ask, b(50))).unwrap()),
+    ];
+    let End::Answer(item) = call(&mut conn, "open-work", entries) else {
+        panic!("the open work is answered");
+    };
+    let work: Got<OpenWork> = decode(&item).unwrap();
+    let work = work.expect("the list itself reads");
+    assert_eq!(work.items.items().len(), 2);
+    for (key, got) in work.items.items() {
+        assert_eq!(
+            got.as_ref().map(|_| ()),
+            Err(&Outcome::Unread(Unread::Inconsistent)),
+            "{key:?}"
+        );
+    }
+    let entries = vec![
+        ("handle", Wire::Int(0)),
+        ("args", encode(&(&closing(), b(50))).unwrap()),
+    ];
+    let End::Answer(item) = call(&mut conn, "open-changes", entries) else {
+        panic!("the changes are answered");
+    };
+    let changes: Got<Whole<ChangeItem>> = decode(&item).unwrap();
+    assert_eq!(
+        changes.map(|_| ()),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    // The rows again: the call that carries them reads them.
+    let entries = vec![
+        ("handle", Wire::Int(0)),
+        ("args", encode(&(&closing(), b(50))).unwrap()),
+        ("links", rows),
+    ];
+    let End::Answer(item) = call(&mut conn, "open-changes", entries) else {
+        panic!("the changes are answered");
+    };
+    let changes: Got<Whole<ChangeItem>> = decode(&item).unwrap();
+    assert_eq!(changes.expect("they read").items()[0].closing.len(), 1);
 }

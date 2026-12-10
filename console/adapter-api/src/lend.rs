@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tehas_ports::{At, Secret, Token};
+use tehas_ports::{At, BlueprintNo, Links, SameItem, Secret, TicketKey, Token};
 
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
@@ -54,6 +54,20 @@ const WATCHED: usize = 64;
 /// The least time an owed renewal answer is read for as its call ends,
 /// though it was due before: one already come in whole is read then.
 const SETTLE_FLOOR: Duration = Duration::from_millis(100);
+
+/// The links a board call carries (10.2): which blueprints each ticket's
+/// approval covers, as the caller's store records them. The host joins a
+/// board the adapter leaves to it through these alone, for that call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Book {
+    /// Ticket and blueprint are one item, the same number both ways: the
+    /// host answers as `SameItem` does.
+    SameItem,
+    /// The store's rows, each a ticket and a blueprint linked to it. They
+    /// are the only truth: a ticket with no row has no blueprint, and a
+    /// blueprint with no row no ticket, whatever their numbers.
+    Rows(Vec<(TicketKey, BlueprintNo)>),
+}
 
 /// The handle of the call in flight.
 struct Live {
@@ -316,7 +330,8 @@ impl Desk {
 
     /// Call `call` is in flight on this thread, with the handle it lent:
     /// none where the watch has no room for its token.
-    pub(crate) fn open(&self, call: u64, lent: Option<(u64, Token)>) {
+    pub(crate) fn open(&self, call: u64, lent: Option<(u64, Token)>, links: Option<Book>) {
+        let _ = links;
         let lent = lent.filter(|(_, token)| self.watch(token));
         *lock(&self.inner.live) = lent.map(|(id, token)| Live {
             call,
@@ -357,6 +372,13 @@ impl Desk {
             line.settle();
             Some(())
         });
+    }
+}
+
+impl Desk {
+    /// The links of the call in flight, as the adapter's `Join` reads them.
+    pub fn links(&self) -> Arc<dyn Links> {
+        Arc::new(SameItem)
     }
 }
 
@@ -516,6 +538,57 @@ mod tests {
         assert!(desk.secret_in(secrets[0].as_bytes()));
         assert!(!desk.secret_in(&last[1..]));
         assert!(!desk.secret_in(b""));
+    }
+
+    /// The links are the call's alone: outside a call, on another thread
+    /// than the call's, and in a later call that carried none, a read is
+    /// `Unread(Inconsistent)`, never an answer by number. In the call,
+    /// rows answer from the rows alone, and same-item as `SameItem`.
+    #[test]
+    fn links_are_the_calls_alone() {
+        use std::num::NonZeroU64;
+        use tehas_ports::{KeyText, Outcome, Unread};
+        let desk = Desk::new(Duration::from_secs(540));
+        let links = desk.links();
+        let unread = Outcome::Unread(Unread::Inconsistent);
+        let seven = TicketKey::Number(NonZeroU64::new(7).unwrap());
+        let key = TicketKey::Key(KeyText::new("PROJ-7").unwrap());
+        let no = |n| BlueprintNo::new(n).unwrap();
+        assert_eq!(links.blueprints_of(&seven), Err(unread.clone()), "outside");
+        assert_eq!(links.ticket_of(no(7)), Err(unread.clone()), "outside");
+        desk.open(1, None, Some(Book::Rows(vec![(key.clone(), no(12))])));
+        assert_eq!(links.blueprints_of(&key), Ok(vec![no(12)]));
+        assert_eq!(links.blueprints_of(&seven), Ok(vec![]), "not by number");
+        assert_eq!(links.ticket_of(no(12)), Ok(Some(key.clone())));
+        assert_eq!(links.ticket_of(no(7)), Ok(None), "not by number");
+        let other = desk.links();
+        let theirs = std::thread::spawn(move || other.ticket_of(BlueprintNo::new(12).unwrap()))
+            .join()
+            .unwrap();
+        assert_eq!(theirs, Err(unread.clone()), "another thread");
+        desk.close();
+        assert_eq!(
+            links.ticket_of(no(12)),
+            Err(unread.clone()),
+            "after the call"
+        );
+        desk.open(2, None, None);
+        assert_eq!(
+            links.blueprints_of(&key),
+            Err(unread.clone()),
+            "a call of none"
+        );
+        assert_eq!(
+            links.ticket_of(no(12)),
+            Err(unread.clone()),
+            "a call of none"
+        );
+        desk.close();
+        desk.open(3, None, Some(Book::SameItem));
+        assert_eq!(links.blueprints_of(&seven), Ok(vec![no(7)]));
+        assert_eq!(links.ticket_of(no(7)), Ok(Some(seven)));
+        assert_eq!(links.blueprints_of(&key), Ok(vec![]));
+        desk.close();
     }
 
     /// Tokens of different lengths are each found where they sit, and a

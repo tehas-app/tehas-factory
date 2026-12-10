@@ -730,7 +730,7 @@ impl Peer<'_> {
             None => None,
             Some(item) => Some(handle_of(&item).ok_or(p::Outcome::Refused(p::Refusal::Invalid))?),
         };
-        self.desk.open(call, lent);
+        self.desk.open(call, lent, None);
         let answer = self.answer(body);
         self.desk.close();
         answer
@@ -925,10 +925,22 @@ impl Served {
     /// one socket: past the bound a connection is closed on sight, so no
     /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
+        Served::start_with(dir, move |_: &Desk| site.clone())
+    }
+
+    /// As [`Served::start`], each connection answered from the site
+    /// `make` gives for its desk, as the adapter host makes one instance
+    /// for each connection: a site so made reads the links of each call
+    /// from that desk (`Desk::links`).
+    pub fn start_with(
+        dir: &Path,
+        make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+    ) -> io::Result<Served> {
+        let make: Arc<Make> = Arc::new(make);
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
-            let site = site.clone();
+            let make = make.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &site, live));
+            std::thread::spawn(move || accept(&listener, socket, &make, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -1049,12 +1061,10 @@ impl p::Site for ServedSite {
     }
 }
 
-fn accept(
-    listener: &UnixListener,
-    socket: Socket,
-    site: &Arc<dyn p::Site>,
-    live: Arc<AtomicUsize>,
-) {
+/// What makes the site of one connection from its desk.
+type Make = dyn Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync;
+
+fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<AtomicUsize>) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -1064,15 +1074,12 @@ fn accept(
                     live.fetch_sub(1, Ordering::Relaxed);
                     continue;
                 }
-                let site = site.clone();
+                let make = make.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
-                    answer(
-                        stream,
-                        socket,
-                        site.as_ref(),
-                        &Desk::new(Limits::default().renew),
-                    );
+                    let desk = Desk::new(Limits::default().renew);
+                    let site = make(&desk);
+                    answer(stream, socket, site.as_ref(), &desk);
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);
