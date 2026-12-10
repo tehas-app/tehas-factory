@@ -232,7 +232,10 @@ async fn exchange(
         .get_all(hyper::header::TRANSFER_ENCODING)
         .iter()
         .collect();
-    if !(coding.is_empty() || coding.len() == 1 && coding[0] == "chunked") {
+    // A coding's name is read in any case (RFC 9112 7), as the HTTP
+    // library reads it.
+    let chunked = |v: &HeaderValue| v.as_bytes().eq_ignore_ascii_case(b"chunked");
+    if !(coding.is_empty() || coding.len() == 1 && chunked(coding[0])) {
         return Err(other);
     }
     let encoding: Vec<&HeaderValue> = parts
