@@ -15,6 +15,7 @@ pub mod runs;
 mod skills;
 mod test;
 mod vet;
+mod vouched;
 pub use test::OPERATOR;
 pub mod update;
 
@@ -177,6 +178,13 @@ pub struct Row {
     off: Option<String>,
 }
 
+/// Why a plugin of TEHAS_PLUGINS has no embedded standing (2.2, "The
+/// embedded standing"): it is installed on its own, and only a plugin an
+/// annex package delivered can stand embedded, whatever its manifest
+/// says.
+const ON_ITS_OWN: &str =
+    "installed on its own: only a plugin an annex package delivered stands embedded";
+
 /// What the store's runs of a plugin come to: its last run and today's tokens.
 pub type Runs<'a> = &'a dyn Fn(&str) -> (Option<Value>, u64);
 
@@ -317,6 +325,8 @@ pub fn json(rows: &[Row]) -> J {
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
                 ("package_sha256", text_or_null(&r.package_sha256)),
                 ("vetted_serial", r.vetted_serial.map_or(J::Null, J::int)),
+                ("standing", J::str("none")),
+                ("standing_why", J::str(ON_ITS_OWN)),
                 ("last_run", r.last.as_ref().map_or(J::Null, last_json)),
                 ("tokens_today", J::int(r.tokens_today as i64)),
             ])
@@ -509,9 +519,11 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
 }
 
 /// The plugins' step of `tehas update`, on the host.
+/// The instance folder is where industry's push leaves the vouched set.
 pub fn update_step(home: &Path) -> update::Said {
     let get = |name: &str| env::var(name).unwrap_or_default();
-    update::step(&mut exec::Host, home, &get)
+    let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+    update::step(&mut exec::Host, home, Path::new(&instance), &get)
 }
 
 #[cfg(test)]
@@ -820,7 +832,7 @@ mod tests {
             off: None,
         };
         let want = format!(
-            r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"last_run":null,"tokens_today":0}}]}}"#,
+            r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
             "a".repeat(64)
         );
         assert_eq!(json(std::slice::from_ref(&r)), J::parse(&want).unwrap());
@@ -857,7 +869,7 @@ mod tests {
                 format!("\"{refusal}\"")
             };
             format!(
-                r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"last_run":null,"tokens_today":0}}]}}"#,
+                r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
                 "c".repeat(64)
             )
         };
