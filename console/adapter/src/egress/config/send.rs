@@ -528,7 +528,9 @@ struct Counted<S> {
 /// come: the HTTP library drops a `Content-Length` that came beside a
 /// `Transfer-Encoding` before the wire sees the head, and RFC 9112 6.3
 /// makes an answer with both one the host cannot read. An interim head
-/// is read and let go; the final head is the answer's.
+/// is read and let go; the final head is the answer's. Empty lines before
+/// each status line are let go, as the HTTP library lets them go, so the
+/// two read the same heads.
 #[derive(Default)]
 struct Framing {
     /// The line being read, cut at `HEAD_MAX`.
@@ -562,6 +564,11 @@ impl Framing {
             let line = std::mem::take(&mut self.line);
             let line = line.strip_suffix(b"\r").unwrap_or(&line);
             if !self.status {
+                // Empty lines before a status line are let go, as the
+                // HTTP library lets them go before each head.
+                if line.is_empty() {
+                    continue;
+                }
                 // `HTTP/1.1 1xx`: an interim answer, another head after it.
                 self.status = true;
                 self.interim = line
