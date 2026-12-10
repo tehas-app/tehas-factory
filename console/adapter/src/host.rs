@@ -34,12 +34,15 @@
 //! when the host starts (`Table`, #4569); a table the host refuses holds
 //! the adapter with its reason. An entry of a port method begins the gate
 //! with that method's call from the table, the instance's repository
-//! filling its owner and name and the call's typed arguments the rest.
-//! The shim names no port method as it enters yet, so every entry begins
-//! the call of no route, and every request the adapter asks for is
-//! refused as off its routes, the answer the gate gives a request past
-//! its grant. The wire sends nothing yet either: the adapter's upstream
-//! comes with its settings (10.5). A remote answers
+//! filling its owner and name and the call's typed arguments the rest:
+//! the shim names the port method each call enters and its typed values
+//! (`Given::bounded`), and the repository is `TEHAS_REPO`, as the host's
+//! config reads it. A table installed where the host is told no
+//! repository holds the adapter. An entry of no port method, and one of a
+//! method the table routes nothing of, begins the call of no route, so
+//! every request of it is refused as off its routes, the answer the gate
+//! gives a request past its grant. The wire sends nothing yet: the
+//! adapter's upstream comes with its settings (10.5). A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
 //! own origin rule (10.7); with no site named yet, no remote crosses.
 
@@ -280,9 +283,9 @@ impl Data {
     /// The entry of a port call, bound to end by `end`: the gate's call of
     /// the last entry ends, and this one begins with the call of the port
     /// method `method` names from the table, its variables filled from
-    /// the call's typed values (`Table::call`). With no method named, or
-    /// one the table routes nothing of, it begins with no route, so every
-    /// request of it is refused as today.
+    /// the call's typed values (`Table::call`), as the shim names them.
+    /// With no method named, or one the table routes nothing of, it begins
+    /// with no route, so every request of it is refused.
     fn enter(&mut self, method: Option<(&str, Values<'_>)>, end: At) {
         self.until = Some(end);
         // What the last entry held, its token among it, goes.
@@ -357,10 +360,11 @@ impl Given for Data {
         &mut self.files
     }
 
-    fn bounded(&mut self, end: At) {
-        // The shim names no port method as it enters: the entry begins
-        // the call of no route, to end by the same bound.
-        self.enter(None, end);
+    /// The shim names the port method it enters and the call's typed
+    /// values: the entry begins the gate with that method's call from the
+    /// table, to end by the same bound (`Data::enter`).
+    fn bounded(&mut self, end: At, call: Option<(&str, Values<'_>)>) {
+        self.enter(call, end);
     }
 
     fn made_request(&self) -> bool {
@@ -483,42 +487,69 @@ pub struct Runtime {
 
 /// The route table beside `component`, at the path of its release's
 /// `dist/` there, and the operations beside it: None where no table is
-/// installed, or why it does not read or is refused (`Table::load`).
-/// The host has no signed vetted entry, so no routes hash to hold the
-/// file to: the entry is in the instance's state, which the unit hides.
+/// installed, or why the adapter is held: the instance's repository is
+/// not told (`repository_of`), or the table does not read or is refused
+/// (`Table::load`). The host has no signed vetted entry, so no routes
+/// hash to hold the file to: the entry is in the instance's state, which
+/// the unit hides.
 fn table_beside(component: &Path, repository: Option<&str>) -> Result<Option<Table>, String> {
     let dir = component.parent().unwrap_or(Path::new("/"));
+    let refused = |why: String| format!("the route table is refused: {why}");
     let read = |name: &str| match std::fs::read(dir.join(name)) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{name} does not read: {e}")),
+        Err(e) => Err(refused(format!("{name} does not read: {e}"))),
     };
     let Some(routes) = read(routes::ROUTES)? else {
         return Ok(None);
     };
+    let repository = repository_of(repository)?;
     let operations = read(operations::OPERATIONS)?;
-    Table::load(&routes, operations.as_deref(), None, repository).map(Some)
+    Table::load(&routes, operations.as_deref(), None, Some(repository))
+        .map(Some)
+        .map_err(refused)
+}
+
+/// The instance's repository a route table is loaded for: the existing
+/// setting `TEHAS_REPO`, as the host's environment gives it
+/// (`Config::repo`). The table's calls name it, the owner and name of
+/// every persisted read among them (10.3: the repository is the host's),
+/// so a host with a table and none, or one that is not `owner/name`,
+/// holds the adapter with that reason, and nothing is sent.
+fn repository_of(repository: Option<&str>) -> Result<&str, String> {
+    match repository {
+        None => Err(
+            "TEHAS_REPO is not set: the route table's calls name the instance's repository"
+                .to_string(),
+        ),
+        Some(r) if !tehas_core::release::repo_ok(r) => {
+            Err(format!("TEHAS_REPO {r} is not owner/name"))
+        }
+        Some(r) => Ok(r),
+    }
 }
 
 impl Runtime {
     /// The runtime of the component at `component`, named `plugin` of the
     /// instance `instance` for the gate's records, whose site serves the
-    /// hosts `site_hosts`.
+    /// hosts `site_hosts`, for the instance whose repository, `owner/name`,
+    /// is `repository`: `TEHAS_REPO`, as the host's config reads it
+    /// (`Config::repo`).
     pub fn open(
         component: &Path,
         plugin: &str,
         instance: &str,
         site_hosts: &[String],
+        repository: Option<&str>,
     ) -> Result<Runtime, String> {
-        // The host is told no repository of the instance yet.
-        Runtime::open_for(component, plugin, instance, site_hosts, None)
+        Runtime::open_for(component, plugin, instance, site_hosts, repository)
     }
 
-    /// As [`Runtime::open`], for the instance whose repository,
-    /// `owner/name`, is `repository`. A route table installed beside the
-    /// component is loaded before anything is served, and a table that is
-    /// refused holds the adapter with its reason, as a component that does
-    /// not compile does: it is never served with no routes.
+    /// [`Runtime::open`]. A route table installed beside the component is
+    /// loaded for `repository` before anything is served, and a table that
+    /// is refused, or one installed where the host is told no repository,
+    /// holds the adapter with its reason, as a component that does not
+    /// compile does: it is never served with no routes.
     fn open_for(
         component: &Path,
         plugin: &str,
@@ -557,11 +588,7 @@ impl Runtime {
             Some(why) => (made, Some(why), None),
             None => match table_beside(component, repository) {
                 Ok(table) => (made, None, table.map(Arc::new)),
-                Err(refused) => (
-                    None,
-                    Some(format!("the route table is refused: {refused}")),
-                    None,
-                ),
+                Err(held) => (None, Some(held), None),
             },
         };
         Ok(Runtime {
@@ -762,7 +789,7 @@ mod tests {
         // this short of its deadline sends nothing. The count is written
         // here, not from the constant, so the law moves when the margin
         // does.
-        d.bounded(At::new(now_secs() + 1));
+        d.bounded(At::new(now_secs() + 1), None);
         assert!(
             matches!(
                 wh::Host::request(&mut d, outbound()),
@@ -770,7 +797,7 @@ mod tests {
             ),
             "a request with no more time than its own margin does not leave"
         );
-        d.bounded(At::new(now_secs() + 3));
+        d.bounded(At::new(now_secs() + 3), None);
         assert!(
             matches!(
                 wh::Host::request(&mut d, outbound()),
@@ -798,7 +825,7 @@ mod tests {
             .expect("told");
         assert_eq!(d.mem_bytes, 10 * page, "and only once");
         assert!(d.memory_growing(10 * page, 11 * page, None).expect("asked"));
-        d.bounded(At::new(now_secs() + 30));
+        d.bounded(At::new(now_secs() + 30), None);
         d.memory_grow_failed(wasmtime::Error::msg("no room"))
             .expect("told");
         assert_eq!(
@@ -815,11 +842,11 @@ mod tests {
     fn the_count_of_requests_is_the_calls_own() {
         let mut d =
             Data::new("p", "i", None, &[], Desk::new(limits().renew)).expect("the data starts");
-        d.bounded(At::new(now_secs() + 30));
+        d.bounded(At::new(now_secs() + 30), None);
         assert!(wh::Host::request(&mut d, outbound()).is_err());
         assert!(!d.made_request(), "the gate refused; the host sent nothing");
         d.asked = true;
-        d.bounded(At::new(now_secs() + 30));
+        d.bounded(At::new(now_secs() + 30), None);
         assert!(!d.made_request(), "the entry count begins clean");
     }
 }

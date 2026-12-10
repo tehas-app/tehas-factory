@@ -118,7 +118,7 @@ fn instant(at: At) -> Instant {
 fn a_call_entered_within_its_margin_sends_nothing_and_answers_the_timeout() {
     let seen = Seen::default();
     let mut d = data(&seen, Duration::ZERO);
-    d.bounded(At::new(now_secs() + 1));
+    d.bounded(At::new(now_secs() + 1), None);
     assert!(matches!(
         wh::Host::request(&mut d, asked()),
         Err(wh::Error::Timeout(w::Sent::No))
@@ -132,7 +132,7 @@ fn each_entry_begins_the_gate_with_the_calls_own_deadline() {
     let seen = Seen::default();
     let mut d = data(&seen, Duration::ZERO);
     let end = At::new(now_secs() + 10);
-    d.bounded(end);
+    d.bounded(end, None);
     wh::Host::request(&mut d, asked()).expect("a request on the call's route leaves");
     let [(_, deadline)] = seen.all()[..] else {
         panic!("one request reached the wire: {}", seen.all().len());

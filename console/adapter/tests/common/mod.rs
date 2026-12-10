@@ -116,6 +116,7 @@ pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
                 .gid(),
         },
         group_text: String::new(),
+        repo: None,
     }
 }
 
@@ -128,7 +129,14 @@ pub fn runtime(cfg: &Config) -> Arc<host::Runtime> {
 pub fn runtime_hosts(cfg: &Config, site_hosts: &[&str]) -> Arc<host::Runtime> {
     let hosts: Vec<String> = site_hosts.iter().map(|h| (*h).to_string()).collect();
     Arc::new(
-        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &hosts).expect("the engine starts"),
+        host::Runtime::open(
+            &cfg.component,
+            "adapter",
+            &cfg.id,
+            &hosts,
+            cfg.repo.as_deref(),
+        )
+        .expect("the engine starts"),
     )
 }
 
@@ -770,7 +778,17 @@ pub struct ShimData {
     pub made: bool,
     /// Every arm and request, shared as `armed` is.
     pub seen: Arc<Mutex<Vec<Seen>>>,
+    /// What the shim named as each entry armed, shared as `armed` is.
+    pub named: Arc<Mutex<Vec<Named>>>,
 }
+
+/// What the shim names as an entry arms: the port method, by its name in
+/// the route table, and the call's typed values by name (`Given::bounded`).
+pub type Entered<'a> = Option<(&'a str, &'a dyn Fn(&str) -> Option<Vec<String>>)>;
+
+/// What the shim named at an entry: the port method, and the values of
+/// its argument `number`; None for an entry of no port method.
+pub type Named = Option<(String, Option<Vec<String>>)>;
 
 impl ShimData {
     pub fn new() -> Self {
@@ -781,6 +799,7 @@ impl ShimData {
             armed: Arc::new(Mutex::new(None)),
             made: false,
             seen: Arc::new(Mutex::new(Vec::new())),
+            named: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -822,7 +841,11 @@ impl Given for ShimData {
         &mut self.files
     }
 
-    fn bounded(&mut self, end: At) {
+    fn bounded(&mut self, end: At, call: Entered<'_>) {
+        self.named
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call.map(|(method, values)| (method.to_string(), values("number"))));
         self.end = Some(end);
         self.made = false;
         *self.armed.lock().unwrap_or_else(|p| p.into_inner()) = Some(end);

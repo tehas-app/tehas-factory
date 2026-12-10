@@ -105,6 +105,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
                 .gid(),
         },
         group_text: String::new(),
+        repo: None,
     }
 }
 
@@ -761,7 +762,8 @@ fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
 
 fn runtime(cfg: &Config) -> Arc<host::Runtime> {
     Arc::new(
-        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[]).expect("the engine starts"),
+        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
+            .expect("the engine starts"),
     )
 }
 
@@ -907,6 +909,7 @@ fn run_config(run: &Path) -> Config {
         run: run.to_path_buf(),
         peer: want(),
         group_text: String::new(),
+        repo: None,
     }
 }
 

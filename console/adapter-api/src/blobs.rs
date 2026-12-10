@@ -32,6 +32,10 @@ pub struct Files {
     given: Option<Vec<(Sum, Vec<u8>)>>,
 }
 
+/// The port method an entry is a call of, by its name in the route table,
+/// and the call's typed values by name (`Given::bounded`).
+type Entered<'a> = Option<(&'a str, &'a dyn Fn(&str) -> Option<Vec<String>>)>;
+
 /// The store's data of the call in flight: the shim gives its files there
 /// for the call, and the adapter's `blobs` import reads them there; the
 /// shim enters the call there too, with the time it must end by.
@@ -43,9 +47,14 @@ pub trait Given {
     /// of the deadline it carries and the cap of a served call, the bound
     /// of the poll that caused it (10.9). The adapter's requests past it
     /// are answered unsent, as the gate holds each one to the deadline it
-    /// opened with, and its run is cut there. The data that keeps no clock
-    /// of its own (a test's) says nothing.
-    fn bounded(&mut self, _end: At) {}
+    /// opened with, and its run is cut there. `call` is the port method
+    /// the entry is a call of, by its name in the route table
+    /// (`tickets.what_is`), with the call's typed values by name: one
+    /// value, none for a null, or every value of a list. None where the
+    /// entry is no port method's call (a handle's making or release, a
+    /// cite, the reports), so the gate begins the call of no route. The
+    /// data that keeps no clock of its own (a test's) says nothing.
+    fn bounded(&mut self, _end: At, _call: Entered<'_>) {}
 
     /// Whether the gate has made a request that left the host in the call
     /// now in flight, counted since the call entered. A late call that

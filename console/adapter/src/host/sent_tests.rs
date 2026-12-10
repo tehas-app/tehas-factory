@@ -101,7 +101,7 @@ fn data(case: Case) -> Data {
 fn counts(case: Case) -> bool {
     let (origin, method, path) = ASKED;
     let mut d = data(case);
-    d.bounded(At::new(now_secs() + 30));
+    d.bounded(At::new(now_secs() + 30), None);
     let _ = wh::Host::request(
         &mut d,
         wh::Outbound {
