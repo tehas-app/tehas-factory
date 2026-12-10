@@ -1,5 +1,5 @@
 //! `tehas plugin`: the plugins of this factory, console/src/usage/plugin.txt.
-//! Plugins are a feature still being built: with it off the command says so
+//! Plugins is a feature a release holds off: with it off the command says so
 //! and exits 78. `tehas plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
 //! fetches a commit and reads it for a person to grant. `test` runs a

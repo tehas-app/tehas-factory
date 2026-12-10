@@ -809,7 +809,9 @@ boundary.
     annex key or the person's credential, and the frame keeps
     `connect-src 'none'`. A path is relative to the annex's own API root,
     never an absolute address: the host refuses one that is not, and a
-    refused read ends its stream with `why` `refused`. `why` says `refused`,
+    refused read ends its stream with `why` `refused`. The annex's own API
+    root is the root the annex gives this factory, so a relayed path never
+    leaves the factory's scope. `why` says `refused`,
     `lost` (the annex's stream dropped), `closed` (the host closed it: a new
     load, off, sign out) or `down` (the annex is not reachable); a view
     reads a word it does not know as an end. Until the relay ships, the
