@@ -3279,8 +3279,8 @@ pub mod anonymous {
 pub mod pin {
     use super::{got, hold, Law};
     use crate::{
-        Actor, BlueprintNo, Caller, ChangeNo, CodeHost, Depth, Mark, Outcome, Pool, ProjectId,
-        Scope, Site, TicketKey, Unread, ALL_MAX,
+        Access, Actor, BlueprintNo, Caller, ChangeNo, CodeHost, Depth, Mark, Outcome, Pool,
+        ProjectId, Scope, Site, TicketKey, Unread, ALL_MAX,
     };
 
     /// What the write laws of the pin write to: an open ticket, a mark it
@@ -3316,7 +3316,9 @@ pub mod pin {
     }
 
     /// A site pinned to its project's own id writes: a mark is put on the
-    /// ticket. `site` is pinned to the id its code host gives.
+    /// ticket, and its code host handle and its code host write handle
+    /// each give a push remote. `site` is pinned to the id its code host
+    /// gives.
     pub fn its_own_project_is_written(site: &dyn Site, caller: Caller, aimed: &Aimed) -> Law {
         const LAW: &str = "pin::its_own_project_is_written";
         let by = Actor::Ours(Scope::Full);
@@ -3330,7 +3332,49 @@ pub mod pin {
         let after = got(LAW, "the ticket", h.ticket(aimed.ticket, depth, None))?.digest;
         hold(after.marks.contains(aimed.mark), LAW, || {
             format!("the ticket carries {:?} after the mark", after.marks)
-        })
+        })?;
+        let mut c = got(LAW, "a code host handle", site.code_host(&by, caller))?;
+        got(LAW, "a push remote", c.remote(Access::Push))?;
+        let mut w = got(
+            LAW,
+            "a code host write handle",
+            site.code_host_writes(&by, caller),
+        )?;
+        got(
+            LAW,
+            "a push remote of the write handle",
+            w.remote(Access::Push),
+        )?;
+        Ok(())
+    }
+
+    /// A push remote is a write: git sends a branch with it. A site pinned
+    /// to an id that is not its project's gives none, through its code
+    /// host handle or its code host write handle: each is
+    /// `Unread(Inconsistent)`. A fetch remote is a read, and is given.
+    /// `site` is pinned to an id its code host does not give. What
+    /// crossed is each site's own to count: its runs check that only the
+    /// question of the id did.
+    pub fn another_projects_id_gives_no_push_remote(site: &dyn Site, caller: Caller) -> Law {
+        const LAW: &str = "pin::another_projects_id_gives_no_push_remote";
+        let by = Actor::Ours(Scope::Full);
+        let refused = Some(Outcome::Unread(Unread::Inconsistent));
+        let mut c = got(LAW, "a code host handle", site.code_host(&by, caller))?;
+        let push = c.remote(Access::Push).err();
+        hold(push == refused, LAW, || {
+            format!("a push remote answered {push:?}, not the refusal")
+        })?;
+        let mut w = got(
+            LAW,
+            "a code host write handle",
+            site.code_host_writes(&by, caller),
+        )?;
+        let push = w.remote(Access::Push).err();
+        hold(push == refused, LAW, || {
+            format!("a push remote of the write handle answered {push:?}, not the refusal")
+        })?;
+        got(LAW, "a fetch remote", c.remote(Access::Fetch))?;
+        Ok(())
     }
 
     /// A site pinned to an id that is not its project's writes nothing: a

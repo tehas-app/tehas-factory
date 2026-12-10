@@ -760,6 +760,27 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         say!("tag-release: the {name} section of CHANGELOG.md lists no changes: it needs a \"### Changes\" heading with a line under it; nothing was tagged");
         return 1;
     }
+    // The release publishes its plugin lists as assets of their own, and a
+    // chain run of another repository reads the adapter's default entries
+    // and the blessed list from a release alone, so a head that cannot carry
+    // both is not tagged; a dry run checks them the same way.
+    let defaults = head_file(root, &head, "api/plugins-default");
+    let blessed = match head_file(root, &head, "api/plugins-blessed") {
+        Some(b) => {
+            match String::from_utf8(b) {
+                Ok(t) => Some(t),
+                Err(_) => {
+                    say!("tag-release: api/plugins-blessed at the head is not UTF-8; nothing was tagged");
+                    return 1;
+                }
+            }
+        }
+        None => None,
+    };
+    if let Err(m) = plugin_lists(defaults.as_deref(), blessed.as_deref()) {
+        say!("tag-release: {m}; nothing was tagged");
+        return 1;
+    }
     // A release's notes are its own section: Unreleased is named for it in
     // the changelog pull request. A prerelease's are what is new since the
     // tag before it, which needs that tag's Unreleased.
@@ -1178,15 +1199,59 @@ fn settle(
     }
 }
 
+/// The two plugin lists a release ships, read at the head: `api/plugins-default`,
+/// the release's default vetted entries, and `api/plugins-blessed`, its blessed
+/// list. Both must be there, and each must parse as the vetted module reads it.
+/// An absent file or a refusal says which one.
+pub fn plugin_lists(defaults: Option<&[u8]>, blessed: Option<&str>) -> Result<(), String> {
+    let defaults = defaults.ok_or("the head has no api/plugins-default")?;
+    tehas_core::plugin::vetted::parse_defaults(defaults)
+        .map_err(|e| format!("api/plugins-default: {e}"))?;
+    let blessed = blessed.ok_or("the head has no api/plugins-blessed")?;
+    tehas_core::plugin::vetted::Blessing::from_list(blessed)
+        .map_err(|e| format!("api/plugins-blessed: {e}"))?;
+    Ok(())
+}
+
+/// A git command in the checkout `root`, silent on stderr.
+fn git_quiet(root: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.current_dir(root).stderr(Stdio::null());
+    c
+}
+
+/// The blob of one path at a commit, read the way [`head_fragments`] does.
+/// None when the commit has no regular file there: an absent path, a
+/// symlink (mode 120000) and a tree all read as absent.
+fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
+    let git = || git_quiet(root);
+    let o = git().args(["ls-tree", "-z", commit, path]).output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let entry = o.stdout.split(|b| *b == 0).find(|e| !e.is_empty())?;
+    let entry = String::from_utf8_lossy(entry);
+    let (meta, name) = entry.split_once('\t')?;
+    if name != path {
+        return None;
+    }
+    let mut m = meta.split(' ');
+    let (mode, kind, sha) = (m.next()?, m.next()?, m.next()?);
+    if kind != "blob" || mode == "120000" {
+        return None;
+    }
+    let o = git().args(["cat-file", "blob", sha]).output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    Some(o.stdout)
+}
+
 /// The changelog fragments of a commit, (path, text) in the order they are
 /// collected: the regular *.md files of its changelog.d/. None when git
 /// cannot read them.
 pub fn head_fragments(root: &Path, commit: &str) -> Option<Vec<(String, String)>> {
-    let git = || {
-        let mut c = Command::new("git");
-        c.current_dir(root).stderr(Stdio::null());
-        c
-    };
+    let git = || git_quiet(root);
     let o = git()
         .args(["ls-tree", "-z", commit, "changelog.d/"])
         .output()

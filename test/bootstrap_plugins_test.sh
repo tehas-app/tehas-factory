@@ -99,8 +99,13 @@ t_eq "$(grep -h ^InaccessiblePaths= "$etc"/systemd/system/*.service | tr ' =' '\
 t_eq "$(grep -c '^LimitCORE=0$\|^MemorySwapMax=0$' "$unit")" 2
 t_contains "$(cat "$etc/systemd/system/tehas-op-$a.service")" "PrivateNetwork=yes"
 t_contains "$(cat "$etc/systemd/system/tehas-af-$a.service")" "ReadOnlyPaths=$var/tehas/$a/fetch"
+# The adapter host's units carry the login uid: their ProtectHome and
+# InaccessiblePaths hide the instance directory the host could otherwise
+# take it from, so the render is where the host learns its callers.
+t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$unit")" "Environment=TEHAS_ADAPTER_LOGIN_UID=1001"
+t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$etc/systemd/system/tehas-af-$a.service")" "Environment=TEHAS_ADAPTER_LOGIN_UID=1001"
 # A home outside /home and /root is emptied by a tmpfs of its own, whichever $T is in.
-t_eq "$(eval "$(sed -n '/^plugin_unit_text()/,/^}/p' "$bootstrap")"; for h in /home/al /root /root/al /srv/al /homes/al /rooted; do plugin_var=/v plugin_unit_text "$T_ROOT/host/plugins/tehas-ad.service" i i al "$h" | grep '^TemporaryFileSystem=\|@'; done)" "$(printf 'TemporaryFileSystem=%s:ro\n' /srv/al /homes/al /rooted)"
+t_eq "$(eval "$(sed -n '/^plugin_unit_text()/,/^}/p' "$bootstrap")"; for h in /home/al /root /root/al /srv/al /homes/al /rooted; do plugin_var=/v plugin_unit_text "$T_ROOT/host/plugins/tehas-ad.service" i i al "$h" 1000 | grep '^TemporaryFileSystem=\|@'; done)" "$(printf 'TemporaryFileSystem=%s:ro\n' /srv/al /homes/al /rooted)"
 t_lacks "$(cat "$etc"/systemd/system/*)" "@"
 t_eq "$(grep -v '^#' "$etc/sudoers.d/tehas-$a")" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-ad-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-ad-$a.service

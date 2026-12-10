@@ -42,5 +42,6 @@ pub use curl::{
 pub use forge::{read_events, Approval, ForgeError, GitHub, LabelEvent};
 pub use gh::host_gh;
 pub use port::{
-    project_of, GitHubSite, MakeRunner, PeopleClient, Person, Trade, WORKFLOW_RUNS_FORBIDDEN,
+    project_of, project_pin, GitHubSite, MakeRunner, PeopleClient, Person, Trade,
+    WORKFLOW_RUNS_FORBIDDEN,
 };

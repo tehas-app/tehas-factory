@@ -44,6 +44,7 @@
     "lean": true,
     "plugins": false,
     "adapter": false,
+    "adapter-upstream": false,
     "work-orders": false,
     "remote-runner": false
   },

@@ -75,7 +75,7 @@ pub fn main(given: &[String], anon: &AnonHost) -> u8 {
         }
     }
     let Some(root) = root else { return usage() };
-    let world = Curl { anon };
+    let world = Curl { anon, curl: "curl" };
     let result = if cmd == "check" {
         check(&root, &world).map(|lines| lines.into_iter().for_each(|l| outln!("{l}")))
     } else {
@@ -302,6 +302,9 @@ fn relock(
 /// The world through curl, tar, npm and the code host's anonymous reads.
 struct Curl<'a> {
     anon: &'a AnonHost,
+    /// The curl it runs: `curl` on PATH, or a test's stub by its path, so
+    /// no test changes the PATH every other test spawns by.
+    curl: &'a str,
 }
 
 /// One code host read that did not answer, in our words.
@@ -311,7 +314,7 @@ fn cannot(repo: &str, o: &Outcome) -> String {
 
 impl World for Curl<'_> {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-        let out = Command::new("curl")
+        let out = Command::new(self.curl)
             .args([
                 "-fsSL",
                 "--max-time",

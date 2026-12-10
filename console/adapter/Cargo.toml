@@ -1,0 +1,39 @@
+# tehas-adapter, the adapter host (plugin spec 10.5, tehas-factory #3339):
+# the one process of the instance that reaches the network for an adapter
+# plugin, run as `tehas-ad-<id>` under its own unit. It runs the adapter
+# shim over its wasm instance and serves one socket per caller through
+# tehas-adapter-api. The program lives in ~/tehas/libexec and never on
+# PATH, so it is no part under the contract's rule for commands. A library
+# member of the workspace in ../Cargo.toml and its own program.
+[package]
+name = "tehas-adapter"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "tehas-adapter"
+path = "src/main.rs"
+
+[dependencies]
+# The printing that ends quietly when stdout's reader has gone.
+tehas-core = { path = "../core" }
+# The wire profile, the socket table, the shim over the adapter's instance,
+# the served side of a caller socket, and the operator's seam.
+tehas-adapter-api = { path = "../adapter-api" }
+# The ports' shapes the host and its callers cross.
+tehas-ports = { path = "../ports" }
+# The engine and component loader the shim instantiates through. The
+# compiler is needed to read a component at run time.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
+# The peer credentials of a served connection, without unsafe.
+rustix = { version = "1", default-features = false, features = ["std", "net", "process"] }
+
+[dev-dependencies]
+# The laws write their fixture components from the world's own WIT, the
+# way the component's own build does: WAT for the core module, the world's
+# types around it (tests/fixture).
+wat = "1"
+wit-component = { version = "0.263", default-features = false }
+wit-parser = { version = "0.263", default-features = false, features = ["std"] }

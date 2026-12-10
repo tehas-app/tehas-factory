@@ -158,3 +158,86 @@ fn the_host_settings_answer_two_words_with_the_files_reason() {
         assert_eq!((done.rc, done.out.as_str()), (1, reason), "{name}");
     }
 }
+
+/// The section `### <name>` of host/docs/contract.md, up to the next
+/// heading of its level or above, read when the test runs.
+fn contract_section(name: &str) -> String {
+    let page = read("host/docs/contract.md");
+    let head = format!("\n### {name}\n");
+    let start = page
+        .find(&head)
+        .unwrap_or_else(|| panic!("contract.md has no section {name}"));
+    let rest = &page[start + head.len()..];
+    let end = [rest.find("\n### "), rest.find("\n## ")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+#[test]
+fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
+    let section = contract_section("adapter");
+    // Unset or empty is all the load takes, and the contract says so.
+    let done = valid("TEHAS_ADAPTER", "");
+    assert_eq!((done.rc, done.out.as_str()), (0, ""));
+    has(&section, "`TEHAS_ADAPTER` is its selector");
+    has(
+        &section,
+        "unset or empty runs the adapter the release names as its default",
+    );
+    // Each value the contract names as refused, the load refuses, with a
+    // reason.
+    for value in ["on", "off", "1", "0"] {
+        has(&section, &format!("`{value}`"));
+        let done = valid("TEHAS_ADAPTER", value);
+        assert_eq!(done.rc, 1, "TEHAS_ADAPTER={value}");
+        assert!(done.out.starts_with("expected no value"), "{}", done.out);
+    }
+    has(&section, "any `plugin:` form");
+    let pin = "plugin:github@0123456789abcdef0123456789abcdef01234567";
+    let done = valid("TEHAS_ADAPTER", pin);
+    assert_eq!(done.rc, 1, "{pin}");
+    // The pin is named as planned, and growth only adds.
+    has(
+        &section,
+        "`plugin:<name>@<40 lower hex>` is the planned admin pin",
+    );
+    has(&section, "Values are only added within 2.x");
+    has(&section, "a value once accepted never changes\nits meaning");
+    has(&section, "the rule `selector`, no default");
+    // No word names what a later release might take for the default.
+    for word in ["builtin", "built-in value", "TEHAS_ADAPTER=on"] {
+        assert!(!section.contains(word), "the adapter section says {word}");
+    }
+    // The file says the same of the row.
+    let doc: Value = serde_json::from_str(&read("api/settings-rules.json")).unwrap();
+    let row = doc["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == json!("TEHAS_ADAPTER"))
+        .expect("a TEHAS_ADAPTER row");
+    assert_eq!(
+        (&row["rule"], &row["when"], &row["default"]),
+        (&json!("selector"), &json!("given"), &Value::Null)
+    );
+    assert_eq!(row.get("words"), None);
+}
+
+#[test]
+fn the_contract_names_the_adapter_upstream_settings_as_its_own_feature() {
+    let section = contract_section("adapter-upstream");
+    for name in [
+        "TEHAS_ADAPTER_UPSTREAM",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "TEHAS_ADAPTER_UPSTREAM_CERT",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        "TEHAS_PLUGIN_ORIGINS_<NAME>",
+        "TEHAS_ADAPTER_EGRESS_DENY",
+    ] {
+        has(&section, &format!("`{name}`"));
+    }
+    has(&section, "names `adapter-upstream`");
+}

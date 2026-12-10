@@ -62,6 +62,7 @@ fn the_outsource_flag_is_an_unknown_argument() {
 fn run_once_with(keys: Option<&str>, dashboard: Option<&str>, args: &[&str]) -> (i32, String) {
     let mut c = Command::new(BIN);
     c.args(args)
+        .env("TEHAS_TEST_GH_STUB", "1")
         .env_remove("TEHAS_MCP_KEYS")
         .env_remove("TEHAS_MCP_DASHBOARD_KEYS");
     if let Some(k) = keys {
@@ -139,6 +140,7 @@ impl Server {
             ])
             .args(extra)
             .env("TEHAS_MCP_KEYS", keys)
+            .env("TEHAS_TEST_GH_STUB", "1")
             .stderr(Stdio::piped());
         // The second list, when the test has one. Both settings are named to
         // the child every time, so a server of one list never inherits the
@@ -1199,6 +1201,7 @@ fn a_bad_line_of_sums_is_78_and_not_printed() {
         ])
         .env("TEHAS_MCP_KEYS", K1)
         .env("TEHAS_MCP_MASK", "secretword 9:zz")
+        .env("TEHAS_TEST_GH_STUB", "1")
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);

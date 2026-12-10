@@ -55,13 +55,16 @@ pub trait Wire {
 }
 
 /// Where the gate takes the factory's credential from: core, over the
-/// caller's socket, for the port call in flight.
+/// caller's socket, for the port call in flight. The gate asks at each
+/// hop that needs the token and keeps it no longer than that hop: keys
+/// that keep a token between hops keep it themselves.
 pub trait Keys {
-    /// The factory's token for the port call `call`, minted for it; None
-    /// when core has none to give.
-    fn factory(&mut self, call: &str) -> Option<Token>;
-    /// Whether `bytes` hold a secret the host keeps, other than the tokens
-    /// the gate holds itself.
+    /// The factory's token for the port call `call`; None when core has
+    /// none to give. `by` is when the request it goes with must leave: a
+    /// renewal waits no longer than that.
+    fn factory(&mut self, call: &str, by: Instant) -> Option<Token>;
+    /// Whether `bytes` hold a secret the host keeps, the factory's
+    /// tokens the keys gave among them.
     fn secret_in(&self, bytes: &[u8]) -> bool;
 }
 

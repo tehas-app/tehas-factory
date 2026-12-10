@@ -41,7 +41,7 @@ t_eq "$(git -C "$T_ROOT" ls-files lib | while read -r f; do [ -f "$fixture/$f" ]
 # restarts the units has reloaded it.
 t_eq "$(t_calls systemctl)" "--user daemon-reload
 --user enable --now tehas-dispatch.timer tehas-dispatch.path"
-t_contains "$(t_calls gh)" "label create tehas:ready --repo acme/widget"
+t_contains "$(t_calls gh)" "label create tehas:ready --repo=acme/widget"
 t_contains "$t_out" "first install: labels made in acme/widget, enabled tehas-dispatch.timer tehas-dispatch.path"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
 # It makes the previews' network where there is none, and asks nothing else.

@@ -356,6 +356,15 @@ impl Remote {
         r.git(&["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
         r.git(&["init", "--quiet", "-b", "main", "up"]);
         r.git(&["-C", "up", "remote", "add", "origin", "../origin.git"]);
+        // A releasable head carries both plugin lists: the release
+        // publishes them as assets of their own, and the tag step reads
+        // them at the head.
+        r.write("up/api/plugins-default", "{\"api\":1,\"entries\":[]}\n");
+        r.write(
+            "up/api/plugins-blessed",
+            "# one immutable repository id per line\n",
+        );
+        r.commit("the plugin lists");
         r.changelog("## Unreleased\n\n### Adopter action\n\nNone.\n");
         r.git(&["-C", "up", "tag", "v0.1.0"]);
         r.git(&["-C", "up", "push", "--quiet", "origin", "v0.1.0"]);
@@ -459,6 +468,65 @@ fn a_new_head_is_tagged_and_pushed_and_the_worktree_removed() {
         r.git(&["-C", "work", "worktree", "list"]).lines().count(),
         1
     );
+}
+
+#[test]
+fn a_head_without_the_default_entries_is_not_tagged() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file("api/plugins-default");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "api/plugins-default");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_head_without_the_blessed_list_is_not_tagged() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file("api/plugins-blessed");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "api/plugins-blessed");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_head_with_unparsable_default_entries_is_not_tagged_even_dry() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("up/api/plugins-default", "{\"api\":2,\"entries\":[]}\n");
+    r.commit("bad default entries");
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "api/plugins-default");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_head_without_either_plugin_list_is_not_tagged_even_dry() {
+    for file in ["api/plugins-default", "api/plugins-blessed"] {
+        let r = Remote::new();
+        r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+        r.drop_file(file);
+        let (status, heard) = r.tag(&[]);
+        assert_eq!(status, 1, "{heard}");
+        says(
+            &heard,
+            &format!("the head has no {file}; nothing was tagged"),
+        );
+        assert_eq!(r.tags(), "v0.1.0");
+        // A dry run checks the lists the same way and would tag nothing.
+        let (status, heard) = r.tag(&["--dry-run"]);
+        assert_eq!(status, 1, "{heard}");
+        says(
+            &heard,
+            &format!("the head has no {file}; nothing was tagged"),
+        );
+        assert!(!heard.contains("would tag"), "{heard}");
+        assert_eq!(r.tags(), "v0.1.0");
+    }
 }
 
 #[test]
@@ -667,6 +735,31 @@ fn a_tag_pins_the_pi_rukas_the_gate_built_against() {
 }
 
 #[test]
+fn plugin_lists_refuses_absent_and_unparsable_files() {
+    let defaults = br#"{"api":1,"entries":[]}"#;
+    let blessed = "# one immutable repository id per line\n";
+    // An absent file is refused, and the message names it.
+    let m = plugin_lists(None, Some(blessed)).unwrap_err();
+    assert!(m.contains("api/plugins-default"), "{m}");
+    let m = plugin_lists(Some(defaults), None).unwrap_err();
+    assert!(m.contains("api/plugins-blessed"), "{m}");
+    // An api of two and an unknown key are refused with the file named.
+    let m = plugin_lists(Some(br#"{"api":2,"entries":[]}"#), Some(blessed)).unwrap_err();
+    assert!(m.contains("api/plugins-default"), "{m}");
+    let m = plugin_lists(Some(br#"{"api":1,"entries":[],"x":1}"#), Some(blessed)).unwrap_err();
+    assert!(m.contains("api/plugins-default"), "{m}");
+    // A blessed list with a byte order mark, and one whose id holds a
+    // space, are refused with the file named.
+    let m = plugin_lists(Some(defaults), Some("\u{feff}abc\n")).unwrap_err();
+    assert!(m.contains("api/plugins-blessed"), "{m}");
+    let m = plugin_lists(Some(defaults), Some("two ids\n")).unwrap_err();
+    assert!(m.contains("api/plugins-blessed"), "{m}");
+    // The pair the release ships is accepted: empty default entries over a
+    // blessed list of comments only.
+    assert_eq!(plugin_lists(Some(defaults), Some(blessed)), Ok(()));
+}
+
+#[test]
 fn only_an_alpha_or_a_beta_skips_the_proofs() {
     assert!(!needs_proofs(Some(Pre::Alpha)));
     assert!(!needs_proofs(Some(Pre::Beta)));
@@ -702,6 +795,12 @@ impl Remote {
         self.git(&["-C", "up", "add", "-A"]);
         self.git(&["-C", "up", "commit", "--quiet", "-m", message]);
         self.git(&["-C", "up", "push", "--quiet", "origin", "main"]);
+    }
+
+    /// A head without one tracked file, pushed to the remote's main.
+    fn drop_file(&self, rel: &str) {
+        self.git(&["-C", "up", "rm", "--quiet", rel]);
+        self.commit(&format!("drop {rel}"));
     }
 
     /// What a stub was called with, one call per line.

@@ -20,6 +20,7 @@
         "lean": {"type": "boolean"},
         "plugins": {"type": "boolean"},
         "adapter": {"type": "boolean"},
+        "adapter-upstream": {"type": "boolean"},
         "work-orders": {"type": "boolean"},
         "remote-runner": {"type": "boolean"}
       }

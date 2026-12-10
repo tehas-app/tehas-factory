@@ -419,6 +419,12 @@ pub enum Verb {
         issue: Option<u64>,
         how: Option<String>,
     },
+    /// `project-pin <id>`: setup records the repository's own id (#3437).
+    ProjectPin {
+        id: String,
+    },
+    /// `project-pin --show`: the id on record, null for none.
+    ProjectPinShow,
 }
 
 impl Verb {
@@ -456,6 +462,7 @@ impl Verb {
             Verb::Records { .. } => "records",
             Verb::PlanShow(_) => "plan-show",
             Verb::HistoryShow { .. } => "history-show",
+            Verb::ProjectPin { .. } | Verb::ProjectPinShow => "project-pin",
             Verb::PollShow { .. } => "poll-show",
             Verb::PollIdle { .. } => "poll-idle",
             Verb::OrderShow => "order-show",
@@ -969,6 +976,8 @@ impl Verb {
                 a.flag("--kind", "cycle");
                 a.maybe("--how", how.as_ref());
             }
+            Verb::ProjectPin { id } => a.word(id),
+            Verb::ProjectPinShow => a.switch("--show", true),
         }
         a.0
     }
@@ -979,6 +988,11 @@ struct Words(Vec<String>);
 impl Words {
     fn issue(&mut self, n: u64) {
         self.0.push(n.to_string());
+    }
+
+    /// A positional word, where the store's grammar reads it as it stands.
+    fn word(&mut self, s: &str) {
+        self.0.push(s.to_string());
     }
 
     fn switch(&mut self, flag: &str, on: bool) {
@@ -1161,5 +1175,19 @@ mod tests {
             .args(),
             ["history-show", "--kind", "cycle", "--how", "refresh"]
         );
+    }
+
+    #[test]
+    fn the_pin_calls_name_the_verb_then_the_id_or_the_switch() {
+        assert_eq!(
+            Verb::ProjectPin {
+                id: "123456".into()
+            }
+            .args(),
+            ["project-pin", "123456"]
+        );
+        assert_eq!(Verb::ProjectPinShow.args(), ["project-pin", "--show"]);
+        assert_eq!(Verb::ProjectPin { id: "1".into() }.name(), "project-pin");
+        assert_eq!(Verb::ProjectPinShow.name(), "project-pin");
     }
 }

@@ -348,7 +348,7 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     // host of the minimal instance reports it on, and its word is in features.
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":true,"plugins":false,"adapter":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":true,"plugins":false,"adapter":false,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "34");
     assert_eq!(
@@ -358,7 +358,7 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     let r = api(&w, &[]);
     has(
         &r.out,
-        "flags       lean=on plugins=off adapter=off work-orders=off remote-runner=off",
+        "flags       lean=on plugins=off adapter=off adapter-upstream=off work-orders=off remote-runner=off",
     );
 }
 
@@ -372,7 +372,7 @@ fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":true,"plugins":true,"adapter":false,"work-orders":false,"remote-runner":false}"#
+        r#"{"lean":true,"plugins":true,"adapter":false,"adapter-upstream":false,"work-orders":false,"remote-runner":false}"#
     );
     assert_eq!(raw(r#".features | index("plugins")"#, &r.out), "null");
 }

@@ -41,6 +41,9 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# The host works out its login user from this uid and the passwd, and asks
+# the instance directory nothing: the home above hides exactly that directory.
+Environment=TEHAS_ADAPTER_LOGIN_UID=@UID@
 LimitCORE=0
 MemorySwapMax=0
 MemoryMax=1G

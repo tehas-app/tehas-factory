@@ -97,6 +97,12 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// The check of `run` for pack-release: why the component `bytes` is not
+/// of the world under `root`, if it is not.
+pub(crate) fn held(root: &Path, bytes: &[u8]) -> Result<(), String> {
+    check(root, bytes).map_err(|why| why.text().to_string())
+}
+
 /// Holds the component `bytes` to the world under `root`.
 fn check(root: &Path, bytes: &[u8]) -> Result<(), Refusal> {
     let (imported, exported) = world_of(&root.join(WIT))?;
