@@ -142,6 +142,26 @@ impl SiteView {
         // flight; any other handle is refused. The site's own questions
         // reach no port and lend nothing.
         let mut args = args;
+        // Every call carries a request id of its own (5.4), and the
+        // addresses core resolved; a port call carries the calling
+        // socket's bound too (10.4).
+        if let Some(id) = request_id() {
+            args.push(("request".to_string(), Wire::Bytes(id.to_vec())));
+        }
+        let keys = self.inner.keys.as_ref();
+        let bound = keys.filter(|_| port != Port::Site).and_then(|k| k.bound());
+        if let Some(bound) = bound {
+            let levels = bound.into_iter().map(|(k, v)| (k, Wire::Text(v)));
+            args.push(("permissions".to_string(), Wire::Map(levels.collect())));
+        }
+        let resolved = keys.map(|k| k.resolved()).unwrap_or_default();
+        if !resolved.is_empty() {
+            let names = resolved.into_iter().map(|(name, addresses)| {
+                let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));
+                (name, Wire::List(texts.collect()))
+            });
+            args.push(("resolved".to_string(), Wire::Map(names.collect())));
+        }
         let lent = (port != Port::Site).then(|| self.inner.lend()).flatten();
         let mut current = lent.as_ref().map(|(id, _)| *id);
         if let Some((id, token)) = &lent {
@@ -345,6 +365,16 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
         rows.push(out);
     }
     Some(rows)
+}
+
+/// A fresh request id, 16 bytes of the system's random source; None
+/// where it cannot be read, and the call then carries none.
+fn request_id() -> Option<[u8; 16]> {
+    let mut id = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut id))
+        .ok()?;
+    Some(id)
 }
 
 /// What a caller sends the host with each port call: the token it lends,

@@ -278,6 +278,14 @@ impl Rig {
 
 /// One `open` of `port` on `conn`, with `stamp` among its entries.
 fn open(conn: &mut Connection, port: Port, stamp: Vec<(&str, Item)>) -> End {
+    try_open(conn, port, stamp).expect("the call is answered")
+}
+
+fn try_open(
+    conn: &mut Connection,
+    port: Port,
+    stamp: Vec<(&str, Item)>,
+) -> Result<End, p::Outcome> {
     let by = tehas_adapter_api::typed::encode(&full()).expect("the actor encodes");
     let mut args = vec![
         ("by".to_string(), by),
@@ -285,7 +293,6 @@ fn open(conn: &mut Connection, port: Port, stamp: Vec<(&str, Item)>) -> End {
     ];
     args.extend(stamp.into_iter().map(|(k, v)| (k.to_string(), v)));
     conn.call(port, "open", args, None, None, &mut |_| None)
-        .expect("the call is answered")
 }
 
 fn text(v: &str) -> Item {
@@ -577,20 +584,32 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
             )],
         ),
         (
+            "an empty bound",
+            vec![("permissions", Item::Map(Vec::new()))],
+        ),
+        ("no names", vec![("resolved", Item::Map(Vec::new()))]),
+        (
             "addresses not a map",
             vec![("resolved", Item::List(vec![text("192.0.2.1")]))],
         ),
     ];
-    let mut conn = rig.connect(Socket::Dispatch);
     for (what, stamp) in bad {
-        let end = open(&mut conn, Port::Tickets, stamp);
-        assert_eq!(
-            end,
-            End::Outcome(p::Outcome::Refused(p::Refusal::Invalid), None),
-            "{what}"
-        );
+        let mut conn = rig.connect(Socket::Dispatch);
+        let got = try_open(&mut conn, Port::Tickets, stamp);
+        if what.ends_with("twice") {
+            // The profile reads no map with a key twice: the host closes
+            // the connection, the call unanswered.
+            assert!(got.is_err() && conn.is_broken(), "{what}: {got:?}");
+        } else {
+            assert_eq!(
+                got,
+                Ok(End::Outcome(p::Outcome::Refused(p::Refusal::Invalid), None)),
+                "{what}"
+            );
+        }
     }
     assert!(rig.looks().is_empty(), "the site was never asked");
+    let mut conn = rig.connect(Socket::Dispatch);
     // At the bounds, the call is taken.
     let sixteen: Vec<(String, Item)> = (0..16)
         .map(|n| (format!("perm_{}", char::from(b'a' + n)), text("write")))
