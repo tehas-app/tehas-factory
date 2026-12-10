@@ -13,6 +13,8 @@
 # read the dates with a clock they set, so no certificate is made in the
 # past. Each .spki is the sha256 of the subject public key in lower case
 # hex, as openssl computes it, the form of TEHAS_ADAPTER_UPSTREAM_SPKI.
+# Each key is kept as <name>-key.pem, a name the repository tracks: these
+# keys are made public on purpose, and are no installation's secret.
 #
 # Run from this directory: sh make.sh
 set -eu
@@ -22,7 +24,7 @@ cert() {
 	subj=$3
 	shift 3
 	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-		-keyout "$name.key" -out "$name.pem" -days "$days" -subj "$subj" "$@" 2>/dev/null
+		-keyout "$name-key.pem" -out "$name.pem" -days "$days" -subj "$subj" "$@" 2>/dev/null
 	openssl x509 -in "$name.pem" -pubkey -noout |
 		openssl pkey -pubin -outform DER |
 		openssl dgst -sha256 -r | cut -d' ' -f1 >"$name.spki"
@@ -35,4 +37,4 @@ cert upstream-elsewhere 365000 "/CN=elsewhere.test" -addext "subjectAltName=DNS:
 cert client-long 365000 "/CN=adapter test client long"
 cert client-short 36500 "/CN=adapter test client short"
 cert client-other 365000 "/CN=adapter test client other"
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out client-mismatch.key 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out client-mismatch-key.pem 2>/dev/null
