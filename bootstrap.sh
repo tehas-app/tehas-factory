@@ -832,7 +832,7 @@ plugin_apply() { # <user>
     gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
     uid=$(passwd_of "$o" | cut -d: -f3)
     if [ -n "$uid" ]; then
-      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -group tehas-$id -perm -2000 -print); bootstrap ends none of them"
+      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$id -perm -2000 -user $o -print); bootstrap ends none of them"
     else
       echo "bootstrap: $o is no longer in the group tehas-$id"
     fi

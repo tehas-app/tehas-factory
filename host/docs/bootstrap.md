@@ -187,9 +187,11 @@ nohup) run in session scopes, not under its user manager, so stopping
 its sessions, so `terminate-user` does not end them; a reboot does. A set group
 ID file of the group `tehas-<id>` that it made while it was a member gives the
 group to whoever runs it, past both: root finds those with
-`find / -path /proc -prune -o -gid <gid> -perm -2000 -print` and removes them.
-No program holds the group any more when
-`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/status` prints nothing.
+`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print` and
+removes them. No program holds the group any more when
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
+prints nothing, and an error it prints for a program that ended while it ran
+does not count.
 They do not reach the adapter host's sockets once the run has restarted the
 units: the units carry the login user's uid, they are written again for the
 new user and restarted if they run, and the adapter host closes a connection
@@ -206,9 +208,12 @@ tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
 `userdel tehas-ad-<id>` and `userdel tehas-op-<id>`; end every program that
 still holds the group: `loginctl terminate-user <user>` for each user that was
 in it, and their cron and at jobs, or reboot; remove each set group ID file of
-the group (`find / -path /proc -prune -o -gid <gid> -perm -2000 -print`);
-check that `grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/status` prints
-nothing; then `groupdel tehas-<id>`; and last remove the record
+the group
+(`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print`);
+check that
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
+prints nothing, and an error it prints for a program that ended while it ran
+does not count; then `groupdel tehas-<id>`; and last remove the record
 `/etc/tehas/instances/<id>`. A freed group id is handed to the next group
 made, so a program or file still holding it would reach that instance's
 directories.
