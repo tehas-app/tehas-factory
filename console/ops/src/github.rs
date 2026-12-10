@@ -1039,7 +1039,8 @@ type Mint = Box<dyn Fn(&Narrowing) -> Option<Vec<u8>> + Send + Sync>;
 /// minutes left, always gets a new one. After a failed mint it lends
 /// nothing, and asks no mint, for [`FAILED_WAIT`]. The lock is held only
 /// to read or store what is kept, never across a mint: two lends that find
-/// no fresh token may both mint, and the later answer is kept.
+/// no fresh token may both mint, and the token that lasts longer is kept,
+/// whichever answers last. A mint that fails leaves a kept token in place.
 struct Minted {
     narrowing: Narrowing,
     mint: Mint,
@@ -1099,7 +1100,9 @@ impl tehas_adapter_api::site::Lender for Minted {
             tehas_ports::Secret::new(&token),
             tehas_ports::At::new(until),
         );
-        kept.token = Some(token.clone());
+        if kept.token.as_ref().is_none_or(|t| until > t.until.secs()) {
+            kept.token = Some(token.clone());
+        }
         kept.failed = None;
         Some(token)
     }
