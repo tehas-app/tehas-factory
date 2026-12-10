@@ -1225,8 +1225,8 @@ impl World {
     }
 
     /// The instance leaves the driver unnamed: the load gives the setting
-    /// its rule default, which is how a record that names no driver still
-    /// reaches the classic runner while the default holds.
+    /// its rule default of lean, which is how a record that names no driver
+    /// runs the one driver with no environment line at all.
     pub fn instance_default_driver(&self) {
         self.no_driver_line.set(true);
         self.env_unset("TEHAS_DRIVER");

@@ -1522,17 +1522,17 @@ fn an_approval_that_names_driver_classic_runs_work_classic() {
 }
 
 #[test]
-fn a_record_with_no_driver_runs_classic_work() {
+fn a_record_with_no_driver_and_no_environment_line_runs_work_lean() {
     let w = lean_on("lean-none");
     // The record's meaning stands while the instance leaves the driver
-    // unnamed and the setting keeps its rule default of classic: with a
-    // line of `TEHAS_DRIVER=lean` such a record answers lean, not classic.
+    // unnamed: the rules' default is lean, so a record that names no driver
+    // runs lean with no environment line at all.
     w.instance_default_driver();
     caps_lean(&w);
     w.record_is("alice", "Words only.", &[]);
     let r = w.work7();
     ok2(&r);
-    assert_eq!(verb_line(&w), classic(&w, ""));
+    assert_eq!(verb_line(&w), lean(&w));
 }
 
 #[test]
