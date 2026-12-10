@@ -191,10 +191,8 @@ fn every(v: &str) -> Result<u32, String> {
         return Err("every: expected <n>m or <n>h, such as every:5m".to_string());
     }
     if unit.is_empty() {
-        return Err(format!(
-            "every: {} has no unit, and means every:{v}h",
-            super::shown(v, true)
-        ));
+        let n = super::shown(v, true);
+        return Err(format!("every: {n} has no unit, and means every:{n}h"));
     }
     let per = match unit {
         "m" => 1,
@@ -1005,5 +1003,32 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    /// `every:` copies a value with no unit twice, and both copies print
+    /// the same way, cut alike when long; a control character in the
+    /// value is shown escaped.
+    #[test]
+    fn every_copies_its_value_the_same_way_twice() {
+        let mut got = Vec::new();
+        for n in [6, 48, 64] {
+            let v = "9".repeat(n);
+            let why = check(&format!("every:{v}")).unwrap_err();
+            let copies: Vec<&str> = why
+                .strip_prefix("every: ")
+                .and_then(|r| r.split_once(" has no unit, and means every:"))
+                .map(|(a, b)| vec![a, b.strip_suffix('h').unwrap_or(b)])
+                .unwrap_or_default();
+            if copies.len() != 2 || copies[0] != copies[1] || copies[0].chars().count() > 50 {
+                got.push(format!("{n}: {why}"));
+            }
+        }
+        for word in ["every:9\u{1b}", "every:9\u{1b}h", "every:\u{1b}9"] {
+            let why = check(word).unwrap_err();
+            if why.contains('\u{1b}') {
+                got.push(why.escape_debug().to_string());
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

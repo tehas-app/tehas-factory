@@ -5656,6 +5656,11 @@ mod tests {
                 "is not a time",
                 asks(format!("clock:daily@{bidi}")),
             ),
+            (
+                "every: and 64 digits",
+                "has no unit",
+                asks(format!("every:{}", "9".repeat(64))),
+            ),
         ];
         let mut got = Vec::new();
         for (what, needle, why) in &cases {
