@@ -153,6 +153,9 @@ fn adapter_ports(
         lookup,
         tehas_adapter_api::sockets::Socket::PluginGate,
         tehas_github::project_pin(home),
+        // The adapter's reads, minted by ops with their own narrowing;
+        // none where the settings name no app, so nothing needs one.
+        tehas_ops::github::lender(tehas_ops::github::Caller::AdapterRead),
     )
     .map(|site| Ports::new(Arc::new(site)))
     .map_err(|down| down.why)

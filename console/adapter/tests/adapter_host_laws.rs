@@ -805,7 +805,7 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
-        move || fake.clone() as Arc<dyn p::Site>
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
     let caller = operator::site_at(&sock, Socket::Dispatch, Ok(None));
@@ -842,7 +842,7 @@ fn past_its_bound_the_host_closes_a_further_connection_unread() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
-        move || fake.clone() as Arc<dyn p::Site>
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
     let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);

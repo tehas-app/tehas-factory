@@ -22,11 +22,16 @@
 //! earlier of the caller's deadline, the view's, and the cap of a served
 //! call: a component that runs past it is cut there and its call answers
 //! the ports' timeout, with nothing sent where the gate made no request
-//! in the call and with the request maybe sent where it did. The
-//! `http` import answers from a gate with no granted origins: the
-//! adapter's settings, its upstream and its tokens come with each call
-//! once the selector lands (10.5, #3338), and until then every request
-//! the adapter asks for is refused as off its routes, which is the same
+//! in the call and with the request maybe sent where it did. Each entry
+//! begins the gate's call with that same bound, so a call begun within
+//! its margin sends nothing and every request of it keeps the margin
+//! (#4493). The gate's keys are the connection's desk: the token the
+//! caller lent with the port call in flight, renewed only inside it over
+//! the caller's own socket, and gone when the call ends (10.4, #3338).
+//! The `http` import answers from a gate with no granted origins and no
+//! routes: the adapter's settings and its upstream come with each call
+//! once the selector lands (10.5), and until then every request the
+//! adapter asks for is refused as off its routes, which is the same
 //! answer the gate gives a request past its grant today. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
 //! own origin rule (10.7); with no site named yet, no remote crosses.
@@ -37,17 +42,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
-use tehas_adapter_api::http::grant::{Grant, Limits, Origin};
-use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
-use tehas_adapter_api::http::Gate;
+use tehas_adapter_api::http::grant::{Call, Credential, Grant, Limits, Origin};
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::{Begin, Gate};
+use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
-use tehas_ports::{self as p, At, SameItem, Sent, Token};
+use tehas_ports::{self as p, At, SameItem, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -112,20 +118,6 @@ impl Wire for Way {
     }
 }
 
-/// The keys, until core gives the host a way to mint: there are none, so
-/// no secret of the host's is one the gate watches for.
-struct NoKeys;
-
-impl Keys for NoKeys {
-    fn factory(&mut self, _: &str) -> Option<Token> {
-        None
-    }
-
-    fn secret_in(&self, _: &[u8]) -> bool {
-        false
-    }
-}
-
 /// The caps of 10.9, as the gate reads them.
 fn limits() -> Limits {
     Limits {
@@ -137,7 +129,10 @@ fn limits() -> Limits {
         pass: 1000,
         redirects: 2,
         unsent: 64,
-        renew: Duration::from_secs(300),
+        // 10.4: a token is renewed while it has fewer than 10 minutes
+        // left, so the window is under 600 s, and a renewal is taken only
+        // where the new token clears it.
+        renew: Duration::from_secs(540),
     }
 }
 
@@ -145,7 +140,7 @@ fn limits() -> Limits {
 /// flight, the files of the write call in flight, the limits of the
 /// instance's memory, and the count of what its log has taken.
 pub struct Data {
-    gate: Gate<Way, NoKeys>,
+    gate: Gate<Way, Desk>,
     files: Files,
     limits: StoreLimits,
     /// The bytes the instance's linear memories have grown by, all of
@@ -175,17 +170,46 @@ pub struct Data {
     /// The hosts a remote may name: the site's own hosts, and the hosts
     /// of the grant's origins (10.7).
     hosts: Vec<String>,
+    /// The port call each entry begins the gate with.
+    call: Call,
+    /// Whether the call in flight began within its margin: none of its
+    /// requests leaves, each answers the timeout, sent no (#4493).
+    late: bool,
+}
+
+/// The call an entry begins the gate with until the route table reaches
+/// the host: the factory's credential, and no route.
+fn no_routes() -> Call {
+    Call {
+        method: "adapter".to_string(),
+        credential: Credential::Factory,
+        routes: Vec::new(),
+        writes: 0,
+    }
 }
 
 impl Data {
     /// The data of a pass of `plugin` in the instance `instance`, with
     /// `site_hosts` as the hosts its site serves: a remote crosses only
-    /// a URL whose host is one of them, or of a granted origin.
-    fn new(plugin: &str, instance: &str, site_hosts: &[String]) -> Result<Data, String> {
-        // The grant carries no origin yet: the selector brings the
-        // adapter's upstream with each call (#3338), and its hosts join
-        // here as its origins come.
-        Data::with_wire(plugin, instance, Vec::new(), Box::new(NoWire), site_hosts)
+    /// a URL whose host is one of them, or of a granted origin. `desk` is
+    /// the connection's, the gate's keys.
+    fn new(
+        plugin: &str,
+        instance: &str,
+        site_hosts: &[String],
+        desk: Desk,
+    ) -> Result<Data, String> {
+        // The grant carries no origin yet: the adapter's upstream is to
+        // come with each call once the selector brings it, and its hosts
+        // join here as its origins come.
+        Data::with_wire(
+            plugin,
+            instance,
+            Vec::new(),
+            Box::new(NoWire),
+            site_hosts,
+            desk,
+        )
     }
 
     /// As [`Data::new`], with the gate granted `origins` and sending
@@ -196,6 +220,7 @@ impl Data {
         origins: Vec<Origin>,
         wire: Box<dyn Wire + Send>,
         site_hosts: &[String],
+        desk: Desk,
     ) -> Result<Data, String> {
         let grant = Grant::new(origins.clone(), &[], &[])?;
         let mut hosts: Vec<String> = site_hosts.to_vec();
@@ -205,7 +230,8 @@ impl Data {
                 .filter_map(|o| o.url().host_str().map(str::to_string)),
         );
         Ok(Data {
-            gate: Gate::new(plugin, instance, grant, limits(), Way(wire), NoKeys),
+            // The instance's repository comes with the route table.
+            gate: Gate::new(plugin, instance, None, grant, limits(), Way(wire), desk),
             files: Files::default(),
             limits: StoreLimitsBuilder::new()
                 .memories(MEMORIES)
@@ -220,16 +246,11 @@ impl Data {
             until: None,
             asked: false,
             hosts,
+            call: no_routes(),
+            late: false,
         })
     }
 }
-
-/// The margin the host keeps between the end of a request and the time
-/// the call that made it must end by (10.9): a request that would end at
-/// the very end of its call is answered as a past-deadline one is, unsent
-/// and unanswered, so the call keeps its bound and the request that is
-/// made has time to end inside it.
-const REQUEST_MARGIN: i64 = 1;
 
 /// Whether this decision of the gate is a request that left the host: an
 /// answer came, or the bytes were out before the refusal or the failure
@@ -248,17 +269,11 @@ fn left_host(decision: &Decision) -> bool {
 
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
-        // A request of the call in flight asked past its time, or so near
-        // its end that it could not finish inside it, was not sent and
-        // never will be: the gate holds every request to the deadline the
-        // call began with, and past it the answer is the ports' timeout
-        // with nothing sent (10.9, the paging case of 10.3: a component
-        // that enters just before its deadline and then pages reads its
-        // first past-deadline request as unsent).
-        if self
-            .until
-            .is_some_and(|end| end.secs() <= now_secs().saturating_add(REQUEST_MARGIN))
-        {
+        // A call begun within its margin has no call in the gate: its
+        // requests answer the ports' timeout with nothing sent. One begun
+        // in time is held by the gate to the deadline it began with, the
+        // margin kept at each request (10.9, the paging case of 10.3).
+        if self.late {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
         let before = self.gate.records().len();
@@ -297,6 +312,11 @@ impl Given for Data {
 
     fn bounded(&mut self, end: At) {
         self.until = Some(end);
+        // The entry begins its own call in the gate, to end by the same
+        // bound: what the last entry held, its token among it, goes.
+        self.gate.end();
+        let begun = self.gate.begin(self.call.clone(), instant_of(end), None);
+        self.late = matches!(begun, Err(Begin::Late));
         // The call entering now has made no request yet.
         self.asked = false;
         // A growth of an earlier call has happened by now.
@@ -316,7 +336,17 @@ impl Given for Data {
     }
 }
 
+/// The instant the wall clock reads `at`, now where that has passed.
+fn instant_of(at: At) -> Instant {
+    let then = UNIX_EPOCH + Duration::from_secs(u64::try_from(at.secs()).unwrap_or(0));
+    Instant::now()
+        + then
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO)
+}
+
 /// The wall clock, seconds since the epoch.
+#[cfg(test)]
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -473,7 +503,7 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 
 /// One pass's instance of the adapter: its store, its imports linked, the
 /// host's links for the board the adapter leaves to the host.
-pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
+pub fn instance(rt: &Runtime, desk: &Desk) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
         .as_ref()
@@ -482,7 +512,7 @@ pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
     link(&mut linker).map_err(|why| why.to_string())?;
     let store = Store::new(
         &rt.engine,
-        Data::new(&rt.plugin, &rt.instance, &rt.site_hosts)?,
+        Data::new(&rt.plugin, &rt.instance, &rt.site_hosts, desk.clone())?,
     );
     // The adapter host reads no state store; the caller holds the pin over
     // the socket.
@@ -506,7 +536,7 @@ impl Drop for Slot {
 /// place bound of #4346 come before any frame is read.
 pub fn bind_and_serve_with(
     cfg: &Config,
-    make: impl Fn() -> Arc<dyn p::Site> + Send + Sync + 'static,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
     let make = Arc::new(make);
     // One count for the host, not one per socket: the cap of 10.9 is
@@ -535,7 +565,7 @@ pub fn bind_and_serve_with(
 /// adapter per connection, or, where the adapter is held, a site that
 /// answers as a host that cannot be reached (10.7).
 pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
-    bind_and_serve_with(cfg, move || match instance(&rt) {
+    bind_and_serve_with(cfg, move |desk| match instance(&rt, desk) {
         Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
         Err(why) => Arc::new(Unreached {
             why: format!("the adapter is held: {why}"),
@@ -554,7 +584,7 @@ fn accept<F>(
     make: &Arc<F>,
     live: &Arc<AtomicUsize>,
 ) where
-    F: Fn() -> Arc<dyn p::Site> + Send + Sync + 'static,
+    F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
 {
     if let Err(why) = peer::check(&stream, want, group) {
         eprintln!("adapter: {} closed a connection: {why}", socket.name());
@@ -573,13 +603,17 @@ fn accept<F>(
     let live = live.clone();
     std::thread::spawn(move || {
         let _slot = Slot(live);
-        let site = make();
-        serve::answer(stream, socket, site.as_ref());
+        let desk = Desk::new(limits().renew);
+        let site = make(&desk);
+        serve::answer(stream, socket, site.as_ref(), &desk);
     });
 }
 
 #[cfg(test)]
 pub mod sent_tests;
+
+#[cfg(test)]
+mod deadline_tests;
 
 #[cfg(test)]
 mod tests {
@@ -597,13 +631,30 @@ mod tests {
         }
     }
 
+    /// 10.4: a token is renewed while it has fewer than ten minutes left,
+    /// and a token past the renewal window outlasts any one request.
+    #[test]
+    fn renewal_begins_with_fewer_than_ten_minutes_left() {
+        let l = limits();
+        assert!(l.renew < Duration::from_secs(600), "{:?}", l.renew);
+        assert!(l.renew > l.request + l.margin);
+    }
+
+    /// The host's caps and the gate's defaults renew a token at the same
+    /// time left, so a gate made with either renews as 10.4 says.
+    #[test]
+    fn the_hosts_renewal_time_is_the_gates_default() {
+        assert_eq!(limits().renew, Limits::default().renew);
+        assert_eq!(Limits::default().renew, Duration::from_secs(540));
+    }
+
     /// The margin law of 10.9, told without a clock race: a call with no
     /// more time left than a request needs asks its request nowhere, and
     /// one with time to spare puts it to the gate, which answers it on
     /// its own rules.
     #[test]
     fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", &[], Desk::new(limits().renew)).expect("the data starts");
         // One second to its end: the margin each hop keeps, so a call
         // this short of its deadline sends nothing. The count is written
         // here, not from the constant, so the law moves when the margin
@@ -631,7 +682,7 @@ mod tests {
     /// call made.
     #[test]
     fn a_failed_growth_takes_back_its_own_bytes_alone() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", &[], Desk::new(limits().renew)).expect("the data starts");
         let page = 64 << 10;
         assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
         assert_eq!(d.mem_bytes, 10 * page);
@@ -658,7 +709,7 @@ mod tests {
     /// clean as each call enters.
     #[test]
     fn the_count_of_requests_is_the_calls_own() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", &[], Desk::new(limits().renew)).expect("the data starts");
         d.bounded(At::new(now_secs() + 30));
         assert!(wh::Host::request(&mut d, outbound()).is_err());
         assert!(!d.made_request(), "the gate refused; the host sent nothing");
