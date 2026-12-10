@@ -97,7 +97,7 @@ t_eq "$(cmp -s "$build/analytics" "$th/libexec/analytics" && echo same)" same
 t_eq "$(cmp -s "$build/mcp" "$th/libexec/tehas-mcp" && echo same)" same
 t_eq "$(cmp -s "$build/attach" "$th/libexec/attach" && echo same)" same
 t_eq "$(cmp -s "$T/bin/store" "$th/libexec/store" && echo same)" same
-t_eq "$(cat "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm")" "host"$'\n'"wasm"
+t_eq "$(cat "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm"; stat -c %a "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm")" "host"$'\n'"wasm"$'\n'755$'\n'644
 # The store is run with the release's tag and the commit of its COMMIT file.
 t_eq "$(t_calls store)" "init --version v9.9.9 --commit $T_COMMIT --instance instance --repo acme/widget --say"$'\n'"project-pin --show" # labels reads the pin of its write handle
 t_eq "$(cat "$th/libexec/console.stamp")" "release $(sha256sum <"$build/console" | cut -d' ' -f1)"
