@@ -274,6 +274,11 @@ impl Rig {
     fn looks(&self) -> Vec<Look> {
         self.log.lock().expect("one lock").clone()
     }
+
+    /// The next call's turn in the probe.
+    fn turn(&self, turn: Turn) {
+        self.turns.lock().expect("one lock").push_back(turn);
+    }
 }
 
 /// One `open` of `port` on `conn`, with `stamp` among its entries.
@@ -638,4 +643,80 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
     );
     assert!(opened(&end), "{end:?}");
     assert_eq!(rig.looks().len(), 2);
+}
+
+/// What lets a call's request leave through the upstream: an id and an
+/// address.
+fn sendable() -> Vec<(&'static str, Item)> {
+    vec![
+        ("request", Item::Bytes(vec![5; 16])),
+        ("resolved", names(&[("up.example", &["192.0.2.7"])])),
+    ]
+}
+
+const UNREACHED: p::Outcome = p::Outcome::Unavailable {
+    why: p::Passing::Unreachable,
+    sent: p::Sent::No,
+};
+
+/// 10.7: the cause the upstream path failed for reaches the caller in
+/// the call's end, in the host's own words.
+#[test]
+fn a_named_upstream_cause_rides_the_end_frame() {
+    let rig = Rig::start();
+    let mut conn = rig.connect(Socket::Dispatch);
+    rig.turn(Turn {
+        wire_fails: true,
+        unavailable: true,
+    });
+    let end = open(&mut conn, Port::Tickets, sendable());
+    assert_eq!(
+        end,
+        End::Outcome(UNREACHED, Some("upstream key mismatch".to_string()))
+    );
+    // A request held for want of an address says so.
+    rig.turn(Turn {
+        wire_fails: false,
+        unavailable: true,
+    });
+    let end = open(
+        &mut conn,
+        Port::Tickets,
+        vec![("request", Item::Bytes(vec![6; 16]))],
+    );
+    assert_eq!(
+        end,
+        End::Outcome(UNREACHED, Some("upstream address missing".to_string()))
+    );
+    let looks = rig.looks();
+    assert_eq!(looks.len(), 2);
+    assert_eq!(looks[0].wire.len(), 1, "the first went to the wire");
+    assert!(looks[1].wire.is_empty(), "the second was held");
+}
+
+/// A cause belongs to its call's end alone: an answer carries none, and
+/// the next call's end none of the last call's.
+#[test]
+fn no_cause_rides_an_answer_or_the_next_call() {
+    let rig = Rig::start();
+    let mut conn = rig.connect(Socket::Dispatch);
+    rig.turn(Turn {
+        wire_fails: true,
+        unavailable: false,
+    });
+    let end = open(&mut conn, Port::Tickets, sendable());
+    assert!(opened(&end), "{end:?}");
+    rig.turn(Turn {
+        wire_fails: false,
+        unavailable: true,
+    });
+    let end = open(&mut conn, Port::Tickets, sendable());
+    assert_eq!(end, End::Outcome(UNREACHED, None));
+    // A failure of the call whose port is not served is no cause either.
+    let mut gate = rig.connect(Socket::PluginGate);
+    let end = open(&mut gate, Port::Tickets, sendable());
+    assert_eq!(end, End::Outcome(p::Outcome::Forbidden, None));
+    let looks = rig.looks();
+    assert_eq!(looks.len(), 2);
+    assert_eq!(looks[1].sent, Ok(()));
 }
