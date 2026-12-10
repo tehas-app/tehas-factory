@@ -195,9 +195,10 @@ fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
     tested && !get(GH_STUB_VAR).trim().is_empty()
 }
 
-/// The variable the operator names the adapter host's socket directory in.
-/// The adapter API reads the same name as its `operator::SOCK_DIR`; the
-/// dispatcher's tests hold the two equal.
+/// The variable the host's own units give a caller the adapter host's
+/// socket directory in; this release's units give none, so the callers
+/// read GitHub directly. The adapter API reads the same name as its
+/// `operator::SOCK_DIR`; the dispatcher's tests hold the two equal.
 pub const ADAPTER_SOCK_VAR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 
 /// The lookup the callers build over the process's environment for the
@@ -912,7 +913,6 @@ mod tests {
 
     #[test]
     fn the_adapter_host_is_taken_only_installed_and_with_its_socket_directory_named() {
-        use std::os::unix::ffi::OsStrExt;
         let home = std::env::temp_dir().join(format!("fe-{}-home", std::process::id()));
         std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
         std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
@@ -958,18 +958,9 @@ mod tests {
             );
         }
         // Set, not UTF-8: taken. The row goes through the environment
-        // itself with the lookup the callers build, so the tell of a set
-        // value from an unset one is held where it lives: a value set to
-        // bytes that are no text is still a set value.
-        std::env::set_var(ADAPTER_SOCK_VAR, std::ffi::OsStr::from_bytes(b"/run/\xff"));
-        let found = |name: &str| {
-            (name == ADAPTER_SOCK_VAR)
-                .then(|| env_lookup(name))
-                .flatten()
-        };
-        let taken = adapter_host_in(&found, Some(&home));
-        std::env::remove_var(ADAPTER_SOCK_VAR);
-        assert!(taken, "set, not UTF-8: taken");
+        // itself in its own process, tests/adapter_env_lookup.rs: a lib
+        // test may not set a value that is no text, because another test
+        // running in parallel may read the environment through the mask.
         let _ = std::fs::remove_dir_all(&home);
     }
 
