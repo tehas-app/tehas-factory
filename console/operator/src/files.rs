@@ -1958,12 +1958,23 @@ mod tests {
         let slot = std::sync::Arc::new(slots.take().expect("a slot"));
         let other = fs::File::open(&state).expect("the state, as another run opens it");
         other.lock().expect("another run's lock");
-        let end = Instant::now() + Duration::from_millis(200);
+        // Each dead call has its own run, so each starts and waits on
+        // the lock.
         for (name, data) in [("late", "old"), ("x", "old")] {
+            let end = Instant::now() + Duration::from_millis(200);
             let mut files = port(roots("dead"));
             let file = path(&format!("/state/{name}"));
-            let answer = run_call(end, &slot, move || files.write(&file, data.into()));
+            let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let start = started.clone();
+            let answer = run_call(end, &slot, move || {
+                start.store(true, std::sync::atomic::Ordering::Release);
+                files.write(&file, data.into())
+            });
             assert!(matches!(&answer, Err(Error::Timeout(_))), "{answer:?}");
+            assert!(
+                started.load(std::sync::atomic::Ordering::Acquire),
+                "the call to /state/{name} never started"
+            );
         }
         std::thread::sleep(Duration::from_millis(300));
         other.unlock().expect("the other run is done");
