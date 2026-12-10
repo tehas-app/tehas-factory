@@ -485,6 +485,275 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   and the release of v2.1.0-alpha.4 stopped there. The release gate now builds
   what the release builds, with the same script on the same kind of runner, so
   it can no longer pass a commit the release cannot build.
+- The dashboard's dock shows a plugin's view through the kit's `<tehas-plugin-view>`, in a frame that allows scripts and nothing else, so the view runs with an opaque origin and now gets its port. A view that failed to load loads again the next time it is opened. An outside page of the host bridge keeps its own frame (#4619).
+- A plugin view's page is served with `connect-src 'none'` and `sandbox allow-scripts`, so its scripts can use no fetch, XMLHttpRequest, WebSocket, EventSource or beacon, to any origin, its own among them. Its own images, scripts and imports still load, with no cookie. It runs opaque in the dock and in a tab of its own (`open: "page"`) (#4619).
+- A view's files under its version's path, `/_v/<version>/`, and the kit's under `/_kit/_v/<version>/` need no sign-in and carry `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`, so the view's modules and the kit's Solid load in its opaque frame. The gate reads no cookie for them. A view with no version, which every view is until a refresh writes one, is served at its plain paths, and its files there, though not its pages, are read the same way, `private, no-store`. A path that reads as one only once it is normalised, a page, and every other path still need a sign-in (#4619).
+- When a view in the dock needs a sign-in, its frame asks the person to open the view in a new tab and sign in there, until the view's wait for it runs out. Then the dock says to sign in in a new tab and press the view again, and that press loads it again. The sign-in no longer polls from inside the frame (#4619).
+- The mask no longer dies on an environment variable whose bytes are no text: a host that holds such a variable beside its settings now runs the dispatcher, the cycle supervisor and the MCP server as usual, where all three stopped with a panic.
+- `plugins` and `adapter` have shipped: both words are in `features` of `tehas api --json`, `flags.adapter` is `true` with `TEHAS_ADAPTER` unset or empty, and `install.sh` from a release installs `tehas-adapter` beside the console. A checkout carries no adapter component: `install.sh` from one leaves the adapter out, says why on one line and goes on, and `tehas status` says the adapter is on but not installed, with that reason, as `checks.adapter` of the health file does. A release holds plugins off, and the plugin settings are checked by their rules and do nothing (tehas-app/tehas-factory#3307).
+- `tehas update`, with plugins on, reads the annex folders industry
+  pushes beside `vouched.json`, `annexes/<annex>/` with the release's
+  `key.pub` and each embedded plugin root, and says each vouched
+  plugin's standing. It reads only the folders the set names and never
+  follows a link, judging owner, group, mode, type and link count on
+  the handle it reads. A folder or file of another owner or another
+  group or writable by group or others, a link, a hard linked file, a
+  device, fifo or socket, a name holding a control or hidden character,
+  anything the layout does not name, a root with no record, a
+  missing key, over 1024 files or 64 MiB, an index that differs from
+  the files, and a key, repository id, commit or package digest that
+  differs from the set each leave the plugin or its annex standing
+  `none`, said as a line of the update with its reason; the exit of
+  `tehas update` does not change (#4479).
+- `tehas plugin` lists each plugin of industry's vouched set after those
+  of `TEHAS_PLUGINS`, with its `annex`, no `url`, and its standing:
+  `ready` and `embedded`, or `refused` and `none` with the reason. The
+  schema of `tehas plugin --json` gains `annex` and a `url` that may be
+  null (#4479).
+- `tehas update` refuses `vouched.json` when its group may write it,
+  whatever the group, and when it is hard linked, so no other account
+  can write the vouched set.
+- A refusal of `vouched.json` or of an annex package shows the text it
+  copies from the file quoted, with every character that does not print
+  escaped, as the manifest reader does.
+- An annex package is refused when a path in it holds a control or
+  hidden character, or when two of its paths are equal once case folded.
+- The blessing source takes a second feeder, industry's vouched set of an
+  annex's embedded plugins, and the host can read an annex package's
+  plugin roots on the package path: each root's index is checked against
+  its files, a root's prototype is never read, and the package digest is
+  the sha256 of the index. A plugin read so stands embedded, blessed with
+  every grant its manifest asks, only while the plugin feature is on and
+  industry's set names its annex at the same release tag and key with a
+  record equal in name, repository id, commit and package digest. A
+  vouched set with any fault is refused whole, and a vouch never blesses
+  a plugin installed on its own. No annex package reaches a factory yet,
+  so every plugin stands `none` (#4479).
+- `tehas update`, with plugins on, reads industry's vouched set from
+  `vouched.json` in the instance folder, which industry pushes as the
+  factory's account. A file of another owner, one writable by everyone or
+  by a group other than the account's own, a link in its place, or a set
+  off the format is refused with its reason as a finding, leaves no
+  plugin standing embedded, and does not change the update's exit.
+  `tehas plugin --json` gains `standing` and `standing_why` for each
+  plugin; a plugin of `TEHAS_PLUGINS` stands `none`, installed on its own
+  (#4479).
+- The engine's parse of a plugin file now answers the `unnamed-import`
+  error for a module that can reach the loader's own bindings: one that
+  references `$import`, `$exports`, `$exportAll` or `$namespaces`, uses
+  `arguments` outside a function, or calls `eval` directly. Such a
+  source could call the host with the loader's import, or read a binding
+  of the loader where it reads a global, so its imports are no longer
+  named in a list; the answer is the error at the position of the reach.
+  The optional call `eval?.()` is refused too, and the answer says it is
+  an indirect eval refused for caution. The loader refuses each of these
+  reaches as well, in the module it compiles, with the parse's reason,
+  and so it does a dynamic `import()` whose argument names no
+  specifier, anything but a string literal or a template literal with no
+  substitution, which the parse already refused: before, such a module
+  loaded and could call an interface of the world its list did not name.
+- The loader now takes code compiled from strings away before a plugin's
+  module runs: the `Function` constructor, the async, generator and async
+  generator function constructors, reached as globals or as the
+  `constructor` of any function, and `eval` each throw "code compiled
+  from a string at run time, which the engine refuses", and a plugin
+  cannot put them back. Each is replaced by a function of its own with
+  the name and the length of the one it replaces, and the prototype of
+  the constructor it replaces, so `instanceof` each kind of function, a
+  function's `constructor.name`, and `Function.prototype` with its
+  `call`, `apply`, `bind` and `toString` answer as before. Two things
+  change for code that compiles no string: the slots take no write, so
+  in strict code an assignment to a function's `constructor`, or to
+  `Function` or `eval`, throws a `TypeError`; and `toString` of those
+  constructors and of `eval` gives the text of the function that throws.
+  Before, a plugin could build a string that the
+  engine's own `import()` compiled into a reach of any interface of the
+  world, which the parse's list did not name. The host's check of each
+  call against the plugin's grants stood behind it then and still does.
+- The parse and the loader now read a plugin module one way. The loader
+  writes the code that imports the module's interfaces and binds its
+  exports from the parser's own tree of the module, with every name
+  checked as a plain identifier or a plain string and written escaped,
+  never from a textual rewrite of the source, and binds the exports
+  itself. Both refuse a module the loader's reading of it as a function
+  body could read otherwise: an HTML comment between tokens, `<!--`
+  anywhere or `-->` with no token before it on its line, an import or
+  export name that is not plain, or a text whose tokens, comments or
+  syntax differ between the two readings; the parse answers the
+  `unnamed-import` error at the place. `<!--` or `-->` inside a string,
+  a template, a regular expression literal or a comment is text, and
+  `b-->0` is `b-- > 0`: these are read. A module that is not its
+  imports, then its code, then at most one export list does not load.
+  The loader reads the module's body strictly, as a module is read.
+- The loader loads one module per instance: a second call of `load`,
+  even after an `unload`, is refused before anything runs, so a script
+  that replaced the builtins the loader writes a body with can never
+  change how a second module is compiled.
+- Both faces read at most 1048576 UTF-16 code units of a source and
+  65536 of its tokens and comments, the end of the source counted as
+  one; a source past either cap is refused, by the parse with the
+  `unnamed-import` error. Both faces refuse a regular expression literal
+  that names a group twice, names one with anything but a plain
+  identifier, or holds more than 64 named groups, before the parser
+  checks its pattern, in the same way; every `(?<` that no `=` or `!`
+  follows counts as a named group, inside a class or after an escape
+  too, so a pattern can be refused for a group it does not name.
+  JavaScript lets two alternatives of one expression name the same
+  group; the engine refuses that too, so such a plugin is refused, never
+  read. The comparison of the two readings and the search for HTML
+  comments now take one pass each.
+- A plugin file is refused, in the same way, when it holds:
+  - a regular expression literal with both the flags `i` and `v` (`i`
+    with `u` is read);
+  - more than 131072 UTF-16 code units of regular expression literal
+    text in all, each literal counted whole with its slashes and flags,
+    every literal, the same one as often as it stands;
+  - more than 64 property escapes, `\p{...}` or `\P{...}`, in the
+    regular expression literals with the flag `u` or `v`;
+  - statements nested more than 64 deep, nested blocks and labels among
+    them, or classes nested more than 32 deep, through computed keys too;
+  - expressions nested more than 256 levels deep, the statements and
+    classes around them counted: parentheses, brackets, braces and
+    templates, calls, `import()` and the parameters of functions, chains
+    of members, optional links and calls, conditionals, unary and binary
+    operators, arrows, functions and binding patterns each count,
+    weighted by what each costs the compile in StarlingMonkey, which
+    failed on 80 nested parentheses after the parse read them. Every
+    nesting the load in StarlingMonkey was measured to fail on, by
+    running out of stack, a trap, memory or time, counts at least 342,
+    over the cap of 256, save arrows nested in the parameters of arrows,
+    which the next cap holds, and a run of one operator, which the parse
+    refuses where it runs out of its own stack;
+  - arrow functions nested more than 2 deep through the parameters of
+    arrow functions, their defaults and patterns among them.
+    StarlingMonkey reads an arrow's parameters twice, so each level
+    doubled what the load cost: 19 levels of `(a=`, 160 bytes, trapped
+    the instance, and 18 left 114 MiB of the 128 MiB a run is given; at
+    2 levels, within every cap, the shapes measured highest left up to
+    125 MiB;
+  - a number literal of more than 1024 UTF-16 code units, in any base, a
+    BigInt or not;
+  - in module form, a hashbang line at its start, which the loader's
+    body does not hold.
+  The largest regular expression text measured in real plugin and
+  library code is about 84000 code units in one file, the deepest real
+  expression counts 194, and real arrows nest at most 2 deep through the
+  parameters of arrows. A source nested past the cap of expression
+  depth, or one that runs the parser out of stack all the same, is the
+  `unnamed-import` error, never the `syntax` error. The loader also
+  refuses a body it writes longer than 32 times the module plus 64 code
+  units, with "a body of the loader longer than 32 times the module plus
+  64 code units", which no source within these caps reaches: the widest
+  a module grows is an import of names of one character, about 15.5
+  times. A `let` of many names no longer takes the parser a time that
+  grows with the square of the names.
+- A plugin file is also refused, in the same way, when it holds more
+  than 8192 declared names, more than 18432 identifier tokens, more
+  than 8192 statements or more than 2048 elements. Declared names are
+  every name a scope declares,
+  each name of a function or class expression and each specifier of an
+  export list, in every scope; a `var` counts once in each scope from its
+  block out to its function or the module, so names times depth is
+  bounded too. Identifier tokens are the tokens the
+  parser reads as a name or a private name, keywords used as property
+  names, as in `.catch` or `.default`, among them. Statements are every
+  statement and declaration, in every scope. Elements are each class,
+  each element of a class (a field, a method, an accessor, a static
+  block), each element of an array pattern, holes among them, and each
+  spread or rest element. Without these caps the load
+  of a module of about a MiB of declared names, or of uses of them, went
+  past the 128 MiB the operator gives a run, and so did a `var` of 8191
+  names 62 blocks deep, 127 classes of 256 numeric fields in the default
+  of one arrow (140 MiB) and an array pattern of 65517 holes (183 MiB).
+  The largest admitted real files measured hold 3858 names, 17776
+  identifier tokens, 5241 statements and 871 elements, so the cap on
+  identifier tokens sits close over the
+  largest real file. A refused file, a vendored library among them, is
+  the `unnamed-import` error whose message names the cap it passed. A
+  raise of a cap goes with tehas-app/tehas-factory#4537.
+- The loader writes each distinct specifier of a module once, as an
+  entry of `$namespaces`, and each imported name as a reference to that
+  entry, no longer as the whole specifier again for each name.
+- The build of the engine answers the laws of `tools/engine/laws.mjs` in
+  V8 and in StarlingMonkey, the engine that ships, and a failed law
+  builds no wasm. For each source the laws name, loaded on an engine of
+  its own, or after the one first module a law of a second load loads on
+  that engine, the module gets no binding of the loader and no interface
+  of the world beyond its own imports. The sources are the inputs that
+  reached the loader's import before this change, and walks to a caller,
+  indirect eval forms, `with`, computed access to the global object,
+  `Reflect` and `import()` of a data URL: the sources named, not every
+  source there is. Each of them that should load is pinned to load and
+  run to its end, each that compiles a string is pinned to be refused by
+  the loader there, and each whose two readings part is pinned to be
+  refused by the loader, for its reason. A module that compiles an
+  `import()` of a world interface from a string, by each constructor and
+  indirect eval, and calls into it is refused before any call of the
+  world: in StarlingMonkey the laws log every call of the world's
+  functions, by any route, and know the engine's own module namespaces.
+  A second load after a script replaced `JSON.stringify` or methods of
+  strings and arrays is refused with nothing reached, and a script that
+  writes `Function` is refused. After a load, functions are instances
+  of `Function` and the methods of `Function.prototype` work, a
+  module that compiles no string leaves what it leaves where nothing is
+  sealed, `instanceof` each of the four function constructors, the
+  constructor's name and co's `isGeneratorFunction` answer for each kind
+  of function as where nothing is sealed, and in strict code an
+  assignment to a function's `constructor` throws a `TypeError`. An
+  `import()` of a world interface through a concatenation, a join, a
+  template with a substitution or a variable is refused by both faces
+  with one reason, before any call of the world. Both
+  faces answer within a fixed
+  bound a module of about a MiB with 8191 import declarations, a regular
+  expression of 130001 alternatives that each name one group, refused,
+  one of 64 named groups and fifty thousand alternatives, read, the same
+  with a hundred thousand, past the cap of regular expression text,
+  refused, and a module that imports two thousand names from one
+  specifier of 900000 characters. Each cap above is timed at the full
+  size it admits and one past it, and so is one module that holds both
+  the regular expression text at its cap and a `let` of names to the cap
+  of names. In StarlingMonkey the laws hold the engine's memory after
+  each face to the 128 MiB the operator gives a run, and load the five
+  modules of names and their uses measured highest, one of them filled
+  to the cap of identifier tokens and one a `var` 62 blocks deep at the
+  caps, and five modules at the cap of elements, filled with literals
+  to the cap of tokens, at the top, in arrows and in arrows the module
+  calls, three times each,
+  each time on an engine of its own; the highest a law measured is
+  113 MiB, and the highest any measured source within the caps left is
+  125 MiB, under the limit of 128 MiB. 16300 class expressions in the
+  defaults of two nested arrows are now refused at the 2049th class.
+  The build holds a table of every node type the pinned parser makes,
+  with the cap that counts it or the most memory measured for as many
+  of it as the caps admit, and fails where the parser makes a type the
+  table does not list. In StarlingMonkey the loader refuses every
+  property escape today, where the parse reads them. A failed law no
+  longer leaves its temporary copy of the engine behind (#4481).
+- The adapter host loads the route table and persisted operations installed beside the adapter's component, `libexec/adapter/dist/routes.json` and `dist/operations.json`, when it starts, through the same read as vetting: each file is read as vetting reads it, never through a link and to vetting's cap. Each persisted operation must be one the factory's own corpus of the GitHub adapter's documents names, and its text must be of the sha256 that corpus gives it; the sha256 the plugin writes beside its text is never taken. The host does not yet hold the table to the routes hash of a vetted entry, which it does not have (tehas-app/tehas-factory#4610). A table that names another operation, a text one byte off, a route variable with no source or a source of no variable, a route of any kind (rest, graphql or sink) that takes a repository's owner, repo or name from the port call or the adapter, a route whose first segment is not a plain literal, a rest route anywhere but under `/repos/` of the instance's repository with each place holding the instance's own word, the owner's place its owner and the repo's place its repo, or one that names `repos` or `networks` past them, a graphql route anywhere but as a POST to the GraphQL endpoint, a query key named for a repository or an account, such as `repo`, `repository_id`, `owner`, `org`, `user`, `login` or `nameWithOwner`, or any other route the request gate refuses holds the adapter with the reason, and every call then answers as a host that cannot be reached. A sink route is no request the request gate begins, so the host leaves it out of the gate's plan and the blobs serve it. The gate of each call is granted the table's origins and the instance's repository, and a persisted GraphQL read sends the operation's text with the repository's owner and name from the instance and the rest from the call's typed arguments, with a body of up to 20480 bytes. Each port call now tells the host which port method it is, with the values it was given, so the request gate begins that method's call from the table: a persisted read of a routed method passes the gate for the repository `TEHAS_REPO` names, with the call's own values filled in. The host reads `TEHAS_REPO` from its environment; where a table is installed and `TEHAS_REPO` is not set, or is not `owner/name`, the host holds the adapter with that reason and sends nothing. A method the table routes nothing of is refused as before, and a table that names no port method, as the GitHub adapter's own table does today, loads and routes nothing, so every call is refused as off its routes. The host fills the arguments of a persisted read from the port call that the GitHub adapter's own replay fills: a ticket's history gives its number and the item types asked, a branch or a tag its ref, a list of changes its states, order, direction and head branch, or its numbers in the ten aliases the document asks, and a board's ask of changes its states and head branch. Where no word can carry what a call asks, the call is held and nothing is sent: a change filter with a mark or with more than ten numbers, a ticket filter that narrows the list, the recent tickets, the count or the tickets closed since a time, a board's ask whose ticket filter narrows its open work, a work item or its closed work, a board's ask of changes narrowed past its states and head branch, and a history of no kind or of a kind no item type gives. A held call answers as an unrouted one does: the request gate refuses its request as off the call's routes. A value the route's type does not take, such as a ticket key that is no number, a number past ten digits or a branch whose ref is longer than 255 bytes, is refused by the request gate, and nothing is sent. Some routed methods are still refused at every call, because the GitHub adapter's replay defines no words for what their routes ask yet: the search text `q` of `tickets.count`, `tickets.search`, `blueprints.search` and `tickets.find_marked`, the `label` of `ticket-writes.ensure_mark`, the `ref` and `check` of `code-host.branch_checks`, and the ten number aliases of `tickets.what_are`; so is any route that needs a window, a depth, a mark, an intent, a rev or a ticket's text. No release carries a table yet, so with no table installed the host serves no persisted read and every routed call is refused as off its routes; once a table is installed, a host whose unit gives it no `TEHAS_REPO` holds the adapter, and the unit gives the host no `TEHAS_REPO` before 2.1.0-rc.1 (tehas-app/tehas-factory#4286). The host has no connection out until the adapter's upstream settings arrive, so no request leaves a host yet (tehas-app/tehas-factory#4569).
+- A release ships the adapter component of the github plugin's
+  `v1.0.0-rc.4` in place of `v1.0.0-rc.3`.
+- A release ships the adapter component of the github plugin's
+  `v1.0.0-rc.5` in place of `v1.0.0-rc.4`.
+- The plugin gate serves a view's files also under `/_v/<version>/`, and
+  the kit under `/_kit/_v/<version>/`. A view's version is a digest of the
+  view's contents, 16 lower-case hex digits, made when a refresh puts a new
+  view in place, so a refresh that changes any file changes it. The kit's
+  version is the start of the sha256 of the kit's manifest. A file there
+  is sent with a `Cache-Control` of `private`, `immutable` and a `max-age`
+  of one year, and no `Vary: Cookie`, since the gate reads no cookie for
+  it; a browser loads it in a view's opaque frame, as a check in
+  headless Chromium shows. Pages and plain paths stay `private,
+  no-store`, and so does a kit file whose bytes do not match its
+  manifest line. A navigation to a view's plain path, or to a version
+  that is not installed, is sent on to the installed version's path; a
+  fetch of a version that is not installed is 404. A view's relative
+  address of the kit, `_kit/island.js`, is sent on to the kit at its
+  version. A view put in place by an earlier tehas has no version and is
+  served at its plain paths until its next refresh; its files there,
+  though not its pages, are read with no session, `private, no-store`.
+- `tehas plugin check`, `tehas plugin review` and `tehas update` refuse an adapter whose route of kind `graphql` names an operation its `dist/operations.json` does not hold, or holds as another type, a query when the route leaves its type out (#4569).
+- They also refuse an adapter whose `dist/operations.json` names an operation twice, or whose `dist/routes.json` gives a port method or an intent field twice, or declares a variable twice in one route. Before, a repeated name was read one way or the other without a word (#4569).
+- The mask of the console and the other programs now hides every secret value of its settings, however large or many. A value is matched as the mask reads the text, without invisible format characters. When it cannot, it hides the whole text, and the MCP server refuses to start rather than leave a value out.
 
 ### Adopter action
 
@@ -544,6 +813,37 @@ An install from a checkout builds the MCP server static too, so it needs
 musl-tools as well: without musl-gcc, `install.sh` now stops before it
 builds, with one line that says to install musl-tools, and installs
 nothing. `bootstrap.sh` installs musl-tools.
+
+If you write a plugin, its view talks to tehas only over its port: it cannot fetch, post a form, open a popup or keep a cookie or storage of its own origin. Move any of that to the port before you update.
+
+A view's files and the kit are now read without a sign-in at their version's path, and a view with no version's files at their plain path, by anyone who has the address. A view names its own files by relative URLs: once a view has a version, a root path such as `/app.js` needs a sign-in, which an opaque frame cannot send, so it does not load in the dock or in a tab of its own (`open: "page"`). Keep nothing in a view's files that only people with access to the factory's repository may see; send such data to the view over its port.
+
+`TEHAS_PLUGIN=on` still stops every command with 78, now saying `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A line of one of the feature's six own settings (`TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`) no longer stops a command for its feature: each is checked by its rule and against the others, and otherwise does nothing, so fix or remove a malformed one. `TEHAS_PLUGIN_ORIGINS_<NAME>` belongs to `adapter-upstream`, which is still being built, and a line of it still stops every command with 78. A release installs the adapter host. The dispatcher, the cycle supervisor, the MCP server and the plugins' gate take it only where it is installed and the host's own units give them its socket directory; this release's units give none, so they read GitHub directly, as in 2.0. A later release's units name that directory; until then there is nothing to set. A program reading `tehas api --json` finds `plugins` and `adapter` at the end of `features` and `flags.adapter` set to `true`.
+
+A plugin file past one of the caps is refused when it is vetted, a
+vendored library among them, and the refusal names the cap. Split the
+file, or trim what it bundles, until it fits; a raise of a cap goes with
+tehas-app/tehas-factory#4537. A plugin that builds code from a string
+at run time, with `Function`, `eval` or the like, now fails where it
+does so: ship that code as written in the module instead. A plugin
+whose module calls `import()` with anything but a string literal or a
+template literal with no substitution, which the vetting already
+refused, now fails to load too: write each specifier as a string
+literal. Code that never compiles a string runs as before, with two
+changes: in strict code an assignment to a function's `constructor`,
+or to `Function` or `eval`, now throws a `TypeError`, because those
+slots are locked; and `toString` of the function constructors and of
+`eval` gives the text of the function that throws.
+
+Plugin authors: a view page's own address, and so `location.pathname`,
+now starts `/_v/<version>/`; code that reads the path must allow for that
+prefix. Reference a view's own files with relative URLs (`app.js`,
+`./style.css`) to have them served under the version. Once a view has
+a version, a root path such as `/app.js` needs a session and does not
+load in a view's opaque frame, in the dock or in a tab of its own, so a
+view uses relative URLs.
+
+If you write an adapter, check its route table before you release it. A route of kind `graphql` must name an operation of `dist/operations.json`, of the route's type. No operation name, port method or intent field may be given twice, and no route may declare a variable twice. Fix the table and the list until `tehas plugin check` accepts them: `tehas plugin review` and `tehas update` refuse them otherwise.
 
 ## v2.0.1 (2026-12-03)
 
