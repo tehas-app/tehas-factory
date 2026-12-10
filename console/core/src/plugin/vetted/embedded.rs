@@ -26,8 +26,9 @@
 
 use super::{Blessing, Vouched};
 use crate::plugin::manifest::{self, Manifest};
-use crate::plugin::{grant, is_name};
+use crate::plugin::{grant, is_name, shown};
 use crate::sum::sha256_hex;
+use crate::text::hidden;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The top level folder of an annex package that holds its embedded
@@ -77,19 +78,41 @@ pub struct Package {
 
 /// What an embedded plugin holds while it stands (decision 424): its
 /// manifest and files as they sit in its root, covered by the package
-/// digest the vouch names, and every grant the manifest asks.
+/// digest the vouch names, and every grant the manifest asks. Only
+/// [`Blessing::standing`] makes one: its fields are private and read
+/// through its accessors, so no other code builds a standing that claims
+/// grants. It borrows the package and not the blessing, so it answers for
+/// the blessing it was asked of alone: after each
+/// [`Blessing::with_vouched`] it must be asked again of the new blessing.
 pub struct Standing<'a> {
     /// The manifest, byte for byte as the root holds it: an embedded
     /// adapter's origins and its adapter block come from here, never from
     /// a vetted entry.
-    pub manifest: &'a Manifest,
+    manifest: &'a Manifest,
     /// The root's files by their path within the root, the manifest and
     /// the index included: an adapter's `dist/routes.json` is read from
     /// here.
-    pub files: &'a [(String, Vec<u8>)],
+    files: &'a [(String, Vec<u8>)],
     /// Every grant the manifest asks, given with no admin grant: the
     /// families held for an admin on any other plugin included.
-    pub grants: Vec<String>,
+    grants: Vec<String>,
+}
+
+impl<'a> Standing<'a> {
+    /// The manifest, byte for byte as the root holds it.
+    pub fn manifest(&self) -> &'a Manifest {
+        self.manifest
+    }
+
+    /// The root's files by their path within the root.
+    pub fn files(&self) -> &'a [(String, Vec<u8>)] {
+        self.files
+    }
+
+    /// Every grant the manifest asks, given with no admin grant.
+    pub fn grants(&self) -> &[String] {
+        &self.grants
+    }
 }
 
 impl Package {
@@ -100,8 +123,9 @@ impl Package {
     /// package and its bytes), with `key` the text of the release public
     /// key the package was checked against. Files outside `plugin/` are
     /// the annex's own and are not read. Any fault refuses the package
-    /// whole, every reason said: a path that is not plain or is given
-    /// twice, a file directly under `plugin/`, a root whose name is no
+    /// whole, every reason said: a path that is not plain (relative and
+    /// printable), is given twice or equals another once case folded, a
+    /// file directly under `plugin/`, a root whose name is no
     /// plugin name, a root holding anything but its manifest, its index,
     /// `dist/` and `skills/`, an index that does not match the root's
     /// files, a manifest the embedded read refuses or that carries no
@@ -118,8 +142,12 @@ impl Package {
         let mut why = Vec::new();
         let key_sha256 = key_sha256(key).map_err(|e| why.push(e)).ok();
         if super::release_of(tag).as_deref() != Some(release) {
+            let numbers =
+                !release.is_empty() && release.bytes().all(|b| b.is_ascii_digit() || b == b'.');
             why.push(format!(
-                "the tag {tag} is not a release tag of the release {release}"
+                "the tag {} is not a release tag of the release {}",
+                shown(tag, super::release_of(tag).is_some()),
+                shown(release, numbers)
             ));
         }
         let held = match folders(files) {
@@ -199,14 +227,7 @@ impl Blessing {
                 package.annex
             ));
         };
-        if !vouches(entry, package, root) {
-            return Err(format!(
-                "industry's vouch for the annex {} does not match the plugin {plugin} \
-                 as delivered: its release, its key or the plugin's repository, commit \
-                 or package digest differ",
-                package.annex
-            ));
-        }
+        vouches(entry, package, root)?;
         Ok(Standing {
             manifest: &root.manifest,
             files: &root.files,
@@ -223,18 +244,56 @@ impl Blessing {
 
 /// The match of std4 §11: the entry is of the package's release tag and
 /// release version (the one its manifests' claims were read under), under
-/// the package's key, and one record equals the root on every field.
-fn vouches(entry: &Vouched, package: &Package, root: &Root) -> bool {
-    entry.annex == package.annex
-        && entry.tag == package.tag
-        && super::release_of(&entry.tag).as_deref() == Some(package.release.as_str())
-        && entry.key_sha256 == package.key_sha256
-        && entry.plugins.iter().any(|p| {
-            p.name == root.name
-                && p.repo_id == root.repo_id
-                && p.commit == root.commit
-                && p.package_sha256 == root.package_sha256
-        })
+/// the package's key, and its record of the root's name equals the root on
+/// every field; never a name or a digest alone. A name is given once in an
+/// entry, so the record of that name is the only one that could match.
+/// Err names the first part that differs, so a refusal says its reason.
+fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String> {
+    let annex = &package.annex;
+    if entry.annex != package.annex {
+        return Err(format!(
+            "industry's vouch names the annex {} and not {annex}",
+            entry.annex
+        ));
+    }
+    if entry.tag != package.tag
+        || super::release_of(&entry.tag).as_deref() != Some(package.release.as_str())
+    {
+        return Err(format!(
+            "industry vouches for the annex {annex} at the tag {}, and the package is of \
+             the tag {}",
+            entry.tag, package.tag
+        ));
+    }
+    if entry.key_sha256 != package.key_sha256 {
+        return Err(format!(
+            "industry vouches for the annex {annex} under another release key than the \
+             one the package came with"
+        ));
+    }
+    let Some(record) = entry.plugins.iter().find(|p| p.name == root.name) else {
+        return Err(format!(
+            "industry's vouch for the annex {annex} has no record of the plugin {}",
+            root.name
+        ));
+    };
+    for (field, vouched, found) in [
+        ("repo_id", &record.repo_id, &root.repo_id),
+        ("commit", &record.commit, &root.commit),
+        (
+            "package_sha256",
+            &record.package_sha256,
+            &root.package_sha256,
+        ),
+    ] {
+        if vouched != found {
+            return Err(format!(
+                "the plugin {}'s {field} differs from industry's vouch for the annex {annex}",
+                root.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The `key_sha256` of a release public key as its file holds it: the
@@ -302,14 +361,34 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A path that stays where it is put: relative, `/` between parts, no
-/// empty, `.` or `..` part, no backslash.
+/// A path that stays where it is put and prints as it is: relative, `/`
+/// between parts, no empty, `.` or `..` part, no backslash. The printable
+/// set: no control character (C0, DEL and C1, NUL among them) and none
+/// that [`hidden`] names; a space and the letters of any script are in it.
 fn is_plain(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
+        && !path.chars().any(|c| c.is_control() || hidden(c))
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The first two paths of `paths`, or of the folders that hold them, that
+/// differ and are equal once case folded (`to_lowercase` of the whole
+/// path): on a disk that folds case one would take the other's place.
+fn folded_twice<'a>(paths: impl Iterator<Item = &'a str>) -> Option<(&'a str, &'a str)> {
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for path in paths {
+        let folders = path.match_indices('/').map(|(i, _)| &path[..i]);
+        for p in folders.chain([path]) {
+            match seen.insert(p.to_lowercase(), p) {
+                Some(other) if other != p => return Some((other, p)),
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// The files of each root by the root's name, each by its path within the
@@ -329,7 +408,10 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
             continue;
         };
         if !is_plain(path) {
-            return Err(format!("{path}: not a plain path in the package"));
+            return Err(format!(
+                "{}: not a plain path in the package",
+                shown(path, false)
+            ));
         }
         if !seen.insert(path.as_str()) {
             return Err(format!("{path}: given twice"));
@@ -351,6 +433,9 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
             ));
         }
         at.push((inner, body.as_slice()));
+    }
+    if let Some((one, two)) = folded_twice(seen.iter().copied()) {
+        return Err(format!("{one} and {two}: two paths equal once case folded"));
     }
     Ok(held)
 }
@@ -452,7 +537,12 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
     };
     let mut named: Vec<&str> = Vec::new();
     for line in body.split('\n') {
-        let malformed = || format!("{INDEX} holds a line that is not sha256sum's: {line:?}");
+        let malformed = || {
+            format!(
+                "{INDEX} holds a line that is not sha256sum's: {}",
+                shown(line, false)
+            )
+        };
         let (sum, path) = line.split_at_checked(64).ok_or_else(malformed)?;
         let path = path.strip_prefix("  ").ok_or_else(malformed)?;
         if !super::is_hex(sum, 64) || !is_plain(path) || path == INDEX {
