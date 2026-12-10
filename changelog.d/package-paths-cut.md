@@ -1,3 +1,5 @@
 ### Changes
 
-- A refusal of an annex package now quotes, cuts and escapes every path it copies from the package or the annex folder, so a long or unprintable path cannot shape the reason.
+- Refusals of a plugin manifest and of an annex package now quote, cut
+  and escape the text they copy from the file, so a long or unprintable
+  value cannot shape the reason.
