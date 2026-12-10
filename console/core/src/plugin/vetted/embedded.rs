@@ -414,11 +414,12 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
             ));
         }
         if !seen.insert(path.as_str()) {
-            return Err(format!("{path}: given twice"));
+            return Err(format!("{}: given twice", shown(path, false)));
         }
         let Some((name, inner)) = rest.split_once('/') else {
             return Err(format!(
-                "{path}: a file directly under {FOLDER}, where only plugin roots sit"
+                "{}: a file directly under {FOLDER}, where only plugin roots sit",
+                shown(path, false)
             ));
         };
         let at = held.entry(name).or_default();
@@ -435,7 +436,11 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
         at.push((inner, body.as_slice()));
     }
     if let Some((one, two)) = folded_twice(seen.iter().copied()) {
-        return Err(format!("{one} and {two}: two paths equal once case folded"));
+        return Err(format!(
+            "{} and {}: two paths equal once case folded",
+            shown(one, false),
+            shown(two, false)
+        ));
     }
     Ok(held)
 }
@@ -448,7 +453,8 @@ fn root(
     annex: &str,
     release: &str,
 ) -> Result<Root, Vec<String>> {
-    let said = |e: &str| format!("{FOLDER}{name}: {e}");
+    let at = shown(&format!("{FOLDER}{name}"), is_name(name));
+    let said = |e: &str| format!("{at}: {e}");
     if !is_name(name) {
         return Err(vec![said("the root's name is no plugin name")]);
     }
@@ -460,7 +466,8 @@ fn root(
             || path.starts_with(SKILLS);
         if !kept {
             why.push(said(&format!(
-                "holds {path}, and a root holds only {MANIFEST}, {INDEX}, {DIST} and {SKILLS}"
+                "holds {}, and a root holds only {MANIFEST}, {INDEX}, {DIST} and {SKILLS}",
+                shown(path, false)
             )));
         }
     }
@@ -499,7 +506,10 @@ fn root(
             )));
         }
         for s in m.skills.iter().filter(|s| file(s).is_none()) {
-            why.push(said(&format!("names the skill {s}, which the root lacks")));
+            why.push(said(&format!(
+                "names the skill {}, which the root lacks",
+                shown(s, false)
+            )));
         }
     }
     let (Some(package_sha256), Some((manifest, embedded))) = (package_sha256, read) else {
@@ -553,14 +563,21 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
             .is_some_and(|last| last.as_bytes() >= path.as_bytes())
         {
             return Err(format!(
-                "{INDEX} is not sorted by path as bytes, or names {path} twice"
+                "{INDEX} is not sorted by path as bytes, or names {} twice",
+                shown(path, false)
             ));
         }
         let Some((_, bytes)) = files.iter().find(|(p, _)| *p == path) else {
-            return Err(format!("{INDEX} names {path}, which the root lacks"));
+            return Err(format!(
+                "{INDEX} names {}, which the root lacks",
+                shown(path, false)
+            ));
         };
         if sha256_hex(bytes) != sum {
-            return Err(format!("{path} is not the digest {INDEX} names"));
+            return Err(format!(
+                "{} is not the digest {INDEX} names",
+                shown(path, false)
+            ));
         }
         named.push(path);
     }
@@ -568,7 +585,7 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
         .iter()
         .find(|(p, _)| *p != INDEX && !named.contains(p))
     {
-        Some((p, _)) => Err(format!("{p} is not in {INDEX}")),
+        Some((p, _)) => Err(format!("{} is not in {INDEX}", shown(p, false))),
         None => Ok(()),
     }
 }

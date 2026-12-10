@@ -310,7 +310,8 @@ fn the_index_must_name_every_file_of_the_root_and_nothing_else() {
         .err()
         .unwrap();
     assert!(
-        err.iter().any(|e| e.contains("dist/late.js is not in")),
+        err.iter()
+            .any(|e| e.contains(r#""dist/late.js" is not in"#)),
         "{err:?}"
     );
     let mut short = panel(b"app", b"# Guide\n");
@@ -1044,4 +1045,115 @@ fn the_package_bounds_each_refuse_one_past_them() {
     let big = |n: usize| vec![("plugin/panel/dist/big.js".to_string(), vec![0u8; n])];
     assert!(!over(&big(BYTES_MAX)), "at the bound of bytes");
     assert!(over(&big(BYTES_MAX + 1)), "one byte past the bound");
+}
+
+/// A plain path part of 100000 characters.
+fn long() -> String {
+    "a".repeat(100_000)
+}
+
+/// The reasons the package reader gives for `files`.
+fn refusals(files: &[(String, Vec<u8>)]) -> Vec<String> {
+    Package::read(ANNEX, TAG, RELEASE, &key(), files)
+        .err()
+        .expect("refused")
+}
+
+/// The root `panel` holding a manifest, `files` by their path in the root
+/// and `index` as its index, written as given.
+fn indexed(index: &str, files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    let m = manifest("panel", &["product"], &json!({}).to_string());
+    let mut out = vec![("plugin/panel/tehas-plugin.json".to_string(), m.clone())];
+    out.extend(
+        files
+            .iter()
+            .map(|(p, b)| (format!("plugin/panel/{p}"), b.to_vec())),
+    );
+    out.push((format!("plugin/panel/{INDEX}"), index.as_bytes().to_vec()));
+    out
+}
+
+/// The index line of the manifest `indexed` writes.
+fn manifest_line() -> String {
+    let m = manifest("panel", &["product"], &json!({}).to_string());
+    format!("{}  {MANIFEST}\n", sha256_hex(&m))
+}
+
+/// Each `(said, reasons)` whose reason holding `said` is long or shows
+/// the path unquoted, with its length.
+fn not_cut(cases: &[(&str, Vec<String>)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (said, why) in cases {
+        match why.iter().find(|e| e.contains(said)) {
+            None => out.push(format!("{said}: no such reason")),
+            Some(r) if r.chars().count() >= 200 || !r.contains('"') => {
+                out.push(format!("{said}: {} characters", r.chars().count()))
+            }
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn a_long_path_in_the_layout_is_shown_cut_and_quoted() {
+    let long = long();
+    let path = format!("plugin/panel/dist/{long}");
+    let mut twice = panel(b"app", b"# Guide\n");
+    twice.push((path.clone(), b"x".to_vec()));
+    twice.push((path, b"x".to_vec()));
+    let under = vec![(format!("plugin/{long}"), b"x".to_vec())];
+    let folded = vec![
+        (format!("plugin/panel/dist/A{long}"), b"x".to_vec()),
+        (format!("plugin/panel/dist/a{long}"), b"x".to_vec()),
+    ];
+    let named = vec![(format!("plugin/{long}/x"), b"x".to_vec())];
+    let mut held = panel(b"app", b"# Guide\n");
+    held.push((format!("plugin/panel/{long}"), b"x".to_vec()));
+    let faults = not_cut(&[
+        ("given twice", refusals(&twice)),
+        ("directly under", refusals(&under)),
+        ("equal once case folded", refusals(&folded)),
+        ("no plugin name", refusals(&named)),
+        ("a root holds only", refusals(&held)),
+    ]);
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[test]
+fn a_long_path_in_the_index_is_shown_cut_and_quoted() {
+    let long = long();
+    let path = format!("dist/{long}");
+    let line = format!("{}  {path}\n", sha256_hex(b"x"));
+    let twice = format!("{line}{line}{}", manifest_line());
+    let lacks = format!("{line}{}", manifest_line());
+    let other = format!("{}  {path}\n{}", sha256_hex(b"y"), manifest_line());
+    let faults = not_cut(&[
+        ("not sorted", refusals(&indexed(&twice, &[(&path, b"x")]))),
+        ("the root lacks", refusals(&indexed(&lacks, &[]))),
+        (
+            "is not the digest",
+            refusals(&indexed(&other, &[(&path, b"x")])),
+        ),
+        (
+            "is not in",
+            refusals(&indexed(&manifest_line(), &[(&path, b"x")])),
+        ),
+    ]);
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[test]
+fn a_skill_the_root_lacks_is_shown_quoted() {
+    let m = manifest(
+        "panel",
+        &["product", "skill:guide"],
+        &json!({"skills": ["skills/guide/SKILL.md"]}).to_string(),
+    );
+    let why = refusals(&root_files("panel", &[(MANIFEST, &m)]));
+    assert!(
+        why.iter()
+            .any(|e| e.contains(r#"names the skill "skills/guide/SKILL.md", which"#)),
+        "{why:?}"
+    );
 }

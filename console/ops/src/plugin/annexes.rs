@@ -113,7 +113,8 @@ pub(super) fn read(
     let named: BTreeSet<&str> = vouched.iter().map(|v| v.annex).collect();
     for name in present.difference(&named) {
         out.lines.push(format!(
-            "plugins: {FOLDER}/{name} has no vouched entry, and is not read"
+            "plugins: {} has no vouched entry, and is not read",
+            quoted(&format!("{FOLDER}/{name}"))
         ));
     }
     for v in &vouched {
@@ -404,6 +405,15 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// A path or name read from the folder as a reason shows it, the way the
+/// package reader shows the paths it copies: cut to 64 characters and
+/// quoted, every character that does not print escaped. A name on disk is
+/// up to 255 bytes and a path 16 folders deep.
+fn quoted(text: &str) -> String {
+    let cut: String = text.chars().take(64).collect();
+    format!("\"{}\"", cut.escape_debug())
+}
+
 /// One vouched annex's folder read, its package read under the tag's
 /// release, and the files it was read from; Err the first reason it is
 /// refused.
@@ -417,7 +427,8 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, File
     for name in entries(&dir, &shown)? {
         if name != KEY && name != PLUGINS {
             return Err(format!(
-                "{shown} holds {name}, and an annex folder holds only {KEY} and {PLUGINS}/"
+                "{shown} holds {}, and an annex folder holds only {KEY} and {PLUGINS}/",
+                quoted(&name)
             ));
         }
     }
@@ -472,7 +483,7 @@ impl Walk {
     /// entry has a record of.
     fn plugins(&mut self, dir: &OwnedFd, records: &BTreeSet<&str>) -> Result<(), String> {
         for name in entries(dir, &self.shown)? {
-            let at = format!("{}/{name}", self.shown);
+            let at = quoted(&format!("{}/{name}", self.shown));
             match judge(dir, &name, &at, self.who) {
                 Ok((Kind::Folder, _)) => {}
                 Ok((Kind::File, _)) => {
@@ -494,7 +505,7 @@ impl Walk {
     /// One plugin root: only its manifest, its index, `dist/` and
     /// `skills/`, the two folders walked whole.
     fn root(&mut self, dir: &OwnedFd, name: &str) -> Result<(), String> {
-        let shown = format!("{}/{name}", self.shown);
+        let shown = quoted(&format!("{}/{name}", self.shown));
         for entry in entries(dir, &shown)? {
             let path = format!("{name}/{entry}");
             match entry.as_str() {
@@ -502,8 +513,9 @@ impl Walk {
                 DIST | SKILLS => self.folder(dir, &entry, &path, 1)?,
                 _ => {
                     return Err(format!(
-                        "{shown} holds {entry}, and a plugin root holds only {MANIFEST}, \
-                         {INDEX}, {DIST}/ and {SKILLS}/"
+                        "{shown} holds {}, and a plugin root holds only {MANIFEST}, \
+                         {INDEX}, {DIST}/ and {SKILLS}/",
+                        quoted(&entry)
                     ))
                 }
             }
@@ -519,7 +531,7 @@ impl Walk {
         path: &str,
         depth: usize,
     ) -> Result<(), String> {
-        let shown = format!("{}/{path}", self.shown);
+        let shown = quoted(&format!("{}/{path}", self.shown));
         self.folders += 1;
         if self.folders > FOLDERS_MAX || depth > DEPTH_MAX {
             return Err(format!(
@@ -530,7 +542,7 @@ impl Walk {
         let fd = folder(dir, name, &shown, self.who).map_err(|f| f.why(&shown))?;
         for entry in entries(&fd, &shown)? {
             let inner = format!("{path}/{entry}");
-            let at = format!("{}/{inner}", self.shown);
+            let at = quoted(&format!("{}/{inner}", self.shown));
             match judge(&fd, &entry, &at, self.who) {
                 Ok((Kind::Folder, _)) => self.folder(&fd, &entry, &inner, depth + 1)?,
                 Ok((Kind::File, _)) => self.file(&fd, &entry, &inner)?,
@@ -543,7 +555,7 @@ impl Walk {
     /// A file of a root, `path` in `plugin/`, counted against the caps
     /// before it is read.
     fn file(&mut self, dir: &OwnedFd, name: &str, path: &str) -> Result<(), String> {
-        let shown = format!("{}/{path}", self.shown);
+        let shown = quoted(&format!("{}/{path}", self.shown));
         self.files += 1;
         if self.files > FILES_MAX {
             return Err(format!("{} holds over {FILES_MAX} files", self.shown));

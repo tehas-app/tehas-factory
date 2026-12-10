@@ -256,6 +256,16 @@ fn at(instance: &Path, path: &str) -> PathBuf {
     instance.join("annexes").join(path)
 }
 
+/// The entry at `path` under `annexes/` as a reason shows it: quoted when
+/// a name in it was read from the folder, below `plugin/`.
+fn said(path: &str) -> String {
+    if path.contains("/plugin/") {
+        format!("\"annexes/{path}\"")
+    } else {
+        format!("annexes/{path}")
+    }
+}
+
 fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -332,8 +342,9 @@ fn an_annex_folder_with_no_vouched_entry_is_not_read() {
     let d = delivered(&instance);
     assert!(d.plugins.iter().all(|p| p.annex != OBEYA), "{d:?}");
     assert!(
-        d.lines
-            .contains(&"plugins: annexes/obeya has no vouched entry, and is not read".to_string()),
+        d.lines.contains(
+            &r#"plugins: "annexes/obeya" has no vouched entry, and is not read"#.to_string()
+        ),
         "{:?}",
         d.lines
     );
@@ -342,7 +353,7 @@ fn an_annex_folder_with_no_vouched_entry_is_not_read() {
     let d = delivered(&instance);
     assert!(
         d.lines.contains(
-            &"plugins: annexes/Not_An_Annex has no vouched entry, and is not read".to_string()
+            &r#"plugins: "annexes/Not_An_Annex" has no vouched entry, and is not read"#.to_string()
         ),
         "{:?}",
         d.lines
@@ -424,7 +435,7 @@ fn a_folder_or_file_writable_by_group_or_others_is_refused() {
         refused(
             &d,
             OBEYA,
-            &format!("annexes/{path} is writable by group or others"),
+            &format!("{} is writable by group or others", said(path)),
         );
         kanban_stands(&d);
     }
@@ -455,7 +466,7 @@ fn a_link_is_never_followed() {
         refused(
             &d,
             OBEYA,
-            &format!("annexes/{path} is a symbolic link, and no link is followed"),
+            &format!("{} is a symbolic link, and no link is followed", said(path)),
         );
         kanban_stands(&d);
     }
@@ -480,7 +491,7 @@ fn a_hard_linked_file_is_refused() {
     refused(
         &d,
         OBEYA,
-        "annexes/obeya/plugin/panel/dist/app.js is hard linked",
+        r#""annexes/obeya/plugin/panel/dist/app.js" is hard linked"#,
     );
     kanban_stands(&d);
 }
@@ -502,7 +513,7 @@ fn a_fifo_is_refused_and_never_opened() {
         refused(
             &d,
             OBEYA,
-            &format!("annexes/{path} is not a regular file or folder"),
+            &format!("{} is not a regular file or folder", said(path)),
         );
         kanban_stands(&d);
     }
@@ -513,18 +524,18 @@ fn a_plugin_root_holds_its_four_entries_and_nothing_else() {
     for (path, why) in [
         (
             "obeya/plugin/panel/notes.txt",
-            "annexes/obeya/plugin/panel holds notes.txt",
+            r#""annexes/obeya/plugin/panel" holds "notes.txt""#,
         ),
         (
             "obeya/plugin/panel/prototype/oracle.json",
-            "annexes/obeya/plugin/panel holds prototype",
+            r#""annexes/obeya/plugin/panel" holds "prototype""#,
         ),
         // A file the index does not name, in a folder a root may hold.
         (
             "obeya/plugin/panel/dist/extra.js",
-            "dist/extra.js is not in",
+            r#""dist/extra.js" is not in"#,
         ),
-        ("obeya/notes.txt", "annexes/obeya holds notes.txt"),
+        ("obeya/notes.txt", r#"annexes/obeya holds "notes.txt""#),
         ("obeya/plugin/stray.json", "a file directly under plugin/"),
     ] {
         let instance = world("annexes-extra");
@@ -566,7 +577,7 @@ fn a_root_no_record_vouches_for_refuses_the_annex() {
     refused(
         &d,
         OBEYA,
-        "annexes/obeya/plugin/extra has no record in the vouched entry",
+        r#""annexes/obeya/plugin/extra" has no record in the vouched entry"#,
     );
     kanban_stands(&d);
 }
@@ -582,7 +593,7 @@ fn an_index_that_differs_from_the_files_is_refused() {
     refused(
         &d,
         OBEYA,
-        "dist/app.js is not the digest tehas-package.sha256 names",
+        r#""dist/app.js" is not the digest tehas-package.sha256 names"#,
     );
     kanban_stands(&d);
 }
@@ -598,7 +609,7 @@ fn a_torn_root_stands_none_until_it_is_whole() {
     refused(
         &d,
         OBEYA,
-        "tehas-package.sha256 names dist/app.js, which the root lacks",
+        r#"tehas-package.sha256 names "dist/app.js", which the root lacks"#,
     );
     // The push finished: the next update reads it whole.
     file(&app, &whole);
@@ -816,4 +827,74 @@ fn a_vouched_plugin_the_folder_lacks_stands_none() {
     assert!(standing(&d, OBEYA, "panel").is_ok());
     let said = standing(&d, OBEYA, "board").as_ref().err().unwrap();
     assert!(said.contains("delivered no plugin board"), "{said}");
+}
+
+/// Each `(what, reasons)` whose reason holding `said` is 200 characters or
+/// more or shows no quoted name, with its length.
+fn not_cut(cases: &[(&str, &str, Vec<String>)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (what, said, lines) in cases {
+        match lines.iter().find(|l| l.contains(said)) {
+            None => out.push(format!("{what}: no reason holds {said}: {lines:?}")),
+            Some(l) if l.chars().count() >= 200 || !l.contains('"') => {
+                out.push(format!("{what}: {} characters", l.chars().count()))
+            }
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// The reasons of `instance`: each plugin's standing and each line.
+fn reasons(instance: &Path) -> Vec<String> {
+    let d = delivered(instance);
+    let mut out: Vec<String> = d
+        .plugins
+        .into_iter()
+        .filter_map(|p| p.standing.err())
+        .collect();
+    out.extend(d.lines);
+    out
+}
+
+#[test]
+fn a_long_name_on_disk_is_shown_cut_and_quoted() {
+    let long = "a".repeat(255);
+    let mut cases = Vec::new();
+    for (what, path, said) in [
+        (
+            "an annex folder no entry names",
+            long.clone(),
+            "has no vouched entry",
+        ),
+        (
+            "an entry of the annex folder",
+            format!("obeya/{long}"),
+            "an annex folder holds only",
+        ),
+        (
+            "an entry of a root",
+            format!("obeya/plugin/panel/{long}"),
+            "a plugin root holds only",
+        ),
+        (
+            "a file under plugin/",
+            format!("obeya/plugin/{long}"),
+            "directly under plugin/",
+        ),
+    ] {
+        let instance = world("annexes-long");
+        file(&at(&instance, &path), b"more\n");
+        cases.push((what, said, reasons(&instance)));
+    }
+    let instance = world("annexes-long");
+    file(&at(&instance, &format!("obeya/plugin/{long}/x")), b"more\n");
+    cases.push(("a root with no record", "no record", reasons(&instance)));
+    let instance = world("annexes-long");
+    let deep = at(&instance, &format!("obeya/plugin/panel/dist/{long}"));
+    file(&deep, b"more\n");
+    chmod(&deep, 0o666);
+    cases.push(("a file writable by others", "writable", reasons(&instance)));
+    let faults = not_cut(&cases);
+    assert!(faults.is_empty(), "{faults:?}");
 }
