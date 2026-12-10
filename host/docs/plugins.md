@@ -425,9 +425,12 @@ industry's vouched set names the annex at the same release tag and
 release key, and a plugin of the same name, repository id, commit and
 package digest. It then holds every grant its manifest asks, the ones an
 admin grants by hand on any other plugin included, and an adapter needs
-no blessing of its own. It never stands with plugins off, and it stops
-standing as soon as industry no longer vouches for that release: the
-annex turned off or removed, a new release, or a new release key. The
+no blessing of its own. It never stands with plugins off. Each `tehas
+update` reads the vouched set anew, so the standing changes at the next
+`tehas update`: it stops standing at the first update after industry no
+longer vouches for that release, the annex turned off or removed, a new
+release, or a new release key. A plugin the release names in its
+blessed list keeps that blessing whatever the vouched set says. The
 release its manifest claims in `requires.annex` is the major and minor
 of the release tag, `2.0` for `v2.0.0-rc.2`. The plugin has no version
 of its own: a `version` whose major and minor are not that release

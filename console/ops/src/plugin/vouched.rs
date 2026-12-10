@@ -74,22 +74,27 @@ fn read(instance: &Path, uid: Option<u32>) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-/// The blessing source with industry's vouched set as the instance folder
-/// holds it, and the finding `tehas update` says when the file is refused.
-/// No file vouches for nothing and says nothing; a refused file vouches
-/// for nothing and says why.
-pub(super) fn held(instance: &Path, uid: Option<u32>) -> (Blessing, Option<String>) {
+/// The blessing source `named`, the release's named list, with industry's
+/// vouched set as the instance folder holds it, and the finding `tehas
+/// update` says when the file is refused. No file vouches for nothing and
+/// says nothing; a refused file vouches for nothing and says why. The
+/// named list is kept either way.
+pub(super) fn held(
+    instance: &Path,
+    named: &Blessing,
+    uid: Option<u32>,
+) -> (Blessing, Option<String>) {
     let refused = |why: String| {
         (
-            Blessing::none(),
+            named.clone(),
             Some(format!(
                 "plugins: the vouched set is refused, so no plugin stands embedded: {why}"
             )),
         )
     };
     match read(instance, uid) {
-        Ok(None) => (Blessing::none(), None),
-        Ok(Some(bytes)) => match Blessing::none().with_vouched(&bytes) {
+        Ok(None) => (named.clone(), None),
+        Ok(Some(bytes)) => match named.with_vouched(&bytes) {
             Ok(b) => (b, None),
             Err(why) => refused(why),
         },

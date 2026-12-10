@@ -46,13 +46,13 @@ fn with(name: &str, text: &str, mode: u32) -> (TestDir, Option<u32>) {
 }
 
 fn finding(dir: &Path, uid: Option<u32>) -> Option<String> {
-    held(dir, uid).1
+    held(dir, &Blessing::none(), uid).1
 }
 
 #[test]
 fn a_file_industry_pushed_as_this_account_mode_600_is_read() {
     let (dir, uid) = with("vouched-ok", &entry(), 0o600);
-    let (blessing, said) = held(&dir, uid);
+    let (blessing, said) = held(&dir, &Blessing::none(), uid);
     assert_eq!(said, None);
     assert_ne!(blessing, Blessing::none(), "the set is held");
 }
@@ -60,7 +60,7 @@ fn a_file_industry_pushed_as_this_account_mode_600_is_read() {
 #[test]
 fn no_file_vouches_for_nothing_and_says_nothing() {
     let dir = TestDir::new("vouched-none");
-    let (blessing, said) = held(&dir, Some(0));
+    let (blessing, said) = held(&dir, &Blessing::none(), Some(0));
     assert_eq!(blessing, Blessing::none());
     assert_eq!(said, None);
 }
@@ -92,10 +92,29 @@ fn a_hard_link_in_place_of_the_file_is_refused() {
     let (target, uid) = with("vouched-linked", &entry(), 0o600);
     let dir = TestDir::new("vouched-hard");
     fs::hard_link(target.join(FILE), dir.join(FILE)).unwrap();
-    let (blessing, said) = held(&dir, uid);
+    let (blessing, said) = held(&dir, &Blessing::none(), uid);
     let said = said.expect("refused");
     assert!(said.contains("hard linked (2 links)"), "{said}");
     assert_eq!(blessing, Blessing::none(), "nothing is vouched");
+}
+
+#[test]
+fn a_plugin_on_the_releases_named_list_keeps_its_blessing_through_held() {
+    let named = Blessing::from_list("R_kgDOH3xk7c\n").unwrap();
+    let (dir, uid) = with("vouched-named", &entry(), 0o600);
+    let (blessing, said) = held(&dir, &named, uid);
+    assert_eq!(said, None);
+    assert!(blessing.names("R_kgDOH3xk7c"), "the named list is kept");
+    assert_eq!(blessing.vouched_annexes().len(), 1, "the set is held");
+    // No file, and a refused one, keep the named list and vouch for
+    // nothing.
+    let none = TestDir::new("vouched-named-none");
+    let (bad, _) = with("vouched-named-bad", "not json", 0o600);
+    for at in [&none, &bad] {
+        let (blessing, _) = held(at, &named, uid);
+        assert!(blessing.names("R_kgDOH3xk7c"));
+        assert!(blessing.vouched_annexes().is_empty());
+    }
 }
 
 #[test]

@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::vetted::Blessing;
 use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
@@ -270,7 +271,7 @@ pub fn rows(
 /// or a refused one, vouches for nothing and lists none. `uid` and `gid`
 /// are this account's.
 fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
-    let (blessing, _) = vouched::held(instance, uid);
+    let (blessing, _) = vouched::held(instance, &named(), uid);
     annexes::read(instance, &blessing, uid, gid)
         .plugins
         .into_iter()
@@ -306,10 +307,6 @@ fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
         .collect()
 }
 
-/// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
-/// record keeps it. The words of the listing and of the update step. A
-/// record that still reads as enabled means the next `tehas update` has
-/// not rewritten it yet: the host still serves the plugin until it does.
 /// Whether a file of the instance folder industry pushes is held by
 /// exactly one link: a hard link to another file of the account, or a
 /// file unlinked while it is read, is refused. Judged on the handle that
@@ -319,6 +316,22 @@ fn one_link(nlink: u64) -> bool {
     nlink == 1
 }
 
+/// The blessing source of the release this program is built from: its
+/// `api/plugins-blessed`, read at build time.
+fn named() -> Blessing {
+    blessed(include_str!("../../../api/plugins-blessed"))
+}
+
+/// The named list `text` as a blessing source; a list that does not parse
+/// blesses nobody.
+fn blessed(text: &str) -> Blessing {
+    Blessing::from_list(text).unwrap_or_else(|_| Blessing::none())
+}
+
+/// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
+/// record keeps it. The words of the listing and of the update step. A
+/// record that still reads as enabled means the next `tehas update` has
+/// not rewritten it yet: the host still serves the plugin until it does.
 fn off_reason(kept: Option<Enablement>) -> String {
     match kept {
         Some(e) if e.enabled => {
@@ -692,6 +705,17 @@ mod tests {
         // Not vouched for at all: nothing listed.
         std::fs::remove_file(instance.join("vouched.json")).unwrap();
         assert!(delivered(&instance, uid, gid).is_empty());
+    }
+
+    #[test]
+    fn the_releases_named_list_parses_and_one_that_does_not_blesses_nobody() {
+        assert!(Blessing::from_list(include_str!("../../../api/plugins-blessed")).is_ok());
+        assert_eq!(
+            named(),
+            blessed(include_str!("../../../api/plugins-blessed"))
+        );
+        assert!(blessed("R_kgDOH3xk7c\n").names("R_kgDOH3xk7c"));
+        assert_eq!(blessed("R_kgDOH3xk7c\nnot an id\n"), Blessing::none());
     }
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
