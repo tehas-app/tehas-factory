@@ -240,6 +240,26 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "no no-such-cc, the C compiler the static MCP server's build needs: install musl-tools"
 t_eq "$(cat "$T/build.env" 2>/dev/null)" ""
 
+t_case "the release and the gate's build job install musl-tools and rust alike, before the build"
+# The two jobs that run scripts/build-programs.sh, each a file of its own for step.
+awk '/^  release:$/ {s = 1; next} s && /^  [a-z]/ {exit} s' "$workflow" >"$T/release.job"
+awk '/^  build:$/ {s = 1; next} s && /^  [a-z]/ {exit} s' "${workflow%/*}/release-gate.yml" >"$T/gate.job"
+for j in release gate; do
+  names=$(grep -nE '^      - name:' "$T/$j.job")
+  musl=$(grep -F "name: musl's C compiler" <<<"$names" | cut -d: -f1)
+  built=$(grep -F 'name: build the programs' <<<"$names" | cut -d: -f1)
+  [ "${musl:-9999}" -lt "${built:-0}" ] || t_bad "$j: no musl-tools step before the build"
+  block=$(sed -En '/^      - name: build the programs$/,/^      - (name|uses):/p' "$T/$j.job")
+  t_contains "$block" 'scripts/build-programs.sh'
+  t_contains "$block" $'\n          CC_x86_64_unknown_linux_musl: musl-gcc\n'
+  # The steps' commands. Comments may differ; only the release fetches crates, for its pack.
+  workflow=$T/$j.job step "musl's C compiler" | grep -v '^#' >"$T/$j.musl"
+  workflow=$T/$j.job step 'rust at the pinned version' | grep -v -e '^#' -e '" fetch --locked' >"$T/$j.rust"
+done
+t_contains "$(cat "$T/release.musl")" 'apt-get install -y -qq --no-install-recommends musl-tools'
+t_eq "$(cat "$T/gate.musl")" "$(cat "$T/release.musl")"
+t_eq "$(cat "$T/gate.rust")" "$(cat "$T/release.rust")"
+
 t_case "a prerelease tag starts the release, and is published as a prerelease, never the latest"
 on=$(sed -n '/^on:/,/^permissions:/p' "$workflow")
 for stage in alpha beta rc; do
