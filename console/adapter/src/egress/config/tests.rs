@@ -1883,14 +1883,19 @@ fn a_gzip_answer_is_inflated_and_its_framing_dropped() {
 }
 
 /// A gzip bomb is cut at the answer's cap, and soon: the inflated bytes
-/// are counted as they come.
+/// are counted as they come, so the wire inflates no more than the cap,
+/// never the GiB the bomb holds.
 #[test]
 fn a_gzip_bomb_is_cut_at_the_cap() {
-    let bomb = gzip(&vec![0u8; 64 << 20]);
-    assert!(bomb.len() < 1 << 20, "{}", bomb.len());
+    // Members of a MiB of zeros each, 1024 of them: a GiB inflated, under
+    // the cap of 2 MiB compressed.
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(&vec![0u8; 1 << 20]).expect("compressed");
+    let bomb = z.finish().expect("compressed").repeat(1024);
+    assert!(bomb.len() < 2 << 20, "{}", bomb.len());
     let act = Act::Answer(answer_bytes(FINE, &[("content-encoding", "gzip")], &bomb));
     let began = Instant::now();
-    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(10));
+    let (got, _) = answered_by(act, 2 << 20, Duration::from_secs(10));
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
     assert!(
         began.elapsed() < Duration::from_secs(1),
