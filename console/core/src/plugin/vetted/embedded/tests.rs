@@ -726,6 +726,51 @@ fn the_vouched_set_is_refused_whole_on_any_fault() {
 }
 
 #[test]
+fn an_entry_or_a_record_with_a_field_missing_or_given_twice_is_refused() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    let held = vouched(&good.to_string());
+    let refused = |b: &str| assert!(held.with_vouched(b.as_bytes()).is_err(), "{b}");
+    for field in ["annex", "tag", "key_sha256", "plugins"] {
+        let mut a = good.clone();
+        a[ANNEX].as_object_mut().unwrap().remove(field);
+        refused(&a.to_string());
+    }
+    for field in ["name", "repo_id", "commit", "package_sha256"] {
+        let mut a = good.clone();
+        a[ANNEX]["plugins"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        refused(&a.to_string());
+    }
+    let text = good.to_string();
+    for once in [
+        format!("\"tag\":\"{TAG}\""),
+        format!("\"commit\":\"{COMMIT}\""),
+    ] {
+        assert!(text.contains(&once), "{text}");
+        refused(&text.replacen(&once, &format!("{once},{once}"), 1));
+    }
+}
+
+#[test]
+fn the_fixed_parts_are_no_annex_of_the_vouched_set() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let good = answer_for!(&package);
+    for part in ["tehas", "industry"] {
+        let mut a = good.clone();
+        a[part] = a[ANNEX].clone();
+        a[part]["annex"] = json!(part);
+        let err = Blessing::none()
+            .with_vouched(a.to_string().as_bytes())
+            .err()
+            .unwrap_or_else(|| panic!("{part} was read as an annex"));
+        assert!(err.contains("a fixed part, not an annex"), "{err}");
+    }
+}
+
+#[test]
 fn the_release_is_the_major_and_minor_of_a_release_tag() {
     for (tag, release) in [
         ("v2.0.0-rc.2", "2.0"),

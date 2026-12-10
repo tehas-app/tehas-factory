@@ -7,9 +7,10 @@
 //! blessing source, which refuses it whole on any fault.
 //!
 //! The file is judged as the update judges the instance's own files: it
-//! is refused unless it is a regular file this account owns that no other
-//! account can write. A link in its place is refused, never followed, so
-//! the file cannot be swapped for one another account writes. No file, or
+//! is refused unless it is a regular file this account owns, not writable
+//! by everyone, and writable by its group only when that group is this
+//! account's own. A link in its place is refused, never followed, so the
+//! file cannot be swapped for one another account writes. No file, or
 //! a refused one, leaves nothing vouched: no plugin stands embedded.
 
 use std::fs;

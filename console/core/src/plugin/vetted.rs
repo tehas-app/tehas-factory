@@ -1255,6 +1255,9 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
         if !super::manifest::is_annex_name(&key) {
             return Err(at("not an annex name".to_string()));
         }
+        if super::manifest::PARTS.contains(&key.as_str()) {
+            return Err(at("a fixed part, not an annex".to_string()));
+        }
         if entry.annex != key {
             return Err(at(format!("names the annex {}", entry.annex)));
         }

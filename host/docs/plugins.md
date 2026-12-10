@@ -403,11 +403,12 @@ It reads the version fields of a version 2 manifest too, each optional:
 ### A plugin embedded in an annex
 
 An annex may carry its own plugins, each in a root `plugin/<name>/` of
-the annex package, and they come and go with the annex alone. Such a
-plugin gets its standing from industry, never from its own manifest:
-tehas reads each root of the delivered package, checks its index
-`tehas-package.sha256` against every file, and takes the sha256 of that
-index as the plugin's package digest. A root's `prototype/` folder is
+the annex package. Once annex packages are delivered to a factory, such
+plugins will come and go with the annex alone. Such a plugin gets its
+standing from industry, never from its own manifest: tehas will read each
+root of the delivered package, check its index `tehas-package.sha256`
+against every file, and take the sha256 of that index as the plugin's
+package digest. A root's `prototype/` folder is
 never read and is in no digest. The plugin stands embedded only when
 industry's vouched set names the annex at the same release tag and
 release key, and a plugin of the same name, repository id, commit and
@@ -425,8 +426,9 @@ own whose manifest names an annex is refused at the read.
 Industry pushes the vouched set as `vouched.json` into the instance
 folder, as the factory's account, mode 600, and that push is all the
 trust it has. `tehas update` reads it with plugins on and refuses it
-unless it is a regular file of this account that no other account can
-write; a link in its place is refused. A refused file is said by the
+unless it is a regular file owned by this account, not writable by
+everyone, and writable by its group only when that group is the
+account's own; a link in its place is refused. A refused file is said by the
 update with its reason, leaves no plugin standing embedded, and changes
 nothing else. `tehas plugin --json` shows each plugin's `standing` and
 `standing_why`. No annex package reaches a factory yet, so a plugin of
