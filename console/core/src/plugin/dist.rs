@@ -132,9 +132,22 @@ const WASM: &str = "dist/wasm/";
 #[non_exhaustive]
 pub struct Adapter {
     /// The route table, its graphql routes each naming an operation below.
-    pub routes: RouteTable,
+    routes: RouteTable,
     /// None for an adapter whose release carries no `dist/operations.json`.
-    pub operations: Option<Operations>,
+    operations: Option<Operations>,
+}
+
+impl Adapter {
+    /// The route table of the pair that was read.
+    pub fn routes(&self) -> &RouteTable {
+        &self.routes
+    }
+
+    /// The operations beside the table, None for an adapter whose release
+    /// carries no `dist/operations.json`.
+    pub fn operations(&self) -> Option<&Operations> {
+        self.operations.as_ref()
+    }
 }
 
 /// An adapter's `dist/routes.json` and its `dist/operations.json`, if its

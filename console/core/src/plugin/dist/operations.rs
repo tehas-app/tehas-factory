@@ -37,7 +37,8 @@ pub const OPERATIONS: &str = "dist/operations.json";
 #[non_exhaustive]
 pub struct Operations {
     /// The corpus the list is written for: 1.
-    pub corpus: u8,
+    pub(crate) corpus: u8,
+    /// The operations the list holds, in the file's order.
     pub operations: Vec<Operation>,
 }
 
@@ -47,6 +48,7 @@ pub struct Operations {
 pub struct Operation {
     /// The document's own operation name, which a graphql route names.
     pub name: String,
+    /// The document's operation type.
     pub op_type: OperationType,
     /// The sha256 the plugin wrote beside its text. The host takes an
     /// operation's sha256 from its own corpus, never from this field: a
@@ -64,8 +66,8 @@ words! {
     }
 }
 
-/// What serde reads: private, so only [`read`] builds the types above, and
-/// named as before so a refusal of the shape reads the same.
+/// What serde reads: private, so only [`super::read`] builds the types
+/// above, and named as before so a refusal of the shape reads the same.
 mod wire {
     use super::OperationWord;
     use serde::Deserialize;

@@ -6,8 +6,9 @@
 //! patterns; a test holds this reader and the schema to the same samples.
 //! A field left out is absent, and a `null` is refused in every field, as
 //! the schema refuses it, and so is a port method or an intent field
-//! given twice, and a variable a route declares twice. A graphql route names a persisted operation of
-//! `dist/operations.json` (#3341), and `methods` lists each port method's
+//! given twice, and a variable a route declares twice. A graphql route
+//! names a persisted operation of `dist/operations.json` (#3341), and
+//! `methods` lists each port method's
 //! routes; vetting holds the two files to each other. Beyond the schema,
 //! vetting refuses what the wasm gate holds back: a route of no persisted
 //! operation at the GraphQL endpoint, and a search route with free text
@@ -47,7 +48,8 @@ pub const ROUTES: &str = "dist/routes.json";
 ///
 /// ```
 /// use tehas_core::plugin::dist::{read_adapter, routes::RouteTable};
-/// let t: Option<RouteTable> = read_adapter(b"{}", None).ok().map(|a| a.routes);
+/// let a = read_adapter(b"{}", None).ok();
+/// let t: Option<&RouteTable> = a.as_ref().map(|a| a.routes());
 /// assert_eq!(t, None);
 /// let _ = serde_json::from_slice::<serde_json::Value>(b"{}");
 /// ```
@@ -55,8 +57,10 @@ pub const ROUTES: &str = "dist/routes.json";
 #[non_exhaustive]
 pub struct RouteTable {
     /// The mapping the table is written for: 1.
-    pub mapping: u8,
+    pub(crate) mapping: u8,
+    /// The hosts the adapter's routes send to.
     pub origins: Vec<Origin>,
+    /// The adapter's routes.
     pub routes: Vec<Route>,
     /// Each port method by its name, such as `tickets.extras`.
     pub methods: Option<BTreeMap<String, PortMethod>>,
@@ -67,21 +71,25 @@ pub struct RouteTable {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PortMethod {
+    /// Whose token a call of this method carries.
     pub credential: Credential,
     /// How many writes one call may make.
     pub writes: u32,
     /// The operations of the table's routes it may send.
     pub operations: Vec<String>,
     /// A write method's typed intent: each field by its name, with its ty.
-    pub intent: Option<BTreeMap<String, String>>,
+    pub(crate) intent: Option<BTreeMap<String, String>>,
 }
 
 /// A host the adapter's routes send to, by the id they name it with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Origin {
+    /// The id the routes name this host with.
     pub id: String,
+    /// The host's name, as the routes address it.
     pub host: String,
+    /// Whose token a call to this host carries.
     pub credential: Credential,
 }
 
@@ -101,24 +109,31 @@ words! {
 pub struct Route {
     /// The route's name, which for a graphql route is its document's own.
     pub operation: String,
+    /// What the route sends.
     pub kind: RouteKind,
     /// A graphql route's operation type: a query when left out.
     pub op_type: Option<OperationType>,
+    /// The route's HTTP method, when the table names one.
     pub method: Option<Method>,
+    /// The route's path, when the table names one.
     pub path: Option<String>,
     /// The id of one of the table's origins.
     pub origin: String,
     /// Each query key with its ty, in the table's order.
     pub keys: Vec<(String, String)>,
+    /// The pools of calls the route counts against.
     pub(crate) pools: Vec<Pool>,
-    pub credential: Credential,
+    /// Whose token the route's call carries, as the route itself says.
+    pub(crate) credential: Credential,
     /// The media type the route asks for.
-    pub accept: Option<String>,
+    pub(crate) accept: Option<String>,
     /// The table's word for how large an answer is.
-    pub expect_size: Option<String>,
+    pub(crate) expect_size: Option<String>,
     /// The table's word for how far the route pages.
-    pub limit: Option<String>,
+    pub(crate) limit: Option<String>,
+    /// What the route waits for, when the table gives it a `when`.
     pub(crate) when: Option<When>,
+    /// The route's variables.
     pub variables: Vec<Variable>,
 }
 
@@ -156,7 +171,9 @@ words! {
 /// A route sent only after the operation `after` answered `status`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct When {
+    /// The operation whose answer the route waits for.
     pub(crate) after: String,
+    /// The status of that answer.
     pub(crate) status: u16,
 }
 
@@ -165,9 +182,12 @@ pub(crate) struct When {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Variable {
+    /// The variable's name, which is also the name of the argument or
+    /// intent field its value is taken from.
     pub name: String,
     /// A ty word of host/docs/contract.md, as the table writes it.
     pub ty: String,
+    /// Where the variable's value comes from.
     pub source: Source,
 }
 
@@ -183,8 +203,8 @@ words! {
     }
 }
 
-/// What serde reads: private, so only [`read`] builds the types above, and
-/// named as before so a refusal of the shape reads the same.
+/// What serde reads: private, so only [`super::read`] builds the types
+/// above, and named as before so a refusal of the shape reads the same.
 mod wire {
     use super::{present, unique, CredentialWord, MethodWord, PoolWord, RouteKindWord, SourceWord};
     use crate::plugin::dist::operations::OperationWord;
