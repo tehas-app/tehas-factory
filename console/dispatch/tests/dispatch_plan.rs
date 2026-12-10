@@ -165,6 +165,35 @@ fn a_poll_that_writes_a_plan_reads_an_environment_of_bytes_that_are_no_text() {
 }
 
 #[test]
+fn a_poll_that_posts_a_plan_hides_the_value_of_a_secret_named_variable_whose_name_is_no_text() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    let w = World::new("plan");
+    w.to_plan();
+    // An ordinary secret value under a name that is no text. The load
+    // keeps names outside TEHAS_, and the mask asks the name in its
+    // lossy form, so the value is a secret the pattern holds and the
+    // posted text never shows it. The value is put into the planner's
+    // words so the row is not vacuous: only the mask can keep it out.
+    let value = "amberdawn-91";
+    w.fx_json(
+        "plan-result.json",
+        &json!({"session": "abc-123", "text": format!("The plan says to keep {value} safe.\n\n> # Faster search"),
+            "question": null,
+            "update": {"title": "feat: faster search", "body": "## Outcome\n\nSearch returns results faster."}}),
+    );
+    w.odd.borrow_mut().push((
+        OsString::from(OsStr::from_bytes(b"ODD_\xffTOKEN")),
+        OsString::from(value),
+    ));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let gh = w.gh();
+    has(&gh, "The plan says to keep");
+    lacks(&gh, value);
+}
+
+#[test]
 fn a_plan_that_cannot_be_written_onto_its_issue_is_written_by_the_next_poll_and_the_session_ends_then(
 ) {
     let w = World::new("plan");

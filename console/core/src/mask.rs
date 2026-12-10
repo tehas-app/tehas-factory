@@ -220,14 +220,16 @@ static ENV_SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
 
 // The secret-named variables of the process's environment, as text: the
 // pairs secret_list keeps. Read with vars_os, where vars() would panic on
-// any bytes that are no text. A key that is no text is skipped: no setting
-// has such a name. A value that is no text under a secret name is kept in
-// its lossy form, the form any print of it would show, so the mask hides
-// what a print of the secret would leak.
+// any bytes that are no text. The name is asked in its lossy form, so a
+// secret-named variable is kept whatever the bytes of its name: the words
+// that make a name secret stand in the lossy text too, and a name that
+// holds none of them keeps nothing. A value that is no text under a
+// secret name is kept in its lossy form, the form any print of it would
+// show, so the mask hides what a print of the secret would leak.
 fn secret_env_vars() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(name, value)| {
-            let name = name.into_string().ok()?;
+            let name = name.to_string_lossy().into_owned();
             if !secret_name(&name) {
                 return None;
             }
