@@ -392,18 +392,15 @@ impl Refusals {
     }
 }
 
-/// A JSON value as a refusal shows it: a string quoted, cut and escaped,
-/// anything else as JSON, quoted and cut too when it is long or does not
-/// print.
-fn json_shown(v: &Value) -> String {
-    match v {
-        Value::String(s) => shown(s, false),
-        other => {
-            let text = other.to_string();
-            let plain = text.len() <= 64 && text.bytes().all(|b| b.is_ascii_graphic());
-            shown(&text, plain)
-        }
+/// A JSON value, given as its text, as a refusal shows it: a string
+/// quoted, cut and escaped, anything else as JSON, quoted and cut too when
+/// it is long or does not print.
+fn json_shown(json: String) -> String {
+    if let Ok(s) = serde_json::from_str::<String>(&json) {
+        return shown(&s, false);
     }
+    let plain = json.len() <= 64 && json.bytes().all(|b| b.is_ascii_graphic());
+    shown(&json, plain)
 }
 
 /// One line of 1 to `max` characters, no control character.
@@ -435,7 +432,7 @@ fn seconds(v: &Value, field: &str, bounds: (u64, u64), out: &mut Refusals) -> Op
         _ => {
             out.say(format!(
                 "{field} {}: out of the table's bounds, {} to {} whole seconds",
-                json_shown(v),
+                json_shown(v.to_string()),
                 bounds.0,
                 bounds.1
             ));
@@ -510,7 +507,7 @@ fn file_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Option
         return Some(s.to_string());
     }
     out.say(format!(
-        "{field} {}: expected a file under {prefix}, of letters, digits and ._-, with no . or .. and no trailing /", json_shown(v)
+        "{field} {}: expected a file under {prefix}, of letters, digits and ._-, with no . or .. and no trailing /", json_shown(v.to_string())
     ));
     None
 }
@@ -525,7 +522,7 @@ fn folder_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Opti
         return Some(s.to_string());
     }
     out.say(format!(
-        "{field} {}: expected a file or a folder under {prefix}, of letters, digits and ._-, with no . or ..", json_shown(v)
+        "{field} {}: expected a file or a folder under {prefix}, of letters, digits and ._-, with no . or ..", json_shown(v.to_string())
     ));
     None
 }
@@ -541,7 +538,7 @@ fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     }
     out.say(format!(
         "{field} {}: expected a .md file under skills/",
-        json_shown(v)
+        json_shown(v.to_string())
     ));
     None
 }
@@ -971,7 +968,7 @@ fn read_at(
         if v.as_u64() != Some(2) {
             out.say(format!(
                 "plugin is {}: this tehas reads manifest version 2",
-                json_shown(v)
+                json_shown(v.to_string())
             ));
         }
     }
@@ -981,7 +978,7 @@ fn read_at(
         Some(v) => {
             out.say(format!(
                 "spec {}: not <major>.<minor>.<patch>-r<revision>",
-                json_shown(v)
+                json_shown(v.to_string())
             ));
             None
         }
@@ -993,7 +990,7 @@ fn read_at(
         Some(v) => {
             out.say(format!(
                 "kind {}: the table admits plugin or adapter",
-                json_shown(v)
+                json_shown(v.to_string())
             ));
             Kind::Plugin
         }
@@ -1005,7 +1002,7 @@ fn read_at(
         Some(v) => {
             out.say(format!(
                 "runtime {}: the table admits starlingmonkey or component",
-                json_shown(v)
+                json_shown(v.to_string())
             ));
             Runtime::StarlingMonkey
         }
@@ -1029,7 +1026,7 @@ fn read_at(
         if got.is_none() {
             out.say(format!(
                 "version {}: not <major>.<minor>.<patch>, {}",
-                json_shown(v),
+                json_shown(v.to_string()),
                 numbers_rule()
             ));
         }
@@ -1065,7 +1062,7 @@ fn read_at(
                     if [v.major, v.minor] != r[..] {
                         out.say(format!(
                             "version {}: not the annex release {release}",
-                            json_shown(got)
+                            json_shown(got.to_string())
                         ));
                     }
                 }
@@ -1131,7 +1128,7 @@ fn read_at(
                     }),
                     None => out.say(format!(
                         "requires.{part} {}: not <major>.<minor>, {}",
-                        json_shown(v),
+                        json_shown(v.to_string()),
                         numbers_rule()
                     )),
                 }
@@ -1181,7 +1178,7 @@ fn read_at(
                                         numbers_rule()
                                     )),
                                     Some(s) if s != release => out.say(format!(
-                                        "requires.{ANNEX}.{k} {}: not the annex release {}", json_shown(v),
+                                        "requires.{ANNEX}.{k} {}: not the annex release {}", json_shown(v.to_string()),
                                         shown(release, numbers(release, 2).is_some())
                                     )),
                                     Some(_) => {}
@@ -1226,7 +1223,7 @@ fn read_at(
             } else {
                 out.say(format!(
                     "commit {}: expected 40 lowercase hex digits",
-                    json_shown(v)
+                    json_shown(v.to_string())
                 ));
             }
         }
@@ -1519,7 +1516,7 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
             if v.as_u64().is_none() {
                 out.say(format!(
                     "{at}.order {}: expected a whole number from 0",
-                    json_shown(v)
+                    json_shown(v.to_string())
                 ));
             }
             v.as_u64()
@@ -1527,7 +1524,7 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
         let group = o.get("group").and_then(|v| {
             let found = v.as_str().and_then(|n| groups.iter().find(|g| g.id == n));
             let Some(g) = found else {
-                let said = v.as_str().map_or_else(|| json_shown(v), told);
+                let said = v.as_str().map_or_else(|| json_shown(v.to_string()), told);
                 out.say(format!(
                     "{at}.group {said}: no group of this plugin's groups"
                 ));
@@ -1628,7 +1625,7 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
             if v.as_u64().is_none() {
                 out.say(format!(
                     "{at}.order {}: expected a whole number from 0",
-                    json_shown(v)
+                    json_shown(v.to_string())
                 ));
             }
             v.as_u64()
@@ -1639,7 +1636,7 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
             if v.as_str().is_none() {
                 out.say(format!(
                     "{at}.group {}: no group of this plugin's groups",
-                    json_shown(v)
+                    json_shown(v.to_string())
                 ));
             }
             v.as_str().map(str::to_string)
@@ -5100,11 +5097,17 @@ mod tests {
     /// A value that would move the cursor and turn the text if it printed.
     const HOSTILE: &str = "a\u{1b}[2J\u{202e}b";
 
-    /// A manifest edited by `f`.
-    fn with(m: &impl Display, f: impl FnOnce(&mut Value)) -> String {
-        let mut v: Value = serde_json::from_str(&m.to_string()).unwrap();
-        f(&mut v);
-        v.to_string()
+    /// A manifest with `v` put at `key` of the object or the list at the
+    /// JSON pointer `parent`.
+    fn put(m: &impl Display, parent: &str, key: &str, v: impl Display) -> String {
+        let mut doc: Value = serde_json::from_str(&m.to_string()).unwrap();
+        let v: Value = serde_json::from_str(&v.to_string()).unwrap();
+        match doc.pointer_mut(parent).unwrap() {
+            Value::Object(o) => drop(o.insert(key.into(), v)),
+            Value::Array(a) => a[key.parse::<usize>().unwrap()] = v,
+            other => panic!("{parent} is {other}"),
+        }
+        doc.to_string()
     }
 
     /// The reasons of a manifest read plain, or none when it is read.
@@ -5179,9 +5182,12 @@ mod tests {
                 "expected a file or a folder under src/",
                 true,
                 Box::new(|t| {
-                    plain_errs(&with(&full(), |m| {
-                        m["wasm"]["score"]["source"] = json!(format!("src/{t}"))
-                    }))
+                    plain_errs(&put(
+                        &full(),
+                        "/wasm/score",
+                        "source",
+                        json!(format!("src/{t}")),
+                    ))
                 }),
             ),
             (
@@ -5189,7 +5195,7 @@ mod tests {
                 false,
                 Box::new(|t| {
                     let p = format!("skills/x/{}", &t[..200]);
-                    plain_errs(&with(&full(), |m| m["skills"] = json!([p])))
+                    plain_errs(&set(&full(), "skills", json!([p])))
                 }),
             ),
             (
@@ -5236,7 +5242,7 @@ mod tests {
             (
                 "views[0].order",
                 true,
-                Box::new(|t| plain_errs(&with(&full(), |m| m["views"][0]["order"] = json!(t)))),
+                Box::new(|t| plain_errs(&put(&full(), "/views/0", "order", json!(t)))),
             ),
             (
                 "groups[0].order",
@@ -5281,7 +5287,7 @@ mod tests {
             (
                 "actions[refresh].",
                 true,
-                Box::new(|t| plain_errs(&with(&full(), |m| m["actions"]["refresh"][t] = json!(1)))),
+                Box::new(|t| plain_errs(&put(&full(), "/actions/refresh", t, 1))),
             ),
             (
                 "not a part tehas knows",
@@ -5310,7 +5316,7 @@ mod tests {
             (
                 "views[0].group",
                 true,
-                Box::new(|t| plain_errs(&with(&full(), |m| m["views"][0]["group"] = json!(t)))),
+                Box::new(|t| plain_errs(&put(&full(), "/views/0", "group", json!(t)))),
             ),
             (
                 "groups[0].group",
@@ -5328,7 +5334,7 @@ mod tests {
                 false,
                 Box::new(|t| {
                     let p = format!("skills/{}/a.md", &t[..240]);
-                    plain_errs(&with(&full(), |m| m["skills"] = json!([p, p])))
+                    plain_errs(&set(&full(), "skills", json!([p, p])))
                 }),
             ),
             (
@@ -5336,7 +5342,7 @@ mod tests {
                 false,
                 Box::new(|t| {
                     let p = format!("skills/{}/a.md", &t[..240]);
-                    plain_errs(&with(&full(), |m| m["skills"] = json!([p])))
+                    plain_errs(&set(&full(), "skills", json!([p])))
                 }),
             ),
             (
@@ -5344,19 +5350,16 @@ mod tests {
                 false,
                 Box::new(|t| {
                     let p = format!("dist/view/{}.html", &t[..240]);
-                    plain_errs(&with(&full(), |m| {
-                        m["views"][0]["entry"] = json!(p);
-                        m["views"][1]["entry"] = json!(p);
-                    }))
+                    let one = put(&full(), "/views/0", "entry", json!(p));
+                    plain_errs(&put(&one, "/views/1", "entry", json!(p)))
                 }),
             ),
             (
                 "the hook \"",
                 false,
                 Box::new(|t| {
-                    plain_errs(&with(&full(), |m| {
-                        m["hooks"] = json!([{"at": format!("hook:a:{t}"), "entry": "dist/h.js"}])
-                    }))
+                    let hooks = json!([{"at": format!("hook:a:{t}"), "entry": "dist/h.js"}]);
+                    plain_errs(&set(&full(), "hooks", hooks))
                 }),
             ),
             (
@@ -5451,7 +5454,7 @@ mod tests {
     /// and escaped where it copies a key or a property's path.
     #[test]
     fn a_long_key_in_an_actions_args_is_shown_cut_and_quoted() {
-        let args = |a: Value| plain_errs(&with(&full(), |m| m["actions"]["refresh"]["args"] = a));
+        let args = |a: Value| plain_errs(&put(&full(), "/actions/refresh", "args", a));
         // The schema is at most 4096 bytes.
         let cut = |t: &str| t[..t.len().min(4000)].to_string();
         let cases: Vec<Case> = vec![
