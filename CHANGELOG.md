@@ -471,8 +471,6 @@ None for a plugin that names no `tehas` need. A plugin that names one runs only 
 
 An instance whose `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line before 0.17 (for example `release:0.16`) must move it to `release:1.0`, or remove it to follow the line of `versions.env`. A pi-rukas before 0.17 has no `work-classic`, so every classic cycle on it is refused with 78. Run `tehas update` so the sandbox image is rebuilt on pi-rukas 1.0.
 
-None needed.
-
 ## v2.0.1 (2026-12-03)
 
 ### Changes
