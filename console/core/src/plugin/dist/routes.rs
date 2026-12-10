@@ -5,7 +5,8 @@
 //! as data, every object closed, and holds it to the schema's words and
 //! patterns; a test holds this reader and the schema to the same samples.
 //! A field left out is absent, and a `null` is refused in every field, as
-//! the schema refuses it. A graphql route names a persisted operation of
+//! the schema refuses it, and so is a port method or an intent field
+//! given twice, and a variable a route declares twice. A graphql route names a persisted operation of
 //! `dist/operations.json` (#3341), and `methods` lists each port method's
 //! routes; vetting holds the two files to each other. Beyond the schema,
 //! vetting refuses what the wasm gate holds back: a route of no persisted
@@ -14,51 +15,69 @@
 //! GraphQL that declares a query key; and a path that climbs above its
 //! root.
 //!
-//! [`read`] runs every check vetting runs on the file and gives the table
-//! back as typed data, and [`refused`] is its refusal, so vetting and the
-//! host read a table one way. The host reads an adapter's table and
-//! operations together through [`super::read_adapter`], which holds the
-//! two files to each other as vetting does.
+//! `read`, private to core, runs every check vetting runs on the file and
+//! gives the table back as typed data, so vetting and the host read a
+//! table one way. The host reads an adapter's table and operations
+//! together through [`super::read_adapter`], which holds the two files to
+//! each other as vetting does, and reads a table no other way.
 
 use super::operations::OperationType;
+use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::marker::PhantomData;
 
 /// Where an adapter's release carries its route table: the one file of
 /// `dist/` that is neither code, a page nor a module.
 pub const ROUTES: &str = "dist/routes.json";
 
-/// A route table [`read`] took: every field as the file holds it, a field
-/// left out as None or empty. Only [`read`] makes one.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A route table `read` took: every field as the file holds it, a field
+/// left out as None or empty. Only `read` makes one, and outside core
+/// only [`super::read_adapter`] gives one. Serde does not build one, so
+/// no check is skipped:
+///
+/// ```compile_fail
+/// use tehas_core::plugin::dist::routes::RouteTable;
+/// let _ = serde_json::from_slice::<RouteTable>(b"{}");
+/// ```
+///
+/// The same names, read through the pair read, do compile:
+///
+/// ```
+/// use tehas_core::plugin::dist::{read_adapter, routes::RouteTable};
+/// let t: Option<RouteTable> = read_adapter(b"{}", None).ok().map(|a| a.routes);
+/// assert_eq!(t, None);
+/// let _ = serde_json::from_slice::<serde_json::Value>(b"{}");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RouteTable {
+    /// The mapping the table is written for: 1.
     pub mapping: u8,
     pub origins: Vec<Origin>,
     pub routes: Vec<Route>,
     /// Each port method by its name, such as `tickets.extras`.
-    #[serde(default, deserialize_with = "present")]
     pub methods: Option<BTreeMap<String, PortMethod>>,
 }
 
 /// What one port method may send: the schema's one definition of
 /// `methods`, kept whole so its shape can change in one place.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PortMethod {
     pub credential: Credential,
+    /// How many writes one call may make.
     pub writes: u32,
     /// The operations of the table's routes it may send.
     pub operations: Vec<String>,
     /// A write method's typed intent: each field by its name, with its ty.
-    #[serde(default, deserialize_with = "present")]
     pub intent: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A host the adapter's routes send to, by the id they name it with.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Origin {
     pub id: String,
@@ -66,85 +85,84 @@ pub struct Origin {
     pub credential: Credential,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Credential {
-    Factory,
-    Person,
-    None,
+words! {
+    /// Whose token a call carries: the factory's, the person's, or none.
+    pub enum Credential, read as CredentialWord in "lowercase" {
+        Factory,
+        Person,
+        None,
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One route of the table: an operation the adapter may send, where and
+/// how.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Route {
+    /// The route's name, which for a graphql route is its document's own.
     pub operation: String,
     pub kind: RouteKind,
     /// A graphql route's operation type: a query when left out.
-    #[serde(default, deserialize_with = "present")]
-    #[serde(rename = "type")]
     pub op_type: Option<OperationType>,
-    #[serde(default, deserialize_with = "present")]
     pub method: Option<Method>,
-    #[serde(default, deserialize_with = "present")]
     pub path: Option<String>,
     /// The id of one of the table's origins.
     pub origin: String,
     /// Each query key with its ty, in the table's order.
-    #[serde(default)]
     pub keys: Vec<(String, String)>,
-    pub pools: Vec<Pool>,
+    pub(crate) pools: Vec<Pool>,
     pub credential: Credential,
-    #[serde(default, deserialize_with = "present")]
+    /// The media type the route asks for.
     pub accept: Option<String>,
-    #[serde(default, deserialize_with = "present")]
+    /// The table's word for how large an answer is.
     pub expect_size: Option<String>,
-    #[serde(default, deserialize_with = "present")]
+    /// The table's word for how far the route pages.
     pub limit: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    pub when: Option<When>,
-    #[serde(default)]
+    pub(crate) when: Option<When>,
     pub variables: Vec<Variable>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RouteKind {
-    Rest,
-    Graphql,
-    Sink,
+words! {
+    /// What a route sends: a REST call, a persisted GraphQL operation, or
+    /// a write to a sink.
+    pub enum RouteKind, read as RouteKindWord in "lowercase" {
+        Rest,
+        Graphql,
+        Sink,
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum Method {
-    Get,
-    Post,
-    Patch,
-    Put,
-    Delete,
+words! {
+    /// A route's HTTP method.
+    pub enum Method, read as MethodWord in "UPPERCASE" {
+        Get,
+        Post,
+        Patch,
+        Put,
+        Delete,
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Pool {
-    Calls,
-    Priced,
-    Search,
-    Writes,
+words! {
+    /// A pool of calls a route counts against.
+    pub(crate) enum Pool, read as PoolWord in "lowercase" {
+        Calls,
+        Priced,
+        Search,
+        Writes,
+    }
 }
 
 /// A route sent only after the operation `after` answered `status`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct When {
-    pub after: String,
-    pub status: u16,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct When {
+    pub(crate) after: String,
+    pub(crate) status: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A variable of a route, by its name, with its ty and where its value
+/// comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Variable {
     pub name: String,
@@ -153,22 +171,190 @@ pub struct Variable {
     pub source: Source,
 }
 
-/// Where a variable's value comes from, as the table names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    /// The host's instance, such as its repository.
-    Instance,
-    /// The port call's argument of the variable's name.
-    Argument,
-    /// A field of the typed intent core sends with the call.
-    Intent,
+words! {
+    /// Where a variable's value comes from, as the table names it.
+    pub enum Source, read as SourceWord in "lowercase" {
+        /// The host's instance, such as its repository.
+        Instance,
+        /// The port call's argument of the variable's name.
+        Argument,
+        /// A field of the typed intent core sends with the call.
+        Intent,
+    }
+}
+
+/// What serde reads: private, so only [`read`] builds the types above, and
+/// named as before so a refusal of the shape reads the same.
+mod wire {
+    use super::{present, unique, CredentialWord, MethodWord, PoolWord, RouteKindWord, SourceWord};
+    use crate::plugin::dist::operations::OperationWord;
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Table {
+        mapping: u8,
+        origins: Vec<Origin>,
+        routes: Vec<Route>,
+        #[serde(default, deserialize_with = "unique")]
+        methods: Option<BTreeMap<String, PortMethod>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PortMethod {
+        credential: CredentialWord,
+        writes: u32,
+        operations: Vec<String>,
+        #[serde(default, deserialize_with = "unique")]
+        intent: Option<BTreeMap<String, String>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Origin {
+        id: String,
+        host: String,
+        credential: CredentialWord,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Route {
+        operation: String,
+        kind: RouteKindWord,
+        #[serde(default, deserialize_with = "present")]
+        #[serde(rename = "type")]
+        op_type: Option<OperationWord>,
+        #[serde(default, deserialize_with = "present")]
+        method: Option<MethodWord>,
+        #[serde(default, deserialize_with = "present")]
+        path: Option<String>,
+        origin: String,
+        #[serde(default)]
+        keys: Vec<(String, String)>,
+        pools: Vec<PoolWord>,
+        credential: CredentialWord,
+        #[serde(default, deserialize_with = "present")]
+        accept: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        expect_size: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        limit: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        when: Option<When>,
+        #[serde(default)]
+        variables: Vec<Variable>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct When {
+        after: String,
+        status: u16,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Variable {
+        name: String,
+        ty: String,
+        source: SourceWord,
+    }
+
+    pub(super) fn table(bytes: &[u8]) -> serde_json::Result<super::RouteTable> {
+        let t: Table = serde_json::from_slice(bytes)?;
+        let origins = t.origins.into_iter().map(|o| super::Origin {
+            id: o.id,
+            host: o.host,
+            credential: o.credential.into(),
+        });
+        let methods = t.methods.map(|m| {
+            m.into_iter()
+                .map(|(name, m)| {
+                    let m = super::PortMethod {
+                        credential: m.credential.into(),
+                        writes: m.writes,
+                        operations: m.operations,
+                        intent: m.intent,
+                    };
+                    (name, m)
+                })
+                .collect()
+        });
+        Ok(super::RouteTable {
+            mapping: t.mapping,
+            origins: origins.collect(),
+            routes: t.routes.into_iter().map(route).collect(),
+            methods,
+        })
+    }
+
+    fn route(r: Route) -> super::Route {
+        let variables = r.variables.into_iter().map(|v| super::Variable {
+            name: v.name,
+            ty: v.ty,
+            source: v.source.into(),
+        });
+        super::Route {
+            operation: r.operation,
+            kind: r.kind.into(),
+            op_type: r.op_type.map(Into::into),
+            method: r.method.map(Into::into),
+            path: r.path,
+            origin: r.origin,
+            keys: r.keys,
+            pools: r.pools.into_iter().map(Into::into).collect(),
+            credential: r.credential.into(),
+            accept: r.accept,
+            expect_size: r.expect_size,
+            limit: r.limit,
+            when: r.when.map(|w| super::When {
+                after: w.after,
+                status: w.status,
+            }),
+            variables: variables.collect(),
+        }
+    }
 }
 
 /// An optional field that is there holds a value: a `null` is refused, as
 /// no type of the schema allows it, and only a field left out is absent.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
+}
+
+/// An optional map that is there, each key given once: serde would keep
+/// the last of a key given twice, and the signed bytes read one way.
+fn unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<BTreeMap<String, T>>, D::Error> {
+    struct Once<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Once<T> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a map")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<BTreeMap<String, T>, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((k, v)) = a.next_entry::<String, T>()? {
+                match out.entry(k) {
+                    Entry::Occupied(e) => {
+                        return Err(de::Error::custom(format_args!(
+                            "the key {} is given twice",
+                            e.key()
+                        )))
+                    }
+                    Entry::Vacant(e) => {
+                        e.insert(v);
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_map(Once(PhantomData)).map(Some)
 }
 
 /// A word of the shape `first` then `rest`, each byte by its test.
@@ -321,15 +507,16 @@ fn unheld(r: &Route) -> Option<&'static str> {
 }
 
 /// Why `bytes` is not a route table of mapping 1, or None when it is.
-pub fn refused(bytes: &[u8]) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn refused(bytes: &[u8]) -> Option<String> {
     read(bytes).err()
 }
 
 /// The route table `bytes` holds, held to every check vetting runs on the
-/// file alone, or why it is not one. The host reads the table through
-/// this, or through [`super::read_adapter`] with its operations.
-pub fn read(bytes: &[u8]) -> Result<RouteTable, String> {
-    let t: RouteTable = serde_json::from_slice(bytes).map_err(|e| {
+/// file alone, or why it is not one. The host reads a table only through
+/// [`super::read_adapter`], with its operations.
+pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
+    let t = wire::table(bytes).map_err(|e| {
         format!("not the route table api/adapter-routes.schema.json describes: {e}")
     })?;
     let say = |why: &str| Err(format!("{why}, as api/adapter-routes.schema.json has it"));
@@ -383,6 +570,10 @@ pub fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         }
         if r.variables.iter().any(|v| !ty(&v.ty)) {
             return say("a variable's ty is a word of host/docs/contract.md");
+        }
+        let mut declared = std::collections::BTreeSet::new();
+        if let Some(v) = r.variables.iter().find(|v| !declared.insert(&v.name)) {
+            return Err(format!("a route declares the variable {} twice", v.name));
         }
         if let Some(why) = unheld(r) {
             return Err(why.to_string());
@@ -739,6 +930,52 @@ mod tests {
                 String::from_utf8_lossy(bytes)
             );
         }
+    }
+
+    /// A refusal of the shape reads as it did before the typed read: serde
+    /// names the private struct it reads, not the public one.
+    #[test]
+    fn a_refusal_of_the_shape_reads_as_before() {
+        let why = refused(b"1").unwrap_or_default();
+        assert!(
+            why.starts_with(
+                "not the route table api/adapter-routes.schema.json describes: invalid type: integer `1`, expected struct Table "
+            ),
+            "{why}"
+        );
+    }
+
+    /// A name the file gives twice would read two ways, the last one
+    /// winning: a port method, an intent field and a route's variable are
+    /// each refused.
+    #[test]
+    fn a_name_given_twice_is_refused() {
+        let sample = api("adapter-routes.sample.json");
+        let s = sample.to_string();
+        let m = sample["methods"]["tickets.extras"].to_string();
+        let methods = s.replacen(
+            "\"methods\":{",
+            &format!("\"methods\":{{\"tickets.extras\":{m},"),
+            1,
+        );
+        let intent = s.replacen("\"intent\":{", "\"intent\":{\"mark\":\"number\",", 1);
+        for (t, key) in [(methods, "tickets.extras"), (intent, "mark")] {
+            assert_ne!(t, s);
+            let why = refused(t.as_bytes()).unwrap_or_default();
+            let want = format!(
+                "not the route table api/adapter-routes.schema.json describes: the key {key} is given twice"
+            );
+            assert!(why.starts_with(&want), "{why}");
+        }
+        let mut t = sample.clone();
+        t["routes"][2]["variables"] = json!([
+            {"name": "number", "ty": "number?", "source": "argument"},
+            {"name": "number", "ty": "number", "source": "intent"}
+        ]);
+        assert_eq!(
+            refused(t.to_string().as_bytes()).as_deref(),
+            Some("a route declares the variable number twice")
+        );
     }
 
     /// What the schema leaves to the reader: a variable's ty and an intent

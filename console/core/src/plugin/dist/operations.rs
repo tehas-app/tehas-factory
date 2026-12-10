@@ -7,48 +7,99 @@
 //! Vetting reads it as data, every object closed, and holds it to the
 //! schema's words and patterns; a test holds this reader and the schema to
 //! the same samples. A `null` is refused in every field, as the schema
-//! refuses it.
+//! refuses it. A name given twice is refused: a route is held to the one
+//! operation of its name.
 //!
 //! [`read`] runs every check vetting runs on the file and gives the list
-//! back as typed data, and [`refused`] is its refusal. The host reads the
-//! list through [`super::read_adapter`], beside the route table that
-//! names its operations.
-
-use serde::Deserialize;
+//! back as typed data. The host reads an adapter's list through
+//! [`super::read_adapter`], beside the route table that names its
+//! operations.
 
 /// Where an adapter's release carries its persisted operations.
 pub const OPERATIONS: &str = "dist/operations.json";
 
-/// A list of persisted operations [`read`] took. Only [`read`] makes one.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A list of persisted operations [`read`] took. Only [`read`] makes one:
+/// serde does not, so no check is skipped.
+///
+/// ```compile_fail
+/// use tehas_core::plugin::dist::operations::Operations;
+/// let _ = serde_json::from_slice::<Operations>(b"{}");
+/// ```
+///
+/// The same names, read through [`read`], do compile:
+///
+/// ```
+/// use tehas_core::plugin::dist::operations::{read, Operations};
+/// let l: Option<Operations> = read(b"{}").ok();
+/// assert_eq!(l, None);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Operations {
+    /// The corpus the list is written for: 1.
     pub corpus: u8,
     pub operations: Vec<Operation>,
 }
 
 /// One persisted operation as the plugin's file holds it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Operation {
+    /// The document's own operation name, which a graphql route names.
     pub name: String,
-    #[serde(rename = "type")]
     pub op_type: OperationType,
     /// The sha256 the plugin wrote beside its text. The host takes an
-    /// operation's sha256 from the signed vetted entry or its own corpus,
-    /// never from this field: a plugin writes the text and this together.
+    /// operation's sha256 from its own corpus, never from this field: a
+    /// plugin writes the text and this together.
     pub sha256: String,
+    /// The GraphQL document.
     pub text: String,
 }
 
-/// A document's operation type. A subscription is no word of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OperationType {
-    Query,
-    Mutation,
+words! {
+    /// A document's operation type. A subscription is no word of it.
+    pub enum OperationType, read as OperationWord in "lowercase" {
+        Query,
+        Mutation,
+    }
+}
+
+/// What serde reads: private, so only [`read`] builds the types above, and
+/// named as before so a refusal of the shape reads the same.
+mod wire {
+    use super::OperationWord;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct List {
+        corpus: u8,
+        operations: Vec<Operation>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Operation {
+        name: String,
+        #[serde(rename = "type")]
+        op_type: OperationWord,
+        sha256: String,
+        text: String,
+    }
+
+    pub(super) fn list(bytes: &[u8]) -> serde_json::Result<super::Operations> {
+        let l: List = serde_json::from_slice(bytes)?;
+        let operations = l.operations.into_iter().map(|o| super::Operation {
+            name: o.name,
+            op_type: o.op_type.into(),
+            sha256: o.sha256,
+            text: o.text,
+        });
+        Ok(super::Operations {
+            corpus: l.corpus,
+            operations: operations.collect(),
+        })
+    }
 }
 
 /// `^[A-Za-z][A-Za-z0-9_]*$`: a document's own operation name.
@@ -65,14 +116,19 @@ fn sha256(s: &str) -> bool {
 
 /// Why `bytes` is not a list of persisted operations of corpus 1, or None
 /// when it is.
-pub fn refused(bytes: &[u8]) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn refused(bytes: &[u8]) -> Option<String> {
     read(bytes).err()
 }
 
 /// The persisted operations `bytes` holds, held to every check vetting
-/// runs on the file alone, or why it is not a list of corpus 1.
+/// runs on the file alone, or why it is not a list of corpus 1. The host
+/// reads an adapter's list through [`super::read_adapter`], beside its
+/// route table, and reads its own query corpus through this, to hold each
+/// adapter operation to the corpus. A route table is read only through
+/// [`super::read_adapter`].
 pub fn read(bytes: &[u8]) -> Result<Operations, String> {
-    let l: Operations = serde_json::from_slice(bytes).map_err(|e| {
+    let l = wire::list(bytes).map_err(|e| {
         format!("not the operations api/adapter-operations.schema.json describes: {e}")
     })?;
     let say = |why: &str| {
@@ -86,6 +142,7 @@ pub fn read(bytes: &[u8]) -> Result<Operations, String> {
     if l.operations.is_empty() {
         return say("operations hold one or more");
     }
+    let mut seen = std::collections::BTreeSet::new();
     for o in &l.operations {
         if !name(&o.name) {
             return say("an operation's name is A-Z or a-z, then those, 0-9 and _");
@@ -95,6 +152,9 @@ pub fn read(bytes: &[u8]) -> Result<Operations, String> {
         }
         if o.text.is_empty() {
             return say("an operation's text is not empty");
+        }
+        if !seen.insert(&o.name) {
+            return Err(format!("the operation {} is named twice", o.name));
         }
     }
     Ok(l)
@@ -141,6 +201,38 @@ mod tests {
         assert_eq!(l.operations[0].op_type, OperationType::Query);
         assert_eq!(l.operations[1].name, "LabelAdd");
         assert_eq!(l.operations[1].op_type, OperationType::Mutation);
+    }
+
+    /// A name given twice would let a route's type be held to whichever
+    /// came first, so the list is refused in either order.
+    #[test]
+    fn an_operation_named_twice_is_refused() {
+        let sample = api("adapter-operations.sample.json");
+        let query = sample["operations"][0].clone();
+        let mut mutation = query.clone();
+        mutation["type"] = json!("mutation");
+        for pair in [[&query, &mutation], [&mutation, &query]] {
+            let mut l = sample.clone();
+            l["operations"] = json!(pair);
+            assert_eq!(
+                refused(l.to_string().as_bytes()).as_deref(),
+                Some("the operation TicketExtras is named twice"),
+                "{l}"
+            );
+        }
+    }
+
+    /// A refusal of the shape reads as it did before the typed read: serde
+    /// names the private struct it reads, not the public one.
+    #[test]
+    fn a_refusal_of_the_shape_reads_as_before() {
+        let why = refused(b"1").unwrap_or_default();
+        assert!(
+            why.starts_with(
+                "not the operations api/adapter-operations.schema.json describes: invalid type: integer `1`, expected struct List "
+            ),
+            "{why}"
+        );
     }
 
     /// The sample of api/ fits the schema and the reader, and each change

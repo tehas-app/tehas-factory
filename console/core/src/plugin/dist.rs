@@ -5,6 +5,38 @@
 //! calls need, and the hash the approval is tied to. It reads bytes it is
 //! given and nothing else: the commands fetch them.
 
+/// A closed set of a file's words: the enum the host names, which serde
+/// does not read, and the private one `$wire` that serde reads it as.
+/// One list of variants for both.
+macro_rules! words {
+    (
+        $(#[$m:meta])*
+        $vis:vis enum $name:ident, read as $wire:ident in $case:literal {
+            $($(#[$vm:meta])* $v:ident,)+
+        }
+    ) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $vis enum $name {
+            $($(#[$vm])* $v,)+
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = $case)]
+        pub(super) enum $wire {
+            $($v,)+
+        }
+
+        impl From<$wire> for $name {
+            fn from(w: $wire) -> Self {
+                match w {
+                    $($wire::$v => Self::$v,)+
+                }
+            }
+        }
+    };
+}
+
 mod js;
 pub mod kit;
 pub mod operations;
@@ -99,6 +131,7 @@ const WASM: &str = "dist/wasm/";
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Adapter {
+    /// The route table, its graphql routes each naming an operation below.
     pub routes: RouteTable,
     /// None for an adapter whose release carries no `dist/operations.json`.
     pub operations: Option<Operations>,
@@ -108,8 +141,8 @@ pub struct Adapter {
 /// release carries one, each held to what vetting holds it to and then to
 /// each other, or the first refusal vetting gives the two, `<path>: <why>`.
 /// The host reads an adapter's routes and operations through this alone.
-/// An operation's sha256 here is the plugin's: the host takes it from the
-/// signed vetted entry or its own corpus.
+/// An operation's sha256 here is the plugin's: the host takes it from its
+/// own corpus, never from this field.
 pub fn read_adapter(routes: &[u8], operations: Option<&[u8]>) -> Result<Adapter, String> {
     let operations = operations
         .map(operations::read)
@@ -1152,6 +1185,28 @@ mod tests {
             refused(&label_add, Some(SAMPLE_OPS)).as_deref(),
             Some(RETYPED)
         );
+    }
+
+    /// An operation named twice is refused by the pair read and by
+    /// vetting, whichever of its two types comes first.
+    #[test]
+    fn an_operation_named_twice_is_refused_in_either_order() {
+        const TWICE: &str = "dist/operations.json: the operation TicketExtras is named twice";
+        let sample: Value = serde_json::from_str(SAMPLE_OPS).unwrap();
+        let query = sample["operations"][0].clone();
+        let mut mutation = query.clone();
+        mutation["type"] = json!("mutation");
+        for typed in ["query", "mutation"] {
+            let routes = graphql_route("type", typed);
+            for pair in [[&query, &mutation], [&mutation, &query]] {
+                let mut l = sample.clone();
+                l["operations"] = json!(pair);
+                let l = l.to_string();
+                let read = read_adapter(routes.as_bytes(), Some(l.as_bytes())).err();
+                assert_eq!(read.as_deref(), Some(TWICE), "{typed} {l}");
+                assert_eq!(vetted_pair(&routes, Some(&l)), [TWICE], "{typed} {l}");
+            }
+        }
     }
 
     /// Vetting and the pair read agree on the two files: both accept, or
