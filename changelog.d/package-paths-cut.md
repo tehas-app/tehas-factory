@@ -1,5 +1,8 @@
 ### Changes
 
-- Refusals of a plugin manifest and of an annex package now quote, cut
-  and escape the text they copy from the file, so a long or unprintable
-  value cannot shape the reason.
+- A refusal of a plugin manifest, of an annex package, or of an entry of
+  an annex folder now quotes a text it copies unless the text is a well
+  formed key, name, word or path. It escapes every character that does
+  not print or prints blank, and cuts the text to 48 printed characters,
+  with `…` where it was cut. A malformed index line shows the part
+  around its first fault, and a long path keeps its end.

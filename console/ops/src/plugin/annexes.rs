@@ -388,8 +388,8 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
         let Ok(name) = std::str::from_utf8(raw) else {
             return Err(format!("{shown} holds a name that is not UTF-8"));
         };
-        // Never copied into a reason: every name a reason shows prints
-        // as it is.
+        // Not copied into this reason. Every other reason that names an
+        // entry shows it quoted, escaped and cut.
         if name.chars().any(|c| c.is_control() || hidden(c)) {
             return Err(format!("{shown} holds a name that is not printable"));
         }
