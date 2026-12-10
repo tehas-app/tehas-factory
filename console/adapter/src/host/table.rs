@@ -493,7 +493,8 @@ fn plain(s: &str) -> bool {
 /// variable `owner`, its repo's place the repo's literal or the variable
 /// `repo` or `name`, each variable one the instance fills (`instance`)
 /// with the place's own word, and no `repos` or `networks` segment past
-/// them, which would name another repository.
+/// them, which would name another repository, nor a percent escape there,
+/// which could spell one.
 fn under_repos(
     segments: &[&str],
     repository: Option<&str>,
@@ -523,7 +524,7 @@ fn under_repos(
     held(0, places[0])
         && held(1, places[1])
         && !places[2..].iter().any(|s| {
-            s.eq_ignore_ascii_case("repos") || s.eq_ignore_ascii_case("networks")
+            s.contains('%') || s.eq_ignore_ascii_case("repos") || s.eq_ignore_ascii_case("networks")
         })
 }
 
