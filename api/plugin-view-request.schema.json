@@ -41,9 +41,16 @@
       "maxLength": 2048,
       "pattern": "^[A-Za-z0-9][^\\u0000-\\u001F\\u007F-\\u009F\\s:*\\\\#]*$",
       "not": {
-        "pattern": "(^|[/?])\\.\\.?([/?]|$)"
+        "anyOf": [
+          {
+            "pattern": "(^|[/?])\\.\\.?([/?;]|$)"
+          },
+          {
+            "pattern": "^[^?]*(//|%2[eEfF]|%5[cC]|%25|%[cC][01]|%[eE][fF]%[bB][cC]%(8[eEfF]|[bB][cC])|%[eE]2%80%[aA]4|%[eE]2%88%95|%[eE][fF]%[bB]9%92|%[eE][fF]%[bB][bB]%[bB][fF]|\uff0e|\uff0f|\uff3c|\u2215|\u2024|\ufe52|\ufeff)"
+          }
+        ]
       },
-      "description": "The path under the annex's own API root, never an absolute address: a letter or a digit first, no scheme or authority (so no colon), no backslash, no whitespace or control character, no fragment, no dot or dot dot segment. A query may follow `?`. At most 2048 characters. The host refuses a path that is not relative; the element also refuses `//`, a percent-encoded dot, slash or backslash, a fullwidth dot and a byte order mark, and the host's relay decodes the path once and refuses a dot segment, a backslash, a colon or a control character in it."
+      "description": "The path under the annex's own API root, never an absolute address: a letter or a digit first, no scheme or authority (so no colon), no backslash, no whitespace or control character, no fragment, no dot or dot dot segment (with a `;` parameter too). Before the query, no `//`, no percent-encoded dot, slash, backslash or percent, no fullwidth or look-alike dot, slash or backslash and no byte order mark, raw or encoded, and no overlong byte (%C0, %C1). A query may follow `?`. At most 2048 characters. The element refuses what this pattern refuses, and the host's relay decodes the path once and refuses a dot segment, a backslash, a colon or a control character in it."
     },
     "body": {
       "description": "What to send the annex, any JSON value. Absent when nothing is sent."

@@ -650,9 +650,16 @@ fn a_views_annex_calls_are_closed_and_relative() {
         "a#f",
         "a\u{1}b",
         "",
+        "a//b",
+        "a/%2e%2e/b",
+        "a/%252e/b",
+        "a/..;x",
+        "a/\u{FF0E}\u{FF0E}/b",
+        "a/%EF%BC%8E/b",
     ] {
         assert!(!takes(bad), "{bad}");
     }
+    assert!(takes("a?q=a%2Fb"), "an encoded slash in the query");
     assert!(takes(&format!("f/{}", "x".repeat(2046))), "at 2048");
     assert!(
         !takes(&format!("f/{}", "x".repeat(2047))),

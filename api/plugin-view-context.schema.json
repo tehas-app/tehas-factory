@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-context.schema.json",
   "title": "The host's context",
-  "description": "What the host tells a view about where it shows, sent by the host element on each ready, before the output: the part, the view's id, the theme, the locale, the host's protocol version and the framed version, and nothing else. It carries no identity of the person and no token, so the schema is closed: a field joins it only by a decision that names it. The page gives the part, the view, the theme and the locale in the element's attributes; one it leaves out, or gives outside its grammar, is null. A message from the host element to the view, on the load's port. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "description": "What the host tells a view about where it shows, sent by the host element on each ready, before the output: the part, the view's id, the theme, the locale, the host's protocol version and the framed version, and nothing else. It carries no identity of the person and no token, so the schema is closed: a field joins it only by a decision that names it. The page gives the part, the view, the theme and the locale in the element's attributes. A view, theme or locale it leaves out, or gives outside its grammar, is null. A part it leaves out is null, industry's scope; a part outside its grammar fails closed: the element loads no view and sends no context. A message from the host element to the view, on the load's port. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
   "type": "object",
   "required": [
     "type",
@@ -26,7 +26,7 @@
     "part": {
       "type": ["string", "null"],
       "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
-      "description": "The factory the view was opened for, by its name, or null when industry shows the view for no one factory."
+      "description": "The factory the view was opened for, by its name, or null when industry shows the view for no one factory. A part the page gives outside this grammar fails closed: never null, no view loads."
     },
     "view": {
       "type": ["string", "null"],
