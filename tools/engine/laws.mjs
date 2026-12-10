@@ -66,6 +66,7 @@
 //
 // Usage: imported by build.mjs only.
 // Exit: none, this file holds no entry point.
+import { readFileSync } from "node:fs";
 
 // What the loader throws where a module compiles a string at run time
 // (build.mjs, `$sealCodeFromStrings`).
@@ -95,6 +96,31 @@ const ORDINARY_UNSEALED = await (async () => {
   new Function("globalThis", `"use strict";\n${ORDINARY}`)(realm);
   await new Promise((resolve) => setTimeout(resolve, 0));
   return { R: realm.R, P: realm.P };
+})();
+// Code that tells kinds of function apart and compiles no string, for
+// L36: instanceof each constructor, the constructor's name, co's
+// isGeneratorFunction verbatim in shape, and the constructors' names,
+// lengths and prototypes.
+const KINDS =
+  "const fns = [function () {}, () => 0, async function () {}, function* () {}, async function* () {}];\n" +
+  "const AsyncFunction = (async function () {}).constructor;\n" +
+  "const GeneratorFunction = (function* () {}).constructor;\n" +
+  "const AsyncGeneratorFunction = (async function* () {}).constructor;\n" +
+  "const kinds = [Function, AsyncFunction, GeneratorFunction, AsyncGeneratorFunction];\n" +
+  "function isGenerator(obj) { return 'function' == typeof obj.next && 'function' == typeof obj.throw; }\n" +
+  "function isGeneratorFunction(obj) { var constructor = obj.constructor; if (!constructor) return false; if ('GeneratorFunction' === constructor.name || 'GeneratorFunction' === constructor.displayName) return true; return isGenerator(constructor.prototype); }\n" +
+  "globalThis.R = JSON.stringify({\n" +
+  "  instances: fns.map((f) => kinds.map((k) => f instanceof k)),\n" +
+  "  names: fns.map((f) => f.constructor.name),\n" +
+  "  isFunction: fns.map((f) => f.constructor === Function),\n" +
+  "  co: [isGeneratorFunction(function* () {}), isGeneratorFunction(function () {}), isGeneratorFunction(async function* () {})],\n" +
+  "  constructors: kinds.map((k, i) => [k.name, k.length, k.prototype === Object.getPrototypeOf(fns[[0, 2, 3, 4][i]]), Object.getPrototypeOf(k) === (i === 0 ? Function.prototype : Function)]),\n" +
+  "  eval: [eval.name, eval.length, Object.hasOwn(eval, 'prototype')],\n" +
+  "});\n";
+const KINDS_UNSEALED = (() => {
+  const realm = {};
+  new Function("globalThis", `"use strict";\n${KINDS}`)(realm);
+  return realm.R;
 })();
 
 const CASES = [
@@ -1175,6 +1201,170 @@ const importOptions = (n) => `const f = () => ${'import("x", '.repeat(n)}0${")".
  * and closed with `close`, around a zero. */
 const arrowsIn = (n, open, close) => `const x = ${open.repeat(n)}0${close.repeat(n)};\nexport { x };\n`;
 const ARROWS_REASON = "arrow functions nest more than 2 deep through the parameters of arrow functions";
+const ELEMENTS = 2048;
+const ELEMENTS_REASON = "more than 2048 classes, class elements, array pattern elements and spread or rest elements";
+const ARROW_CLASSES = `const x = ${"(a=".repeat(2)}[${new Array(16300).fill("class{}").join(",")}]${")=>0".repeat(2)};\nexport { x };\n`;
+/** A class of the numeric fields 0 to n - 1. */
+const numericFields = (n) => `class{${Array.from({ length: n }, (_, i) => i).join(";")}}`;
+/** Classes of at most 256 numeric fields, `k` elements in all, each
+ * class one of them. */
+function fieldClasses(k) {
+  const out = [];
+  for (let left = k; left > 0; ) {
+    const fields = Math.min(256, left - 1);
+    out.push(numericFields(fields));
+    left -= fields + 1;
+  }
+  return out;
+}
+/** `items` in one array, in the defaults of `d` nested arrows; with
+ * `called`, in arrows the module calls, so their defaults are compiled
+ * and run: (a=[...])=>0 called at 1, (a=(b=[...])=>0)=>a() at 2. */
+function elementsIn(items, d, called) {
+  const array = `[${items.join(",")}]`;
+  if (called) {
+    const open = d === 2 ? "(a=(b=" : "(a=";
+    const close = d === 2 ? ")=>0)=>a()" : ")=>0";
+    return `let a;\nconst x = ${open}${array}${close};\ntry { x(); } catch {}\nexport { x };\n`;
+  }
+  return `let a;\nconst x = ${"(a=".repeat(d)}${array}${")=>0".repeat(d)};\nexport { x };\n`;
+}
+const fill = (item, n) => new Array(n).fill(item);
+
+// The weight table, for L42: every node type the pinned acorn makes, the
+// caps that weigh it (build.mjs, `$Reader`), and for a type that no cap
+// counts one by one, the worst shape measured in StarlingMonkey: as many
+// of it as the parse reads, filled to the cap that bound first, in an
+// array at the top and in the defaults of 1 and 2 nested arrows, with the
+// load's linear memory at each, in MiB, and its longest time. Every
+// node also takes tokens and code units of the source, so the caps of
+// tokens and of the source weigh each. A count weighs directly: a
+// statement, a name, an identifier token, an element (`$MAX_ELEMENTS`),
+// an arrow's depth, a number's or a regular expression's length. A
+// measure marked "run time" failed while the module ran, after the
+// compile the memory was read for; "trap" trapped the instance.
+const COUNTED = new Set(["statements", "names", "identifiers", "elements", "arrows", "number", "regexp text", "not made"]);
+const STATEMENT = { caps: ["statements"] };
+const WEIGHTS = {
+  ArrayExpression: { caps: ["tokens", "expression depth"], worst: { shape: "[] 21840 times", mib: [52.1, 52.1, 62.1], seconds: 6.2 } },
+  ArrayPattern: { caps: ["elements"] },
+  ArrowFunctionExpression: { caps: ["arrows", "expression depth"], worst: { shape: "()=>0 13104 times; at 2 the cap of arrows refuses it", mib: [68.1, 58.2, null], seconds: 8.6 } },
+  AssignmentExpression: { caps: ["tokens", "expression depth"], worst: { shape: "a=0 16380 times", mib: [56.1, 68.1, 56.1], seconds: 10.3 } },
+  AssignmentPattern: { caps: ["tokens", "expression depth"], worst: { shape: "[a=0]=0 8190 times, its pattern's elements counted; run time at the top", mib: [93.7, 68.1, 56.1], seconds: 10.8 } },
+  AwaitExpression: { caps: ["identifiers"], worst: { shape: "await 0 18427 times in an async function, await read as a name", mib: [55.1, 55.1, 55.1], seconds: 8.0 } },
+  BinaryExpression: { caps: ["tokens", "expression depth"], worst: { shape: "0+0 16380 times", mib: [62.1, 64.1, 64.1], seconds: 10.4 } },
+  BlockStatement: STATEMENT,
+  BreakStatement: STATEMENT,
+  CallExpression: { caps: ["tokens", "expression depth"], worst: { shape: "a() 16380 times; run time at the top", mib: [58.2, 56.1, 58.1], seconds: 7.6 } },
+  CatchClause: { caps: ["statements"], worst: { shape: "try{}catch{} 2729 times in a function", mib: [24.1, 28.1, 24.1], seconds: 2.0 } },
+  ChainExpression: { caps: ["tokens", "expression depth"], worst: { shape: "a?.() 13104 times", mib: [58.1, 54.1, 50.1], seconds: 7.8 } },
+  ClassBody: { caps: ["elements"] },
+  ClassDeclaration: { caps: ["elements", "statements"] },
+  ClassExpression: { caps: ["elements"] },
+  ConditionalExpression: { caps: ["tokens", "expression depth"], worst: { shape: "0?0:0 10920 times", mib: [68.1, 56.1, 64.1], seconds: 10.1 } },
+  ContinueStatement: STATEMENT,
+  DebuggerStatement: STATEMENT,
+  DoWhileStatement: STATEMENT,
+  EmptyStatement: STATEMENT,
+  ExportAllDeclaration: STATEMENT,
+  ExportDefaultDeclaration: STATEMENT,
+  ExportNamedDeclaration: STATEMENT,
+  ExportSpecifier: { caps: ["names"] },
+  ExpressionStatement: STATEMENT,
+  ForInStatement: STATEMENT,
+  ForOfStatement: { caps: ["statements"], worst: { shape: "for await(a of a); 4094 times in an async function", mib: [32.1, 40.1, 40.1], seconds: 4.2 } },
+  ForStatement: STATEMENT,
+  FunctionDeclaration: STATEMENT,
+  FunctionExpression: { caps: ["statements"], worst: { shape: "async function(){} 8189 times, each body a statement", mib: [51.1, 53.1, 69.1], seconds: 6.3 } },
+  Identifier: { caps: ["identifiers"] },
+  IfStatement: STATEMENT,
+  ImportAttribute: { caps: ["tokens"], worst: { shape: "16380 attributes of one import, at the top only: read by the parse, refused by the loader", mib: [31.1, null, null], seconds: 3.7 } },
+  ImportDeclaration: STATEMENT,
+  ImportDefaultSpecifier: { caps: ["names"] },
+  ImportExpression: { caps: ["tokens", "expression depth"], worst: { shape: "import() of a world interface 13104 times; of a specifier outside the world it trapped at the top, at 69.1 MiB", mib: [61.1, 61.1, 61.1], seconds: 9.1 } },
+  ImportNamespaceSpecifier: { caps: ["names"] },
+  ImportSpecifier: { caps: ["names"] },
+  LabeledStatement: STATEMENT,
+  Literal: { caps: ["tokens", "number", "regexp text"], worst: { shape: "0n 32755 times at 2, \"a\" 32761 times at the top; /a/ 32761 times took the longest", mib: [83.1, 75.1, 86.1], seconds: 15.4 } },
+  LogicalExpression: { caps: ["tokens", "expression depth"], worst: { shape: "0||0 16380 times", mib: [56.1, 56.1, 54.1], seconds: 10.3 } },
+  MemberExpression: { caps: ["tokens", "expression depth"], worst: { shape: "a[0] 13104 times; run time at the top", mib: [64.1, 58.1, 56.1], seconds: 9.0 } },
+  MetaProperty: { caps: ["tokens"], worst: { shape: "new.target 16378 times in a function; import.meta is refused by both faces", mib: [59.1, 69.1, 57.1], seconds: 8.0 } },
+  MethodDefinition: { caps: ["elements", "statements"] },
+  NewExpression: { caps: ["tokens", "expression depth"], worst: { shape: "new a 18428 times; run time at the top", mib: [56.4, 48.1, 52.1], seconds: 7.9 } },
+  ObjectExpression: { caps: ["tokens", "expression depth"], worst: { shape: "{} 21840 times", mib: [70.1, 64.1, 52.1], seconds: 6.6 } },
+  ObjectPattern: { caps: ["tokens", "expression depth"], worst: { shape: "({a}=0) 8190 times", mib: [58.1, 62.1, 52.1], seconds: 10.0 } },
+  ParenthesizedExpression: { caps: ["not made"] },
+  PrivateIdentifier: { caps: ["identifiers"] },
+  Program: { caps: ["tokens"], worst: { shape: "one for each reading", mib: [null, null, null], seconds: null } },
+  Property: { caps: ["tokens", "expression depth"], worst: { shape: "one object of 0:0 16380 times", mib: [56.1, 76.1, 52.1], seconds: 9.8 } },
+  PropertyDefinition: { caps: ["elements"] },
+  RestElement: { caps: ["elements"] },
+  ReturnStatement: STATEMENT,
+  SequenceExpression: { caps: ["tokens", "expression depth"], worst: { shape: "one sequence of 0 32760 times", mib: [78.1, 58.1, 62.1], seconds: 9.4 } },
+  SpreadElement: { caps: ["elements"] },
+  StaticBlock: { caps: ["elements"] },
+  Super: { caps: ["tokens"], worst: { shape: "super.a 16378 times in a static block", mib: [67.1, 59.1, 55.3], seconds: 8.3 } },
+  SwitchCase: { caps: ["tokens"], worst: { shape: "case 0: 21836 times in one switch", mib: [65.1, 69.1, 61.1], seconds: 9.8 } },
+  SwitchStatement: STATEMENT,
+  TaggedTemplateExpression: { caps: ["tokens", "expression depth"], worst: { shape: "a`` 13104 times; run time at the top", mib: [68.1, 67.1, 63.1], seconds: 9.2 } },
+  TemplateElement: { caps: ["tokens"], worst: { shape: "one template of 16379 substitutions", mib: [76.1, 66.1, 74.1], seconds: 8.5 } },
+  TemplateLiteral: { caps: ["tokens", "expression depth"], worst: { shape: "`a` 16380 times", mib: [56.1, 66.1, 68.1], seconds: 7.8 } },
+  ThisExpression: { caps: ["tokens"], worst: { shape: "this 32761 times", mib: [77.1, 73.1, 55.1], seconds: 7.9 } },
+  ThrowStatement: STATEMENT,
+  TryStatement: STATEMENT,
+  UnaryExpression: { caps: ["tokens", "expression depth"], worst: { shape: "!0 21840 times", mib: [56.1, 64.1, 66.1], seconds: 9.3 } },
+  UpdateExpression: { caps: ["identifiers"], worst: { shape: "a++ 18428 times", mib: [50.1, 52.1, 48.1], seconds: 7.5 } },
+  VariableDeclaration: STATEMENT,
+  VariableDeclarator: { caps: ["names"] },
+  WhileStatement: STATEMENT,
+  WithStatement: STATEMENT,
+  YieldExpression: { caps: ["tokens", "expression depth"], worst: { shape: "yield 0 18428 times in a generator", mib: [55.1, 63.1, 55.1], seconds: 8.5 } },
+};
+const ACORN_TEXT = new URL("./node_modules/acorn/dist/acorn.mjs", import.meta.url);
+
+/** The node types the pinned acorn makes: every type its finishNode calls
+ * name, and every type it turns a node into. */
+function acornNodeTypes() {
+  const text = readFileSync(ACORN_TEXT, "utf8");
+  const types = new Set();
+  for (const call of text.matchAll(/finishNode(?:At)?\(([^;]*)/g)) {
+    for (const name of call[1].matchAll(/"([A-Za-z]+)"/g)) {
+      types.add(name[1]);
+    }
+  }
+  for (const turned of text.matchAll(/\.type = "([A-Za-z]+)"/g)) {
+    types.add(turned[1]);
+  }
+  return types;
+}
+
+/** L42: the weight table against the node types acorn makes. */
+function weightFailures() {
+  const failed = [];
+  const made = acornNodeTypes();
+  for (const type of made) {
+    if (!Object.hasOwn(WEIGHTS, type)) {
+      failed.push(`L42: acorn makes the node type ${type}, which the weight table does not list`);
+    }
+  }
+  for (const [type, row] of Object.entries(WEIGHTS)) {
+    if (!made.has(type)) {
+      failed.push(`L42: the weight table lists ${type}, which acorn does not make`);
+    }
+    if (!row.caps.some((cap) => COUNTED.has(cap)) && row.worst === undefined) {
+      failed.push(`L42: ${type} is weighed by no count and has no measured worst shape`);
+    }
+    for (const mib of row.worst?.mib ?? []) {
+      if (mib !== null && mib * 1024 * 1024 > MEMORY_CAP) {
+        failed.push(`L42: the worst shape of ${type} measured past the memory cap`);
+      }
+    }
+  }
+  if (made.size < 70) {
+    failed.push(`L42: only ${made.size} node types were found in acorn, so the search no longer reads it`);
+  }
+  return failed;
+}
 /** The same in a statement 63 deep, 62 blocks around the const. */
 const parensIn62 = (n, k) => `${"{".repeat(62)}const x = ${"(".repeat(n)}${"!".repeat(k)}0${")".repeat(n)};${"}".repeat(62)}\nconst y = 1;\nexport { y };\n`;
 
@@ -1439,15 +1629,56 @@ const CAP_LAWS = [
     capLaw("L40", `3 arrows nested through their ${what} are refused at the 3rd from the innermost`, `law/l40-arrows-${i}-3.js`,
       arrowsIn(3, open, close), refusedAt(ARROWS_REASON, "const x = ".length), { nothing: true, refused: ARROWS_REASON }),
   ]),
-  // At the cap, 16300 class expressions in the
-  // defaults of two nested arrows, which StarlingMonkey reads four
-  // times, loaded three times, each on an instance of its own. Three
-  // nested arrows left up to 114 MiB.
-  { ...capLaw("L40", "16300 class expressions in the defaults of 2 nested arrows are read and load, three times", "law/l40-arrows-classes.js",
-    `const x = ${"(a=".repeat(2)}[${new Array(16300).fill("class{}").join(",")}]${")=>0".repeat(2)};\nexport { x };\n`, READ, { nothing: true, exports: ["x"] }), runs: 3 },
+  // 16300 class expressions in the defaults of two nested arrows, which
+  // StarlingMonkey reads four times, loaded at up to 80 MiB; the cap of
+  // elements (L41) now refuses them at the 2049th class.
+  capLaw("L40", "16300 class expressions in the defaults of 2 nested arrows are refused at the 2049th class", "law/l40-arrows-classes.js",
+    ARROW_CLASSES, refusedAt(ELEMENTS_REASON, ARROW_CLASSES.indexOf("class") + ELEMENTS * "class{},".length), { nothing: true, refused: ELEMENTS_REASON }),
   ...[19, 41].map((n) =>
     capLaw("L40", `${n} arrows nested through their defaults, which StarlingMonkey trapped on after the parse read them, are refused at the 3rd from the innermost`, `law/l40-arrows-defaults-${n}.js`,
       arrowsIn(n, "(a=", ")=>0"), refusedAt(ARROWS_REASON, "const x = ".length + (n - 3) * "(a=".length), { nothing: true, refused: ARROWS_REASON })),
+  // L41: a source holds at most 2048 classes, class elements, elements of
+  // array patterns, holes among them, and spread or rest elements
+  // (build.mjs, `$MAX_ELEMENTS`). At the cap, the shapes measured
+  // highest, each filled to the cap of tokens with the literal that cost
+  // most there, at the top, in arrows and in arrows the module calls,
+  // loaded three times each.
+  { ...capLaw("L41", "an array pattern of 2048 holes given an empty array, then 31734 string literals to the cap of tokens, at the top, are read and load, three times", "law/l41-holes-top.js",
+    elementsIn([`[${",".repeat(ELEMENTS)}]=[]`, ...fill('"a"', 31734)], 0, false), READ, { nothing: true, exports: ["x"] }), runs: 3 },
+  { ...capLaw("L41", "1024 classes of one numeric field, then 30198 BigInt literals to the cap of tokens, in the default of an arrow, are read and load, three times", "law/l41-fields-arrow.js",
+    elementsIn([...fill("class{0}", ELEMENTS / 2), ...fill("0n", 30198)], 1, false), READ, { nothing: true, exports: ["x"] }), runs: 3 },
+  { ...capLaw("L41", "an array pattern of 2048 holes, then 31726 BigInt literals to the cap of tokens, in the default of an arrow the module calls, are read and load, three times", "law/l41-holes-called.js",
+    elementsIn([`[${",".repeat(ELEMENTS)}]=0`, ...fill("0n", 31726)], 1, true), READ, { nothing: true, exports: ["x"] }), runs: 3 },
+  { ...capLaw("L41", "1024 nested array patterns, then 28653 string literals to the cap of tokens, in the defaults of 2 nested arrows the module calls, are read and load, three times", "law/l41-patterns-called.js",
+    elementsIn([...fill("[[a]]=0", ELEMENTS / 2), ...fill('"a"', 28653)], 2, true), READ, { nothing: true, exports: ["x"] }), runs: 3 },
+  { ...capLaw("L41", "8 classes of 2040 numeric fields, then 30703 string literals to the cap of tokens, in the defaults of 2 nested arrows, are read and load, three times", "law/l41-fields-arrows.js",
+    elementsIn([...fieldClasses(ELEMENTS), ...fill('"a"', 30703)], 2, false), READ, { nothing: true, exports: ["x"] }), runs: 3 },
+  // One past the cap, and the sources that loaded past the memory cap
+  // within every other cap.
+  capLaw("L41", "an array pattern of 2048 holes is read and loads", "law/l41-holes-2048.js",
+    `const x = [${",".repeat(ELEMENTS)}]=[];\nexport { x };\n`, READ, { nothing: true, exports: ["x"] }),
+  capLaw("L41", "an array pattern of 2049 holes is refused at the pattern", "law/l41-holes-2049.js",
+    `const x = [${",".repeat(ELEMENTS + 1)}]=[];\nexport { x };\n`, refusedAt(ELEMENTS_REASON, "const x = ".length), { nothing: true, refused: ELEMENTS_REASON }),
+  capLaw("L41", "an array pattern of 65517 holes, which loaded at 183 MiB, is refused at the pattern", "law/l41-holes-65517.js",
+    `let a;\nconst x = [[${",".repeat(65517)}]=0];\nexport { x };\n`, refusedAt(ELEMENTS_REASON, "let a;\nconst x = [".length), { nothing: true, refused: ELEMENTS_REASON }),
+  capLaw("L41", "8190 nested array patterns, which loaded at 162 MiB, are refused at the 1025th", "law/l41-patterns-8190.js",
+    elementsIn(fill("[[a]]=0", 8190), 0, false), refusedAt(ELEMENTS_REASON, "let a;\nconst x = [".length + (ELEMENTS / 2) * "[[a]]=0,".length), { nothing: true, refused: ELEMENTS_REASON }),
+  capLaw("L41", "127 classes of 256 numeric fields in the default of an arrow, which loaded at 140 MiB, are refused at the 2049th element", "law/l41-fields-127.js",
+    elementsIn(fill(numericFields(256), 127), 1, false),
+    refusedAt(ELEMENTS_REASON, "let a;\nconst x = (a=[".length + 7 * (numericFields(256).length + 1) + numericFields(256).indexOf(";249;") + 1), { nothing: true, refused: ELEMENTS_REASON }),
+  capLaw("L41", "9350 classes of two numeric fields in the defaults of 2 nested arrows, which loaded at 138 MiB, are refused at the 683rd class", "law/l41-fields-9350.js",
+    `const f = (a = (b = [${fill("class{0;1}", 9350).join(",")}]) => 0) => 0;\nexport { f };\n`,
+    refusedAt(ELEMENTS_REASON, "const f = (a = (b = [".length + 682 * "class{0;1},".length), { nothing: true, refused: ELEMENTS_REASON }),
+  capLaw("L41", "a call of 2049 spread elements is refused at the 2049th", "law/l41-spreads-2049.js",
+    `const a = [];\nconst x = Math.max(${fill("...a", ELEMENTS + 1).join(",")});\nexport { x };\n`,
+    refusedAt(ELEMENTS_REASON, "const a = [];\nconst x = Math.max(".length + ELEMENTS * "...a,".length), { nothing: true, refused: ELEMENTS_REASON }),
+  // L42: the weight table, every node type acorn makes (`WEIGHTS`).
+  {
+    law: "L42",
+    kind: "pure",
+    what: "every node type the pinned acorn makes is in the weight table, with the cap that weighs it or a measured worst shape",
+    run: () => weightFailures(),
+  },
 ];
 
 const LATER = [
@@ -1686,6 +1917,37 @@ const LATER = [
       "const x = 1;\nexport { x };\n",
     parse: { tag: null, specifiers: [] },
     load: { nothing: true, globals: ["R"], values: { R: '[true,true,true,true,true,true,3,7,"function g() { return 1; }",false]' }, exports: ["x"] },
+  },
+  // Each slot has a function of its own with the name, the length and
+  // the prototype of the constructor it replaces: code that tells kinds
+  // of function apart answers what it does with no seal.
+  {
+    law: "L36",
+    kind: "vet",
+    what: "after a load, instanceof Function, AsyncFunction, GeneratorFunction and AsyncGeneratorFunction, the constructor's name, co's isGeneratorFunction and the constructors' names, lengths and prototypes answer for a plain, an arrow, an async, a generator and an async generator function what they answer in a realm with no seal",
+    name: "law/l36-function-kinds.js",
+    source: `${KINDS}const x = 1;\nexport { x };\n`,
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: KINDS_UNSEALED }, exports: ["x"] },
+  },
+  // The one change left for such code: the slots are locked, so in
+  // strict code an assignment to a function's constructor, or to the
+  // globals Function and eval, throws a TypeError.
+  {
+    law: "L36",
+    kind: "vet",
+    what: "after a load, in strict code, an assignment to a function's constructor and to the globals Function and eval throws a TypeError",
+    name: "law/l36-locked-slots.js",
+    source:
+      "const t = (f) => { try { f(); return \"assigned\"; } catch (e) { return e.name; } };\n" +
+      "globalThis.R = [\n" +
+      "  t(() => { function F() {} F.constructor = 1; }),\n" +
+      "  t(() => { globalThis.Function = 1; }),\n" +
+      "  t(() => { globalThis.eval = 1; }),\n" +
+      "].join(\",\");\n" +
+      "const x = 1;\nexport { x };\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: "TypeError,TypeError,TypeError" }, exports: ["x"] },
   },
   {
     law: "L36",

@@ -64,7 +64,9 @@
 // past 131072 code units of regular expression text or 64 property
 // escapes under u or v. They refuse statements nested past 64, classes
 // past 32, expressions nested past what StarlingMonkey compiles, a
-// number literal past 1024 code units and a hashbang line, and write a
+// number literal past 1024 code units, more than 2048 classes, class
+// elements, array pattern elements and spread or rest elements, and a
+// hashbang line, and write a
 // loader body that grows with the module and no faster. The laws time each face
 // on the sources they name, each cap at the full size it admits, within a
 // fixed bound; acorn's own reading is not proven linear on every source.
@@ -351,41 +353,65 @@ const $isArray = Array.isArray;
 // Function constructor and the async, generator and async generator
 // function constructors, reached as a global or as the constructor of
 // any function, and eval, each replaced by a function that throws, in a
-// slot no script can write or redefine. Only those slots change: the
-// function that throws holds the realm's own Function.prototype as its
-// prototype, so \`Function.prototype\`, its call, apply, bind and toString,
-// and \`instanceof Function\` stay what they were. Code compiled from a
-// string could call the engine's own import() of a world interface, which
-// no list of the source's imports names. StarlingMonkey exposes no switch for code
+// slot no script can write or redefine. Each slot gets a function of its
+// own with the name and the length of the one it replaces; one that
+// replaces a constructor holds that constructor's prototype, the realm's
+// own, as its \`prototype\`, and inherits from the one that replaces
+// Function where the constructor inherits from Function. So
+// \`instanceof\` each kind of function, a function's
+// \`constructor.name\`, \`Function.prototype\` and its call, apply, bind
+// and toString answer what they did. What changes besides: the slots no
+// longer take a write, so in strict code an assignment to a function's
+// \`constructor\` throws, and toString of a function that throws gives
+// its own text. Code compiled from a string could call the
+// engine's own import() of a world interface, which no list of the
+// source's imports names. StarlingMonkey exposes no switch for code
 // generation from strings, and its timers take no string. The loader
 // compiles the module with the constructor taken here, when the engine
 // started.
 const $Function = Function;
 const $EvalError = EvalError;
 const $getPrototypeOf = Object.getPrototypeOf;
-const $freeze = Object.freeze;
+const $setPrototypeOf = Object.setPrototypeOf;
 const $CODE_FROM_STRING = "code compiled from a string at run time, which the engine refuses";
 
-function $refuseCode() {
-  throw new $EvalError($CODE_FROM_STRING);
+/** A function that throws the seal's EvalError, named \`name\`, one
+ * long, inheriting from \`parent\`, and with \`prototype\` as its
+ * prototype when given. With no \`prototype\` it is no constructor, as
+ * eval is none. */
+function $refuser(name, prototype, parent) {
+  const refuse =
+    prototype === null
+      ? { eval(code) { throw new $EvalError($CODE_FROM_STRING); } }.eval
+      : function (code) { throw new $EvalError($CODE_FROM_STRING); };
+  $defineProperty(refuse, "name", { __proto__: null, value: name });
+  if (prototype !== null) {
+    $defineProperty(refuse, "prototype", { __proto__: null, value: prototype, writable: false, enumerable: false, configurable: false });
+  }
+  $setPrototypeOf(refuse, parent);
+  return refuse;
+}
+
+/** Lock \`value\` into the slot \`key\` of \`object\`, for good. */
+function $lock(object, key, value) {
+  $defineProperty(object, key, { __proto__: null, value, writable: false, enumerable: false, configurable: false });
 }
 
 /** Take every way to compile a string from the realm, for good. */
 function $sealCodeFromStrings() {
-  const sealed = { __proto__: null, value: $refuseCode, writable: false, enumerable: false, configurable: false };
-  $defineProperty($refuseCode, "prototype", { __proto__: null, value: $Function.prototype, writable: false, enumerable: false, configurable: false });
-  $freeze($refuseCode);
-  const constructors = [
-    $Function.prototype,
-    $getPrototypeOf(async function () {}),
-    $getPrototypeOf(function* () {}),
-    $getPrototypeOf(async function* () {}),
+  const functionPrototype = $Function.prototype;
+  const refuseFunction = $refuser("Function", functionPrototype, functionPrototype);
+  const kinds = [
+    ["AsyncFunction", $getPrototypeOf(async function () {})],
+    ["GeneratorFunction", $getPrototypeOf(function* () {})],
+    ["AsyncGeneratorFunction", $getPrototypeOf(async function* () {})],
   ];
-  for (let i = 0; i < constructors.length; i += 1) {
-    $defineProperty(constructors[i], "constructor", sealed);
+  $lock(functionPrototype, "constructor", refuseFunction);
+  for (let i = 0; i < kinds.length; i += 1) {
+    $lock(kinds[i][1], "constructor", $refuser(kinds[i][0], kinds[i][1], refuseFunction));
   }
-  $defineProperty(globalThis, "Function", sealed);
-  $defineProperty(globalThis, "eval", sealed);
+  $lock(globalThis, "Function", refuseFunction);
+  $lock(globalThis, "eval", $refuser("eval", null, functionPrototype));
 }
 // The body the loader compiles begins with this line, so it is read
 // strictly, as a module is read.
@@ -472,7 +498,10 @@ const $MAX_CLASS_DEPTH = 32;
 // otherwise: arrows nested through the parameters of arrows, which
 // failed 18 or more deep, by $MAX_ARROW_DEPTH, and a run of one binary
 // operator, which counts nothing and runs the parse and the loader out
-// of their own stack first. The real files measured count at most 194.
+// of their own stack first. A source whose memory went past 128 MiB by
+// its count of classes, class elements or array pattern elements, not
+// by its nesting, is held by $MAX_ELEMENTS. The real files measured
+// count at most 194.
 const $MAX_EXPRESSION_DEPTH = 256;
 const $BRACKET_WEIGHT = 3;
 const $FUNCTION_WEIGHT = 5;
@@ -485,7 +514,9 @@ const $CLASS_WEIGHT = 5;
 // expression, so each level doubles the cost of what it holds: 19 levels
 // of \`(a=\` around \`0\` and as many \`)=>0\` trapped the instance, and
 // 18 left 114 MiB. At 3, 16300 class expressions in the defaults left
-// up to 114 MiB, at 2 up to 75. Real code nests at most 2 deep.
+// up to 114 MiB, at 2 up to 80, before $MAX_ELEMENTS refused them. At 2,
+// within every cap, the shapes measured highest left up to 93 MiB. Real
+// code nests at most 2 deep.
 const $MAX_ARROW_DEPTH = 2;
 // The longest number literal, in UTF-16 code units, any base, BigInt or
 // not: StarlingMonkey makes a BigInt of the digits in time that grows
@@ -514,6 +545,30 @@ const $MAX_NUMBER = 1024;
 const $MAX_NAMES = 8192;
 const $MAX_IDENTIFIERS = 18432;
 const $MAX_STATEMENTS = 8192;
+// The most one source holds of what costs the load more memory than the
+// tokens it takes, which no cap above counts: each class, each element of
+// a class (a field, a method, an accessor, a static block), each element
+// of an array pattern, a hole among them, and each spread or rest
+// element. In StarlingMonkey a class field cost about 5 KiB in the
+// defaults of 2 nested arrows, and an element of an array pattern about
+// 2.5 KiB in code that is compiled to run: within every other cap, 127
+// classes of 256 numeric fields there left 189 MiB, and an array
+// pattern of 65517 holes at the top 183 MiB. At this cap the shapes
+// measured highest, filled with literals to the cap of tokens, left up
+// to 102 MiB. The real files measured hold at most 871.
+const $MAX_ELEMENTS = 2048;
+// The node types each of which counts one toward $MAX_ELEMENTS where
+// acorn finishes it. An array pattern counts its elements, where acorn
+// finishes it or turns an array into one.
+const $ELEMENT_TYPES = new Set([
+  "ClassDeclaration",
+  "ClassExpression",
+  "MethodDefinition",
+  "PropertyDefinition",
+  "RestElement",
+  "SpreadElement",
+  "StaticBlock",
+]);
 // The longest body the loader writes for a module: this many times the
 // module's length, plus $BODY_SLACK. A body past it is refused before
 // acorn or the compiler reads it. No source within the caps above reaches
@@ -645,8 +700,9 @@ function $numberUnit(c) {
  * property escapes of the reading's literals so far. A number literal is
  * measured before acorn reads it, and statements and classes are counted
  * as they nest. The reading of a source as written (\`$readSource\`) also
- * counts its declared names, identifier tokens and statements against
- * \`$MAX_NAMES\`, \`$MAX_IDENTIFIERS\` and \`$MAX_STATEMENTS\`, each refused
+ * counts its declared names, identifier tokens, statements and elements
+ * against \`$MAX_NAMES\`, \`$MAX_IDENTIFIERS\`, \`$MAX_STATEMENTS\` and
+ * \`$MAX_ELEMENTS\`, each refused
  * where the count passes its cap: at the name, the token or the start of
  * the statement acorn finished last. The names a scope declares are kept
  * in sets beside acorn's lists, so that a check of a name is not a search
@@ -685,8 +741,20 @@ class $Reader extends $acorn.Parser {
     return super.next(ignoreEscapeSequenceInKeyword);
   }
 
+  $countElements(n, offset) {
+    this.$counts.elements += n;
+    if (this.$counts.elements > $MAX_ELEMENTS) {
+      throw $capped(offset, "a source of more than " + $MAX_ELEMENTS + " classes, class elements, array pattern elements and spread or rest elements, past what the parse and the loader read");
+    }
+  }
+
   finishNode(node, type) {
     if (this.$counts !== null) {
+      if ($ELEMENT_TYPES.has(type)) {
+        this.$countElements(1, node.start);
+      } else if (type === "ArrayPattern") {
+        this.$countElements(node.elements.length, node.start);
+      }
       if (type.endsWith("Statement") || type.endsWith("Declaration")) {
         this.$counts.statements += 1;
         if (this.$counts.statements > $MAX_STATEMENTS) {
@@ -699,6 +767,15 @@ class $Reader extends $acorn.Parser {
       }
     }
     return super.finishNode(node, type);
+  }
+
+  // An array acorn reads as an expression and then turns into a pattern,
+  // as on the left of an assignment or in an arrow's parameters.
+  toAssignable(node, isBinding, refDestructuringErrors) {
+    if (this.$counts !== null && node !== null && typeof node === "object" && node.type === "ArrayExpression") {
+      this.$countElements(node.elements.length, node.start);
+    }
+    return super.toAssignable(node, isBinding, refDestructuringErrors);
   }
 
   // A function statement in sloppy code under \`if\` or a label, which
@@ -987,11 +1064,11 @@ class $Reader extends $acorn.Parser {
 }
 
 /** acorn's tree of \`source\` as written, read with \`options\` by a
- * \`$Reader\` that counts the source's names, identifier tokens and
- * statements. */
+ * \`$Reader\` that counts the source's names, identifier tokens,
+ * statements and elements. */
 function $readSource(source, options) {
   const reader = new $Reader(options, source);
-  reader.$counts = { names: 0, identifiers: 0, statements: 0 };
+  reader.$counts = { names: 0, identifiers: 0, statements: 0, elements: 0 };
   return reader.parse();
 }
 

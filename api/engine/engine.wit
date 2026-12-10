@@ -110,7 +110,9 @@ interface parse {
   ///   through the parameters of arrows, which failed 18 or more deep and
   ///   the cap below holds, and a run of one binary operator, which
   ///   counts nothing and runs the parse and the loader out of their own
-  ///   stack first. So what the parse reads, the loader compiles;
+  ///   stack first. A source that went past 128 MiB by its count of
+  ///   classes, class elements or array pattern elements, not by its
+  ///   nesting, is held by the cap of elements below;
   /// - arrow functions nested more than 2 deep through the parameters of
   ///   arrow functions, at the first arrow past the cap: an arrow is one
   ///   deep, and an arrow whose parameters, their defaults and patterns
@@ -118,7 +120,8 @@ interface parse {
   ///   reads an arrow's parameters twice, so each level doubles what
   ///   compiling what they hold costs: 19 levels of defaults trapped the
   ///   instance in the load, 18 left 114 MiB, and at 3 levels 16300 class
-  ///   expressions in the defaults left up to 114 MiB;
+  ///   expressions in the defaults left up to 114 MiB; at 2 levels,
+  ///   within every cap, the shapes measured highest left up to 93 MiB;
   /// - a number literal of more than 1024 UTF-16 code units, in any base,
   ///   a BigInt or not, at the literal;
   /// - more than 8192 declared names, at the name that passes the cap:
@@ -138,10 +141,19 @@ interface parse {
   ///   a statement or a declaration, in every scope, function bodies and
   ///   blocks among them, at the start of the statement the parser
   ///   finished when the count passed the cap (an enclosing statement
-  ///   finishes after the statements it holds).
+  ///   finishes after the statements it holds);
+  /// - more than 2048 elements, at the node that passes the cap: each
+  ///   class, each element of a class (a field, a method, an accessor, a
+  ///   static block), each element of an array pattern, a hole among
+  ///   them, counted where the parser finishes the pattern or turns an
+  ///   array into it, and each spread or rest element. Within every other
+  ///   cap, 127 classes of 256 numeric fields in the default of one arrow
+  ///   left 140 MiB after the load, and an array pattern of 65517 holes
+  ///   183 MiB.
   /// Each count is of the source as written, in the reading the parse
   /// and the loader share. The real files measured hold at most 3858
-  /// declared names, 17776 identifier tokens and 5241 statements, nest
+  /// declared names, 17776 identifier tokens, 5241 statements and 871
+  /// elements, nest
   /// expressions at most 194 levels deep and arrows at most 2 deep
   /// through the parameters of arrows: the cap on identifier
   /// tokens sits closest over them. Where the parser runs out of stack all
@@ -187,13 +199,20 @@ interface parse {
   /// the loader takes from the engine's realm the `Function` constructor,
   /// the async, generator and async generator function constructors,
   /// reached as globals or as the `constructor` of any function, and
-  /// `eval`, each replaced by a function that throws "code compiled from
-  /// a string at run time, which the engine refuses", in a slot no script
-  /// can write, delete or redefine; StarlingMonkey's timers take no
-  /// string. Only those slots change: the function that throws has the
-  /// realm's own `Function.prototype` as its `prototype`, so every
-  /// function is still an `instanceof Function`, and `call`, `apply`,
-  /// `bind` and `toString` of `Function.prototype` work as before. So no
+  /// `eval`, each replaced by a function of its own that throws "code
+  /// compiled from a string at run time, which the engine refuses", in a
+  /// slot no script can write, delete or redefine; StarlingMonkey's
+  /// timers take no string. Each has the name and the length of the one
+  /// it replaces, and one that replaces a constructor has that
+  /// constructor's own prototype, the realm's, as its `prototype`, so
+  /// `instanceof` each kind of function, a function's
+  /// `constructor.name`, and `Function.prototype` with its `call`,
+  /// `apply`, `bind` and `toString` answer as before. For code that
+  /// compiles no string this changes two things: the slots take no
+  /// write, so in strict code an assignment to a function's
+  /// `constructor`, or to `Function` or `eval`, throws a `TypeError`; and
+  /// `toString` of those constructors and of `eval` gives the text of
+  /// the function that throws. So no
   /// string becomes code that calls the engine's own `import()` of an
   /// interface the list does not name. The host's check
   /// of each call against the plugin's grants stands behind this. In
@@ -278,7 +297,13 @@ interface parse {
   /// sealed. After a load a plain, an arrow, an async and a class
   /// function are each an `instanceof Function`, and `call`, `apply`,
   /// `bind` and `toString` of `Function.prototype` work, `toString`
-  /// giving a function's source text; a module of classes, closures,
+  /// giving a function's source text; for a plain, an arrow, an async, a
+  /// generator and an async generator function, `instanceof` each of the
+  /// four constructors, the constructor's name and co's
+  /// `isGeneratorFunction` answer as where nothing is sealed, and so do
+  /// the constructors' names, lengths and prototypes; in strict code an
+  /// assignment to a function's `constructor`, to `Function` or to
+  /// `eval` throws a `TypeError`; a module of classes, closures,
   /// `bind`, `apply`, array methods, JSON, a promise chain, `Reflect` and
   /// a `Proxy`, which compiles no string, leaves after its load what it
   /// leaves in the realm the build runs in, where nothing is sealed. An
@@ -388,8 +413,20 @@ interface parse {
   ///   and loaded; 3 of each, and 19 and 41 through their defaults, which
   ///   StarlingMonkey trapped on after the parse read them, refused at
   ///   the 3rd from the innermost; 16300 class expressions in the
-  ///   defaults of 2 nested arrows, at the cap, read and loaded three
-  ///   times;
+  ///   defaults of 2 nested arrows refused at the 2049th class;
+  /// - at the cap of elements, each filled with literals to the cap of
+  ///   tokens: an array pattern of 2048 holes at the top; 1024 classes of
+  ///   one numeric field in the default of an arrow; an array pattern of
+  ///   2048 holes in the default of an arrow the module calls; 1024
+  ///   nested array patterns in the defaults of 2 nested arrows the
+  ///   module calls; 8 classes of 2040 numeric fields in the defaults of
+  ///   2 nested arrows; each read and loaded three times; an array pattern
+  ///   of 2048 holes, read and loaded, and of 2049 refused at the
+  ///   pattern; an array pattern of 65517 holes, 8190 nested array
+  ///   patterns, 127 classes of 256 numeric fields in the default of an
+  ///   arrow and 9350 classes of two in the defaults of 2, which loaded
+  ///   past the memory cap within every other cap, and a call of 2049
+  ///   spread elements, refused where the count passes 2048;
   /// - a module that begins with a hashbang line, with a leading import or
   ///   without, refused by both faces, which say so.
   /// In StarlingMonkey the laws hold the engine's linear memory after
@@ -397,9 +434,13 @@ interface parse {
   /// The memory after a load varies from run to run with when the
   /// collector runs, so the module of 4096 names and their export list,
   /// the three modules of 4095 names used in a function, the module of a
-  /// `var` 62 blocks deep and the module of class expressions in the
-  /// defaults of arrows are each loaded three times, each on an
-  /// instance of its own, and every load must hold. In StarlingMonkey the loader refuses every property escape,
+  /// `var` 62 blocks deep and the five modules at the cap of elements
+  /// are each loaded three times, each on an instance of its own, and
+  /// every load must hold. The build also holds a table of every node
+  /// type the pinned acorn makes, with the cap that counts it or the
+  /// most memory measured for as many of it as the caps admit, at the
+  /// top and in 1 and 2 nested arrows, and fails where acorn makes a
+  /// type the table does not list. In StarlingMonkey the loader refuses every property escape,
   /// where the parse reads them: the engine's own regular expressions
   /// hold none. In StarlingMonkey the `import()` of a data URL traps the
   /// instance during the load, and under node, where the laws run it, the
