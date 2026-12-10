@@ -222,9 +222,10 @@ handed to a new group, and its gid then reaches nothing once
 `/var/lib/tehas/<id>` is gone; and last remove the record
 `/etc/tehas/instances/<id>`. The id of an instance comes from its path, so
 with the group kept, bootstrap refuses a new instance at the same path. To use
-that path again, root removes the set group ID files of the group (the find
-above), reboots, then runs `groupdel tehas-<id>`, then bootstrap; or the user
-makes the instance at another path.
+that path again, root renames the kept group,
+`groupmod -n tehas-<id>-gone tehas-<id>`, which keeps its gid taken so it is
+never handed on, then runs bootstrap; or the user makes the instance at
+another path.
 
 ### `slice`
 
