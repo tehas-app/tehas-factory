@@ -151,6 +151,7 @@ impl Cause {
             "busy" => Cause::Busy,
             "not-served" => Cause::NotServed,
             "destination" => Cause::Destination,
+            "protocol" => Cause::Unformed,
             "timeout" | "resolve" | "address" | "connect" | "tls" | "answer" | "encoding"
             | "body-cap" => Cause::Supplier,
             _ => Cause::Other,

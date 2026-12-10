@@ -12,7 +12,7 @@
 //! header and decides redirects.
 
 use std::error::Error as StdError;
-use std::io;
+use std::io::{self, Read as _};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use flate2::read::MultiGzDecoder;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::header::{HeaderName, HeaderValue};
@@ -70,11 +71,12 @@ const REFUSED: &[&str] = &[
 /// The adapter header name prefixes the wire never sends.
 const REFUSED_PREFIXES: &[&str] = &["proxy-", "tehas-", "x-forwarded-"];
 
-/// What came back: its status, headers and body, and the address it
-/// came from.
+/// What the answer said before its body was read: its status and
+/// headers, whether it is gzip, and the address it came from.
 struct Answered {
     status: u16,
     headers: Vec<(String, String)>,
+    gzip: bool,
     body: Vec<u8>,
     peer: IpAddr,
 }
@@ -107,8 +109,24 @@ impl Wire for Upstream {
             Ok(answered) => answered?,
             Err(_) => return Err(Fault::Timeout(sent(&wrote))),
         };
-        let headers = answered.headers;
-        let body = answered.body;
+        let cap = out.answer as usize;
+        let mut headers = answered.headers;
+        let body = if answered.gzip {
+            let mut inflated = Vec::new();
+            MultiGzDecoder::new(answered.body.as_slice())
+                .take(cap as u64 + 1)
+                .read_to_end(&mut inflated)
+                .map_err(|_| Fault::Upstream(Sent::Maybe, Cause::Other))?;
+            if inflated.len() > cap {
+                return Err(Fault::TooLarge);
+            }
+            // The framing named the bytes that came, not the ones the
+            // gate is given.
+            headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
+            inflated
+        } else {
+            answered.body
+        };
         Ok(Incoming {
             status: answered.status,
             headers,
@@ -159,7 +177,7 @@ async fn exchange(
     inner: &Inner,
     addresses: &[IpAddr],
     request: Request<Full<Bytes>>,
-    _cap: u32,
+    cap: u32,
     wrote: Arc<AtomicBool>,
 ) -> Result<Answered, Fault> {
     let (tcp, peer) = dial(inner.port, addresses).await?;
@@ -177,6 +195,7 @@ async fn exchange(
     });
     let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(HEAD_MAX)
+        .max_header_size(HEAD_MAX)
         .max_headers(HEADERS_MAX)
         .title_case_headers(false)
         .handshake::<_, Full<Bytes>>(io)
@@ -189,6 +208,32 @@ async fn exchange(
         .await
         .map_err(|e| broke(&wrote, &e))?;
     let (parts, mut body) = answer.into_parts();
+    let other = Fault::Upstream(Sent::Maybe, Cause::Other);
+    if parts.status.is_informational()
+        || parts.version != Version::HTTP_11
+        || parts.headers.contains_key(hyper::header::UPGRADE)
+    {
+        return Err(other);
+    }
+    let coding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::TRANSFER_ENCODING)
+        .iter()
+        .collect();
+    if !(coding.is_empty() || coding.len() == 1 && coding[0] == "chunked") {
+        return Err(other);
+    }
+    let encoding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::CONTENT_ENCODING)
+        .iter()
+        .collect();
+    let gzip = match encoding.as_slice() {
+        [] => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+        _ => return Err(other),
+    };
     let headers = parts
         .headers
         .iter()
@@ -200,16 +245,21 @@ async fn exchange(
             (k.as_str().to_string(), value)
         })
         .collect();
+    let cap = cap as usize;
     let mut got: Vec<u8> = Vec::new();
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|e| broke(&wrote, &e))?;
         if let Ok(data) = frame.into_data() {
+            if got.len().saturating_add(data.len()) > cap {
+                return Err(Fault::TooLarge);
+            }
             got.extend_from_slice(&data);
         }
     }
     Ok(Answered {
         status: parts.status.as_u16(),
         headers,
+        gzip,
         body: got,
         peer,
     })
