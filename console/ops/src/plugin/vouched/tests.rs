@@ -139,6 +139,25 @@ fn an_unknown_field_prints_escaped_in_the_refusal() {
 }
 
 #[test]
+fn the_annex_the_tag_and_a_plugin_name_each_print_escaped() {
+    for (edit, value, shown) in [
+        ("/obeya/annex", r#""ob\u001beya""#, r#""ob\u{1b}eya""#),
+        ("/obeya/tag", r#""v2.0\u202e.0""#, r#""v2.0\u{202e}.0""#),
+        (
+            "/obeya/plugins/0/name",
+            r#""pa\u0007nel""#,
+            r#""pa\u{7}nel""#,
+        ),
+    ] {
+        let (dir, uid) = with("vouched-escape-each", &entry_with(edit, value), 0o600);
+        let said = finding(&dir, uid).expect("refused");
+        assert!(!said.chars().any(char::is_control), "{said:?}");
+        assert!(!said.contains('\u{202e}'), "{said:?}");
+        assert!(said.contains(shown), "{edit}: {said}");
+    }
+}
+
+#[test]
 fn a_link_in_place_of_the_file_is_refused_never_followed() {
     let (target, uid) = with("vouched-target", &entry(), 0o600);
     let dir = TestDir::new("vouched-link");
