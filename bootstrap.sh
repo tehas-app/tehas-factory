@@ -931,7 +931,7 @@ found_parallel() { version_of parallel-cli --version; }
 # The MCP server is built static, so a toolchain without the musl target is
 # not the one install.sh needs.
 found_rust() {
-  rustup target list --installed 2>/dev/null | grep -qx x86_64-unknown-linux-musl || return 0
+  grep -qx x86_64-unknown-linux-musl < <(rustup target list --installed 2>/dev/null) || return 0
   version_of rustc --version
 }
 found_vipune() { version_of vipune version; }
