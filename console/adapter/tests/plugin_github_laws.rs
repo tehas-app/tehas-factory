@@ -288,7 +288,7 @@ impl Given for Replay {
         &mut self.files
     }
 
-    fn bounded(&mut self, end: At) {
+    fn bounded(&mut self, end: At, _call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
         self.end = Some(end);
         self.made = false;
     }
@@ -405,6 +405,7 @@ impl Served {
                 group_gid: fs::metadata(&dir.0).expect("the directory").gid(),
             },
             group_text: String::new(),
+            repo: Some(format!("{}/{}", PROJECT.0, PROJECT.1)),
         };
         let made = shared.clone();
         let _threads = host::bind_and_serve_with(&cfg, move |_: &_| {

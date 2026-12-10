@@ -589,14 +589,6 @@ fn package_name(manifest: &str) -> String {
     panic!("no package name in\n{manifest}");
 }
 
-/// Each word of `text` that follows `marker` up to the first of `ends`.
-fn names_after(text: &str, marker: &str, ends: &[char]) -> BTreeSet<String> {
-    text.split(marker)
-        .skip(1)
-        .map(|rest| rest.split(ends).next().unwrap().to_string())
-        .collect()
-}
-
 fn set(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|n| n.to_string()).collect()
 }
@@ -683,11 +675,28 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
         pack_flags.insert(flag.to_string());
     }
     assert_eq!(packed, installed, "pack-release PROGRAMS");
-    let built = names_after(&between("cargo build", "mkdir -p"), " -p ", &[' ', '\n']);
-    assert_eq!(built, programs, "release.yml: cargo build -p");
-    let copies = between("cp \"$target", "\"$RUNNER_TEMP/programs/\"");
-    let copied = names_after(&copies, "/release/", &['"', ' ']);
-    assert_eq!(copied, programs, "release.yml: cp");
+    // The release builds and copies the programs scripts/build-programs.sh
+    // lists, and every one it lists.
+    assert!(
+        release.contains(
+            "scripts/build-programs.sh \"$RUNNER_TEMP/target\" \"$RUNNER_TEMP/programs\""
+        ),
+        "release.yml: scripts/build-programs.sh"
+    );
+    let script = read("scripts/build-programs.sh");
+    let built: BTreeSet<String> = ["host_programs=(", "musl_programs=("]
+        .iter()
+        .flat_map(|list| {
+            script
+                .lines()
+                .find_map(|l| l.strip_prefix(list))
+                .unwrap_or_else(|| panic!("scripts/build-programs.sh: {list}"))
+                .trim_end_matches(')')
+                .split_whitespace()
+                .map(String::from)
+        })
+        .collect();
+    assert_eq!(built, programs, "scripts/build-programs.sh: the programs");
     let flags: BTreeSet<String> = between("scripts/pack-release.sh \"$TAG\"", "--commit")
         .split_whitespace()
         .filter(|w| w.starts_with("--"))
@@ -712,8 +721,11 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
                 .iter()
                 .find(|(_, name)| name == p)
                 .unwrap_or_else(|| panic!("{p} of {} is not in PROGRAMS", f.name));
-            assert!(built.contains(*p), "release.yml builds {p} of {}", f.name);
-            assert!(copied.contains(*p), "release.yml copies {p} of {}", f.name);
+            assert!(
+                built.contains(*p),
+                "scripts/build-programs.sh builds {p} of {}",
+                f.name
+            );
             assert!(flags.contains(*flag), "release.yml passes {flag} for {p}");
         }
     }

@@ -420,6 +420,68 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   stops at the first `step-started` line in either form, and a cycle's
   log reads the steps, the branch and the progress a 1.0 runner writes
   inside log lines.
+- The adapter host can take the factory's token from a caller with each
+  port call, as a handle with its expiry, and uses it only while that
+  call runs. With less than nine minutes left it asks the same caller
+  for a new one, inside the call, on that caller's socket alone, and no
+  longer than the request has left. When the call ends the host stops
+  using the token, and a later call cannot use it. Until a token expires
+  the host still remembers its secret, only to refuse an answer that
+  carries it. It remembers at most 64 of one caller's connection at a
+  time: with that many still valid it lends a call no token until one of
+  them expires. A caller that lends no token, or refuses the renewal, gets
+  its requests refused with nothing sent. The plugin gate lends a token
+  minted for the adapter's reads alone: the instance's repository, its
+  contents, issues and pull requests read. It is held in memory and
+  minted again once it has less than ten minutes left. After a mint
+  fails and no fresh token is kept, the plugin gate lends none for a
+  minute, and its requests that need the factory's token are refused in
+  that minute. The dispatcher, the cycle supervisor and the MCP server
+  lend none yet, so their requests that need the factory's token are
+  refused (#3338).
+- The adapter host's request gate now starts each call with the call's
+  own deadline. A call started with one second or less left sends
+  nothing and answers a timeout, and a call that pages past that point
+  sends nothing more (#4493).
+- An adapter plugin now gives no GraphQL variable: its `http.request`
+  body names the persisted operation and gives `variables` as an empty
+  object, and a body that leaves `variables` out or puts anything in it
+  is refused before anything is sent. The host fills every variable of
+  the operation, the repository from the instance and the others from
+  the port call's own arguments, each checked against its type first.
+  A search is held to the instance's repository, and an adapter host
+  that knows no repository starts no call that can search. The body an
+  adapter sends there is at most 256 bytes (#3338).
+- An adapter plugin sends GraphQL only by a persisted operation's name: its `http.request` body names an operation of the port call in flight, and the host sends the text it holds with the repository filled in. A name the call does not send, a batch, a document, a mutation in a read call, a subscription, a document of two operations, a variable that names a repository, a search whose string is not one of its variables, and a search string that does not name the repository once with `repo:` are refused before anything is sent. Beside `repo:` a search string may hold plain words, quoted phrases of printable ASCII other than the backslash and of letters and digits beyond it, and the qualifiers `is`, `label`, `sort`, `closed`, `created`, `updated`, `in`, `state` and `no`; anything else is refused. A route that sends no persisted operation never reaches the GraphQL endpoint, a persisted operation's route and any route at the endpoint take no query key, and a REST search an adapter sends is held to the same rule against its call's repository. The GitHub adapter built into tehas refuses a GraphQL request whose owner, name or search string is not its repository's, holds its REST issue search to the same rule, and sends gh no command but `api`, and `release download` and `label create` of its own repository. Its `api` refuses an endpoint that names the GraphQL endpoint under another name, such as `graphql.md`, `graphql.json` or `graphql;x`, and a flag that takes a value refuses, as that value, a next word that starts with a dash; tehas gives a value joined to its flag as one word, as in `--description=text` (#3341).
+- `tehas plugin check`, `tehas plugin review` and `tehas update` refuse an adapter's route table with a route of no persisted operation at the GraphQL endpoint, with a route of kind GraphQL that declares a query key, with a REST search route that takes free text besides one `q`, `q` in another case, or a key given twice, or with a route of any kind whose path climbs above its root with `..`, so such an adapter is refused at load and not only when it calls (#3341).
+- `TEHAS_ADAPTER` is the adapter's selector, not a switch: unset or empty
+  runs the adapter the release names as its default, through the adapter
+  host, and this release takes no other value. Any value, `on`, `off`, `1`
+  and `0` among them, stops every command with 78 that names the setting and
+  says why. Its row in `api/settings-rules.json` has the new rule
+  `selector` and no default. Values are only added within 2.x, and a value
+  once taken never changes its meaning (#3327).
+- The upstream settings of the adapter (`TEHAS_ADAPTER_UPSTREAM`,
+  `TEHAS_ADAPTER_UPSTREAM_SPKI`, `TEHAS_ADAPTER_UPSTREAM_CERT`,
+  `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, `TEHAS_ADAPTER_EGRESS_DENY` and
+  `TEHAS_PLUGIN_ORIGINS_<NAME>`) belong to a building feature of their own,
+  `adapter-upstream`: a line of one stops every command with 78 that names
+  it, and `tehas api --json` lists `"adapter-upstream": false` in `flags`
+  (#3327).
+- The dispatcher, the cycle supervisor, the MCP server and the plugins' gate
+  take their ports from the adapter host only where it is installed. A
+  release that still builds the adapter installs no adapter host, so they
+  keep reading GitHub directly. An installed adapter host that cannot be
+  reached stops them with 78 and says why (#3327).
+- `tehas github check` and `tehas github writes` keep their names and exit
+  statuses; status 1 also says the adapter cannot run now. From 2.1
+  `tehas github writes` refuses with 1 and a reason in plain words, and its
+  name goes in 3.0 (`api/frozen-2.x.txt`) (#3327).
+- The release builds the static programs, the MCP server and the front, with
+  musl's C compiler: the MCP server reaches wasmtime, whose build compiles C,
+  and the release of v2.1.0-alpha.4 stopped there. The release gate now builds
+  what the release builds, with the same script on the same kind of runner, so
+  it can no longer pass a commit the release cannot build.
 
 ### Adopter action
 
@@ -472,6 +534,15 @@ None for a plugin that names no `tehas` need. A plugin that names one runs only 
 An instance whose `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line before 0.17 (for example `release:0.16`) must move it to `release:1.0`, or remove it to follow the line of `versions.env`. A pi-rukas before 0.17 has no `work-classic`, so every classic cycle on it is refused with 78. Run `tehas update` so the sandbox image is rebuilt on pi-rukas 1.0.
 
 None needed.
+
+Take out any `TEHAS_ADAPTER` line that holds a value and leave the setting unset: a line of any value, `on`, `off`, `1` and `0` among them, now stops every command with 78. Stop reading `tehas github writes`: from 2.1 it refuses with 1 and says why.
+
+None for a host that installs a release. A release built by hand, with
+`scripts/build-programs.sh`, needs musl-tools.
+An install from a checkout builds the MCP server static too, so it needs
+musl-tools as well: without musl-gcc, `install.sh` now stops before it
+builds, with one line that says to install musl-tools, and installs
+nothing. `bootstrap.sh` installs musl-tools.
 
 ## v2.0.1 (2026-12-03)
 
