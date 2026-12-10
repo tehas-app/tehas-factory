@@ -19,10 +19,8 @@
 #                                     sudo rule that run plugins for the
 #                                     instance of <user>; --repo is the
 #                                     instance's TEHAS_REPO, which the adapter
-#                                     host's unit carries; without it, the
-#                                     one the installed unit carries is
-#                                     kept, and an instance with none stops
-#                                     the run; --move first records that the
+#                                     host's unit carries, kept from it when
+#                                     not given; --move first records that the
 #                                     instance <id> moved to <path>
 #   sudo ./bootstrap.sh slice         the systemd slice the sandbox containers
 #                                     run in, its unit and the udev rule that
@@ -1422,7 +1420,7 @@ case "${1:-}" in
   clock) shift; do_clock "$@" ;;
   check) do_check ;;
   *)
-    sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac
