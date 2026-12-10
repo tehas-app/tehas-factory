@@ -1037,7 +1037,7 @@ mod tests {
         let tested = vars(&[(TEST_VAR, name)]);
         // Its selector, given a value, is refused naming the feature.
         let why = "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out";
-        let at = ("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443");
+        let at = ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443");
         assert!(building_setting(at.0));
         assert_eq!(refuse_building(&vars(&[at])), Err(why.to_string()));
         assert_eq!(
@@ -1136,7 +1136,7 @@ mod tests {
 
     #[test]
     fn every_line_of_a_reserved_adapter_setting_in_a_file_is_found() {
-        let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
+        let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='https://adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
         let upstream = [
             "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",

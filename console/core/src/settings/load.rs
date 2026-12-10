@@ -1555,6 +1555,8 @@ mod tests {
     }
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
+    /// A sha256 of the upstream's server key, as its pins hold it.
+    const SPKI: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
     fn plugins_line() -> String {
         format!("TEHAS_PLUGINS=floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@{PIN}")
@@ -1694,8 +1696,8 @@ mod tests {
     #[test]
     fn the_adapter_upstream_settings_stop_a_release_load_naming_their_feature() {
         for (name, value) in [
-            ("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443"),
-            ("TEHAS_ADAPTER_UPSTREAM_SPKI", "d6iRzK+9Y8kUY2zPp0a2rw=="),
+            ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443"),
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", SPKI),
             ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/u/tehas/adapter.crt"),
             (
                 "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
@@ -1724,7 +1726,7 @@ mod tests {
         let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
         let got = load(
             &mut vars,
-            &mut Fake::with(&["TEHAS_ADAPTER_UPSTREAM=adapter.example.org:8443"]),
+            &mut Fake::with(&["TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443"]),
             "1000",
         );
         assert_eq!(
@@ -1743,13 +1745,14 @@ mod tests {
     fn the_adapter_upstream_settings_load_where_a_test_turns_the_feature_on() {
         let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream")]);
         let mut host = Fake::with(&[
-            "TEHAS_ADAPTER_UPSTREAM=adapter.example.org:8443",
+            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443",
+            &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}"),
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd",
         ]);
         assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
         assert_eq!(
             vars.text("TEHAS_ADAPTER_UPSTREAM"),
-            "adapter.example.org:8443"
+            "https://adapter.example.org:8443"
         );
     }
 

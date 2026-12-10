@@ -1314,9 +1314,12 @@ mod tests {
             TABLE.iter().any(|s| s.name == row),
             "the origins family row holds the prefix plus the family end"
         );
-        takes("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443");
+        takes("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443");
         refuses("TEHAS_ADAPTER_UPSTREAM", "two words", "expected one word");
-        takes("TEHAS_ADAPTER_UPSTREAM_SPKI", "d6iRzK+9Y8kUY2zPp0a2rw==");
+        takes(
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        );
         refuses(
             "TEHAS_ADAPTER_UPSTREAM_SPKI",
             "two words",
