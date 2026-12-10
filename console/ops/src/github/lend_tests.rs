@@ -1,7 +1,9 @@
 //! The laws of the lender over the app's mint (10.4), beside it.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tehas_adapter_api::site::Lender;
 
@@ -30,6 +32,19 @@ fn minting(answers: Vec<Option<String>>) -> (Minted, Arc<Mutex<Vec<String>>>, Ar
         }),
     );
     (minted, asked, n)
+}
+
+/// A clock `offset` seconds past the real one, for a lender to read.
+fn clocked(offset: &Arc<AtomicI64>) -> super::Clock {
+    let offset = offset.clone();
+    Box::new(move || time::now() + offset.load(Ordering::SeqCst))
+}
+
+/// `minting` on a clock `offset` seconds past the real one.
+fn minting_at(answers: Vec<Option<String>>, offset: &Arc<AtomicI64>) -> (Minted, Arc<AtomicU32>) {
+    let (mut minted, _, count) = minting(answers);
+    minted.now = clocked(offset);
+    (minted, count)
 }
 
 fn count_up(c: &AtomicU32) {
@@ -75,21 +90,105 @@ fn a_lent_token_is_kept_while_it_has_ten_minutes_left_and_minted_anew_after() {
 }
 
 /// A mint that fails, or answers no token or one already expired, lends
-/// nothing, and the next lend mints again.
+/// nothing, and a lend after the failure's minute mints again.
 #[test]
 fn a_mint_that_gives_no_token_lends_nothing() {
-    let (minted, _, count) = minting(vec![
-        None,
-        Some(r#"{"message":"Bad credentials"}"#.to_string()),
-        answer("ghs_old", -5),
-        Some("not json".to_string()),
-        answer("ghs_ok", 3600),
-    ]);
+    let offset = Arc::new(AtomicI64::new(0));
+    let (minted, count) = minting_at(
+        vec![
+            None,
+            Some(r#"{"message":"Bad credentials"}"#.to_string()),
+            answer("ghs_old", -5),
+            Some("not json".to_string()),
+            answer("ghs_ok", 3600),
+        ],
+        &offset,
+    );
     for _ in 0..4 {
         assert!(minted.lend().is_none());
+        offset.fetch_add(60, Ordering::SeqCst);
     }
     assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_ok");
     assert_eq!(count.load(Ordering::Relaxed), 5);
+}
+
+/// A failed mint is remembered for a minute: a lend inside it lends
+/// nothing and asks no mint, so a host that cannot reach GitHub, or an
+/// app not installed, costs a port call no round trip and says its
+/// reason once.
+#[test]
+fn a_failed_mint_is_not_asked_again_inside_its_minute() {
+    for failed in [None, Some(r#"{"message":"Bad credentials"}"#.to_string())] {
+        let offset = Arc::new(AtomicI64::new(0));
+        let (minted, count) = minting_at(vec![failed.clone(), answer("ghs_ok", 3600)], &offset);
+        assert!(minted.lend().is_none(), "{failed:?}");
+        assert!(minted.lend().is_none(), "{failed:?}");
+        offset.store(59, Ordering::SeqCst);
+        assert!(minted.lend().is_none(), "{failed:?}");
+        assert_eq!(count.load(Ordering::Relaxed), 1, "{failed:?}");
+    }
+}
+
+/// Once the failure's minute has passed, a lend mints again, and a token
+/// it gives is lent.
+#[test]
+fn a_failed_mint_is_asked_again_once_its_minute_has_passed() {
+    let offset = Arc::new(AtomicI64::new(0));
+    let (minted, count) = minting_at(vec![None, None, answer("ghs_ok", 3600)], &offset);
+    assert!(minted.lend().is_none());
+    offset.store(60, Ordering::SeqCst);
+    assert!(minted.lend().is_none());
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    offset.store(119, Ordering::SeqCst);
+    assert!(minted.lend().is_none());
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    offset.store(120, Ordering::SeqCst);
+    assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_ok");
+    assert_eq!(count.load(Ordering::Relaxed), 3);
+}
+
+/// No lend waits on another's mint: while one lend mints for 2 s, a lend
+/// that finds the kept token fresh is lent it at once. The mint puts the
+/// clock back, so the token it was asked to replace is fresh again for
+/// the second lend.
+#[test]
+fn a_slow_mint_does_not_hold_up_a_lend_of_the_kept_token() {
+    let offset = Arc::new(AtomicI64::new(0));
+    let (started, began) = mpsc::channel();
+    let started = Mutex::new(started);
+    let calls = AtomicU32::new(0);
+    let back = offset.clone();
+    let narrowing = Narrowing::of("acme/widget", Caller::AdapterRead, false).unwrap();
+    let mut minted = Minted::new(
+        narrowing,
+        Box::new(move |_: &Narrowing| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return answer("ghs_a", 3600).map(String::into_bytes);
+            }
+            back.store(0, Ordering::SeqCst);
+            started.lock().unwrap().send(()).unwrap();
+            thread::sleep(Duration::from_secs(2));
+            answer("ghs_b", 3600).map(String::into_bytes)
+        }),
+    );
+    minted.now = clocked(&offset);
+    let minted = Arc::new(minted);
+    assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_a");
+    offset.store(3600, Ordering::SeqCst);
+    let slow = {
+        let minted = minted.clone();
+        thread::spawn(move || minted.lend())
+    };
+    began
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the slow mint began");
+    let at = Instant::now();
+    let lent = minted.lend();
+    let took = at.elapsed();
+    assert_eq!(lent.unwrap().secret.expose(), "ghs_a");
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(slow.join().unwrap().unwrap().secret.expose(), "ghs_b");
+    assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_b");
 }
 
 /// A lender with no settings to mint from is none: the program then

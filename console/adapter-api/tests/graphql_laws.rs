@@ -890,6 +890,43 @@ fn a_graphql_route_whose_cap_cannot_hold_its_text_never_begins() {
     g.request(post(&named("TicketExtras"))).unwrap();
 }
 
+/// The cap holds the body the host sends, its variables filled: a route
+/// whose cap holds the text with an empty object begins, but the filled
+/// body past it is refused before its first byte, and one sized to the
+/// filled body sends.
+#[test]
+fn a_filled_body_past_its_routes_cap_sends_nothing() {
+    let bare =
+        serde_json::json!({"query": EXTRAS, "operationName": "TicketExtras", "variables": {}})
+            .to_string()
+            .len() as u32;
+    let full = serde_json::json!({
+        "query": EXTRAS,
+        "operationName": "TicketExtras",
+        "variables": {"owner": "acme", "name": "widgets", "number": 7},
+    })
+    .to_string()
+    .len() as u32;
+    for cap in [bare, full - 1] {
+        let mut g = gate();
+        let mut tight = extras();
+        tight.body = Some(cap);
+        g.begin(call(vec![tight], 0), soon(), None).unwrap();
+        assert_eq!(
+            refused(g.request(post(&named("TicketExtras")))),
+            Rule::Body,
+            "{cap}"
+        );
+        nothing_sent(&g, Rule::Body);
+    }
+    let mut g = gate();
+    let mut fits = extras();
+    fits.body = Some(full);
+    g.begin(call(vec![fits], 0), soon(), None).unwrap();
+    g.request(post(&named("TicketExtras"))).unwrap();
+    assert_eq!(g.wire().seen[0].len(), full as usize);
+}
+
 /// The adapter's body names its operation and gives `variables`, an empty
 /// object: a body that leaves `variables` out, or gives it as anything
 /// but an object, is refused before its first byte, and so is any

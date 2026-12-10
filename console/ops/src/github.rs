@@ -2526,6 +2526,40 @@ mod tests {
         assert_eq!(f.count(ROUTE), callers.len());
     }
 
+    /// A lender made of full settings mints the adapter's reads on
+    /// TEHAS_REPO, from the installation kept under TEHAS_HOME, and lends
+    /// the token GitHub gave.
+    #[test]
+    fn a_lender_of_full_settings_mints_the_adapter_reads_and_lends_the_token() {
+        let d = dir("lender-full");
+        let app = app_of(&d);
+        let kept = Home::new(d.path()).token_dir(TokenDir::App);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("installation"), "acme 77\n").unwrap();
+        let home = d.path().display().to_string();
+        let key = app.key.display().to_string();
+        let settings = move |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_GITHUB_APP_ID" => Some("5".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            _ => None,
+        };
+        let f = fake(&[MINTED]);
+        let lent = against(&f, || {
+            lender_with(&settings, Caller::AdapterRead)
+                .expect("a lender")
+                .lend()
+        });
+        assert_eq!(lent.expect("a token").secret.expose(), "ghs_new");
+        assert_eq!(
+            f.sent("POST /app/installations/77/access_tokens"),
+            [
+                r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#
+            ]
+        );
+    }
+
     #[test]
     fn the_release_mint_looks_up_its_own_owner_in_its_own_directory() {
         let d = dir("mint-release");
