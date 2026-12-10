@@ -3,8 +3,10 @@
 //! own and is abandoned at its deadline. The run then goes on, or ends on
 //! its own limits. An abandoned call holds its run's slot until it ends,
 //! so the cap on runs at once bounds them too, and a run has at most
-//! `CALLS` of them.
+//! `CALLS` of them. The call's thread knows its deadline ([`until`]), so
+//! a port it runs changes nothing once the call has answered `timeout`.
 
+use std::cell::Cell;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
@@ -25,6 +27,16 @@ pub const MODEL_CALL: Duration = Duration::from_secs(300);
 /// abandoned at their deadline. With the run's slot they hold, the
 /// operator has at most `RUNS` times as many.
 pub const CALLS: usize = 4;
+
+thread_local! {
+    static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The deadline of the call this thread runs for [`call`], past which the
+/// call has answered `timeout` or soon will. None outside such a call.
+pub(crate) fn until() -> Option<Instant> {
+    UNTIL.with(Cell::get)
+}
 
 /// A call's own deadline, cut to what is left of the run.
 pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration {
@@ -55,9 +67,12 @@ pub(crate) fn call<R: Send + 'static>(
     }
     let held = slot.clone();
     let (tx, rx) = mpsc::sync_channel(1);
+    // Taken before the wait starts, so it is never later than the answer.
+    let until = Instant::now().checked_add(limit);
     thread::Builder::new()
         .name("tehas-host-call".into())
         .spawn(move || {
+            UNTIL.with(|u| u.set(until));
             let answer = call();
             // Before the answer, so a call that answered holds no place.
             drop(held);
@@ -203,6 +218,18 @@ mod tests {
         let answer: Result<(), Error> =
             call(FS_CALL, &held(&slots), || Err(Error::Missing("x".into())));
         assert!(matches!(answer, Err(Error::Missing(_))), "{answer:?}");
+    }
+
+    #[test]
+    fn a_call_knows_its_deadline_and_no_other_thread_does() {
+        assert_eq!(until(), None);
+        let slots = Slots::new(1);
+        let start = Instant::now();
+        let seen = call(FS_CALL, &held(&slots), || Ok(until()))
+            .expect("an answer")
+            .expect("the call's deadline");
+        assert!(seen >= start + FS_CALL && seen <= Instant::now() + FS_CALL);
+        assert_eq!(until(), None);
     }
 
     #[test]

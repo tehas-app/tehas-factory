@@ -17,7 +17,10 @@
 //! for a write over its cap, and `budget` for a read past the run's read
 //! pool. The fakes hold no `/state` bounds; here a write past a `/state`
 //! bound of bytes, entries or depth answers `too-large`, and one the
-//! operator cannot count `/state` for answers `unavailable`.
+//! operator cannot count `/state` for answers `unavailable`. A write or
+//! remove answers `timeout` when another run holds `/state` past the
+//! call's deadline, or when the deadline passes before a step that
+//! changes the disk: past it the call changes nothing, under any root.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -35,7 +38,7 @@ use tehas_plugin_api::port::Fs;
 
 use tehas_core::lock::Held;
 
-use crate::deadline::FS_CALL;
+use crate::deadline::{self, FS_CALL};
 
 /// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
 /// It is one file's cap only; the total of `/state` is its own bound,
@@ -46,7 +49,7 @@ pub const WRITE_CAP: usize = 256 << 20;
 /// What one plugin's `/state` holds in all (part 1.4): 256 MiB. A write
 /// past it answers `too-large` before the disk is touched, which fails
 /// the call, not the run. Writes that race take turns at it (see
-/// [`Fs::write`]).
+/// [`Files::lock_state`]).
 const STATE_TOTAL: usize = 256 << 20;
 
 /// The deepest a file or directory may sit below `/state`: 64 levels.
@@ -156,8 +159,9 @@ pub struct Files {
     /// The entries `/state` holds in all: [`STATE_ENTRIES_MAX`],
     /// lowered for a law.
     state_entries: usize,
-    /// How long a write or remove of `/state` waits for another run's:
-    /// [`FS_CALL`], the deadline of the call, lowered for a law.
+    /// How long a write or remove of `/state` waits for another run's at
+    /// most: [`FS_CALL`], lowered for a law. The call's own deadline ends
+    /// the wait sooner when it comes first.
     lock_wait: Duration,
 }
 
@@ -213,25 +217,43 @@ impl Files {
     /// directories and takes them back again as one step. With `make`,
     /// a `/state` not there yet is made to lock it, and the answer says
     /// whether this call made it; without, a `/state` not there is None.
-    /// The wait ends at [`FS_CALL`], when the call has answered `timeout`
-    /// already. A lock of a `/state` another run took away while this one
-    /// waited is let go and taken again.
+    /// The wait ends at [`FS_CALL`] or at the call's deadline
+    /// ([`deadline::until`]), the earlier, and a lock taken past the
+    /// deadline answers `timeout` too. A lock of a `/state` another run
+    /// took away while this one waited is let go and taken again. A
+    /// `/state` that is a link answers `unavailable`. An empty `/state`
+    /// this call made and could not lock goes again, if it is still the
+    /// one it made.
     fn lock_state(&self, path: &RunPath, make: bool) -> Result<Option<(Held, bool)>, Error> {
         let Some(state) = self.roots.state.as_deref() else {
             return Ok(None);
         };
         let start = Instant::now();
-        loop {
+        let wait = deadline::until().map_or(self.lock_wait, |until| {
+            self.lock_wait.min(until.saturating_duration_since(start))
+        });
+        let mut mine = None;
+        let mut take = || loop {
             let mut made = false;
             if make {
                 if let Some(up) = state.parent() {
+                    in_time(path)?;
                     fs::create_dir_all(up).map_err(unavailable(path))?;
                 }
+                in_time(path)?;
                 match fs::create_dir(state) {
-                    Ok(()) => made = true,
+                    Ok(()) => {
+                        made = true;
+                        mine = fs::symlink_metadata(state).ok().map(|m| (m.dev(), m.ino()));
+                    }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(unavailable(path)(e)),
                 }
+            }
+            if fs::symlink_metadata(state).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(Error::Unavailable(format!(
+                    "{path}: /state is a link, not a directory"
+                )));
             }
             let mut file = match fs::File::open(state) {
                 Ok(file) => Some(file),
@@ -248,9 +270,10 @@ impl Files {
                         if same {
                             return Ok(Some((held, made)));
                         }
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                     Err((fs::TryLockError::WouldBlock, open)) => {
-                        if start.elapsed() < self.lock_wait {
+                        if start.elapsed() < wait {
                             std::thread::sleep(Duration::from_millis(1));
                             file = Some(open);
                         }
@@ -258,13 +281,23 @@ impl Files {
                     Err((fs::TryLockError::Error(e), _)) => return Err(unavailable(path)(e)),
                 }
             }
-            if start.elapsed() >= self.lock_wait {
+            if start.elapsed() >= wait {
                 return Err(Error::Timeout(format!(
                     "{path}: another run held /state past the call's deadline of {} ms",
-                    self.lock_wait.as_millis()
+                    wait.as_millis()
                 )));
             }
+        };
+        let taken = take().and_then(|taken| match taken {
+            Some(_) => in_time(path).map(|()| taken),
+            None => Ok(None),
+        });
+        if let (Err(_), Some(id)) = (&taken, mine) {
+            if fs::symlink_metadata(state).is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == id) {
+                let _ = fs::remove_dir(state);
+            }
         }
+        taken
     }
 
     /// The file or directory `path` names on the operator's disk, under
@@ -378,17 +411,22 @@ impl Files {
     /// A parent that holds something, or that the operator cannot take
     /// away, stops the walk with the file already gone; `/state` and
     /// what is above it are never removed.
-    fn prune_empty_parents(&self, disk: &Path) {
+    fn prune_empty_parents(&self, path: &RunPath, disk: &Path) -> Result<(), Error> {
         let Some(state) = self.roots.state.as_deref() else {
-            return;
+            return Ok(());
         };
         let mut parent = disk.parent();
         while let Some(dir) = parent {
-            if dir == state || !dir.starts_with(state) || fs::remove_dir(dir).is_err() {
+            if dir == state || !dir.starts_with(state) {
+                break;
+            }
+            in_time(path)?;
+            if fs::remove_dir(dir).is_err() {
                 break;
             }
             parent = dir.parent();
         }
+        Ok(())
     }
 
     /// The write of [`Fs::write`] past its pure checks, with the lock of
@@ -459,17 +497,21 @@ impl Files {
             _ => None,
         };
         let made = not_made(disk.parent(), floor);
-        let wrote = disk
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&disk, data));
+        let wrote = in_time(path)
+            .and_then(|()| {
+                disk.parent()
+                    .map_or(Ok(()), fs::create_dir_all)
+                    .map_err(unavailable(path))
+            })
+            .and_then(|()| in_time(path))
+            .and_then(|()| fs::write(&disk, data).map_err(unavailable(path)));
         if let Err(e) = wrote {
             for dir in made.iter().filter(|d| fs::symlink_metadata(d).is_ok()) {
-                if fs::remove_dir(dir).is_err() {
+                if in_time(path).is_err() || fs::remove_dir(dir).is_err() {
                     break;
                 }
             }
-            return Err(unavailable(path)(e));
+            return Err(e);
         }
         Ok(())
     }
@@ -577,7 +619,9 @@ impl Fs for Files {
         };
         let wrote = self.write_locked(path, data);
         if let (Err(_), Some((_, true)), Some(state)) = (&wrote, &lock, &self.roots.state) {
-            let _ = fs::remove_dir(state);
+            if in_time(path).is_ok() {
+                let _ = fs::remove_dir(state);
+            }
         }
         drop(lock);
         wrote
@@ -601,6 +645,7 @@ impl Fs for Files {
             Some(Kind::Dir) => Err(refused(format!("{path} is a directory"))),
             Some(_) => {
                 let disk = self.disk(path).expect("there is something to remove");
+                in_time(path)?;
                 fs::remove_file(&disk).map_err(unavailable(path))?;
                 // A file of `/state` goes with the directories it was
                 // the last to keep: the world has no rmdir, so the
@@ -608,7 +653,7 @@ impl Fs for Files {
                 // be counted against the entry bound for good. A
                 // remove of a directory by name stays refused.
                 if matches!(path.root(), Root::State(_)) {
-                    self.prune_empty_parents(&disk);
+                    self.prune_empty_parents(path, &disk)?;
                 }
                 Ok(())
             }
@@ -744,6 +789,17 @@ fn issue_number(part: &str) -> Option<u32> {
         return None;
     }
     part.parse().ok()
+}
+
+/// `timeout` once the deadline of the call this thread runs has passed
+/// ([`deadline::until`]): the step after it would land after the answer.
+fn in_time(path: &RunPath) -> Result<(), Error> {
+    match deadline::until() {
+        Some(until) if Instant::now() >= until => Err(Error::Timeout(format!(
+            "{path}: the call is past its deadline"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The error of a disk that failed the operator's own work.
@@ -1632,8 +1688,11 @@ mod tests {
             ..Roots::new(keep.path().join("once/out"))
         };
         let files = port(roots);
-        files.prune_empty_parents(&state);
-        files.prune_empty_parents(&top.join("plugins/p1/other"));
+        let file = path("/state/other");
+        files.prune_empty_parents(&file, &state).expect("in time");
+        files
+            .prune_empty_parents(&file, &top.join("plugins/p1/other"))
+            .expect("in time");
         assert!(
             top.join("plugins/p1").is_dir() && top.join("plugins").is_dir(),
             "the prune went above /state"
@@ -1885,5 +1944,109 @@ mod tests {
             .write(&path("/state/a/f"), b"1".to_vec())
             .expect("the lock let go");
         files.remove(&path("/state/kept")).expect("the lock let go");
+    }
+
+    /// A call as `Run::call` makes it, its deadline cut to a run that
+    /// ends at `end`.
+    fn run_call(
+        end: Instant,
+        slot: &std::sync::Arc<crate::slots::Slot>,
+        call: impl FnOnce() -> Result<(), Error> + Send + 'static,
+    ) -> Result<(), Error> {
+        let limit = crate::deadline::within_run(FS_CALL, end, Instant::now());
+        crate::deadline::call(limit, slot, call)
+    }
+
+    #[test]
+    fn a_state_call_cut_by_its_run_never_lands_after_its_timeout() {
+        let (keep, _top, state) = plugin_state();
+        fs::create_dir_all(&state).expect("the state");
+        let roots = |run: &str| Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join(format!("{run}/out")))
+        };
+        let slots = crate::slots::Slots::new(2);
+        let slot = std::sync::Arc::new(slots.take().expect("a slot"));
+        let other = fs::File::open(&state).expect("the state, as another run opens it");
+        other.lock().expect("another run's lock");
+        let end = Instant::now() + Duration::from_millis(200);
+        for (name, data) in [("late", "old"), ("x", "old")] {
+            let mut files = port(roots("dead"));
+            let file = path(&format!("/state/{name}"));
+            let answer = run_call(end, &slot, move || files.write(&file, data.into()));
+            assert!(matches!(&answer, Err(Error::Timeout(_))), "{answer:?}");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        other.unlock().expect("the other run is done");
+        let later = std::sync::Arc::new(slots.take().expect("a second slot"));
+        let mut files = port(roots("later"));
+        run_call(Instant::now() + FS_CALL, &later, move || {
+            files.write(&path("/state/x"), b"new".to_vec())
+        })
+        .expect("the later run's write");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            !state.join("late").exists(),
+            "a write that answered timeout landed"
+        );
+        assert_eq!(
+            fs::read(state.join("x")).expect("the later run's file"),
+            b"new",
+            "a write that answered timeout overwrote one answered Ok"
+        );
+    }
+
+    #[test]
+    fn an_out_write_past_its_cut_deadline_never_lands() {
+        let (_keep, roots) = world();
+        let out = roots.out.clone();
+        let slots = crate::slots::Slots::new(1);
+        let slot = std::sync::Arc::new(slots.take().expect("a slot"));
+        for name in ["late", "d/late"] {
+            let mut files = port(roots.clone());
+            let file = path(&format!("/out/{name}"));
+            let end = Instant::now() + Duration::from_millis(100);
+            // The write is held up past its deadline before it reaches
+            // the disk.
+            let answer = run_call(end, &slot, move || {
+                std::thread::sleep(Duration::from_millis(300));
+                files.write(&file, b"1".to_vec())
+            });
+            assert!(matches!(&answer, Err(Error::Timeout(_))), "{answer:?}");
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(
+            names(&out).is_empty(),
+            "a write that answered timeout landed: {:?}",
+            names(&out)
+        );
+    }
+
+    #[test]
+    fn a_state_that_is_a_link_answers_unavailable_at_once() {
+        let (keep, top, state) = plugin_state();
+        let real = top.join("plugins/p1/real");
+        fs::create_dir_all(&real).expect("the link's target");
+        fs::write(real.join("kept"), b"1").expect("a file behind the link");
+        std::os::unix::fs::symlink(&real, &state).expect("/state as a link");
+        let mut files = port(Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        });
+        let start = Instant::now();
+        let wrote = files.write(&path("/state/a"), b"1".to_vec());
+        assert!(matches!(&wrote, Err(Error::Unavailable(_))), "{wrote:?}");
+        let removed = files.remove(&path("/state/kept"));
+        assert!(
+            matches!(&removed, Err(Error::Unavailable(_))),
+            "{removed:?}"
+        );
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(1), "the calls took {took:?}");
+        assert!(!real.join("a").exists(), "the write went through the link");
+        assert!(
+            real.join("kept").exists(),
+            "the remove went through the link"
+        );
     }
 }
