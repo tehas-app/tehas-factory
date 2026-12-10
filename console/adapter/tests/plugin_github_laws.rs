@@ -505,9 +505,15 @@ impl<'a> Score<'a> {
         self.line(name, "not run", why, from);
     }
 
-    /// A sample: its answer through the socket against the sample's.
-    fn sample<T: PartialEq + std::fmt::Debug>(&mut self, name: &str, got: Got<T>, want: &Got<T>) {
+    /// A sample: the answer of its call through the socket against the sample's.
+    fn sample<T: PartialEq + std::fmt::Debug>(
+        &mut self,
+        name: &str,
+        run: impl FnOnce() -> Got<T>,
+        want: &Got<T>,
+    ) {
         let from = self.host.asked();
+        let got = run();
         if got == *want {
             self.line(name, "pass", "", from);
         } else {
@@ -1558,10 +1564,11 @@ fn samples_blueprints_search() {
         .enumerate()
     {
         instance(&host, None);
-        let got = host
-            .site
-            .blueprints(&x.actor, C)
-            .and_then(|mut h| h.search(&x.words, x.within, x.open, n32(x.first)));
+        let got = || {
+            host.site
+                .blueprints(&x.actor, C)
+                .and_then(|mut h| h.search(&x.words, x.within, x.open, n32(x.first)))
+        };
         score.sample(&format!("{i} {}", x.words), got, &x.answer);
     }
     score.end();
@@ -1585,10 +1592,11 @@ fn samples_board_open_changes() {
         .enumerate()
     {
         instance(&host, None);
-        let got = host
-            .site
-            .board(&x.actor, C)
-            .and_then(|mut h| h.open_changes(&x.ask, b(x.bound)));
+        let got = || {
+            host.site
+                .board(&x.actor, C)
+                .and_then(|mut h| h.open_changes(&x.ask, b(x.bound)))
+        };
         score.sample(&format!("{i} {}", x.state), got, &x.answer);
     }
     score.end();
@@ -1612,10 +1620,11 @@ fn samples_code_host_activity() {
         .enumerate()
     {
         instance(&host, Some(&x.project));
-        let got = host
-            .site
-            .code_host(&x.actor, C)
-            .and_then(|mut h| h.activity(cn(x.no), x.window));
+        let got = || {
+            host.site
+                .code_host(&x.actor, C)
+                .and_then(|mut h| h.activity(cn(x.no), x.window))
+        };
         score.sample(&format!("{i} {} {}", x.project, x.no), got, &x.answer);
     }
     score.end();
@@ -1638,10 +1647,11 @@ fn samples_code_host_branch() {
         .enumerate()
     {
         instance(&host, Some(&x.project));
-        let got = host
-            .site
-            .code_host(&x.actor, C)
-            .and_then(|mut h| h.branch(&branch(&x.branch)));
+        let got = || {
+            host.site
+                .code_host(&x.actor, C)
+                .and_then(|mut h| h.branch(&branch(&x.branch)))
+        };
         score.sample(&format!("{i} {} {}", x.project, x.branch), got, &x.answer);
     }
     score.end();
@@ -1665,10 +1675,11 @@ fn samples_code_host_changes() {
         .enumerate()
     {
         instance(&host, Some(&x.project));
-        let got = host
-            .site
-            .code_host(&x.actor, C)
-            .and_then(|mut h| h.changes(&x.filter, b(x.bound)));
+        let got = || {
+            host.site
+                .code_host(&x.actor, C)
+                .and_then(|mut h| h.changes(&x.filter, b(x.bound)))
+        };
         score.sample(&format!("{i} {}", x.project), got, &x.answer);
     }
     score.end();
@@ -1692,10 +1703,11 @@ fn samples_code_host_checks() {
         .enumerate()
     {
         instance(&host, Some(&x.project));
-        let got = host
-            .site
-            .code_host(&x.actor, C)
-            .and_then(|mut h| h.checks(&x.at, x.name.as_deref()));
+        let got = || {
+            host.site
+                .code_host(&x.actor, C)
+                .and_then(|mut h| h.checks(&x.at, x.name.as_deref()))
+        };
         score.sample(&format!("{i} {}", x.project), got, &x.answer);
     }
     score.end();
@@ -1717,7 +1729,7 @@ fn samples_code_host_facts() {
         .enumerate()
     {
         instance(&host, Some(&x.project));
-        let got = host.site.code_host(&x.actor, C).and_then(|mut h| h.facts());
+        let got = || host.site.code_host(&x.actor, C).and_then(|mut h| h.facts());
         score.sample(&format!("{i} {}", x.project), got, &x.answer);
     }
     score.end();
@@ -1741,10 +1753,11 @@ fn samples_tickets_history() {
         .enumerate()
     {
         instance(&host, None);
-        let got = host
-            .site
-            .tickets(&x.actor, C)
-            .and_then(|mut h| h.history(&x.ticket, x.window, x.only.as_deref()));
+        let got = || {
+            host.site
+                .tickets(&x.actor, C)
+                .and_then(|mut h| h.history(&x.ticket, x.window, x.only.as_deref()))
+        };
         score.sample(&format!("{i} {:?}", x.ticket), got, &x.answer);
     }
     score.end();
@@ -1766,11 +1779,13 @@ fn samples_tickets_labels() {
         .enumerate()
     {
         instance(&host, None);
-        let got = host.site.tickets(&x.actor, C).and_then(|mut h| {
-            h.several(std::slice::from_ref(&x.ticket))
-                .pop()
-                .map_or(Err(Outcome::NotFound), |(_, d)| d.map(|d| d.labels))
-        });
+        let got = || {
+            host.site.tickets(&x.actor, C).and_then(|mut h| {
+                h.several(std::slice::from_ref(&x.ticket))
+                    .pop()
+                    .map_or(Err(Outcome::NotFound), |(_, d)| d.map(|d| d.labels))
+            })
+        };
         score.sample(&format!("{i} {:?}", x.ticket), got, &x.answer);
     }
     score.end();
@@ -1792,10 +1807,12 @@ fn samples_tickets_marks() {
         .enumerate()
     {
         instance(&host, None);
-        let got = host.site.tickets(&x.actor, C).and_then(|mut h| {
-            h.ticket(&x.ticket, Depth::Cut { notes: 0 }, None)
-                .map(|t| t.digest.marks)
-        });
+        let got = || {
+            host.site.tickets(&x.actor, C).and_then(|mut h| {
+                h.ticket(&x.ticket, Depth::Cut { notes: 0 }, None)
+                    .map(|t| t.digest.marks)
+            })
+        };
         score.sample(&format!("{i} {:?}", x.ticket), got, &x.answer);
     }
     score.end();
