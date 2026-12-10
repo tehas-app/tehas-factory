@@ -260,10 +260,11 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   scope. With no relay on the page a call ends `no-relay`, and a
   relay that fails ends it `failed`; a call the element refuses (`malformed`,
   `too-large`, `too-many`, `busy`) gets `error` and no `end`. The element
-  and the schemas refuse, before the query, a path with `//`, a
-  percent-encoded dot, slash, backslash or percent, a fullwidth or look-alike
-  dot, slash or backslash or a byte order mark, raw or encoded, or an
-  overlong byte; the page's relay still decodes the path once and checks it
+  and the schemas refuse a path that holds, before the query, `//`;
+  `%2E`, `%2F`, `%5C` or `%25`; `%3B` or `%3F` right after a dot or dot dot
+  segment; `%C0` or `%C1`; or U+FF0E, U+FF0F, U+FF3C, U+2215, U+2024,
+  U+2025, U+FE52, U+FE68 or U+FEFF, raw or percent-encoded as UTF-8 (hex in
+  any case). Nothing else is promised: the page's relay still decodes the path once and checks it
   (#4518). A malformed `part` loads no view. The
   relay carries the framed version, and an annex answers one it does not
   serve with `reload`: the element then shows the person its own note,

@@ -800,10 +800,10 @@ boundary.
     or `locale` left out, or outside its grammar, is null. A `part` outside
     its grammar fails closed: null would say industry shows the view, so
     the element loads nothing and is `failed`, its note saying "This view
-    has no factory it may show." A change of `part` on a connected
-    element, from none to a factory too, loads the view again with nothing
-    of the scope before, as a new plugin does: `relay`, `driver` and the
-    output go. `protocol` is the channel's version, 1.
+    has no factory it may show." Once the element has been on a page, any
+    change of `part`, from none to a factory too and also while the
+    element is away, is another factory: `relay`, `driver` and the output
+    go, as for a new plugin, and the view loads again. `protocol` is the channel's version, 1.
     `framed` is the version of the frame's `/_v/<version>/` address, or
     null when `src` has no such path.
   - `output`: the last run (`run`, its id and time, or null) and its
@@ -852,11 +852,12 @@ boundary.
     is known. A path is relative to the annex's own API root, never an
     absolute address. The element refuses as `malformed` one off the
     schema's rule, which the schemas and the element hold alike: besides a
-    dot or dot dot segment (also with a `;` parameter), before the query no
-    `//`, no `%2e`, `%2f`, `%5c` or `%25` in either case, no fullwidth or
-    look-alike dot, slash or backslash and no byte order mark, raw or
-    percent-encoded, and no overlong `%C0` or `%C1`. An encoded slash in the
-    query is taken. The page's relay must still decode
+    dot or dot dot segment (also with a `;` parameter), it refuses one that
+    holds, before the query, `//`; `%2E`, `%2F`, `%5C` or `%25`; `%3B` or
+    `%3F` right after a dot or dot dot segment; `%C0` or `%C1`; or U+FF0E,
+    U+FF0F, U+FF3C, U+2215, U+2024, U+2025, U+FE52, U+FE68 or U+FEFF, raw
+    or percent-encoded as UTF-8, hex in any case. That list is all it
+    refuses beyond the pattern; an encoded slash in the query is taken. The page's relay must still decode
     the path once and refuse it when the decoded path holds a dot or dot
     dot segment (with a `;` parameter too), a backslash, a colon before the
     query, or a control character (tehas-app/tehas-factory#4518). The
@@ -885,8 +886,11 @@ boundary.
     element then leaves the frame as it is until the page sets `src`. The
     first `src` the page sets after the press, on the same origin, is the
     same plugin's: the element keeps `relay`, `driver` and the output. A
-    `src` on another origin, or a new `name` or `part` first, is another
-    plugin's, and leaving the page ends the allowance.
+    page that sets the same `src` again gets the frame built again at it,
+    which ends the hand-over too. A `src` on another origin, or a new
+    `name` or `part` first, is another plugin's, and leaving the page ends
+    the allowance. A page that called `preventDefault()` and never sets
+    `src` keeps the old frame and the allowance until one of those.
   - Each nonce is single use and revokes the one issued before it. A replay,
     a revoked nonce, one of another load or a press before `ready` is
     refused with `nonce`.
