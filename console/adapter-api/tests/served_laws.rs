@@ -340,9 +340,7 @@ fn a_value_that_is_no_text_is_refused_with_the_named_reason() {
     let bytes = OsStr::from_bytes(b"/run/\xff");
     let lossy = bytes.to_string_lossy().into_owned();
     let found = |name: &str| (name == SOCK_DIR).then(|| lossy.clone());
-    let down = operator::sock_dir(&found)
-        .err()
-        .expect("bytes that are no text are no directory");
+    let down = operator::sock_dir(&found).expect_err("bytes that are no text are no directory");
     assert!(
         down.why
             .contains(&format!("{SOCK_DIR} is not readable as text")),
