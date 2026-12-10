@@ -974,3 +974,57 @@ fn two_paths_equal_once_case_folded_refuse_the_package() {
         );
     }
 }
+
+#[test]
+fn two_roots_of_two_repositories_under_one_commit_refuse_the_package() {
+    let m = manifest(
+        "board",
+        &["product"],
+        &json!({"repo_id": "R_kgDOOther1"}).to_string(),
+    );
+    let board = root_files("board", &[(MANIFEST, &m)]);
+    let files = package_of(&[panel(b"app", b"# Guide\n"), board]);
+    let err = Package::read(ANNEX, TAG, RELEASE, &key(), &files)
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|e| e.contains("two repositories")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn records_of_two_repositories_under_one_commit_refuse_the_set() {
+    let package = read(&panel(b"app", b"# Guide\n"));
+    let mut a = answer_for!(&package);
+    let mut p = a[ANNEX]["plugins"][0].clone();
+    p["name"] = json!("board");
+    p["repo_id"] = json!("R_kgDOOther1");
+    a[ANNEX]["plugins"].as_array_mut().unwrap().push(p);
+    let err = Blessing::none()
+        .with_vouched(a.to_string().as_bytes())
+        .err()
+        .expect("refused");
+    assert!(err.contains("two repositories"), "{err}");
+}
+
+#[test]
+fn the_package_bounds_each_refuse_one_past_them() {
+    let over = |files: &[(String, Vec<u8>)]| {
+        Package::read(ANNEX, TAG, RELEASE, &key(), files)
+            .err()
+            .expect("refused")
+            .iter()
+            .any(|e| e.contains("holds over"))
+    };
+    let many = |n: usize| -> Vec<(String, Vec<u8>)> {
+        (0..n)
+            .map(|i| (format!("plugin/panel/dist/{i}.js"), Vec::new()))
+            .collect()
+    };
+    assert!(!over(&many(FILES_MAX)), "at the bound of files");
+    assert!(over(&many(FILES_MAX + 1)), "one file past the bound");
+    let big = |n: usize| vec![("plugin/panel/dist/big.js".to_string(), vec![0u8; n])];
+    assert!(!over(&big(BYTES_MAX)), "at the bound of bytes");
+    assert!(over(&big(BYTES_MAX + 1)), "one byte past the bound");
+}
