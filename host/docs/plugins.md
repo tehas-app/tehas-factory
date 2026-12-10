@@ -281,25 +281,46 @@ compiled by its builder runs on the kit. The gate serves the kit to a plugin
 with a 2.x view granted, and to a v1 plugin that asks for it.
 
 A view's files are served at two paths: their plain path, and the same
-path under `/_v/<version>/`, where the version is the first 16 hex digits
-of the commit the plugin is pinned at, the commit the view was made at. A
-navigation to a plain path of the view (a link, the menu, the address bar)
-is sent on with a redirect (303) to its path under the version, so the
-page's relative URLs (`app.js`, `./style.css`, `../img/a.png`) load the
-files of that version. A file under the installed version is served with
-`Cache-Control: private, max-age=31536000, immutable`, and a browser keeps
-it until the version changes. A page there is not kept (`private,
-no-store`), since its import map and its policy are made on each request.
-A path under any other version is 404 with the page "This version is
-gone", never the bytes of another version: a page left open across a
-plugin's update fails where it can be seen, and a reload gets the new
-version. The kit is served the same way at `/_kit/_v/<kit version>/`,
-where the kit's version is the first 16 hex digits of the sha256 of its
-`MANIFEST`, read on each request, so an update of tehas that changes the
-kit changes the import map's paths too. A root path such as `/app.js` is
-not versioned: it is served as it always was, with `private, no-store`,
-and loads again on every page. A plugin's author writes relative URLs to
-get the caching; no build step is needed. An ETag on a page is not given:
+path under `/_v/<version>/`, where the version is a digest of the view's
+contents, 16 lower-case hex digits. A refresh makes it when it puts a new
+view in place: the sha256 of one line `<path> NUL <sha256 of its bytes>`
+for each file the gate serves, sorted by path, its first 16 hex digits.
+It writes it in the view's `_tehas/version`, beside `_tehas/commit`, before
+the view's rename, so a refresh that changes any file changes the version,
+and one that leaves the same bytes keeps it. A view put in place by an
+earlier tehas has no version: it is served at its plain paths only, until
+the next refresh. A navigation to a plain path of the view (a link, the
+menu, the address bar) is sent on with a redirect (303) to its path under
+the version, so the page's relative URLs (`app.js`, `./style.css`,
+`../img/a.png`) load the files of that version. A page's own address, and
+so its `location.pathname`, starts `/_v/<version>/`: code that reads the
+path, a router or a link marked active, must allow for that prefix. A
+file under the installed version is served with `Cache-Control: private,
+max-age=31536000, immutable` and `Vary: Cookie`; whether a browser reuses
+it inside the sandboxed frame of a 2.x view, whose origin is opaque, has
+not yet been seen. A page there is `private, no-store`, since its import
+map and its policy are made on each request. The gate reads the version
+again after it opens the file, and answers 404 if a refresh put another
+view in place between the two. A fetch of a path under any other version
+is 404 with the page "This version is gone", never the bytes of another
+version. A navigation to one, a reload, the back button or a bookmark, is
+sent on (303) to the same path under the installed version, or to the
+plain path when none is installed. `/_v/<version>` without its last slash
+is sent on to `/_v/<version>/`. A view reaches the kit by a relative
+address (`./_kit/island.js`, `_kit/kit.css`); under a version that is
+`/_v/<version>/_kit/<file>`, which is sent on (303) to the kit at its
+version when the kit's `MANIFEST` lists the file, and 404 when it does
+not. Any other path under a version that starts `/_` is 404. The kit is
+served at `/_kit/_v/<kit version>/`, where the kit's version is the first
+16 hex digits of the sha256 of its `MANIFEST`, so an update of tehas that
+changes the kit changes the import map's paths too. The gate reads the
+`MANIFEST` once for each such request: the version must be that read's,
+and the file is served `immutable` only when its sha256 and size are the
+ones that read lists for it, and `private, no-store` otherwise, as while
+an update copies the kit in. A root path such as `/app.js` is not
+versioned: it is served as it always was, with `private, no-store`, and
+loads again on every page. A plugin's author writes relative URLs to have
+the files under the version; no build step is needed. An ETag on a page is not given:
 a page under `no-store` is not kept, so there is nothing to revalidate. Every answer of the
 gate, a page, a file, an error or a redirect, denies the camera, the
 microphone, geolocation, USB, payment and reading the clipboard. A page that
