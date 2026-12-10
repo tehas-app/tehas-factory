@@ -16,8 +16,14 @@ the container each run had, is gone ([What a run gets](#what-a-run-gets)).
 `plugins` has shipped, and a release holds it off. Its word is in
 `features`, `flags.plugins` is `false`, and its settings are public. A
 release refuses `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1` with exit 78 and says
-`TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. The other `TEHAS_PLUGIN*` settings are checked and inert: a malformed
-line stops every command with 78, and a good one does nothing.
+`TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. The feature's six own settings, `TEHAS_PLUGINS`,
+`TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+`TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`, are checked by their
+rules and against each other, and otherwise inert: a malformed line stops
+every command with 78, and a good one does nothing.
+`TEHAS_PLUGIN_ORIGINS_<NAME>` is not one of them: it belongs to
+`adapter-upstream`, which is still being built, and a line of it stops
+every command with 78.
 `tehas plugin` exits 78 too, except `tehas plugin check`. No release
 installs the gate or its unit, and no plugin is fetched on a host. There is
 no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
@@ -25,8 +31,9 @@ what has been seen working.
 
 What this means for you now:
 
-- There is nothing to turn on. A `TEHAS_PLUGIN*` line may stay in
-  `instance.env` if it is well formed; it does nothing yet.
+- There is nothing to turn on. A line of one of the six own settings
+  above may stay in `instance.env` if it is well formed; it does nothing
+  yet. Take out any `TEHAS_PLUGIN_ORIGINS_<NAME>` line.
 - A plugin's author can check a folder on any machine with
   `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
   its manifest, and its `dist/` by the rules that vet the code before it
