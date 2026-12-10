@@ -28,7 +28,8 @@
 - A file call starts no change to the disk past its deadline, under
   `/out`, `/work` and `/state` alike: a write or remove that answered
   `timeout` no longer lands later, except for the one step it had
-  already started. A `/state` that is a link answers `unavailable`.
+  already started. A write or remove under a `/state` that is a link
+  answers `unavailable`.
 
 ### Adopter action
 
