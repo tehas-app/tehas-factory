@@ -188,9 +188,11 @@ its sessions, so `terminate-user` does not end them; a reboot does. A set group
 ID file of the group `tehas-<id>` that it made while it was a member gives the
 group to whoever runs it, past both: root finds those with
 `find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print` and
-removes them. No program holds the group any more when
-`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
-prints nothing.
+removes them.
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status` names a program
+that it finds still holding the group; a run that prints nothing does not
+prove that none does, since a program that keeps starting a copy of itself can
+fall out of the glob.
 They do not reach the adapter host's sockets once the run has restarted the
 units: the units carry the login user's uid, they are written again for the
 new user and restarted if they run, and the adapter host closes a connection
@@ -211,10 +213,18 @@ the group
 (`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print`);
 check that
 `grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
-prints nothing; then `groupdel tehas-<id>`; and last remove the record
-`/etc/tehas/instances/<id>`. A freed group id is handed to the next group
-made, so a program or file still holding it would reach that instance's
-directories.
+prints nothing; if it prints anything, a file name or an error, end what it
+names and run the find and this check again. A run that prints nothing does
+not prove that no program holds the group, since a program that keeps starting
+a copy of itself can fall out of the glob, so keep the group `tehas-<id>`,
+with no members, instead of running `groupdel`: a group that stays is never
+handed to a new group, and its gid then reaches nothing once
+`/var/lib/tehas/<id>` is gone; and last remove the record
+`/etc/tehas/instances/<id>`. The id of an instance comes from its path, so
+with the group kept, bootstrap refuses a new instance at the same path. To use
+that path again, root removes the set group ID files of the group (the find
+above), reboots, then runs `groupdel tehas-<id>`, then bootstrap; or the user
+makes the instance at another path.
 
 ### `slice`
 
