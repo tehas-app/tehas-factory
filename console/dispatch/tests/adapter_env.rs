@@ -27,13 +27,15 @@ fn temp(name: &str) -> PathBuf {
 /// all set, so the start reaches the preflight, and the pairs the case
 /// adds, read whole whatever their bytes.
 fn poll(home: &Path, extra: &[(&str, OsString)]) -> (i32, String) {
+    let other = temp("home-other");
+    let instance = temp("instance");
     let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-dispatch"));
     c.arg("poll")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", temp("home-other"))
+        .env("HOME", &other)
         .env("TEHAS_HOME", home)
-        .env("TEHAS_INSTANCE_DIR", temp("instance"))
+        .env("TEHAS_INSTANCE_DIR", &instance)
         .env("TEHAS_MAX_CYCLES", "1")
         .env("TEHAS_REPO", "acme/widget")
         .env("TEHAS_ALLOWED_LABELERS", "alice")
@@ -42,6 +44,8 @@ fn poll(home: &Path, extra: &[(&str, OsString)]) -> (i32, String) {
         .env("TEHAS_BRANCH", "main")
         .envs(extra.iter().map(|(k, v)| (*k, v)));
     let out = c.output().expect("the program runs");
+    let _ = std::fs::remove_dir_all(&other);
+    let _ = std::fs::remove_dir_all(&instance);
     let err = String::from_utf8_lossy(&out.stderr).to_string();
     (out.status.code().unwrap_or(-1), err)
 }
