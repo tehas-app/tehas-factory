@@ -753,7 +753,12 @@ mod tests {
         let no = |n| BlueprintNo::new(n).unwrap();
         assert_eq!(links.blueprints_of(&seven), Err(unread.clone()), "outside");
         assert_eq!(links.ticket_of(no(7)), Err(unread.clone()), "outside");
-        desk.open(1, None, Some(Book::Rows(vec![(key.clone(), no(12))])));
+        desk.open(
+            1,
+            None,
+            Some(Book::Rows(vec![(key.clone(), no(12))])),
+            Stamp::default(),
+        );
         assert_eq!(links.blueprints_of(&key), Ok(vec![no(12)]));
         assert_eq!(links.blueprints_of(&seven), Ok(vec![]), "not by number");
         assert_eq!(links.ticket_of(no(12)), Ok(Some(key.clone())));
@@ -769,7 +774,7 @@ mod tests {
             Err(unread.clone()),
             "after the call"
         );
-        desk.open(2, None, None);
+        desk.open(2, None, None, Stamp::default());
         assert_eq!(
             links.blueprints_of(&key),
             Err(unread.clone()),
@@ -781,7 +786,7 @@ mod tests {
             "a call of none"
         );
         desk.close();
-        desk.open(3, None, Some(Book::SameItem));
+        desk.open(3, None, Some(Book::SameItem), Stamp::default());
         assert_eq!(links.blueprints_of(&seven), Ok(vec![no(7)]));
         assert_eq!(links.ticket_of(no(7)), Ok(Some(seven)));
         assert_eq!(links.blueprints_of(&key), Ok(vec![]));
