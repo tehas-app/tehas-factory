@@ -748,6 +748,31 @@ fn an_upstream_setting_that_is_no_utf8_stops_78() {
     }
 }
 
+/// The credentials' directory is read on the upstream path alone: one
+/// that is no UTF-8 leaves a direct host to start and serve as before,
+/// and stops a host with an upstream with 78, naming it.
+#[test]
+fn a_credentials_directory_that_is_no_utf8_stops_only_the_upstream_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::OsStr::from_bytes(b"/run/credentials/up\xffstream");
+    let (status, told, bound) = run_host(&[("CREDENTIALS_DIRECTORY", dir)]);
+    assert!(!told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert_eq!(status, None, "the direct host still serves: {told}");
+    assert!(
+        !bound.is_empty(),
+        "the direct host bound its sockets: {told}"
+    );
+    let pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (status, told, bound) = run_host(&[
+        ("TEHAS_ADAPTER_UPSTREAM", "https://upstream.test".as_ref()),
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", pin.as_ref()),
+        ("CREDENTIALS_DIRECTORY", dir),
+    ]);
+    assert_eq!(status, Some(78), "{told}");
+    assert!(told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert!(bound.is_empty(), "no socket is bound: {bound:?}");
+}
+
 #[test]
 fn a_host_without_a_rendered_login_uid_stops() {
     let run = temp();
