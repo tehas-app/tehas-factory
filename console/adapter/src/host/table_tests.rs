@@ -511,16 +511,19 @@ const LOCATORS: &str = include_str!("../../tests/fixtures/route-locators.json");
 /// route (10.3): a table whose rest or sink route takes an owner, a repo,
 /// or the repository's name from the adapter, puts a variable of another
 /// name in the repository's place, or writes another repository in its
-/// path, is refused when it is loaded. A label's name under the instance's
-/// own repository, the instance's own literal path and an object's name
-/// load.
+/// path, is refused when it is loaded; so is any path that finds a
+/// repository by its id, a path that finds an account the instance's owner
+/// is not, and a query key named for a repository or an account. A label's
+/// name under the instance's own repository, the instance's own literal
+/// path, its owner's account, the token's own repositories, a page's keys
+/// and an object's name load.
 #[test]
 fn a_rest_locator_from_the_adapter_is_refused_at_load() {
     let all = super::replay_tests::json(LOCATORS, tehas_core::call::store_failed);
     let repository = all["repository"].as_str().expect("a repository");
     assert_eq!(repository, REPO);
     let cases = all["cases"].as_array().expect("a list of cases");
-    assert_eq!(cases.len(), 13);
+    assert_eq!(cases.len(), 35);
     for c in cases {
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
