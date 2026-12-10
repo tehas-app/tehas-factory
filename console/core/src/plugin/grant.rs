@@ -92,13 +92,13 @@ pub fn check(word: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!(
             "{}: wants a value after the colon",
-            super::told(front, is_value(front))
+            super::shown(front, is_value(front))
         ));
     }
     if value.len() > VALUE_MAX && front != "clock" {
         return Err(format!(
             "{}: its value is over {VALUE_MAX} characters",
-            super::told(front, is_value(front))
+            super::shown(front, is_value(front))
         ));
     }
     match front {
@@ -114,7 +114,7 @@ pub fn check(word: &str) -> Result<(), String> {
         "live" if LIVE.contains(&value) => Ok(()),
         "live" => Err(format!(
             "live: {} is not one of {}",
-            super::told(value, is_value(value)),
+            super::shown(value, is_value(value)),
             LIVE.join(", ")
         )),
         // :219.
@@ -193,7 +193,7 @@ fn every(v: &str) -> Result<u32, String> {
     if unit.is_empty() {
         return Err(format!(
             "every: {} has no unit, and means every:{v}h",
-            super::told(v, true)
+            super::shown(v, true)
         ));
     }
     let per = match unit {
@@ -202,7 +202,7 @@ fn every(v: &str) -> Result<u32, String> {
         _ => {
             return Err(format!(
                 "every: the unit is m or h, not {}",
-                super::told(unit, false)
+                super::shown(unit, false)
             ))
         }
     };
@@ -240,7 +240,7 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(format!(
                     "clock: {} is not daily, a day of mon to sun or a range of them",
-                    super::told(item, false)
+                    super::shown(item, false)
                 ));
             };
             if item.contains('-') && a >= b {
@@ -264,7 +264,7 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
         let m = time(t).ok_or_else(|| {
             format!(
                 "clock: {} is not a time of 00:00 to 23:59",
-                super::told(t, is_hh_mm(t))
+                super::shown(t, is_hh_mm(t))
             )
         })?;
         if minutes.contains(&m) {

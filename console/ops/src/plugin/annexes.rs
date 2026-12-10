@@ -405,23 +405,55 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// A path or name read from the folder as a reason shows it, the way the
-/// package reader shows the paths it copies: cut to 64 characters and
-/// quoted, every character that does not print escaped, the zero width
-/// space and joiners [`hidden`] lets through among them. A name on disk is
-/// up to 255 bytes and a path 16 folders deep.
+/// The most characters a name read from the folder prints as between its
+/// quotes, its escapes and the mark of a cut counted: the package reader's
+/// bound in tehas-core.
+const SHOWN_MAX: usize = 48;
+
+/// A path or name read from the folder as a reason shows it, by the rule
+/// the package reader shows the paths it copies with: quoted, every
+/// character that does not print escaped, the zero width space and joiners
+/// [`hidden`] lets through among them, and cut so that at most
+/// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut. A
+/// name on disk is up to 255 bytes and a path 16 folders deep.
 fn quoted(text: &str) -> String {
-    let cut: String = text.chars().take(64).collect();
-    let mut out = String::from("\"");
-    for c in cut.escape_debug().to_string().chars() {
-        if hidden(c) || matches!(c, '\u{200b}'..='\u{200d}') {
-            out.extend(c.escape_unicode());
-        } else {
-            out.push(c);
-        }
+    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
+    let mut out = format!("\"{}", pieces.concat());
+    if over {
+        out.push('…');
     }
     out.push('"');
     out
+}
+
+/// The printed form of each of `chars` while they fit in `room`, and
+/// whether any is left out; when one is, they fit in `room - 1`, which
+/// leaves a place for the mark.
+fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
+    let mut pieces = Vec::new();
+    let mut n = 0;
+    for c in chars {
+        let p = printed(c);
+        n += p.chars().count();
+        pieces.push(p);
+        if n > room {
+            while n >= room {
+                n -= pieces.pop().map_or(0, |p| p.chars().count());
+            }
+            return (pieces, true);
+        }
+    }
+    (pieces, false)
+}
+
+/// One character as a reason prints it: escaped when it does not print,
+/// else as it is.
+fn printed(c: char) -> String {
+    if !c.is_ascii() && (hidden(c) || matches!(c, '\u{200b}'..='\u{200d}')) {
+        c.escape_unicode().to_string()
+    } else {
+        c.escape_debug().to_string()
+    }
 }
 
 /// One vouched annex's folder read, its package read under the tag's
@@ -578,5 +610,39 @@ impl Walk {
         self.bytes += bytes.len() as u64;
         self.read.push((format!("{PLUGINS}/{path}"), bytes));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hostile texts and how a refusal prints each between its quotes:
+    /// the same table the package reader in tehas-core holds against its
+    /// copy of the rule, so the two copies cannot drift unseen.
+    fn printed_cases() -> Vec<(String, String)> {
+        let n = |s: &str, k: usize| s.repeat(k);
+        vec![
+            ("dist/a.js".into(), "dist/a.js".into()),
+            ("x;actions[y]:ok".into(), "x;actions[y]:ok".into()),
+            ("a\u{1b}[2J\u{202e}b".into(), r"a\u{1b}[2J\u{202e}b".into()),
+            ("a\"b\\c".into(), r#"a\"b\\c"#.into()),
+            (n("a", 48), n("a", 48)),
+            (n("a", 49), format!("{}…", n("a", 47))),
+            (n("\u{1b}", 10), format!("{}…", n(r"\u{1b}", 7))),
+            (n("\u{202e}", 60), format!("{}…", n(r"\u{202e}", 5))),
+            (n("\u{10ffff}", 200), format!("{}…", n(r"\u{10ffff}", 4))),
+            (n("\u{200b}", 64), format!("{}…", n(r"\u{200b}", 5))),
+        ]
+    }
+
+    #[test]
+    fn a_copied_name_prints_as_the_package_reader_prints_it() {
+        let got: Vec<String> = printed_cases()
+            .into_iter()
+            .filter(|(t, want)| quoted(t) != format!("\"{want}\""))
+            .map(|(t, want)| format!("{} gives {}, not \"{want}\"", t.escape_debug(), quoted(&t)))
+            .collect();
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

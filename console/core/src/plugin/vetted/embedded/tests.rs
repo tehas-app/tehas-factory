@@ -1214,3 +1214,23 @@ fn a_malformed_index_line_prints_no_control_or_format_character() {
         assert!(why.contains(r"\u{1b}[2J\u{202e}"), "{why:?}");
     }
 }
+
+#[test]
+fn a_path_that_escapes_long_is_cut_by_its_printed_length() {
+    let mut got = Vec::new();
+    for (what, part) in [
+        ("200 U+10FFFF", "\u{10ffff}".repeat(200)),
+        ("64 zero width spaces", "\u{200b}".repeat(64)),
+    ] {
+        let index = format!("{}  dist/{part}\n{}", sha256_hex(b"x"), manifest_line());
+        let why = refusals(&indexed(&index, &[]));
+        match why.iter().find(|e| e.contains("the root lacks")) {
+            None => got.push(format!("{what}: no reason, of {why:?}")),
+            Some(e) if e.chars().count() >= 200 || !e.contains("…\"") => {
+                got.push(format!("{what}: {} characters, {e}", e.chars().count()))
+            }
+            Some(_) => {}
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}

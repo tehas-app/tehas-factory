@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_name, params, shown, told};
+use super::{is_action_id, is_name, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -398,8 +398,8 @@ impl Refusals {
 fn json_shown(json: String) -> String {
     match serde_json::from_str::<Value>(&json) {
         Ok(Value::String(s)) => shown(&s, false),
-        Ok(Value::Number(_) | Value::Bool(_) | Value::Null) => told(&json, true),
-        _ => told(&json, false),
+        Ok(Value::Number(_) | Value::Bool(_) | Value::Null) => shown(&json, true),
+        _ => shown(&json, false),
     }
 }
 
@@ -468,7 +468,7 @@ fn closed(m: &Map<String, Value>, known: &[&str], field: &str, out: &mut Refusal
     for key in m.keys().filter(|k| !known.contains(&k.as_str())) {
         out.say(format!(
             "{field}{}: no field of manifest version 2",
-            told(key, is_key(key))
+            shown(key, is_key(key))
         ));
     }
 }
@@ -827,7 +827,7 @@ pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
             if host != "github.com" {
                 return Err(format!(
                     "no address to build for the host {}",
-                    told(host, true)
+                    shown(host, true)
                 ));
             }
             format!("https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{file}")
@@ -980,7 +980,7 @@ fn read_at(
         if !known {
             out.say(format!(
                 "{}: no field of manifest version 2",
-                told(key, is_key(key))
+                shown(key, is_key(key))
             ));
         }
     }
@@ -1126,12 +1126,12 @@ fn read_at(
                 out.say(if part == ANNEX {
                     format!(
                         "requires.{}: not a part tehas knows: the word {ANNEX} is reserved for an embedded plugin's annex claim",
-                        told(part, is_key(part))
+                        shown(part, is_key(part))
                     )
                 } else {
                     format!(
                         "requires.{}: not a part tehas knows: tehas, industry or an annex name",
-                        told(part, is_key(part))
+                        shown(part, is_key(part))
                     )
                 });
             }
@@ -1184,7 +1184,7 @@ fn read_at(
                                 ));
                             }
                             for (key, v) in keys {
-                                let k = told(key, is_annex_name(key));
+                                let k = shown(key, is_annex_name(key));
                                 if !is_annex_name(key) {
                                     out.say(format!("requires.{ANNEX}.{k}: not an annex name"));
                                 } else if PARTS.contains(&key.as_str()) {
@@ -1271,12 +1271,14 @@ fn read_at(
                     continue;
                 };
                 if asks.iter().any(|a| a == word) {
-                    out.say(format!("asks: {} is asked twice", told(word, true)));
+                    out.say(format!("asks: {} is asked twice", shown(word, true)));
                     continue;
                 }
                 match grant::check(word) {
                     Ok(()) => asks.push(word.to_string()),
-                    Err(why) => out.say(format!("asks: {}: {why}", told(word, is_ask_shape(word)))),
+                    Err(why) => {
+                        out.say(format!("asks: {}: {why}", shown(word, is_ask_shape(word))))
+                    }
                 }
             }
         }
@@ -1461,7 +1463,7 @@ fn actions(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<Action> {
     }
     let mut got: Vec<Action> = Vec::new();
     for (id, v) in m {
-        let at = format!("actions[{}]", told(id, is_action_id(id)));
+        let at = format!("actions[{}]", shown(id, is_action_id(id)));
         if !is_action_id(id) {
             out.say(format!("{at}: expected 1 to 16 characters of a-z and -"));
             continue;
@@ -1554,7 +1556,7 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
             let Some(g) = found else {
                 let said = v
                     .as_str()
-                    .map_or_else(|| json_shown(v.to_string()), |n| told(n, is_action_id(n)));
+                    .map_or_else(|| json_shown(v.to_string()), |n| shown(n, is_action_id(n)));
                 out.say(format!(
                     "{at}.group {said}: no group of this plugin's groups"
                 ));
@@ -1590,7 +1592,7 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
         if let Some(g) = got.iter().find(|g| g.entry == entry) {
             out.say(format!(
                 "{at}: the entry {} is the view {}'s too",
-                told(&entry, true),
+                shown(&entry, true),
                 g.id
             ));
         }
@@ -1698,11 +1700,11 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
         match got.iter().map(|(_, p)| p).find(|p| &p.id == name) {
             None => out.say(format!(
                 "{at}.group {}: no group of this plugin's groups",
-                told(name, is_action_id(name))
+                shown(name, is_action_id(name))
             )),
             Some(p) if p.group.is_some() => out.say(format!(
                 "{at}.group {}: a group in a group holds no group, two levels at most",
-                told(name, is_action_id(name))
+                shown(name, is_action_id(name))
             )),
             Some(p) if p.area != g.area => out.say(format!(
                 "{at}.area {}: the group {} is in {}",
@@ -1733,15 +1735,15 @@ fn skills(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<String> {
             continue;
         };
         if got.contains(&s) {
-            out.say(format!("{at}: {} is there twice", told(&s, true)));
+            out.say(format!("{at}: {} is there twice", shown(&s, true)));
         }
         if let Some(id) = skill_id(&s) {
             let ask = format!("skill:{id}");
             if !asks.contains(&ask) {
                 out.say(format!(
                     "{at}: the skill {} needs the ask {}",
-                    told(id, true),
-                    told(&ask, true)
+                    shown(id, true),
+                    shown(&ask, true)
                 ));
             }
         }
@@ -1780,7 +1782,7 @@ fn hooks(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<Hook> {
             .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/", out));
         if let (Some(at_), Some(entry)) = (at_.clone(), entry) {
             if !asks.iter().any(|a| a == &at_) {
-                let hook = told(&at_, true);
+                let hook = shown(&at_, true);
                 out.say(format!("{at}: the hook {hook} needs the ask {hook}"));
             } else {
                 got.push(Hook { at: at_, entry });
@@ -1802,7 +1804,7 @@ fn modules(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Vec<Modu
     };
     let mut got: Vec<Module> = Vec::new();
     for (name, v) in m {
-        let at = format!("{field}[{}]", told(name, is_word(name)));
+        let at = format!("{field}[{}]", shown(name, is_word(name)));
         if !is_word(name) {
             out.say(format!(
                 "{at}: expected a name of a letter, then a-z, 0-9 and -"
@@ -1841,7 +1843,7 @@ fn vendor(v: &Value, out: &mut Refusals) -> Vec<Vendor> {
     };
     let mut got: Vec<Vendor> = Vec::new();
     for (name, v) in m {
-        let at = format!("vendor[{}]", told(name, is_word(name)));
+        let at = format!("vendor[{}]", shown(name, is_word(name)));
         if !is_word(name) {
             out.say(format!(
                 "{at}: expected a name of a letter, then a-z, 0-9 and -"
@@ -1872,15 +1874,15 @@ fn vendor(v: &Value, out: &mut Refusals) -> Vec<Vendor> {
             let mut kept: Vec<(String, String)> = Vec::new();
             for (file, sha) in f {
                 let Some(hex) = sha.as_str() else {
-                    out.say(format!("{at}.files[{}]: expected a sha256", told(file, is_parts(file))));
+                    out.say(format!("{at}.files[{}]: expected a sha256", shown(file, is_parts(file))));
                     continue;
                 };
                 if !is_sha256(hex) {
-                    out.say(format!("{at}.files[{}]: expected 64 hexadecimal characters, lower case", told(file, is_parts(file))));
+                    out.say(format!("{at}.files[{}]: expected 64 hexadecimal characters, lower case", shown(file, is_parts(file))));
                     continue;
                 }
                 if !is_parts(file) {
-                    out.say(format!("{at}.files[{}]: expected a path of letters, digits and ._-, with no . or ..", told(file, is_parts(file))));
+                    out.say(format!("{at}.files[{}]: expected a path of letters, digits and ._-, with no . or ..", shown(file, is_parts(file))));
                     continue;
                 }
                 kept.push((file.to_string(), hex.to_string()));
@@ -1909,7 +1911,7 @@ fn origins(v: &Value, out: &mut Refusals) -> Vec<Origin> {
     };
     let mut got: Vec<Origin> = Vec::new();
     for (id, v) in m {
-        let at = format!("origins[{}]", told(id, is_word(id)));
+        let at = format!("origins[{}]", shown(id, is_word(id)));
         if !is_word(id) {
             out.say(format!(
                 "{at}: expected a name of a letter, then a-z, 0-9 and -"
@@ -4790,11 +4792,11 @@ mod tests {
         ] {
             let mut needs = Map::new();
             needs.insert(bad.to_string(), json!("1.0"));
-            // Off a key's shape, or over 64 characters, a name is shown
-            // quoted, and cut to 48.
+            // Off a key's shape, or over 48 characters, a name is shown
+            // quoted, and cut to 48 with the mark of a cut.
             let said = match bad {
                 "-obeya" | "2obeya" => format!("\"{bad}\""),
-                b if b.len() > 64 => format!("\"{}\"", &b[..48]),
+                b if b.len() > 48 => format!("\"{}…\"", &b[..47]),
                 b => b.to_string(),
             };
             refuses(
@@ -5626,6 +5628,46 @@ mod tests {
             }
             for e in hits.into_iter().filter(|e| !quoted_in(e, t)) {
                 got.push(format!("{what}: {e}"));
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// One bound for every copy: a value that prints long once escaped is
+    /// cut by its printed length, and a reason that copies a value twice
+    /// still fits.
+    #[test]
+    fn a_value_that_escapes_long_is_cut_by_its_printed_length() {
+        let bidi = "\u{202e}".repeat(60);
+        let asks = |word: String| plain_errs(&set(&bare(), "asks", json!(["product", word])));
+        let cases: Vec<(&str, &str, Vec<String>)> = vec![
+            (
+                "60 U+202E as a key",
+                "no field",
+                plain_errs(&set(&bare(), &bidi, 1)),
+            ),
+            (
+                "60 U+202E as a day",
+                "is not daily",
+                asks(format!("clock:{bidi}@06:00")),
+            ),
+            (
+                "60 U+202E as a time",
+                "is not a time",
+                asks(format!("clock:daily@{bidi}")),
+            ),
+        ];
+        let mut got = Vec::new();
+        for (what, needle, why) in &cases {
+            match why.iter().find(|e| e.contains(needle)) {
+                None => got.push(format!("{what}: no reason, of {why:?}")),
+                Some(e) if e.chars().count() >= 200 => {
+                    got.push(format!("{what}: {} characters", e.chars().count()))
+                }
+                Some(e) if !e.contains("…\"") => {
+                    got.push(format!("{what}: no mark of a cut: {e}"))
+                }
+                Some(_) => {}
             }
         }
         assert!(got.is_empty(), "{got:#?}");

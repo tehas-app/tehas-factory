@@ -32,40 +32,66 @@ pub mod vetted;
 
 use tehas_ports::events::{Name, When};
 
-/// Text from a file or a caller as a refusal shows it: as it is when it is
-/// on its grammar, else cut to 64 characters and quoted with every
-/// character that does not print escaped (controls, C1 controls, line and
-/// paragraph separators, format characters such as bidi overrides, and the
-/// zero width space and joiners [`crate::text::hidden`] lets through), so a
-/// broken or hostile value cannot shape the reason. The manifest reader,
-/// the vouched set and the annex package reader all show text with it.
+/// The most characters a text copied into a refusal prints as between its
+/// quotes, its escapes and the mark of a cut counted. It is one bound for
+/// every reader, so a reason that copies a text twice still fits.
+const SHOWN_MAX: usize = 48;
+
+/// Text from a file or a caller as a refusal shows it: as it is when it
+/// has passed its field's own grammar (`plain`) and is at most
+/// [`SHOWN_MAX`] characters, else quoted as [`cut`] prints it, so a broken
+/// or hostile value cannot shape the reason. The manifest reader, the
+/// vouched set and the annex package reader all show text with it.
 fn shown(text: &str, plain: bool) -> String {
-    if plain {
+    if plain && text.chars().count() <= SHOWN_MAX {
         return text.to_string();
     }
-    let cut: String = text.chars().take(64).collect();
-    let mut out = String::from("\"");
-    for c in cut.escape_debug().to_string().chars() {
-        if crate::text::hidden(c) || matches!(c, '\u{200b}'..='\u{200d}') {
-            out.extend(c.escape_unicode());
-        } else {
-            out.push(c);
-        }
+    format!("\"{}\"", cut(text))
+}
+
+/// `text` as it prints between quotes: every character that does not print
+/// escaped, cut so that at most [`SHOWN_MAX`] characters print, the last
+/// of them `…` when it is cut. The annex walk of the update holds a copy
+/// of this rule.
+fn cut(text: &str) -> String {
+    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
+    let mut out = pieces.concat();
+    if over {
+        out.push('…');
     }
-    out.push('"');
     out
 }
 
-/// Text a plugin's manifest gives, as a refusal shows it: as it is when it
-/// has passed its field's own grammar (`plain`) and is at most 64
-/// characters, else as [`shown`] shows text off its grammar, cut to 48
-/// characters. A refusal of an ask copies the word and the grant module's
-/// reason, which may copy part of it again, and both must fit.
-fn told(text: &str, plain: bool) -> String {
-    if plain && text.chars().count() <= 64 {
-        return text.to_string();
+/// The printed form of each of `chars` while they fit in `room`, and
+/// whether any is left out; when one is, they fit in `room - 1`, which
+/// leaves a place for the mark.
+fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
+    let mut pieces = Vec::new();
+    let mut n = 0;
+    for c in chars {
+        let p = printed(c);
+        n += p.chars().count();
+        pieces.push(p);
+        if n > room {
+            while n >= room {
+                n -= pieces.pop().map_or(0, |p| p.chars().count());
+            }
+            return (pieces, true);
+        }
     }
-    shown(&text.chars().take(48).collect::<String>(), false)
+    (pieces, false)
+}
+
+/// One character as a refusal prints it: escaped when it does not print
+/// (controls, C1 controls, line and paragraph separators, format
+/// characters such as bidi overrides, and the zero width space and joiners
+/// [`crate::text::hidden`] lets through), else as it is.
+fn printed(c: char) -> String {
+    if !c.is_ascii() && (crate::text::hidden(c) || matches!(c, '\u{200b}'..='\u{200d}')) {
+        c.escape_unicode().to_string()
+    } else {
+        c.escape_debug().to_string()
+    }
 }
 
 /// The front of the grants settings, one per plugin:
@@ -1089,5 +1115,55 @@ mod tests {
             grants_setting("floorplan2"),
             "TEHAS_PLUGIN_GRANTS_FLOORPLAN2"
         );
+    }
+
+    /// Hostile texts and how a refusal prints each between its quotes.
+    /// The annex walk of the update holds the same table against its copy
+    /// of the rule, so the two copies cannot drift unseen.
+    fn printed_cases() -> Vec<(String, String)> {
+        let n = |s: &str, k: usize| s.repeat(k);
+        vec![
+            ("dist/a.js".into(), "dist/a.js".into()),
+            ("x;actions[y]:ok".into(), "x;actions[y]:ok".into()),
+            ("a\u{1b}[2J\u{202e}b".into(), r"a\u{1b}[2J\u{202e}b".into()),
+            ("a\"b\\c".into(), r#"a\"b\\c"#.into()),
+            (n("a", 48), n("a", 48)),
+            (n("a", 49), format!("{}…", n("a", 47))),
+            (n("\u{1b}", 10), format!("{}…", n(r"\u{1b}", 7))),
+            (n("\u{202e}", 60), format!("{}…", n(r"\u{202e}", 5))),
+            (n("\u{10ffff}", 200), format!("{}…", n(r"\u{10ffff}", 4))),
+            (n("\u{200b}", 64), format!("{}…", n(r"\u{200b}", 5))),
+        ]
+    }
+
+    #[test]
+    fn a_copied_text_prints_as_the_annex_walk_prints_it() {
+        let got: Vec<String> = printed_cases()
+            .into_iter()
+            .filter(|(t, want)| shown(t, false) != format!("\"{want}\""))
+            .map(|(t, want)| {
+                format!(
+                    "{} gives {}, not \"{want}\"",
+                    t.escape_debug(),
+                    shown(&t, false)
+                )
+            })
+            .collect();
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// A copied text prints in at most 48 characters between its quotes,
+    /// its escapes counted, and a cut one ends with the mark of a cut.
+    #[test]
+    fn one_bound_holds_every_shown_text() {
+        let mut got = Vec::new();
+        for (t, want) in printed_cases() {
+            let s = shown(&t, false);
+            let inner = s.chars().count() - 2;
+            if inner > 48 || want.ends_with('…') != s.ends_with("…\"") {
+                got.push(format!("{}: {inner} characters, {s}", t.escape_debug()));
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }
