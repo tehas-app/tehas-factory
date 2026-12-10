@@ -11,7 +11,8 @@
 //! github-app.client-secret,
 //! which no one but the host's user may read. It is off unless the feature
 //! `plugins` is on: off, it says so and ends 0, and no port is opened.
-//! Where the adapter host is not installed, and in a test or lab build that
+//! Where the adapter host is not installed or the operator names no socket
+//! directory for it, and in a test or lab build that
 //! keeps the gh stub, GitHub is asked on the direct path: through the ports'
 //! `Site`, the GitHub adapter's site of TEHAS_REPO, which this wiring alone makes (tehas_plugin::gate::ports):
 //! the access questions through its identity and code host read handles,
@@ -20,8 +21,10 @@
 //! handle of the factory's own account at read scope, which trades the
 //! code, names the person and runs no gh. The gate keeps no token.
 //!
-//! Where the adapter host is installed (the adapter is on, and the home's
-//! libexec directory holds `tehas-adapter`, where install.sh puts it),
+//! Where the adapter host is installed and the operator names its socket
+//! directory (the adapter is on, the home's libexec directory holds
+//! `tehas-adapter`, where install.sh puts it, and TEHAS_ADAPTER_SOCK_DIR is
+//! set),
 //! the questions go to the operator's adapter over the gate's own socket
 //! (console/adapter-api, 10.6): its realm preflight is asked before the
 //! gate listens, and a host that is down, silent or unreadable stops the
@@ -123,19 +126,11 @@ const CALLER: Caller = Caller::new("plugin-gate");
 /// gate's ports module asks it.
 const READER: Actor = Actor::Ours(Scope::Read);
 
-/// Whether the gate takes the operator's adapter: only when the adapter
-/// host is installed, which is the adapter on, so that install.sh installs
-/// its program, and that program in `home`'s libexec. A checkout, which
-/// carries no adapter, installs none, so it takes the direct path. So does a
-/// test or lab build that keeps the gh stub. Installed, the adapter is
-/// taken even when it is not ready: the preflight stops then.
+/// Whether the gate takes the operator's adapter host: only where it is
+/// installed and the operator names its socket directory, and otherwise it
+/// reads GitHub directly (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &std::path::Path) -> bool {
-    let get = |name: &str| lookup(name).unwrap_or_default();
-    !tehas_core::features::gh_stub_in(&get)
-        && tehas_core::features::installs_in(&get)
-            .0
-            .contains(&"tehas-adapter")
-        && home.join("libexec").join("tehas-adapter").is_file()
+    tehas_core::features::adapter_host_in(lookup, Some(home))
 }
 
 /// The gate's ports from the operator's adapter, over the socket directory
@@ -248,7 +243,7 @@ impl Signins for AdapterSignins {
 
 /// The ports of the branch [`adapter_on`] picks, with the sign-in handles
 /// that go with them: the operator's adapter where its host is installed in
-/// `home`, and the direct site otherwise. On the adapter branch `built_in`
+/// `home` and its socket directory named, and the direct site otherwise. On the adapter branch `built_in`
 /// never runs: no gh shim
 /// is asked and no site of the repository is made. The code exchange is
 /// the gate's own on both branches, so `exchange` opens the App's client
@@ -649,9 +644,9 @@ mod tests {
         // preflight may cross before the stop.
         let no_exchange = || unreachable!("no App's client is read before the stop");
 
-        // Installed, and the operator gave no directory.
+        // Installed, and the operator named the directory empty.
         let home = installed();
-        let found = lookup(&adapter_pairs(&[]));
+        let found = lookup(&adapter_pairs(&[(SOCK_DIR, "")]));
         assert!(gate_wiring(&found, &home, no_site, no_exchange).is_err());
 
         // A directory given that holds no sockets.
@@ -690,31 +685,45 @@ mod tests {
     #[test]
     fn the_adapter_is_taken_only_where_its_host_is_installed() {
         // The truth table in this (test) build. The adapter is taken only
-        // when it is on, so install.sh installs its program, and the
-        // program is in the home; never under the gh stub. The adapter
-        // is on by default; a checkout installs no program for it, and so
-        // takes the direct path.
+        // when it is on, so install.sh installs its program, the program
+        // is in the home, and the operator names its socket directory;
+        // never under the gh stub. The adapter is on by default; a
+        // checkout installs no program for it, and so takes the direct
+        // path, as does an install whose operator names no directory.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
+        let sock = (SOCK_DIR, "/run/tehas-adapter");
         let (home, bare) = (installed(), temp("bare"));
         let cases: &[Case] = &[
-            // On by default, and its program in the home: installed.
-            (&[], &home, true),
-            (&[("TEHAS_ADAPTER", "")], &home, true),
-            (&[(named, "adapter-upstream")], &home, true),
+            // On by default, its program in the home and its directory
+            // named: installed.
+            (&[sock], &home, true),
+            (&[("TEHAS_ADAPTER", ""), sock], &home, true),
+            (&[(named, "adapter-upstream"), sock], &home, true),
+            // Installed, but the operator names no directory: direct.
+            (&[], &home, false),
+            (&[("TEHAS_ADAPTER", "")], &home, false),
+            (&[(named, "adapter-upstream")], &home, false),
+            (&[NAMED], &home, false),
+            // Named but empty: taken, and the preflight stops on it.
+            (&[(SOCK_DIR, "")], &home, true),
+            (&[NAMED, (SOCK_DIR, "")], &home, true),
             // On by default, but its program is not in the home.
             (&[], &bare, false),
+            (&[sock], &bare, false),
             // On, but its program is not in the home.
             (&[NAMED], &bare, false),
+            (&[NAMED, sock], &bare, false),
             // Installed.
-            (&[NAMED], &home, true),
-            (&[NAMED, ("TEHAS_ADAPTER", "")], &home, true),
-            (&[NAMED, (stub, "")], &home, true),
-            (&[NAMED, (stub, " ")], &home, true),
+            (&[NAMED, sock], &home, true),
+            (&[NAMED, ("TEHAS_ADAPTER", ""), sock], &home, true),
+            (&[NAMED, (stub, ""), sock], &home, true),
+            (&[NAMED, (stub, " "), sock], &home, true),
             // The selector given a value turns it off.
-            (&[NAMED, ("TEHAS_ADAPTER", "on")], &home, false),
+            (&[NAMED, ("TEHAS_ADAPTER", "on"), sock], &home, false),
             // The gh stub keeps the direct path.
-            (&[NAMED, (stub, "1")], &home, false),
+            (&[NAMED, (stub, "1"), sock], &home, false),
+            (&[(stub, "1"), sock], &home, false),
             (&[(stub, "1")], &home, false),
         ];
         for (pairs, at, want) in cases {
@@ -728,12 +737,41 @@ mod tests {
     }
 
     #[test]
-    fn an_adapter_not_installed_is_direct_and_one_not_ready_stops() {
+    fn an_adapter_not_installed_or_not_named_is_direct_and_one_not_ready_stops() {
         let home = installed();
         let w = world();
         let direct = || Ports::new(Arc::new(FakeSite::new(&w)));
         let no_site = || unreachable!("the adapter branch builds no site, gh included");
         let no_exchange = || unreachable!("no App's client is read before the stop");
+        // The gh stub: direct, whatever else is named.
+        let stub = (tehas_core::features::GH_STUB_VAR, "1");
+        let found = lookup(&[NAMED, stub, (SOCK_DIR, "")]);
+        let (ports, _) = gate_wiring(&found, &home, direct, no_exchange).expect("the gh stub");
+        assert_eq!(ports.public(), Ok(true));
+        // Installed, and the operator names no socket directory: direct,
+        // as in a release that sets it nowhere.
+        for pairs in [&[][..], &[NAMED][..]] {
+            let (ports, _) = gate_wiring(&lookup(pairs), &home, direct, no_exchange)
+                .expect("installed, unset, the direct path");
+            assert_eq!(ports.public(), Ok(true));
+        }
+        // Installed, named and reachable: the adapter's ports.
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        let found = lookup(&[NAMED, (name, dir.to_str().unwrap())]);
+        let (ports, _) = gate_wiring(&found, &home, no_site, || exchange_of(&w))
+            .expect("installed, named and reachable");
+        assert_eq!(ports.public(), Ok(true));
+        drop(served);
+        // Installed and named empty: a stop with its own reason.
+        let found = lookup(&[NAMED, (SOCK_DIR, "")]);
+        let Err(why) = gate_wiring(&found, &home, no_site, no_exchange) else {
+            panic!("an installed adapter named empty ran direct");
+        };
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
         // Not installed: its program not in the home, by default too.
         // The direct path answers and needs no socket directory.
         let (ports, _) = gate_wiring(&lookup(&[]), &temp("bare"), direct, no_exchange)
@@ -742,12 +780,8 @@ mod tests {
         let (ports, _) = gate_wiring(&lookup(&[NAMED]), &temp("bare"), direct, no_exchange)
             .expect("no program, the direct path");
         assert_eq!(ports.public(), Ok(true));
-        // Installed and not ready: no socket directory, or one where
-        // nothing listens. The gate stops with the reason, never direct.
-        let Err(why) = gate_wiring(&lookup(&[NAMED]), &home, no_site, no_exchange) else {
-            panic!("an installed adapter with no socket directory ran direct");
-        };
-        assert!(why.contains(SOCK_DIR), "{why}");
+        // Installed and not ready: a directory where nothing listens. The
+        // gate stops with the reason, never direct.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&[NAMED, (SOCK_DIR, empty.to_str().unwrap())]);
