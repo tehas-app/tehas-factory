@@ -392,6 +392,20 @@ impl Refusals {
     }
 }
 
+/// A JSON value as a refusal shows it: a string quoted, cut and escaped,
+/// anything else as JSON, quoted and cut too when it is long or does not
+/// print.
+fn json_shown(v: &Value) -> String {
+    match v {
+        Value::String(s) => shown(s, false),
+        other => {
+            let text = other.to_string();
+            let plain = text.len() <= 64 && text.bytes().all(|b| b.is_ascii_graphic());
+            shown(&text, plain)
+        }
+    }
+}
+
 /// One line of 1 to `max` characters, no control character.
 fn line(v: &Value, field: &str, max: usize, out: &mut Refusals) -> Option<String> {
     let Some(s) = v.as_str() else {
@@ -420,8 +434,10 @@ fn seconds(v: &Value, field: &str, bounds: (u64, u64), out: &mut Refusals) -> Op
         Some(n) if (bounds.0..=bounds.1).contains(&n) => Some(n),
         _ => {
             out.say(format!(
-                "{field} {v}: out of the table's bounds, {} to {} whole seconds",
-                bounds.0, bounds.1
+                "{field} {}: out of the table's bounds, {} to {} whole seconds",
+                json_shown(v),
+                bounds.0,
+                bounds.1
             ));
             None
         }
@@ -491,7 +507,7 @@ fn file_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Option
         return Some(s.to_string());
     }
     out.say(format!(
-        "{field} {v}: expected a file under {prefix}, of letters, digits and ._-, with no . or .. and no trailing /"
+        "{field} {}: expected a file under {prefix}, of letters, digits and ._-, with no . or .. and no trailing /", json_shown(v)
     ));
     None
 }
@@ -506,7 +522,7 @@ fn folder_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Opti
         return Some(s.to_string());
     }
     out.say(format!(
-        "{field} {v}: expected a file or a folder under {prefix}, of letters, digits and ._-, with no . or .."
+        "{field} {}: expected a file or a folder under {prefix}, of letters, digits and ._-, with no . or ..", json_shown(v)
     ));
     None
 }
@@ -520,7 +536,10 @@ fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     {
         return Some(s);
     }
-    out.say(format!("{field} {v}: expected a .md file under skills/"));
+    out.say(format!(
+        "{field} {}: expected a .md file under skills/",
+        json_shown(v)
+    ));
     None
 }
 
@@ -948,7 +967,8 @@ fn read_at(
     if let Some(v) = field("plugin") {
         if v.as_u64() != Some(2) {
             out.say(format!(
-                "plugin is {v}: this tehas reads manifest version 2"
+                "plugin is {}: this tehas reads manifest version 2",
+                json_shown(v)
             ));
         }
     }
@@ -956,7 +976,10 @@ fn read_at(
         None => None,
         Some(v) if v.as_str().is_some_and(is_spec) => Some(v.as_str().unwrap().to_string()),
         Some(v) => {
-            out.say(format!("spec {v}: not <major>.<minor>.<patch>-r<revision>"));
+            out.say(format!(
+                "spec {}: not <major>.<minor>.<patch>-r<revision>",
+                json_shown(v)
+            ));
             None
         }
     };
@@ -965,7 +988,10 @@ fn read_at(
         Some(Value::String(k)) if k == "plugin" => Kind::Plugin,
         Some(Value::String(k)) if k == "adapter" => Kind::Adapter,
         Some(v) => {
-            out.say(format!("kind {v}: the table admits plugin or adapter"));
+            out.say(format!(
+                "kind {}: the table admits plugin or adapter",
+                json_shown(v)
+            ));
             Kind::Plugin
         }
     };
@@ -975,7 +1001,8 @@ fn read_at(
         Some(Value::String(r)) if r == "component" => Runtime::Component,
         Some(v) => {
             out.say(format!(
-                "runtime {v}: the table admits starlingmonkey or component"
+                "runtime {}: the table admits starlingmonkey or component",
+                json_shown(v)
             ));
             Runtime::StarlingMonkey
         }
@@ -998,7 +1025,8 @@ fn read_at(
         let got = v.as_str().and_then(|s| numbers(s, 3));
         if got.is_none() {
             out.say(format!(
-                "version {v}: not <major>.<minor>.<patch>, {}",
+                "version {}: not <major>.<minor>.<patch>, {}",
+                json_shown(v),
                 numbers_rule()
             ));
         }
@@ -1032,7 +1060,10 @@ fn read_at(
             Some(r) => {
                 if let (Some(v), Some(got)) = (&version, field("version")) {
                     if [v.major, v.minor] != r[..] {
-                        out.say(format!("version {got}: not the annex release {release}"));
+                        out.say(format!(
+                            "version {}: not the annex release {release}",
+                            json_shown(got)
+                        ));
                     }
                 }
             }
@@ -1094,7 +1125,8 @@ fn read_at(
                         minor: n[1],
                     }),
                     None => out.say(format!(
-                        "requires.{part} {v}: not <major>.<minor>, {}",
+                        "requires.{part} {}: not <major>.<minor>, {}",
+                        json_shown(v),
                         numbers_rule()
                     )),
                 }
@@ -1143,7 +1175,7 @@ fn read_at(
                                         numbers_rule()
                                     )),
                                     Some(s) if s != release => out.say(format!(
-                                        "requires.{ANNEX}.{k} {v}: not the annex release {}",
+                                        "requires.{ANNEX}.{k} {}: not the annex release {}", json_shown(v),
                                         shown(release, numbers(release, 2).is_some())
                                     )),
                                     Some(_) => {}
@@ -1186,7 +1218,10 @@ fn read_at(
             if holds {
                 embedded.commit = v.as_str().map(str::to_string);
             } else {
-                out.say(format!("commit {v}: expected 40 lowercase hex digits"));
+                out.say(format!(
+                    "commit {}: expected 40 lowercase hex digits",
+                    json_shown(v)
+                ));
             }
         }
     }
@@ -1476,7 +1511,10 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
         });
         let order = o.get("order").and_then(|v| {
             if v.as_u64().is_none() {
-                out.say(format!("{at}.order {v}: expected a whole number from 0"));
+                out.say(format!(
+                    "{at}.order {}: expected a whole number from 0",
+                    json_shown(v)
+                ));
             }
             v.as_u64()
         });
@@ -1581,7 +1619,10 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
         });
         let order = need(o, "order", &at, out).and_then(|v| {
             if v.as_u64().is_none() {
-                out.say(format!("{at}.order {v}: expected a whole number from 0"));
+                out.say(format!(
+                    "{at}.order {}: expected a whole number from 0",
+                    json_shown(v)
+                ));
             }
             v.as_u64()
         });
@@ -1589,7 +1630,10 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
         // view in it is not refused a second time for the same fault.
         let group = o.get("group").and_then(|v| {
             if v.as_str().is_none() {
-                out.say(format!("{at}.group {v}: no group of this plugin's groups"));
+                out.say(format!(
+                    "{at}.group {}: no group of this plugin's groups",
+                    json_shown(v)
+                ));
             }
             v.as_str().map(str::to_string)
         });
@@ -5028,5 +5072,176 @@ mod tests {
         ));
         assert_eq!(m.kind, Kind::Adapter);
         assert_eq!(m.requires.len(), 1);
+    }
+
+    /// The longest value a law of the cut can give: the manifest is at most
+    /// 65536 bytes, and the rest of it needs room.
+    const LONG: usize = 60000;
+    /// A value that would move the cursor and turn the text if it printed.
+    const HOSTILE: &str = "a\u{1b}[2J\u{202e}b";
+
+    /// A manifest edited by `f`.
+    fn with(m: &impl Display, f: impl FnOnce(&mut Value)) -> String {
+        let mut v: Value = serde_json::from_str(&m.to_string()).unwrap();
+        f(&mut v);
+        v.to_string()
+    }
+
+    /// The reasons of a manifest read plain, or none when it is read.
+    fn plain_errs(m: &str) -> Vec<String> {
+        read(m.as_bytes(), "demo").err().unwrap_or_default()
+    }
+
+    /// The reasons of a manifest read under the annex `obeya` at `2.1`.
+    fn under_errs(m: &str) -> Vec<String> {
+        read_embedded(m.as_bytes(), "demo", "obeya", "2.1")
+            .err()
+            .unwrap_or_default()
+    }
+
+    /// What is wrong with the reasons that say `needle`: none there, one of
+    /// 200 characters or more, one unquoted, or one with ESC or U+202E raw.
+    fn fault(errs: &[String], needle: &str) -> Option<String> {
+        let hits: Vec<&String> = errs.iter().filter(|e| e.contains(needle)).collect();
+        if hits.is_empty() {
+            let some: Vec<String> = errs.iter().map(|e| e.chars().take(80).collect()).collect();
+            return Some(format!("{needle}: no reason, of {some:?}"));
+        }
+        for e in hits {
+            let n = e.chars().count();
+            if n >= 200 {
+                return Some(format!("{needle}: {n} characters"));
+            }
+            if e.contains(['\u{1b}', '\u{202e}']) {
+                return Some(format!("{needle}: raw {}", e.escape_debug()));
+            }
+            if !e.contains('"') {
+                return Some(format!("{needle}: unquoted {e}"));
+            }
+        }
+        None
+    }
+
+    /// Runs each case on a long value and, where `hostile` says it reaches
+    /// the same reason, on [`HOSTILE`], and gives every fault.
+    fn faults(cases: &[Case]) -> Vec<String> {
+        let long = "a".repeat(LONG);
+        let mut got = Vec::new();
+        for (needle, hostile, errs) in cases {
+            got.extend(fault(&errs(&long), needle));
+            if *hostile {
+                got.extend(fault(&errs(HOSTILE), needle).map(|f| format!("hostile {f}")));
+            }
+        }
+        got
+    }
+
+    /// A needle, whether the hostile value reaches it, and the reasons a
+    /// manifest holding the value gives.
+    type Case = (&'static str, bool, Box<dyn Fn(&str) -> Vec<String>>);
+
+    /// Every value a refusal copies as JSON is shown cut, quoted and
+    /// escaped: the operator spec 2.2's sentence holds for the manifest.
+    #[test]
+    fn a_long_value_in_the_manifest_is_shown_cut_and_quoted() {
+        let cases: Vec<Case> = vec![
+            (
+                "out of the table's bounds",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "timeout", json!(t)))),
+            ),
+            (
+                "expected a file under dist/,",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "driver", json!(format!("dist/{t}"))))),
+            ),
+            (
+                "expected a file or a folder under src/",
+                true,
+                Box::new(|t| {
+                    plain_errs(&with(&full(), |m| {
+                        m["wasm"]["score"]["source"] = json!(format!("src/{t}"))
+                    }))
+                }),
+            ),
+            (
+                "expected a .md file under skills/",
+                false,
+                Box::new(|t| {
+                    let p = format!("skills/x/{}", &t[..200]);
+                    plain_errs(&with(&full(), |m| m["skills"] = json!([p])))
+                }),
+            ),
+            (
+                "reads manifest version 2",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "plugin", json!(t)))),
+            ),
+            (
+                "-r<revision>",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "spec", json!(t)))),
+            ),
+            (
+                "admits plugin or adapter",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "kind", json!(t)))),
+            ),
+            (
+                "admits starlingmonkey or component",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "runtime", json!(t)))),
+            ),
+            (
+                "version \"",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "version", json!(t)))),
+            ),
+            (
+                "requires.tehas",
+                true,
+                Box::new(|t| plain_errs(&set(&bare(), "requires", json!({"tehas": t})))),
+            ),
+            (
+                "expected 40 lowercase hex digits",
+                true,
+                Box::new(|t| {
+                    under_errs(&set(
+                        &set(&bare(), "requires", json!({"annex": {"obeya": "2.1"}})),
+                        "commit",
+                        json!(t),
+                    ))
+                }),
+            ),
+            (
+                "views[0].order",
+                true,
+                Box::new(|t| plain_errs(&with(&full(), |m| m["views"][0]["order"] = json!(t)))),
+            ),
+            (
+                "groups[0].order",
+                true,
+                Box::new(|t| {
+                    plain_errs(&set(
+                        &full(),
+                        "groups",
+                        json!([{"id": "g", "title": "G", "area": "top", "order": t}]),
+                    ))
+                }),
+            ),
+            (
+                "groups[0].group",
+                true,
+                Box::new(|t| {
+                    plain_errs(&set(
+                        &full(),
+                        "groups",
+                        json!([{"id": "g", "title": "G", "area": "top", "order": 1, "group": [t]}]),
+                    ))
+                }),
+            ),
+        ];
+        let got = faults(&cases);
+        assert!(got.is_empty(), "{got:?}");
     }
 }
