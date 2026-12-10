@@ -421,16 +421,15 @@ fn account_key(key: &str) -> bool {
 
 /// Why route `r`, of any kind, can name a repository other than the
 /// instance's, `repository` (10.3: the repository is the host's), or Ok.
-/// A locator variable whose source is not the instance is refused, `name`
-/// where it can name the repository: on a persisted route, or on a path
-/// that carries an owner and no repo, where a label's name is not one.
-/// On a path under `/repos/`, the owner and the repository segments are
-/// each the instance's own literal or a variable the instance fills. A
-/// path under `/repositories/` finds a repository by an id the host cannot
-/// hold to the instance's, so it is refused; under `/users/`, `/orgs/` or
-/// `/organizations/` the account is the instance's owner, and under
-/// `/user/` no id finds an account. A query key named for a repository or
-/// an account (`account_key`) is refused: the adapter gives its value.
+/// It is an allow list by place. A locator variable whose source is not
+/// the instance is refused, `name` where it can name the repository: on a
+/// persisted route, or on a path that carries an owner and no repo, where
+/// a label's name is not one. A query key named for a repository or an
+/// account (`account_key`) is refused: the adapter gives its value. On
+/// every kind of route the first segment is a plain literal. A rest route
+/// is under `/repos/` of the instance's repository alone (`under_repos`);
+/// a graphql route's path is all literal; a sink's path is held by
+/// `sink_path`.
 fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
     let path = r.path.as_deref().unwrap_or_default();
     let segments: Vec<&str> = path.split('/').collect();
@@ -464,14 +463,83 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
             "{k}: a query key that names a repository or an account, and a route names the instance's repository alone"
         ));
     }
-    let Some(first) = segments.get(1) else {
-        return Ok(());
-    };
-    if first.contains('%') {
-        return Err(format!(
-            "{path}: a path's first segment is plain, so the instance's repository is all it can name"
-        ));
+    let refused = |why: &str| Err(format!("{path}: {why}"));
+    let first = segments.get(1).copied().unwrap_or_default();
+    if !plain(first) {
+        return refused("a path's first segment is a plain literal, so the instance's repository is all it can name");
     }
+    match r.kind {
+        routes::RouteKind::Rest => match under_repos(&segments, repository, &instance) {
+            true => Ok(()),
+            false => refused("a rest path is under /repos/ of the instance's repository alone, each place its own word"),
+        },
+        routes::RouteKind::Graphql => match segments.iter().all(|s| plain(s)) {
+            true => Ok(()),
+            false => refused("a graphql path is all literal, so the instance's repository is all it can name"),
+        },
+        routes::RouteKind::Sink => sink_path(&segments, repository, &instance)
+            .map_or(Ok(()), refused),
+    }
+}
+
+/// Whether path segment `s` is a plain literal: no variable, no percent
+/// escape.
+fn plain(s: &str) -> bool {
+    !s.contains(['{', '}', '%'])
+}
+
+/// Whether a rest path's `segments` are under `/repos/` of the instance's
+/// repository, `repository`: its owner's place the owner's literal or the
+/// variable `owner`, its repo's place the repo's literal or the variable
+/// `repo` or `name`, each variable one the instance fills (`instance`)
+/// with the place's own word, and no `repos` or `networks` segment past
+/// them, which would name another repository.
+fn under_repos(
+    segments: &[&str],
+    repository: Option<&str>,
+    instance: &dyn Fn(&str) -> bool,
+) -> bool {
+    let own: Vec<&str> = repository.map(|r| r.split('/').collect()).unwrap_or_default();
+    let words: [&[&str]; 2] = [&["owner"], &["repo", "name"]];
+    let [_, first, places @ ..] = segments else {
+        return false;
+    };
+    if !first.eq_ignore_ascii_case("repos") || places.len() < 2 {
+        return false;
+    }
+    let held = |k: usize, segment: &str| {
+        if segment.contains('%') || own.get(k).is_none() {
+            return false;
+        }
+        match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            Some(var) => {
+                words[k].contains(&var)
+                    && instance(var)
+                    && instance_word(var, repository).ok().as_deref() == own.get(k).copied()
+            }
+            None => own.get(k) == Some(&segment),
+        }
+    };
+    held(0, places[0])
+        && held(1, places[1])
+        && !places[2..].iter().any(|s| {
+            s.eq_ignore_ascii_case("repos") || s.eq_ignore_ascii_case("networks")
+        })
+}
+
+/// Why a sink's path `segments` can name a repository other than the
+/// instance's, `repository`, or None. Under `/repos/` the owner and the
+/// repository segments are each the instance's own literal or a variable
+/// the instance fills (`instance`). A path under `/repositories/` finds a
+/// repository by an id the host cannot hold to the instance's, so it is
+/// refused; under `/users/`, `/orgs/` or `/organizations/` the account is
+/// the instance's owner, and under `/user/` no id finds an account.
+fn sink_path(
+    segments: &[&str],
+    repository: Option<&str>,
+    instance: &dyn Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let first = segments.get(1)?;
     let own: Vec<&str> = repository.map(|r| r.split('/').collect()).unwrap_or_default();
     let lower = first.to_ascii_lowercase();
     if lower != "repos" {
@@ -486,12 +554,9 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
             ("user", Some((None, a))) => !a.chars().all(|c| c.is_ascii_digit()),
             _ => true,
         };
-        return match held {
-            true => Ok(()),
-            false => Err(format!(
-                "{path}: a path that finds a repository by its id or an account, which the host cannot hold to the instance's repository"
-            )),
-        };
+        return (!held).then_some(
+            "a path that finds a repository by its id or an account, which the host cannot hold to the instance's repository",
+        );
     }
     for (k, segment) in segments.iter().skip(2).take(2).enumerate() {
         let held = match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
@@ -499,10 +564,8 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
             None => own.get(k) == Some(segment),
         };
         if !held {
-            return Err(format!(
-                "{path}: a path under a repository that is not the instance's repository"
-            ));
+            return Some("a path under a repository that is not the instance's repository");
         }
     }
-    Ok(())
+    None
 }

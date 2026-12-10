@@ -410,11 +410,11 @@ fn a_variable_of_no_source_or_a_source_of_no_variable_is_refused_at_load() {
     );
     let rest = |vars: &str| {
         let route = format!(
-            "{{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/items/{{owner}}/{{item}}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
+            "{{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/repos/{{owner}}/{{repo}}/items/{{item}}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
         );
         table_file(&[route], &[("tickets.item", &["items.get"])])
     };
-    let owner = "{\"name\": \"owner\", \"ty\": \"login\", \"source\": \"instance\"}";
+    let owner = "{\"name\": \"owner\", \"ty\": \"login\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"label\", \"source\": \"instance\"}";
     let item = "{\"name\": \"item\", \"ty\": \"number\", \"source\": \"argument\"}";
     let other = "{\"name\": \"other\", \"ty\": \"number\", \"source\": \"argument\"}";
     let no_ops = |t: &str| Table::load(t.as_bytes(), None, None, Some(REPO));
