@@ -82,11 +82,12 @@ const PATH = /^[A-Za-z0-9][^\u0000-\u001F\u007F-\u009F\s:*\\#]*$/;
 // holds the same two patterns.
 const DOTS = /(^|[/?])\.\.?([/?;]|$)/;
 // What a reader of the path, before its query, could take for another path
-// once it decodes it: an empty segment; a percent-encoded dot, slash,
-// backslash or percent; the bytes of a fullwidth or look-alike dot, slash or
-// backslash, or of a byte order mark, raw or encoded; an overlong byte. The
-// page's relay checks the decoded path too.
-const BENT = /^[^?]*(\/\/|%2[eEfF]|%5[cC]|%25|%[cC][01]|%[eE][fF]%[bB][cC]%(8[eEfF]|[bB][cC])|%[eE]2%80%[aA]4|%[eE]2%88%95|%[eE][fF]%[bB]9%92|%[eE][fF]%[bB][bB]%[bB][fF]|\uFF0E|\uFF0F|\uFF3C|\u2215|\u2024|\uFE52|\uFEFF)/;
+// once it decodes it, each listed: `//`; `%2E`, `%2F`, `%5C` and `%25`; an
+// encoded `;` or `?` (`%3B`, `%3F`) right after a dot or dot dot segment;
+// `%C0` and `%C1`; and, raw or percent-encoded as UTF-8, U+FF0E, U+FF0F,
+// U+FF3C, U+2215, U+2024, U+2025, U+FE52, U+FE68 and U+FEFF. Hex in any case.
+// The page's relay checks the decoded path too.
+const BENT = /^[^?]*(\/\/|%2[eEfF]|%5[cC]|%25|(^|\/)\.\.?%3[bBfF]|%[cC][01]|%[eE][fF]%[bB][cC]%(8[eEfF]|[bB][cC])|%[eE]2%80%[aA][45]|%[eE]2%88%95|%[eE][fF]%[bB]9%(92|[aA]8)|%[eE][fF]%[bB][bB]%[bB][fF]|\uFF0E|\uFF0F|\uFF3C|\u2215|\u2024|\u2025|\uFE52|\uFE68|\uFEFF)/;
 const EVENT = /^[A-Za-z0-9._-]{1,64}$/;
 const WHY = /^[a-z][a-z-]{0,31}$/;
 // The context's words, by api/plugin-view-context.schema.json. A view, theme
@@ -520,6 +521,9 @@ class PluginView extends HTMLElement {
   // The reload note's guard of the window, while the note shows.
   /** @type {(() => void) | null} */
   #unguard = null;
+  // Whether the element was ever on a page: after that, any change of part
+  // is another factory.
+  #ever = false;
   // An upgrade tells the attributes before the connect; only the connect loads.
   #connected = false;
   /**
@@ -536,6 +540,7 @@ class PluginView extends HTMLElement {
 
   connectedCallback() {
     this.#connected = true;
+    this.#ever = true;
     PluginView.#views.add(this);
     this.#show();
   }
@@ -565,7 +570,15 @@ class PluginView extends HTMLElement {
    * @param {string | null} after
    */
   attributeChangedCallback(attr, before, after) {
-    if (before === after) return;
+    // The page that took a reload over and sets the same `src` asks for the
+    // frame again at it; that ends the hand-over.
+    if (before === after) {
+      if (attr === "src" && this.#reloading !== null) {
+        this.#reloading = null;
+        if (this.#connected) this.#show();
+      }
+      return;
+    }
     // Another plugin, or another factory, in this element gets nothing of the
     // one before it. The first `src` the page sets after a reload press, on
     // the same origin, is the same plugin at its current version. For `part`
@@ -576,7 +589,9 @@ class PluginView extends HTMLElement {
       this.#reloading = null;
     }
     if (attr === "name" || attr === "part") this.#reloading = null;
-    const scoped = attr === "part" ? this.#connected : before !== null;
+    // A part changed while the element is away is another factory when it
+    // comes back.
+    const scoped = before !== null || (attr === "part" && this.#ever);
     if (!same && scoped) {
       this.#output = { run: null, files: {} };
       this.driver = null;
