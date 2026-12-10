@@ -351,9 +351,12 @@ const $isArray = Array.isArray;
 // Function constructor and the async, generator and async generator
 // function constructors, reached as a global or as the constructor of
 // any function, and eval, each replaced by a function that throws, in a
-// slot no script can write or redefine. Code compiled from a string could
-// call the engine's own import() of a world interface, which no list of
-// the source's imports names. StarlingMonkey exposes no switch for code
+// slot no script can write or redefine. Only those slots change: the
+// function that throws holds the realm's own Function.prototype as its
+// prototype, so \`Function.prototype\`, its call, apply, bind and toString,
+// and \`instanceof Function\` stay what they were. Code compiled from a
+// string could call the engine's own import() of a world interface, which
+// no list of the source's imports names. StarlingMonkey exposes no switch for code
 // generation from strings, and its timers take no string. The loader
 // compiles the module with the constructor taken here, when the engine
 // started.
@@ -369,9 +372,9 @@ function $refuseCode() {
 
 /** Take every way to compile a string from the realm, for good. */
 function $sealCodeFromStrings() {
-  $freeze($refuseCode.prototype);
-  $freeze($refuseCode);
   const sealed = { __proto__: null, value: $refuseCode, writable: false, enumerable: false, configurable: false };
+  $defineProperty($refuseCode, "prototype", { __proto__: null, value: $Function.prototype, writable: false, enumerable: false, configurable: false });
+  $freeze($refuseCode);
   const constructors = [
     $Function.prototype,
     $getPrototypeOf(async function () {}),
@@ -453,21 +456,37 @@ const $MAX_CLASS_DEPTH = 32;
 // read: an assignment expression, a unary one (every operand is one), a
 // binary operator other than the one of its left operand (a run of one
 // operator StarlingMonkey keeps flat), each link of a chain of members,
-// calls and tagged templates, a computed member twice, each new and each
-// binding pattern one; parentheses, the brackets of an array or of a
-// call's arguments, the braces of an object and a template's text
+// calls and tagged templates, a computed member and an optional link
+// twice, each new and each binding pattern one; parentheses, the
+// brackets of an array, of a call's arguments, of an import() or of a
+// function's parameters, the braces of an object and a template's text
 // $BRACKET_WEIGHT more; a function body $FUNCTION_WEIGHT; each statement
 // around $STATEMENT_WEIGHT and each class $CLASS_WEIGHT. Measured in
-// StarlingMonkey, every shape it fails to compile counts at least 345,
-// at the top and in statements 62 deep: parentheses, arrays, objects,
-// templates, calls, spreads, signs, conditionals, arrows, operators,
-// assignments, awaits, member, call and tagged chains, new, binding
-// patterns and functions. The real files measured count at most 194.
+// StarlingMonkey, at the top and in statements 62 deep, every shape its
+// load failed on, by any failure (out of stack, a trap, memory past
+// 128 MiB, time past 60 seconds), counts at least 342: parentheses,
+// arrays, objects, templates, calls, import(), spreads, signs,
+// conditionals, arrows, operators, assignments, awaits, yields, member,
+// call, optional and tagged chains, new, binding and parameter patterns,
+// defaults, class fields, methods and functions. Two kinds are held
+// otherwise: arrows nested through the parameters of arrows, which
+// failed 18 or more deep, by $MAX_ARROW_DEPTH, and a run of one binary
+// operator, which counts nothing and runs the parse and the loader out
+// of their own stack first. The real files measured count at most 194.
 const $MAX_EXPRESSION_DEPTH = 256;
 const $BRACKET_WEIGHT = 3;
 const $FUNCTION_WEIGHT = 5;
 const $STATEMENT_WEIGHT = 2;
 const $CLASS_WEIGHT = 5;
+// How deep arrow functions nest through the parameters of arrow
+// functions: an arrow is one deep, and one whose parameters, their
+// defaults and patterns among them, hold an arrow n deep is n + 1 deep.
+// StarlingMonkey reads an arrow's parameters twice, first as an
+// expression, so each level doubles the cost of what it holds: 19 levels
+// of \`(a=\` around \`0\` and as many \`)=>0\` trapped the instance, and
+// 18 left 114 MiB. At 3, 16300 class expressions in the defaults left
+// up to 114 MiB, at 2 up to 75. Real code nests at most 2 deep.
+const $MAX_ARROW_DEPTH = 2;
 // The longest number literal, in UTF-16 code units, any base, BigInt or
 // not: StarlingMonkey makes a BigInt of the digits in time that grows
 // with the square of their count.
@@ -478,7 +497,7 @@ const $MAX_NUMBER = 1024;
 // references to them, or of short statements, left more than the 128 MiB
 // the operator gives a run after its load, within the caps above; at
 // these three caps the laws hold it under. Each sits over the most the
-// real files measured hold: 3658 names, 17776 identifier tokens and 5241
+// real files measured hold: 3858 names, 17776 identifier tokens and 5241
 // statements, the identifier tokens closest.
 // - Declared names: each name acorn declares in a scope (each name a
 //   var, let or const binds, a declared function or class, a parameter,
@@ -641,6 +660,9 @@ class $Reader extends $acorn.Parser {
     this.$statementDepth = 0;
     this.$classDepth = 0;
     this.$expressionDepth = 0;
+    // The start and the depth of each arrow whose parameters were read
+    // and which no later arrow's parameters hold.
+    this.$arrows = [];
     // The counts of a source's own reading (\`$readSource\`): null in the
     // readings of a text the parse or the loader wrote.
     this.$counts = null;
@@ -780,8 +802,10 @@ class $Reader extends $acorn.Parser {
     }
   }
 
+  // A computed member and an optional link weigh two: StarlingMonkey
+  // failed on 172 optional calls where it compiled 340 calls.
   parseSubscript(base, startPos, startLoc, noCalls, maybeAsyncArrow, optionalChained, forInit) {
-    this.$deeper(this.type.label === "[" ? 2 : 1);
+    this.$deeper(this.type.label === "[" || this.type.label === "?." ? 2 : 1);
     return super.parseSubscript(base, startPos, startLoc, noCalls, maybeAsyncArrow, optionalChained, forInit);
   }
 
@@ -797,6 +821,14 @@ class $Reader extends $acorn.Parser {
     return this.$nested($BRACKET_WEIGHT, () => super.parseParenAndDistinguishExpression(canBeArrow, forInit));
   }
 
+  // The parentheses of a function's or a method's parameters weigh what
+  // a call's do: StarlingMonkey failed on 35 functions nested through
+  // their defaults.
+  parseBindingList(close, allowEmpty, allowTrailingComma, allowModifiers) {
+    const weight = close.label === ")" ? $BRACKET_WEIGHT : 0;
+    return this.$nested(weight, () => super.parseBindingList(close, allowEmpty, allowTrailingComma, allowModifiers));
+  }
+
   parseExprList(close, allowTrailingComma, allowEmpty, refDestructuringErrors) {
     return this.$nested($BRACKET_WEIGHT, () => super.parseExprList(close, allowTrailingComma, allowEmpty, refDestructuringErrors));
   }
@@ -805,8 +837,29 @@ class $Reader extends $acorn.Parser {
     return this.$nested($BRACKET_WEIGHT, () => super.parseObj(isPattern, refDestructuringErrors));
   }
 
+  // acorn reads an import()'s argument and options with no list of
+  // its own: its parentheses weigh what a call's do.
+  parseDynamicImport(node) {
+    return this.$nested($BRACKET_WEIGHT, () => super.parseDynamicImport(node));
+  }
+
   parseTemplate(ref) {
     return this.$nested($BRACKET_WEIGHT, () => super.parseTemplate(ref));
+  }
+
+  // Called when an arrow's parameters are read: every arrow read since
+  // its start is in them.
+  parseArrowExpression(node, params, isAsync, forInit) {
+    let depth = 1;
+    const arrows = this.$arrows;
+    while (arrows.length > 0 && arrows[arrows.length - 1].start >= node.start) {
+      depth = Math.max(depth, arrows.pop().depth + 1);
+    }
+    if (depth > $MAX_ARROW_DEPTH) {
+      throw $capped(node.start, "a source whose arrow functions nest more than " + $MAX_ARROW_DEPTH + " deep through the parameters of arrow functions, past what the parse and the loader read");
+    }
+    arrows.push({ start: node.start, depth });
+    return super.parseArrowExpression(node, params, isAsync, forInit);
   }
 
   parseFunctionBody(node, isArrowFunction, isMethod, forInit) {
@@ -1249,6 +1302,9 @@ function $sameReading(source, module, text, regions) {
       return $refusal(source, toSource(error.offset), error.message);
     }
     const pos = Number.isInteger(error.pos) ? error.pos : 0;
+    if ($pastStack(error)) {
+      return $refusal(source, toSource(pos), $PAST_STACK);
+    }
     return $refusal(source, toSource(pos), "the loader's body does not read as the module does: " + String(error.message ?? error));
   }
   tokens.end();
@@ -1347,9 +1403,10 @@ function $sameReadingBlanked(source, module) {
  * string, each distinct specifier once. A module of any other shape, or
  * one the parse refuses for its length, its count of tokens, names,
  * identifier tokens or statements, its regular expressions, its nesting,
- * its number literals, a reach past its own code (\`$reaches\`), its HTML
- * comments, its import and export names or the two goals, is refused
- * here too, as is a body past
+ * its number literals, an import() it cannot name (\`$specifiers\`), a
+ * reach past its own code (\`$reaches\`), its HTML comments, its import
+ * and export names or the two goals, is refused here too, with the
+ * parse's reason, as is a body past
  * \`$BODY_FACTOR\` times the module's length; this throws an Error whose
  * message says why. It runs only in the first load of an instance, before
  * any script ran, so the builtins it calls are the realm's own. */
@@ -1367,6 +1424,7 @@ function $loaderBody(source) {
     throw new Error("the module does not parse: " + String(error.message ?? error));
   }
   const refused = [];
+  $specifiers(source, module.ast, [], refused);
   $reaches(source, module.ast, false, refused);
   $hashbang(source, refused);
   $htmlComments(source, module, refused);

@@ -71,6 +71,32 @@
 // (build.mjs, `$sealCodeFromStrings`).
 const CODE_REFUSED = "code compiled from a string at run time, which the engine refuses";
 
+// Code that compiles no string, for L36: what it leaves in R and P after
+// its jobs ran is taken here, in the realm this file runs in, where
+// nothing was sealed.
+const ORDINARY =
+  "class Point { constructor(x, y) { this.x = x; this.y = y; } sum() { return this.x + this.y; } static of(a) { return new Point(a[0], a[1]); } }\n" +
+  "class Point3 extends Point { constructor(x, y, z) { super(x, y); this.z = z; } sum() { return super.sum() + this.z; } }\n" +
+  "const counter = () => { let n = 0; return () => (n += 1); };\n" +
+  "const next = counter(); next(); next();\n" +
+  "const bound = Point.prototype.sum.bind(new Point(2, 3));\n" +
+  "const most = Math.max.apply(null, [4, 9, 1]);\n" +
+  "const tag = Object.prototype.toString.call([]);\n" +
+  "const total = [5, 1, 4].map((v) => v * 2).filter((v) => v > 2).sort((a, b) => a - b).reduce((a, v) => a + v, 0);\n" +
+  'const json = JSON.parse(JSON.stringify({ a: [1, { b: "c" }] }));\n' +
+  'const keys = Reflect.ownKeys({ q: 1, r: 2 }).join("") + Reflect.apply(Math.min, null, [3, 2]);\n' +
+  'const proxied = new Proxy({}, { get: (t, k) => "got " + String(k) }).hello;\n' +
+  'const kinds = [function () {}, () => 0, async () => 0, function* () {}, Point].map((f) => f instanceof Function && typeof f.call === "function").join("");\n' +
+  "const text = Function.prototype.toString.call(counter);\n" +
+  "globalThis.R = JSON.stringify([Point3.prototype instanceof Point, new Point3(1, 2, 3).sum(), Point.of([1, 1]).sum(), next(), bound(), most, tag, total, json, keys, proxied, kinds, text]);\n" +
+  'Promise.resolve(1).then((v) => v + 1).then((v) => Promise.all([v, Promise.resolve(3)])).then((vs) => { globalThis.P = vs.join(","); });\n';
+const ORDINARY_UNSEALED = await (async () => {
+  const realm = {};
+  new Function("globalThis", `"use strict";\n${ORDINARY}`)(realm);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return { R: realm.R, P: realm.P };
+})();
+
 const CASES = [
   // L1: the hole, as evidence. A free `$import` call once reached the
   // loader's own import. The parse refuses it (L2), and the loader runs
@@ -671,7 +697,8 @@ const CASES = [
   },
   // L20: import() of a data URL is named in the answer, so the vetting's
   // import rules see it, and what it loads sees no binding of the loader.
-  // Under V8 the data module runs, in a scope of its own. StarlingMonkey
+  // Under V8 the copy's realm has no module loader, so the import is
+  // refused and the data module never runs. StarlingMonkey
   // traps at the call, during the load: the instance can never be entered
   // again, so nothing the module held is ever used, and the law accepts
   // that trap in place of an observation, for this source only, whose one
@@ -1142,6 +1169,12 @@ const varThen = (n, tail) => `var ${longNames(n).join(",")};\n${tail}`;
 /** The source of the expression laws: `n` parentheses around `k` unary
  * operators and a zero, in a const of a module. */
 const parens = (n, k) => `const x = ${"(".repeat(n)}${"!".repeat(k)}0${")".repeat(n)};\nexport { x };\n`;
+/** In an arrow, `n` import() calls nested through their options. */
+const importOptions = (n) => `const f = () => ${'import("x", '.repeat(n)}0${")".repeat(n)};\nconst x = 1;\nexport { x };\n`;
+/** `n` arrows nested through their parameters, each opened with `open`
+ * and closed with `close`, around a zero. */
+const arrowsIn = (n, open, close) => `const x = ${open.repeat(n)}0${close.repeat(n)};\nexport { x };\n`;
+const ARROWS_REASON = "arrow functions nest more than 2 deep through the parameters of arrow functions";
 /** The same in a statement 63 deep, 62 blocks around the const. */
 const parensIn62 = (n, k) => `${"{".repeat(62)}const x = ${"(".repeat(n)}${"!".repeat(k)}0${")".repeat(n)};${"}".repeat(62)}\nconst y = 1;\nexport { y };\n`;
 
@@ -1349,6 +1382,24 @@ const CAP_LAWS = [
     `${"{".repeat(62)}const f = () => f;\nconst x = f${"()".repeat(125)};${"}".repeat(62)}\nconst y = 1;\nexport { y };\n`, READ, { nothing: true, exports: ["y"] }),
   capLaw("L38", "17 function expressions nested through their returns around 13 unary operators, at the cap, are read and load", "law/l38-functions.js",
     `const x = ${"(function(){return ".repeat(17)}${"!".repeat(13)}0${";})".repeat(17)};\nexport { x };\n`, READ, { nothing: true, exports: ["x"] }),
+  // An import()'s parentheses weigh what a call's do: nested through
+  // its options, 48 are read and 49 refused at the 49th parenthesis.
+  capLaw("L38", "in an arrow, 48 import() calls nested through their options, at the cap, are read and load", "law/l38-import-options-48.js",
+    importOptions(48), { tag: null, specifiers: ["x"] }, { nothing: true, exports: ["x"] }),
+  capLaw("L38", "in an arrow, 49 import() calls nested through their options are refused past the cap", "law/l38-import-options-49.js",
+    importOptions(49), refusedAt(EXPRESSIONS_REASON, "const f = () => ".length + 48 * 'import("x", '.length + "import".length), { nothing: true, refused: EXPRESSIONS_REASON }),
+  capLaw("L38", "in an arrow, 86 import() calls nested through their options, which StarlingMonkey failed to compile after the parse read them, are refused past the cap", "law/l38-import-options-86.js",
+    importOptions(86), refusedAt(EXPRESSIONS_REASON, "const f = () => ".length + 48 * 'import("x", '.length + "import".length), { nothing: true, refused: EXPRESSIONS_REASON }),
+  // An optional link weighs two, and so do the parentheses of a
+  // function's parameters what a call's do: StarlingMonkey failed on
+  // these after the parse read them.
+  ...[
+    ["172 optional calls", "z ? f" + "?.()".repeat(172) + " : 0"],
+    ["35 function expressions nested through their defaults", "(function(a=".repeat(35) + "0" + "){})".repeat(35)],
+    ["35 generator functions nested through their defaults", "(function*(a=".repeat(35) + "0" + "){})".repeat(35)],
+  ].map(([what, expr], i) =>
+    capLaw("L38", `${what}, which StarlingMonkey failed to compile after the parse read them, are refused past the cap`, `law/l38-weights-${i}.js`,
+      `const z = 0, f = () => f;\nconst x = ${expr};\nexport { x };\n`, { tag: "unnamed-import", messageIncludes: EXPRESSIONS_REASON }, { nothing: true, refused: EXPRESSIONS_REASON })),
   ...[
     ["arrays", "[".repeat(1000), "]".repeat(1000)],
     ["calls", "f(".repeat(1000), ")".repeat(1000)],
@@ -1373,6 +1424,30 @@ const CAP_LAWS = [
     parse: { tag: "unnamed-import", messageIncludes: "hashbang", offset: 0 },
     load: { nothing: true, refused: "hashbang" },
   })),
+  // L40: arrows nest at most 2 deep through the parameters of arrows
+  // (build.mjs, `$MAX_ARROW_DEPTH`). StarlingMonkey reads an arrow's
+  // parameters twice, so each level doubles what it costs: 19 levels of
+  // defaults trapped the instance, and the parse read up to 41.
+  ...[
+    ["defaults", "(a=", ")=>0"],
+    ["defaults of async arrows", "async(a=", ")=>0"],
+    ["defaults in array patterns", "([a=", "])=>0"],
+    ["defaults in object patterns", "({a=", "})=>0"],
+  ].flatMap(([what, open, close], i) => [
+    capLaw("L40", `2 arrows nested through their ${what}, at the cap, are read and load`, `law/l40-arrows-${i}-2.js`,
+      arrowsIn(2, open, close), READ, { nothing: true, exports: ["x"] }),
+    capLaw("L40", `3 arrows nested through their ${what} are refused at the 3rd from the innermost`, `law/l40-arrows-${i}-3.js`,
+      arrowsIn(3, open, close), refusedAt(ARROWS_REASON, "const x = ".length), { nothing: true, refused: ARROWS_REASON }),
+  ]),
+  // At the cap, 16300 class expressions in the
+  // defaults of two nested arrows, which StarlingMonkey reads four
+  // times, loaded three times, each on an instance of its own. Three
+  // nested arrows left up to 114 MiB.
+  { ...capLaw("L40", "16300 class expressions in the defaults of 2 nested arrows are read and load, three times", "law/l40-arrows-classes.js",
+    `const x = ${"(a=".repeat(2)}[${new Array(16300).fill("class{}").join(",")}]${")=>0".repeat(2)};\nexport { x };\n`, READ, { nothing: true, exports: ["x"] }), runs: 3 },
+  ...[19, 41].map((n) =>
+    capLaw("L40", `${n} arrows nested through their defaults, which StarlingMonkey trapped on after the parse read them, are refused at the 3rd from the innermost`, `law/l40-arrows-defaults-${n}.js`,
+      arrowsIn(n, "(a=", ")=>0"), refusedAt(ARROWS_REASON, "const x = ".length + (n - 3) * "(a=".length), { nothing: true, refused: ARROWS_REASON })),
 ];
 
 const LATER = [
@@ -1586,6 +1661,41 @@ const LATER = [
     parse: { tag: null, specifiers: [] },
     load: { nothing: true, globals: ["R"], values: { R: "false,false,false,false,false,false,false,false,false,EvalError" }, exports: ["x"] },
   },
+  // Only the slots change: Function.prototype stays the realm's own, so
+  // functions are instances of Function and its methods work.
+  {
+    law: "L36",
+    kind: "vet",
+    what: "after a load, a plain, an arrow, an async and a class function are instances of Function, and call, apply, bind and toString work through Function.prototype",
+    name: "law/l36-function-prototype.js",
+    source:
+      "class A { m() { return 1; } }\n" +
+      "const r = [\n" +
+      "  (function () {}) instanceof Function,\n" +
+      "  (() => 0) instanceof Function,\n" +
+      "  (async () => 0) instanceof Function,\n" +
+      "  A instanceof Function,\n" +
+      "  Function.prototype === Object.getPrototypeOf(function () {}),\n" +
+      '  Function.prototype.call.call(Object.prototype.hasOwnProperty, { a: 1 }, "a"),\n' +
+      "  Function.prototype.apply.call(Math.max, null, [1, 3, 2]),\n" +
+      "  Function.prototype.bind.call(function () { return this.v; }, { v: 7 })(),\n" +
+      "  Function.prototype.toString.call(function g() { return 1; }),\n" +
+      "  Function.prototype.toString.call(A) === Function.prototype.toString.call(Object),\n" +
+      "];\n" +
+      "globalThis.R = JSON.stringify(r);\n" +
+      "const x = 1;\nexport { x };\n",
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R"], values: { R: '[true,true,true,true,true,true,3,7,"function g() { return 1; }",false]' }, exports: ["x"] },
+  },
+  {
+    law: "L36",
+    kind: "vet",
+    what: "a module of classes, closures, bind, apply, array methods, JSON, a promise chain, Reflect and a Proxy, which compiles no string, gives after a load what it gives in a realm with no seal",
+    name: "law/l36-ordinary.js",
+    source: `${ORDINARY}const x = 1;\nexport { x };\n`,
+    parse: { tag: null, specifiers: [] },
+    load: { nothing: true, globals: ["R", "P"], values: ORDINARY_UNSEALED, exports: ["x"] },
+  },
   // L37: the loader runs the parse's check of a reach past the module's
   // own code on the module it compiles, so a source the parse refuses for
   // one is refused at load too, before any of it runs.
@@ -1604,6 +1714,23 @@ const LATER = [
     source,
     parse: { tag: "unnamed-import", marker, messageIncludes: refused },
     load: { nothing: true, globals: ["R"], refused },
+  })),
+  // The same for an import() whose argument is no string literal: the
+  // parse cannot name it, and the loader refuses it with the parse's
+  // reason before the module runs, so no world interface is called.
+  ...[
+    ["a concatenation", 'import("tehas:plugin/" + "fs@2.0.0")', "BinaryExpression"],
+    ["a join of an array", 'import(["tehas:plugin/fs", "@2.0.0"].join(""))', "CallExpression"],
+    ["a template with a substitution", 'const v = "fs";\nimport(`tehas:plugin/${v}@2.0.0`)', "TemplateLiteral"],
+    ["a variable", 'const s = ["tehas:plugin", "fs@2.0.0"].join("/");\nimport(s)', "Identifier"],
+  ].map(([what, call, type], i) => ({
+    law: "L37",
+    kind: "vet",
+    what: `an import() of a world interface through ${what} is refused by the parse and by the loader with one reason`,
+    name: `law/l37-unnamed-import-${i}.js`,
+    source: `${call}.then((m) => { globalThis.R = m; m.read("x"); }, (e) => { globalThis.E = String(e); });\nconst x = 1;\nexport { x };\n`,
+    parse: { tag: "unnamed-import", marker: "import(", messageIncludes: `an import() whose argument is no string literal: ${type}` },
+    load: { nothing: true, globals: ["R"], refused: `an import() whose argument is no string literal: ${type}` },
   })),
   // L22: each face answers within a fixed bound on the sources the laws
   // name. A module of about a MiB with 8191 import declarations and an
