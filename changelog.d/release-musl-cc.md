@@ -10,3 +10,7 @@
 
 None for a host that installs a release. A release built by hand, with
 `scripts/build-programs.sh`, needs musl-tools.
+An install from a checkout builds the MCP server static too, so it needs
+musl-tools as well: without musl-gcc, `install.sh` now stops before it
+builds, with one line that says to install musl-tools, and installs
+nothing. `bootstrap.sh` installs musl-tools.
