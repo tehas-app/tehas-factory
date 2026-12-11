@@ -13,7 +13,7 @@ use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_core::plugin::dist::operations;
 
-use super::{limits, origin_body, Table, CORPUS, PERSISTED_BODY, REST_WRITE_BODY};
+use super::{limits, Table, CORPUS, PERSISTED_BODY, REST_WRITE_BODY};
 
 /// The repository of the laws' instance.
 pub(super) const REPO: &str = "acme/widgets";
@@ -736,23 +736,4 @@ fn an_origin_is_granted_the_largest_cap_of_its_routes() {
     let reads = rest_table(&[rest("comments.list", "GET", COMMENTS, &[])]);
     let t = Table::load(reads.as_bytes(), None, None, Some(REPO)).expect("the table loads");
     assert_eq!(body(&t), Some(Body::None));
-}
-
-/// The origin's grant is never larger than the manifest asks: a smaller
-/// ask bounds it, a larger one leaves the largest route cap, and an ask of
-/// no body grants none.
-#[test]
-fn a_smaller_manifest_ask_bounds_the_origins_grant() {
-    let caps = [None, Some(PERSISTED_BODY), Some(REST_WRITE_BODY)];
-    assert_eq!(origin_body(caps, None), Body::Bounded(REST_WRITE_BODY));
-    assert_eq!(
-        origin_body(caps, Some(Body::Bounded(1024))),
-        Body::Bounded(1024)
-    );
-    assert_eq!(
-        origin_body(caps, Some(Body::Bounded(8 << 20))),
-        Body::Bounded(REST_WRITE_BODY)
-    );
-    assert_eq!(origin_body(caps, Some(Body::None)), Body::None);
-    assert_eq!(origin_body([None, None], None), Body::None);
 }

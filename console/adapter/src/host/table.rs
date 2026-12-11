@@ -134,9 +134,7 @@ impl Table {
             if methods.is_empty() {
                 continue;
             }
-            // The host reads no manifest, so it has no ask of its own to
-            // bound the grant with.
-            let body = origin_body(on.iter().map(|p| p.route.body), None);
+            let body = origin_body(on.iter().map(|p| p.route.body));
             let url = format!("https://{}", o.host);
             let credential = o.credential != routes::Credential::None;
             origins.push(
@@ -204,15 +202,13 @@ impl Table {
 }
 
 /// The body an origin is granted, of the caps of its loaded routes,
-/// `caps`: bounded at the largest, never past `asked`, the body the
-/// component's manifest asks for the origin. No body where no route takes
-/// one.
-fn origin_body(caps: impl IntoIterator<Item = Option<u32>>, asked: Option<Body>) -> Body {
-    match (caps.into_iter().flatten().max(), asked) {
-        (None, _) | (_, Some(Body::None)) => Body::None,
-        (Some(most), None) => Body::Bounded(most),
-        (Some(most), Some(Body::Bounded(n))) => Body::Bounded(most.min(n)),
-    }
+/// `caps`: bounded at the largest, which the host's body limit holds
+/// under. No body where no route takes one.
+fn origin_body(caps: impl IntoIterator<Item = Option<u32>>) -> Body {
+    caps.into_iter()
+        .flatten()
+        .max()
+        .map_or(Body::None, Body::Bounded)
 }
 
 /// The call of every route of `m`, as loaded, the gate's rules to check.
