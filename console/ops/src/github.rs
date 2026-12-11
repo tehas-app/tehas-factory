@@ -2158,45 +2158,6 @@ mod tests {
         );
     }
 
-    /// G1 fix: the stamp's reading of the upstream setting and the
-    /// load's agree on every form the load accepts, and the load's rule
-    /// is the one that refuses the rest (the load may refuse what the
-    /// stamp would hold upstream: a program never sees it).
-    #[test]
-    fn the_stamp_and_the_load_read_the_upstream_setting_as_one() {
-        use tehas_core::settings::rules;
-        let forms: Vec<(&str, Option<&str>)> = vec![
-            ("unset", None),
-            ("empty", Some("")),
-            ("direct", Some("direct")),
-            ("capitals", Some("Direct")),
-            ("padded", Some(" direct")),
-            ("https host", Some("https://h.example")),
-            ("trailing slash", Some("https://h.example/")),
-            ("with port", Some("https://h.example:8443")),
-            ("plain http", Some("http://h.example")),
-            ("surrounded", Some("  https://h.example  ")),
-        ];
-        for (what, form) in forms {
-            // The load takes the form only where its rule reads it: a
-            // form the load refuses is the load's, not the stamp's, to
-            // answer for.
-            if form.is_some_and(|value| rules::check("TEHAS_ADAPTER_UPSTREAM", value).is_err()) {
-                continue;
-            }
-            let named = form.is_some_and(|value| !value.is_empty() && value != "direct");
-            let lookup = |name: &str| {
-                (name == "TEHAS_ADAPTER_UPSTREAM").then(|| form.unwrap_or_default().to_string())
-            };
-            let stamped = tehas_adapter_api::stamp::lender(
-                tehas_adapter_api::sockets::Socket::PluginGate,
-                &lookup,
-            )
-            .is_some();
-            assert_eq!(stamped, named, "{what}: the stamp and the load disagree");
-        }
-    }
-
     /// G1 fix round 3: the gate's real direct composition lends exactly
     /// what main's lender lent it: the App's mint and nothing else. No
     /// bound, and no resolved entry, so a direct frame carries neither

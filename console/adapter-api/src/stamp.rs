@@ -366,8 +366,10 @@ pub fn lender(socket: Socket, lookup: &dyn Fn(&str) -> Option<String>) -> Option
 /// its rule holds for none. A name that will not read is still an
 /// upstream named: the path is the upstream path, and its calls are
 /// held, never taken direct. The load reads the same rule before a
-/// program ever runs (settings::load's own check of the setting); the
-/// law beside the gate's lender holds the two to one reading.
+/// program ever runs (settings::load's own check of the setting), and
+/// the host's egress config builds its client from it; the law beside
+/// that client (`egress::config`'s tests) holds the three to one
+/// reading.
 fn names_upstream(url: &str) -> bool {
     !url.is_empty() && url != DIRECT
 }

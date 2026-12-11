@@ -194,6 +194,99 @@ fn the_upstream_url_takes_host_and_port_alone() {
     }
 }
 
+/// The stamp and the host read the upstream setting as one: for every
+/// form the settings load accepts, the host's own reading (direct, or
+/// upstream on the host it would dial) and the stamp's choice agree,
+/// and a stamp on the upstream path resolves the very name the client
+/// dials. A form the load refuses is the load's to answer for: no
+/// program ever runs with one. Where the host itself stops on a form
+/// the load took, the stamp still holds its calls upstream, never
+/// direct: the two readings never part towards the wire.
+#[test]
+fn the_stamp_and_the_host_read_the_upstream_setting_as_one() {
+    use tehas_adapter_api::site::Lender as _;
+    use tehas_adapter_api::sockets::Socket;
+    use tehas_adapter_api::stamp;
+    use tehas_core::settings::rules;
+    // The load's own word for no upstream, from its own table, not the
+    // stamp's copy of it.
+    let none = rules::TABLE
+        .iter()
+        .find(|s| s.name == UPSTREAM)
+        .and_then(|s| match s.rule {
+            rules::Rule::Upstream(none) => Some(none),
+            _ => None,
+        })
+        .expect("the table rules the upstream setting with its none word");
+    let held = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+    let forms: Vec<(&str, Option<&str>)> = vec![
+        ("unset", None),
+        ("empty", Some("")),
+        ("direct", Some(none)),
+        ("capitals", Some("Direct")),
+        ("padded", Some(" direct")),
+        ("https host", Some("https://h.example")),
+        ("trailing slash", Some("https://h.example/")),
+        ("with port", Some("https://h.example:8443")),
+        ("port 0", Some("https://h.example:0")),
+        ("leading zero port", Some("https://h.example:0443")),
+        ("port over all", Some("https://h.example:65536")),
+        ("last port", Some("https://h.example:65535")),
+        ("plain http", Some("http://h.example")),
+        ("surrounded", Some("  https://h.example  ")),
+        ("address literal", Some("https://192.0.2.1")),
+    ];
+    for (what, form) in forms {
+        // A form the load refuses never reaches a program: the load's
+        // rule, not this law, answers for it.
+        if form.is_some_and(|value| rules::check(UPSTREAM, value).is_err()) {
+            continue;
+        }
+        let direct = form.is_none_or(|value| value.is_empty() || value == none);
+        let creds = long();
+        let inner = settings("https://unused.example", PIN_A, &creds.0);
+        let lookup = |name: &str| match name {
+            UPSTREAM => form.map(str::to_string),
+            _ => inner(name),
+        };
+        let read = load(&lookup);
+        let stamping = || {
+            stamp::Stamped::of(
+                Socket::PluginGate,
+                &lookup,
+                Some(std::sync::Arc::new(move |_| vec![held])),
+            )
+        };
+        match (read, direct) {
+            (Ok(None), true) => assert!(
+                stamp::lender(Socket::PluginGate, &lookup).is_none(),
+                "{what}: the host reads no upstream, so the stamp stands aside"
+            ),
+            (Ok(Some(up)), false) => {
+                let keys = stamping().expect("{what}: the stamp takes the upstream path");
+                assert_eq!(
+                    keys.resolved(None),
+                    vec![(up.0.host.clone(), vec![held])],
+                    "{what}: the stamp dials the host the client dials"
+                );
+            }
+            (Err(why), false) => assert!(
+                stamping().is_some(),
+                "{what}: the host stops on a form the load took ({why}), so the stamp holds its calls upstream"
+            ),
+            (read, want) => {
+                let said = match &read {
+                    Ok(None) => "no upstream".to_string(),
+                    Ok(Some(_)) => "an upstream".to_string(),
+                    Err(why) => format!("a stop: {why}"),
+                };
+                let took = if want { "direct" } else { "an upstream" };
+                panic!("{what}: the host reads {said}, the load reads {took}");
+            }
+        }
+    }
+}
+
 /// The pinned keys are one or two sha256 in lower case hex, split by one
 /// space, no two equal.
 #[test]
