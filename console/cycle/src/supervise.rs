@@ -46,7 +46,8 @@ use tehas_core::verb::{End, Verb};
 use tehas_core::{cycle_notes, time};
 use tehas_ports::events::Dispatcher;
 use tehas_ports::{
-    Blueprint, BlueprintNo, Depth, Got, Item, Mark, Outcome, Passing, State, TicketKey,
+    Blueprint, BlueprintNo, Depth, Got, Item, Mark, NoBlobs, Outcome, Passing, State, TicketKey,
+    Write, Writes,
 };
 
 /// What tehasbot cycle gives this.
@@ -62,6 +63,8 @@ pub struct Given {
     pub handles: crate::apply::HandlesOf,
     /// The site's time of a merged change, for the raise of `change.merged`.
     pub merge_at: crate::apply::MergeAtOf,
+    /// The operator's adapter serves the ports (src/main.rs).
+    pub served: bool,
 }
 
 /// What a number is, as GitHub answers for it. The factory works on open issues
@@ -383,8 +386,37 @@ fn said(e: &Outcome) -> String {
     }
 }
 
+/// The attention label taken off before a restart: through the tickets
+/// port's write handle in `writes` where the operator's adapter serves it,
+/// else by `gh` on `repo`'s issue `key`. Three tries while the fault is the
+/// site's. Not found says the label is off already, which is what this wants.
+/// Err says how many tries and why.
+fn attention_off(
+    served: bool,
+    writes: &mut dyn Writes,
+    key: NonZeroU64,
+    repo: &str,
+    gh: &str,
+    wait: Duration,
+) -> Result<(), String> {
+    let tries = |why| format!("3 tries, the last: {why}");
+    if !served {
+        return clear_attention(gh, repo, key, wait)
+            .map(|_| ())
+            .map_err(tries);
+    }
+    let off = Write::Unmark {
+        ticket: TicketKey::Number(key),
+        mark: Mark::State(State::NeedsPerson),
+    };
+    match tried(wait, &mut || writes.send(&off, &NoBlobs)).map_err(tries)? {
+        Ok(_) | Err(Outcome::NotFound) => Ok(()),
+        Err(e) => Err(format!("one try, the site refused it: {}", said(&e))),
+    }
+}
+
 /// A 404 says the label is off already, which is what this wants.
-fn clear_attention(repo: &str, n: &str) -> Result<String, String> {
+fn clear_attention(gh: &str, repo: &str, n: NonZeroU64, wait: Duration) -> Result<String, String> {
     let args = [
         "api".to_string(),
         "-X".to_string(),
@@ -392,10 +424,10 @@ fn clear_attention(repo: &str, n: &str) -> Result<String, String> {
         format!("repos/{repo}/issues/{n}/labels/{ATTENTION}"),
     ];
     ask(
-        "gh",
+        gh,
         &args,
         ASK_BOUND,
-        retry_wait(),
+        wait,
         Some(tehas_core::forge::says_not_found),
     )
 }
@@ -631,9 +663,10 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     // change. Left on, the report would park a pull request that waits only
     // for a merge.
     if restart {
-        if let Err(why) = clear_attention(&repo, &n) {
+        let off = attention_off(g.served, &mut *h.writes, key, &repo, "gh", retry_wait());
+        if let Err(why) = off {
             log(&format!(
-                "WARN: #{n}: needs-human-attention could not be taken off before its restart (3 tries, the last: {why})"
+                "WARN: #{n}: needs-human-attention could not be taken off before its restart ({why})"
             ));
         }
     }
@@ -676,6 +709,134 @@ mod tests {
     /// The words real gh writes when a label is not there; the tests below
     /// answer with them, kept in one place.
     const GH_NOT_FOUND_WORDS: &str = "gh: Not Found (HTTP 404)";
+
+    /// A restart takes needs-human-attention off through the tickets port
+    /// where the operator's adapter serves it, and runs no gh: a ticket
+    /// whose mark is gone, or that the site no longer finds, is done. A
+    /// fault of the site is tried three times and said. On the built-in
+    /// path the gh runs as before.
+    #[test]
+    fn a_served_restart_unmarks_needs_person_through_the_port() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let d = TestDir::new("supervise-unmark");
+        let log = d.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let gh = gh.to_string_lossy().into_owned();
+        let key = NonZeroU64::new(7).unwrap();
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("cycle"));
+        let writer = |site: &dyn Site| tehas_ports::Writer {
+            tickets: site.ticket_writes(&by, c).unwrap(),
+            blueprints: site.blueprint_writes(&by, c).unwrap(),
+            code_host: site.code_host_writes(&by, c).unwrap(),
+        };
+        let needs = Mark::State(State::NeedsPerson);
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.mark(needs.clone()));
+        let site = FakeSite::new(&w);
+        let off = attention_off(
+            true,
+            &mut writer(&site),
+            key,
+            "acme/widget",
+            &gh,
+            Duration::ZERO,
+        );
+        assert_eq!(off, Ok(()));
+        let marks = site
+            .tickets(&by, c)
+            .unwrap()
+            .ticket(&TicketKey::Number(key), CUT0, None)
+            .unwrap()
+            .digest
+            .marks;
+        assert!(!marks.contains(&needs), "{marks:?}");
+        // Already off, and a ticket the site does not find: done.
+        let off = attention_off(
+            true,
+            &mut writer(&site),
+            key,
+            "acme/widget",
+            &gh,
+            Duration::ZERO,
+        );
+        assert_eq!(off, Ok(()));
+        let none = FakeSite::new(&tehas_ports::fake::World::new());
+        let off = attention_off(
+            true,
+            &mut writer(&none),
+            key,
+            "acme/widget",
+            &gh,
+            Duration::ZERO,
+        );
+        assert_eq!(off, Ok(()));
+        assert!(
+            !log.exists(),
+            "gh ran: {}",
+            fs::read_to_string(&log).unwrap()
+        );
+        // A site that never answers: three tries, then the fault in words.
+        let down =
+            Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
+        let off = attention_off(
+            true,
+            &mut writer(&down),
+            key,
+            "acme/widget",
+            &gh,
+            Duration::ZERO,
+        );
+        assert!(off.is_err(), "{off:?}");
+        assert_eq!(down.requests(), 3);
+        // The built-in path asks gh, as before.
+        let off = attention_off(
+            false,
+            &mut writer(&site),
+            key,
+            "acme/widget",
+            &gh,
+            Duration::ZERO,
+        );
+        assert!(off.is_err());
+        let asked = fs::read_to_string(&log).unwrap();
+        for word in ["api -X DELETE", "acme/widget", ATTENTION] {
+            assert!(asked.contains(word), "{word}: {asked}");
+        }
+    }
+
+    /// A served unmark the site refuses is one try, said as that, and never
+    /// falls back to gh; a fault of the site is tried three times.
+    #[test]
+    fn a_served_unmark_the_port_refuses_is_one_try_and_runs_no_gh() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Refusal, Scope, Site};
+        let d = TestDir::new("supervise-unmark-refused");
+        let log = d.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let gh = gh.to_string_lossy().into_owned();
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("cycle"));
+        let needs = Mark::State(State::NeedsPerson);
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.mark(needs.clone()));
+        let refused = Fault::Refused(Refusal::Unsupported);
+        for (fault, tries) in [(refused, 1), (Fault::Server { applied: false }, 3)] {
+            let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), fault);
+            let mut writer = tehas_ports::Writer {
+                tickets: site.ticket_writes(&by, c).unwrap(),
+                blueprints: site.blueprint_writes(&by, c).unwrap(),
+                code_host: site.code_host_writes(&by, c).unwrap(),
+            };
+            let key = NonZeroU64::new(7).unwrap();
+            let off = attention_off(true, &mut writer, key, "acme/widget", &gh, Duration::ZERO);
+            let why = off.expect_err("the mark stays");
+            assert_eq!(site.requests(), tries, "{fault:?}");
+            assert_eq!(why.starts_with("3 tries"), tries == 3, "{why}");
+            assert!(!log.exists(), "{fault:?}: gh ran");
+        }
+    }
 
     #[test]
     fn a_call_that_never_answers_ends_at_its_bound() {

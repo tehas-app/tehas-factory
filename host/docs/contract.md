@@ -1923,6 +1923,15 @@ above.
   text, one document of exactly that one operation. The adapter names an
   operation by a request body of exactly `operation`, its name, and
   `variables`, never a document, and the host sends the text it holds.
+- `api/vetted-list.schema.json` is the shape of the signed vetted list of
+  our own plugins, and `api/plugins-signers.schema.json` that of the
+  signing identities a host accepts for it. A vetted entry names its
+  `version` beside its `commit`, and the signers file and
+  `api/plugins-blessed` name a repository by its numeric repository id.
+  The release's own `api/plugins-signers`, the file a host reads, arrives
+  in a later prerelease. Both schemas ship in 2.1 on the same terms:
+  frozen at 2.1.0 and only added to after it, their objects closed, and
+  their fields in `api/surface-2.1.txt` from v2.1.0-beta.3.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu` or the bare v1 word `view`, so
@@ -2042,8 +2051,10 @@ and no `building` mark.
   is `{on, installed}`, with `reason` when it is not installed. The
   dispatcher, the cycle supervisor, the MCP server and the plugins' gate
   take their ports from the adapter host only where it is installed and
-  the host's own units give them its socket directory; otherwise they read
-  GitHub directly, as in 2.0. This release's units give none. Once given,
+  the host's own units give them its socket directory. The units give it
+  where the plugin part is installed (`bootstrap.sh plugins <user>` writes
+  each caller's drop in); elsewhere they give none and the callers read
+  GitHub directly, as in 2.0. Once given,
   a socket directory that is empty, or an adapter host that cannot be
   reached there, stops them with exit 78 and says why. No command,
   no label, no `--json` field of another command, no MCP tool, no unit.
@@ -2498,6 +2509,8 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 64 | A bad argument or a combination it refuses |
 | 69 | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next run reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `tehas update --pending` stops with it too until the carry has had its one |
 | 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, or there is no console or no platform to update from |
+
+No update reads the vetted list of our own plugins yet, so it changes none of these statuses, and the update exits as above.
 
 ### tehas labels
 

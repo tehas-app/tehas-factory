@@ -709,6 +709,7 @@ fi"####,
         r####"case "$1 $2" in
   "show tehas.slice")
     [ ! -e "$T/fx/slice-hangs" ] || exec sleep 20
+    [ ! -e "$T/fx/slice-slow" ] || sleep 20
     cat "$T/fx/slice.show" ;;
   "--user show")
     if [ -e "$T/fx/plan-runs" ] && [ "${6:-}" = "tehas-plan-$(<"$T/fx/plan-runs").service" ]; then echo active; else echo inactive; fi ;;

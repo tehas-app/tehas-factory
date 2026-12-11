@@ -224,8 +224,10 @@
 //! operator's adapter only where the adapter host is installed and the
 //! host's own units give the verb its socket directory: the adapter is on
 //! and the verb's home holds `tehas-adapter` in its libexec directory,
-//! where install.sh puts it. This release's units give none, so the verbs
-//! read GitHub directly, as in 2.0. Where they do, the ports come over the
+//! where install.sh puts it. The units give it where the plugin part is
+//! installed (`bootstrap.sh plugins <user>` writes the drop in); elsewhere
+//! they give none and the verbs read GitHub directly, as in 2.0. Where they
+//! do, the ports come over the
 //! cycle caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
@@ -478,6 +480,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         console: String::new(),
         handles,
         merge_at,
+        served: false,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -499,6 +502,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         std::process::exit(78);
     }
     ports_start(home);
+    g.served = served();
     let cycles = Home::new(home).cycles_dir();
     let _ = std::fs::create_dir_all(&cycles);
     let _ = std::fs::create_dir_all(home.join("logs"));
@@ -556,6 +560,9 @@ fn adapter_site(
         lookup,
         tehas_adapter_api::sockets::Socket::Cycle,
         tehas_github::project_pin(home),
+        // The bot id on record, as the in tree site reads it: the host
+        // reads the factory's own account by it.
+        tehas_core::accounts::bot(home).1,
         // The supervisor cannot reach the app's mint, which is ops': it
         // lends nothing yet.
         None,
@@ -588,6 +595,14 @@ fn ports_start(home: &Path) {
     if let Err(why) = preflight(&tehas_core::features::env_lookup, home) {
         stop(&format!("the adapter is not reachable: {why}"));
     }
+}
+
+/// Whether the verb's preflight kept the operator's site, which then serves
+/// its ports and the start holds no app GH_TOKEN. The cycle token is still
+/// minted and the finish still finds gh. The attach fetch runs with no token,
+/// a named limit until it moves to the ports.
+fn served() -> bool {
+    OPERATOR.lock().unwrap().is_some()
 }
 
 /// The site the wiring opens its handles on: the operator's, when the
@@ -742,6 +757,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         console: String::new(),
         writes,
         handles,
+        served: false,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -762,6 +778,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         wrong(args);
     }
     ports_start(home);
+    g.served = served();
     // Under tehasbot cycle the lock comes down already held. Taken here, it is
     // handed down: every program of the cycle, the docker client among them,
     // holds it, so a run by hand and the unit's cycle never share a workspace.
@@ -1301,7 +1318,7 @@ mod tests {
         // directory; never under the gh stub. The adapter is on by
         // default; a checkout installs no program for it, and so takes
         // the direct path, as does an install whose units give it none,
-        // as in this release.
+        // one without the plugin part.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -1361,7 +1378,7 @@ mod tests {
         preflight(&lookup(&[]), &temp("bare")).expect("by default, no program, the direct path");
         preflight(&lookup(&[NAMED]), &temp("bare")).expect("no program, the direct path");
         // Installed, and the host's own units give no socket directory:
-        // direct, as every install is in this release.
+        // direct, as an install without the plugin part is.
         preflight(&lookup(&[]), &home).expect("installed, unset, the direct path");
         preflight(&lookup(&[NAMED]), &home).expect("installed, unset, the direct path");
         assert!(super::OPERATOR.lock().unwrap().is_none());
@@ -1429,6 +1446,8 @@ mod tests {
         // and keeps no site: the wiring builds its own.
         assert_eq!(*ASKED.lock().unwrap(), vec![stub.to_string()]);
         assert!(super::OPERATOR.lock().unwrap().is_none());
+        // So the verbs take the built-in path: gh and the app's token.
+        assert!(!super::served());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1458,6 +1477,8 @@ mod tests {
             .clone()
             .expect("the preflight kept its site");
         assert!(!held.realms().is_empty());
+        // So the verbs write through it, and the start holds no app GH_TOKEN.
+        assert!(super::served());
         let home = temp("home");
         let mut ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
         assert!(ports.code_host.facts().is_ok(), "the read crossed");

@@ -186,7 +186,12 @@ impl Run {
         }
         let node = github::pull(calls, &self.repo, pr);
         if node.is_null() || node.get("failed").is_some() {
-            let why = if found(&calls.gh, std::env::var_os("PATH").as_deref()) {
+            let path = std::env::var_os("PATH");
+            let why = if calls
+                .gh
+                .as_deref()
+                .is_some_and(|gh| found(gh, path.as_deref()))
+            {
                 format!(
                     "GitHub did not answer for pull request #{pr} of {}",
                     self.repo
@@ -324,7 +329,7 @@ mod tests {
         };
         let store = d.join("store").to_string_lossy().into_owned();
         let mut calls = Calls::idle(Duration::from_secs(1), store);
-        calls.gh = d.join("nowhere/gh").to_string_lossy().into_owned();
+        calls.gh = Some(d.join("nowhere/gh").to_string_lossy().into_owned());
         assert_eq!(run.one(&mut calls, 50, false), 1);
         let log = fs::read_to_string(d.join("logs/refresh.log")).unwrap();
         assert!(log.contains("ERROR: gh not found"), "{log}");
