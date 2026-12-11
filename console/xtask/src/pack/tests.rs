@@ -1260,7 +1260,7 @@ fn raw_headers(tarball: &str) -> Vec<[u8; 512]> {
             .unwrap_or(field.len());
         let digits = std::str::from_utf8(&field[..end]).unwrap_or("").trim();
         let size = u64::from_str_radix(digits, 8).unwrap_or(0) as usize;
-        off += 512 + (size + 511) / 512 * 512;
+        off += 512 + size.div_ceil(512) * 512;
     }
     headers
 }
