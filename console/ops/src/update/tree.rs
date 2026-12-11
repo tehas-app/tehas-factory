@@ -4,8 +4,8 @@
 //!
 //! Two lines: `commit <sha>`, the commit the store records, and `version <v>`,
 //! the version in the footer of every page and the store's. A checkout that is
-//! a git repository of its own answers from git: its HEAD, and the newest tag
-//! it holds with the short commit, `<tag>+<hash>`, or the hash alone. A tree
+//! a git repository of its own answers from git: its HEAD, and the newest
+//! version tag (`v` and a digit) it holds with the short commit, `<tag>+<hash>`, or the hash alone. A tree
 //! with no git of its own, as a release unpacks, answers from the first lines
 //! of its COMMIT and VERSION files, as their bytes are. Either may be empty:
 //! install.sh judges the commit and writes no footer version for an empty one.
