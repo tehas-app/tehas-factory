@@ -378,26 +378,25 @@ fn a_hung_lookup_holds_no_later_call_behind_the_link() {
         .tickets(&by, caller)
         .expect("the host opens the near handle");
     armed.store(true, Ordering::SeqCst);
-    // The two waiting calls, one per path, each with time to spare:
-    // under the mutation that resolves below the lock they hold it for
-    // their whole five-second wait.
+    // The first waiting call, on the raw path: under the mutation that
+    // resolves below the lock it holds the link for its whole
+    // five-second wait.
     let first_raw = std::thread::spawn(move || {
         let mut handle = far_handle;
         handle.what_is(std::num::NonZeroU64::new(1).expect("a number"))
     });
-    let far_two = site.until(At::new(secs + 30));
-    let first_exchange = std::thread::spawn(move || far_two.meter());
     let waited = std::time::Instant::now();
     while asked.load(Ordering::SeqCst) == 0 && waited.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
         asked.load(Ordering::SeqCst) >= 1,
-        "the waiting calls asked the hung resolver"
+        "the waiting call asked the hung resolver"
     );
-    // The second calls, each under its own near deadline: the first
-    // waits at most what that deadline leaves, and the lock must not
-    // make it wait for the first call's lookup.
+    // The raw half's second call, under its own near deadline: it
+    // starts while the first waits on the hung lookup, waits at most
+    // what that deadline leaves, and the lock must not make it wait
+    // for the first call's lookup.
     let began = std::time::Instant::now();
     let _ = near_handle.what_is(std::num::NonZeroU64::new(2).expect("a number"));
     let raw = began.elapsed();
@@ -405,11 +404,15 @@ fn a_hung_lookup_holds_no_later_call_behind_the_link() {
         raw < Duration::from_secs(2),
         "a fresh call waited behind the link for the hung lookup: {raw:?}"
     );
-    // The exchange half gets its own fresh aim, as the raw half has:
-    // its deadline is live when the call starts, so the call really
-    // meets the hung lookup with time left, and ends within that time
-    // plus the margin rather than behind the link for the first
-    // call's whole wait.
+    // The exchange half pairs the same way, and starts as its own
+    // first call does: the first waits on the hung lookup, and the
+    // second has a fresh aim of its own, as the raw half has. Its
+    // deadline is live when the call starts, so the call really meets
+    // the hung lookup with time left, and ends within that time plus
+    // the margin rather than behind the link for the first call's
+    // whole wait.
+    let far_two = site.until(At::new(secs + 30));
+    let first_exchange = std::thread::spawn(move || far_two.meter());
     let near_two_secs = aim_under_a_second();
     let near_two = site.until(At::new(near_two_secs + 1));
     let began = std::time::Instant::now();
