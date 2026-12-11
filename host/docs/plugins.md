@@ -659,8 +659,8 @@ its shape `api/plugins-signers.schema.json`, which ships from
 2.1.0-beta.2 on the same terms. It has `api` and `signers`; each signer
 names the `issuer`, the `repository` by `name` and by `id`, the numeric
 repository id (1 to 20 digits with no leading zero, as `1468331042`), the
-`workflow` (the repository's own `vet.yml` at a
-branch), the `source_ref` and the `triggers` that may sign, `push` or
+`workflow` (the repository's own `vet.yml` at
+`refs/heads/main`), the `source_ref` and the `triggers` that may sign, `push` or
 `workflow_dispatch`, never a pull request trigger. A file with no signers,
 or no file, accepts no list. The release's own file arrives in a later
 prerelease. The release's blessed list, `api/plugins-blessed`, names

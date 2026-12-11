@@ -2245,7 +2245,8 @@ struct SignerRepository {
 /// than 1, an unknown key, an empty field, an issuer or source ref other
 /// than the one part 4 names, a repository that is not owner and name, a
 /// repository id that is not the numeric repository id, a workflow that
-/// is not the repository's own `vet.yml` at a branch, and a trigger that is not `push` or
+/// is not the repository's own `vet.yml` on `refs/heads/main`, the
+/// spec's signing identity, and a trigger that is not `push` or
 /// `workflow_dispatch`, the pull request ones among them, or one named
 /// twice. An empty `signers` reads as an empty allowed list, which
 /// accepts no list. At the edge an absent file reads as that empty list:
@@ -2280,18 +2281,14 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
             "the repository id is no numeric repository id: {id}"
         ));
     }
-    let branch = row
+    let on_main = row
         .workflow
         .strip_prefix(&name)
-        .and_then(|w| w.strip_prefix("/.github/workflows/vet.yml@refs/heads/"));
-    let branch_ok = branch.is_some_and(|b| {
-        !b.is_empty()
-            && b.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
-    });
-    if !branch_ok {
+        .and_then(|w| w.strip_prefix("/.github/workflows/vet.yml@"))
+        == Some(SIGNER_SOURCE_REF);
+    if !on_main {
         return Err(format!(
-            "the workflow is not {name}'s vet.yml at a branch: {}",
+            "the workflow is not {name}'s vet.yml at {SIGNER_SOURCE_REF}: {}",
             row.workflow
         ));
     }

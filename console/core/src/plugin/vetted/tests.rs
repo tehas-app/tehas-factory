@@ -2920,3 +2920,22 @@ fn a_rebuilt_record_keeps_the_releases_its_caller_holds() {
         Err(ReleaseRefusal::MovedTag { .. })
     ));
 }
+
+#[test]
+fn a_signer_workflow_is_vet_yml_on_main_only() {
+    let file = |workflow: &str| {
+        format!(
+            "{{\"api\":1,\"signers\":[{{\"issuer\":\"{ISSUER}\",\"repository\":{{\"name\":\"{PRODUCER}\",\"id\":\"{SIGNER_ID}\"}},\
+             \"workflow\":\"{workflow}\",\"source_ref\":\"refs/heads/main\",\"triggers\":[\"push\"]}}]}}"
+        )
+    };
+    assert!(parse_signers(file(WORKFLOW).as_bytes()).is_ok());
+    for branch in ["attacker-branch", "Main", "main2", "release", "main/x"] {
+        let workflow = format!("{PRODUCER}/.github/workflows/vet.yml@refs/heads/{branch}");
+        let out = parse_signers(file(&workflow).as_bytes());
+        assert!(
+            out.as_ref().is_err_and(|e| e.contains("refs/heads/main")),
+            "{branch}: {out:?}"
+        );
+    }
+}
