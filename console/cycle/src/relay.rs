@@ -57,6 +57,9 @@
 //! command keeps a token with at least ten minutes left. The handle's gh is
 //! given it as GH_TOKEN and TEHAS_GH_TOKEN, so the host's shim (host/shim/gh)
 //! uses this token and still logs the write.
+//!
+//! Where the operator's adapter serves the cycle's ports, its site answers
+//! the handle: no token is asked and no gh runs here.
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::collections::HashSet;
@@ -337,13 +340,15 @@ pub fn writes_of(home: &Path, repo: &str, of: WritesOf) -> Writes {
 }
 
 /// What the relay runs: gh, the command that prints the app's token with the
-/// seconds it may take, and the handle its writes go through.
+/// seconds it may take, and the handle its writes go through. `served`: the
+/// operator's adapter answers the handle.
 pub struct Via {
     pub gh: PathBuf,
     pub token: PathBuf,
     pub token_args: Vec<String>,
     pub token_wait: u64,
     pub writes: Writes,
+    pub served: bool,
 }
 
 /// The gh program of a run: the one the run was given, else the name of
@@ -359,7 +364,7 @@ pub(crate) fn gh_word() -> PathBuf {
 impl Via {
     /// gh from PATH (TEHAS_GH_BIN in tests) and `<home>/bin/tehasbot
     /// github-token`, the command the renewer asks too.
-    pub fn from_env(home: &Path, writes: Writes) -> Via {
+    pub fn from_env(home: &Path, writes: Writes, served: bool) -> Via {
         let gh = gh_word();
         Via {
             gh,
@@ -367,6 +372,7 @@ impl Via {
             token_args: vec!["github-token".to_string()],
             token_wait: TOKEN_WAIT,
             writes,
+            served,
         }
     }
 }
@@ -557,18 +563,24 @@ fn answer_request(
     let ask = plan(args, body, repo)?;
     scope.permits(&ask)?;
     scope.run += 1;
-    let (out, err, rc) = match token(via) {
-        Some(token) => {
-            let gh = RelayGh {
+    // On the adapter branch the operator's site answers the handle and
+    // never asks for the runner: no host token is asked for it.
+    let gh: Option<Box<dyn GhRunner>> = if via.served {
+        Some(Box::new(NoGh))
+    } else {
+        token(via).map(|token| {
+            Box::new(RelayGh {
                 gh: via.gh.clone(),
                 token,
                 until: Instant::now() + Duration::from_secs(GH_WAIT),
-            };
-            match (via.writes)(Box::new(gh)) {
-                Ok(mut writes) => make(&mut *writes, &ask, scope),
-                Err(e) => failed(&format!("could not {}: {}", ask.verb(), e.line())),
-            }
-        }
+            }) as Box<dyn GhRunner>
+        })
+    };
+    let (out, err, rc) = match gh {
+        Some(gh) => match (via.writes)(gh) {
+            Ok(mut writes) => make(&mut *writes, &ask, scope),
+            Err(e) => failed(&format!("could not {}: {}", ask.verb(), e.line())),
+        },
         None => (String::new(), no(NO_TOKEN), 1),
     };
     eprintln!(
@@ -771,6 +783,15 @@ const NO_TOKEN: &str = "has no GitHub token from the host";
 
 /// A run the request's time ran out before.
 const NOT_STARTED: &str = "not started: out of time";
+
+/// The runner of a served relay: it runs no gh.
+struct NoGh;
+
+impl GhRunner for NoGh {
+    fn run(&mut self, _: &[&str]) -> Result<String, String> {
+        Err(no("runs no gh: the operator's adapter makes its writes"))
+    }
+}
 
 /// gh asked by the write handle, with the relay's token. The runs of one
 /// request share its time, so a request is answered before the shim gives up.
@@ -1508,6 +1529,7 @@ mod tests {
             token_args: vec![],
             token_wait: 10,
             writes,
+            served: false,
         }
     }
 
@@ -2286,6 +2308,7 @@ mod tests {
             token_args: vec![],
             token_wait: 1,
             writes: writes_on(&w),
+            served: false,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (r, s) = (relay.clone(), stop.clone());
@@ -2349,6 +2372,7 @@ mod tests {
             token_args: Vec::new(),
             token_wait: 5,
             writes: writes_on(&w),
+            served: false,
         };
         let mut scope = Scope::new(3);
         let args: Vec<String> = ["issue", "comment", "4", "--body", "x"]
@@ -2397,6 +2421,7 @@ mod tests {
                 )
                 .map(|w| w as Box<dyn BlueprintWrites>)
             }),
+            served: false,
         };
         let mut scope = Scope::new(3);
         let args: Vec<String> = ["issue", "comment", "3", "--body", "x"]
@@ -2407,6 +2432,39 @@ mod tests {
             Ok(0)
         );
         assert_eq!(read(d.join("gh.log")), "probe|token=ghs_now,ghs_now\n");
+    }
+
+    /// On the adapter branch the operator's site answers the handle: the
+    /// relay asks no token, and the runner it hands the handle runs no gh.
+    #[test]
+    fn a_served_relay_asks_no_token_and_writes_through_the_port() {
+        let d = TestDir::new("relay-served");
+        let gh = stub_gh(&d);
+        let w = world();
+        let site = FakeSite::new(&w);
+        let via = Via {
+            gh,
+            // No token program: asking one would answer NO_TOKEN.
+            token: d.join("no-token"),
+            token_args: vec![],
+            token_wait: 5,
+            writes: Box::new(move |mut gh| {
+                assert!(gh.run(&["probe"]).is_err(), "the served relay ran gh");
+                site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
+                    .map(|w| w as Box<dyn BlueprintWrites>)
+            }),
+            served: true,
+        };
+        let mut scope = Scope::new(3);
+        let args: Vec<String> = ["issue", "comment", "3", "--body", "x"]
+            .map(String::from)
+            .to_vec();
+        let (out, err, rc) = answer_request(&args, None, REPO, &via, &mut scope).unwrap();
+        assert_eq!(rc, 0, "{err}");
+        assert!(!err.contains(NO_TOKEN), "{err}");
+        assert!(out.ends_with('\n') && out.len() > 1, "{out:?}");
+        assert_eq!(wrote(&w).len(), 1, "the note went through the port");
+        assert!(!d.join("gh.log").exists(), "{}", read(d.join("gh.log")));
     }
 
     #[test]

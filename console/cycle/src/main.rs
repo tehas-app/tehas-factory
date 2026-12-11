@@ -478,6 +478,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         console: String::new(),
         handles,
         merge_at,
+        served: false,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -499,6 +500,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         std::process::exit(78);
     }
     ports_start(home);
+    g.served = served();
     let cycles = Home::new(home).cycles_dir();
     let _ = std::fs::create_dir_all(&cycles);
     let _ = std::fs::create_dir_all(home.join("logs"));
@@ -588,6 +590,14 @@ fn ports_start(home: &Path) {
     if let Err(why) = preflight(&tehas_core::features::env_lookup, home) {
         stop(&format!("the adapter is not reachable: {why}"));
     }
+}
+
+/// Whether the verb's preflight kept the operator's site, which then serves
+/// its ports and the start holds no app GH_TOKEN. The cycle token is still
+/// minted and the finish still finds gh. The attach fetch runs with no token,
+/// a named limit until it moves to the ports.
+fn served() -> bool {
+    OPERATOR.lock().unwrap().is_some()
 }
 
 /// The site the wiring opens its handles on: the operator's, when the
@@ -742,6 +752,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         console: String::new(),
         writes,
         handles,
+        served: false,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -762,6 +773,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         wrong(args);
     }
     ports_start(home);
+    g.served = served();
     // Under tehasbot cycle the lock comes down already held. Taken here, it is
     // handed down: every program of the cycle, the docker client among them,
     // holds it, so a run by hand and the unit's cycle never share a workspace.
@@ -1429,6 +1441,8 @@ mod tests {
         // and keeps no site: the wiring builds its own.
         assert_eq!(*ASKED.lock().unwrap(), vec![stub.to_string()]);
         assert!(super::OPERATOR.lock().unwrap().is_none());
+        // So the verbs take the built-in path: gh and the app's token.
+        assert!(!super::served());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1458,6 +1472,8 @@ mod tests {
             .clone()
             .expect("the preflight kept its site");
         assert!(!held.realms().is_empty());
+        // So the verbs write through it, and the start holds no app GH_TOKEN.
+        assert!(super::served());
         let home = temp("home");
         let mut ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
         assert!(ports.code_host.facts().is_ok(), "the read crossed");
