@@ -224,8 +224,10 @@
 //! operator's adapter only where the adapter host is installed and the
 //! host's own units give the verb its socket directory: the adapter is on
 //! and the verb's home holds `tehas-adapter` in its libexec directory,
-//! where install.sh puts it. This release's units give none, so the verbs
-//! read GitHub directly, as in 2.0. Where they do, the ports come over the
+//! where install.sh puts it. The units give it where the plugin part is
+//! installed (`bootstrap.sh plugins <user>` writes the drop in); elsewhere
+//! they give none and the verbs read GitHub directly, as in 2.0. Where they
+//! do, the ports come over the
 //! cycle caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
@@ -1316,7 +1318,7 @@ mod tests {
         // directory; never under the gh stub. The adapter is on by
         // default; a checkout installs no program for it, and so takes
         // the direct path, as does an install whose units give it none,
-        // as in this release.
+        // one without the plugin part.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -1376,7 +1378,7 @@ mod tests {
         preflight(&lookup(&[]), &temp("bare")).expect("by default, no program, the direct path");
         preflight(&lookup(&[NAMED]), &temp("bare")).expect("no program, the direct path");
         // Installed, and the host's own units give no socket directory:
-        // direct, as every install is in this release.
+        // direct, as an install without the plugin part is.
         preflight(&lookup(&[]), &home).expect("installed, unset, the direct path");
         preflight(&lookup(&[NAMED]), &home).expect("installed, unset, the direct path");
         assert!(super::OPERATOR.lock().unwrap().is_none());

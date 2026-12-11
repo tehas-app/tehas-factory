@@ -28,8 +28,10 @@
 //! questions go to the operator's adapter over the gate's own socket
 //! (console/adapter-api, 10.6): its realm preflight is asked before the
 //! gate listens, and a host that is down, silent or unreadable stops the
-//! command there. This release's units give none, so it reads GitHub
-//! directly, as in 2.0. The instance's gh shim belongs to the direct path
+//! command there. The units give the directory where the plugin part is
+//! installed (`bootstrap.sh plugins <user>` writes the drop in); elsewhere
+//! they give none and it reads GitHub directly, as in 2.0. The instance's
+//! gh shim belongs to the direct path
 //! alone. The sign-in's code exchange
 //! stays the gate's own on both branches (10.1): the App's client and the
 //! callback are read here whatever the branch, and the session's secret
@@ -712,7 +714,7 @@ mod tests {
         // directory; never under the gh stub. The adapter is on by
         // default; a checkout installs no program for it, and so takes
         // the direct path, as does an install whose units give it none,
-        // as in this release.
+        // one without the plugin part.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -772,7 +774,7 @@ mod tests {
         let (ports, _) = gate_wiring(&found, &home, direct, no_exchange).expect("the gh stub");
         assert_eq!(ports.public(), Ok(true));
         // Installed, and the host's own units give no socket directory:
-        // direct, as every install is in this release.
+        // direct, as an install without the plugin part is.
         for pairs in [&[][..], &[NAMED][..]] {
             let (ports, _) = gate_wiring(&lookup(pairs), &home, direct, no_exchange)
                 .expect("installed, unset, the direct path");

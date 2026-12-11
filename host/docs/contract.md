@@ -2047,8 +2047,10 @@ and no `building` mark.
   is `{on, installed}`, with `reason` when it is not installed. The
   dispatcher, the cycle supervisor, the MCP server and the plugins' gate
   take their ports from the adapter host only where it is installed and
-  the host's own units give them its socket directory; otherwise they read
-  GitHub directly, as in 2.0. This release's units give none. Once given,
+  the host's own units give them its socket directory. The units give it
+  where the plugin part is installed (`bootstrap.sh plugins <user>` writes
+  each caller's drop in); elsewhere they give none and the callers read
+  GitHub directly, as in 2.0. Once given,
   a socket directory that is empty, or an adapter host that cannot be
   reached there, stops them with exit 78 and says why. No command,
   no label, no `--json` field of another command, no MCP tool, no unit.
