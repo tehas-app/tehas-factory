@@ -80,7 +80,7 @@ const DRIVER: &[(&str, &[&str])] = &[
     (
         "x = 1 <!-- `\neval(y)\n// `\n",
         &[
-            "could not be read as JavaScript: line 1: Cannot assign to this expression",
+            "could not be read as JavaScript: line 1: \"Cannot assign to this expression\"",
         ],
     ),
     // The third review: a name ended by whitespace beyond ASCII.

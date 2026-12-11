@@ -367,6 +367,7 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             ));
             continue;
         }
+        let at = super::shown(path, true);
         if let Some(area) = [VIEW_WASM, VIEW, VENDOR, WASM]
             .into_iter()
             .find(|a| path.starts_with(a))
@@ -374,14 +375,14 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             *sizes.entry(area).or_default() += len;
         }
         if path.starts_with(KIT) {
-            out.push(format!("{path}: the kit's place, which the gate serves"));
+            out.push(format!("{at}: the kit's place, which the gate serves"));
             continue;
         }
         if path.starts_with(VENDOR) {
             match listed.get(path.as_str()) {
-                None => out.push(format!("{path}: not a file the manifest's vendor lists")),
+                None => out.push(format!("{at}: not a file the manifest's vendor lists")),
                 Some((lib, sha)) if *sha != sha256_hex(bytes) => out.push(format!(
-                    "{path}: its sha256 is not the one vendor[{lib}] lists"
+                    "{at}: its sha256 is not the one vendor[{lib}] lists"
                 )),
                 Some(_) if path.ends_with(".js") || path.ends_with(".mjs") => {
                     libraries.insert(path.as_str(), bytes.as_slice());
@@ -395,7 +396,7 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
                 Kind::Adapter => routes::read(bytes).map(|t| table = Some(t)).err(),
                 Kind::Plugin => Some("an adapter's route table, and this is a plugin".to_string()),
             };
-            out.extend(why.map(|w| format!("{path}: {w}")));
+            out.extend(why.map(|w| format!("{at}: {w}")));
             continue;
         }
         if path == operations::OPERATIONS {
@@ -406,7 +407,7 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
                 }
             };
             ops_refused = why.is_some();
-            out.extend(why.map(|w| format!("{path}: {w}")));
+            out.extend(why.map(|w| format!("{at}: {w}")));
             continue;
         }
         let side = if path.starts_with(VIEW) {
@@ -419,24 +420,24 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             "wasm" if modules.contains(path.as_str()) => {
                 if len > MODULE_MAX {
                     out.push(format!(
-                        "{path}: {len} bytes, over a module's cap of {MODULE_MAX}"
+                        "{at}: {len} bytes, over a module's cap of {MODULE_MAX}"
                     ));
                 }
             }
             "wasm" => out.push(format!(
-                "{path}: a .wasm the manifest's wasm and view_wasm do not list"
+                "{at}: a .wasm the manifest's wasm and view_wasm do not list"
             )),
             "js" | "mjs" => {
                 let said = code(m, path, bytes, side, &paths, &listed, &mut reached);
-                out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+                out.extend(said.into_iter().map(|w| format!("{at}: {w}")));
             }
             "html" | "css" => {
                 let html = (ext == "html").then_some(&budget);
                 let said = page(path, bytes, html, side, &paths, &listed, &mut reached);
-                out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+                out.extend(said.into_iter().map(|w| format!("{at}: {w}")));
             }
             _ => out.push(format!(
-                "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"
+                "{at}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"
             )),
         }
     }
@@ -466,18 +467,23 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         todo.extend(more);
     }
     for (path, got) in said {
-        out.extend(got.into_iter().map(|w| format!("{path}: {w}")));
+        let at = super::shown(path, true);
+        out.extend(got.into_iter().map(|w| format!("{at}: {w}")));
     }
     for (path, (lib, _)) in &listed {
         if !paths.contains(path.as_str()) {
             out.push(format!(
-                "{path}: the manifest's vendor[{lib}] lists it, not in dist/"
+                "{}: the manifest's vendor[{lib}] lists it, not in dist/",
+                super::shown(path, plain_name(path))
             ));
         }
     }
     for (path, field) in named(m) {
         if !paths.contains(path) {
-            out.push(format!("{path}: the manifest's {field}, not in dist/"));
+            out.push(format!(
+                "{}: the manifest's {field}, not in dist/",
+                super::shown(path, plain_name(path))
+            ));
         }
     }
     // A git upstream stands on a host the release names: the fetch of
@@ -1449,7 +1455,7 @@ mod tests {
         let got = with(base, "dist/driver/open.js", b"const s = \"open;\n".to_vec());
         assert_eq!(
             refused(&m, &got),
-            ["dist/driver/open.js: could not be read as JavaScript: line 1: Unterminated string"]
+            [r#"dist/driver/open.js: could not be read as JavaScript: line 1: "Unterminated string""#]
         );
     }
 
@@ -1942,6 +1948,41 @@ mod tests {
                     .to_string(),
             ]
         );
+    }
+
+    /// A long dist path and the parser's words on a long name are copied
+    /// into the reason quoted, every character that does not print
+    /// escaped, and cut.
+    #[test]
+    fn a_long_path_and_a_parser_s_words_are_quoted_and_cut() {
+        let long = "a".repeat(4000);
+        // Under the cap of a line, which vetting holds before it parses.
+        let name = format!("a\u{200d}\u{200c}{}", "b".repeat(900));
+        let twice = format!("let {name} = 1;\nlet {name} = 2;\n");
+        let paths = [
+            format!("{DIST}{long}.txt"),
+            format!("{KIT}{long}.js"),
+            format!("{VENDOR}x/{long}.js"),
+            format!("{WASM}{long}.wasm"),
+        ];
+        let mut list: Vec<(&str, &str)> = vec![("dist/driver/main.js", MAIN)];
+        list.extend(paths.iter().map(|p| (p.as_str(), "1;\n")));
+        list.push(("dist/driver/twice.js", &twice));
+        let why = refused(&manifest(json!({})), &files(&list));
+        let mut got = Vec::new();
+        for needle in [
+            "not a file dist/ may hold",
+            "the kit's place",
+            "not a file the manifest's vendor lists",
+            "a .wasm the manifest's wasm and view_wasm do not list",
+            "dist/driver/twice.js",
+        ] {
+            match why.iter().find(|w| w.contains(needle)) {
+                None => got.push(format!("{needle}: no reason, of {}", why.len())),
+                Some(w) => got.extend(super::super::unruly(w).map(|e| format!("{needle}: {e}"))),
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 
     /// Each use of an interface the world lacks is said once, however its
