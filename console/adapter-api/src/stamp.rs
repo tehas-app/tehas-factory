@@ -549,6 +549,67 @@ mod tests {
         );
     }
 
+    /// A lookup that answers after its last waiter gave up belongs to
+    /// no later call either: the call that comes after waits out its
+    /// own budget, sees the stale flight standing answered, and asks
+    /// its own resolver rather than join it and send a stale answer.
+    #[test]
+    fn an_answered_flight_is_not_joined_by_the_next_call() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let count = started.clone();
+        let keys = Stamped {
+            socket: Socket::Cycle,
+            host: Some("up.example".to_string()),
+            resolve: Arc::new(move |_| {
+                let asked = count.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                let one = if asked == 0 { "192.0.2.7" } else { "192.0.2.9" };
+                vec![at(one)]
+            }),
+            spawn: Arc::new(thread_spawner),
+            flight: Mutex::new(None),
+        };
+        // The first call gives up long before its lookup answers, and
+        // the answer arrives with no waiter left to take it.
+        assert!(
+            keys.resolved(Some(Duration::from_millis(20))).is_empty(),
+            "the timed-out call is left no address"
+        );
+        let began = Instant::now();
+        loop {
+            let answered = keys
+                .flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|flight| {
+                    flight
+                        .answer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some()
+                });
+            if answered || began.elapsed() > Duration::from_secs(5) {
+                assert!(answered, "the late answer lands in the flight");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The next call starts its own lookup and carries its own fresh
+        // answer: the answered flight is no cache and no join.
+        let got = keys.resolved(None);
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            2,
+            "the answered flight asked no second call to join it"
+        );
+        assert_eq!(
+            got,
+            vec![("up.example".to_string(), vec![at("192.0.2.9")])],
+            "the later call carries its own answer, not the stale one"
+        );
+    }
+
     /// A hung resolver does not grow lookups per call: the calls that
     /// find one in flight wait on it, each within its own deadline, and
     /// none of them starts a thread of its own.
