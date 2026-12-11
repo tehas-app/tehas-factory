@@ -131,7 +131,10 @@ pub(crate) fn refused(bytes: &[u8]) -> Option<String> {
 /// [`super::read_adapter`].
 pub fn read(bytes: &[u8]) -> Result<Operations, String> {
     let l = wire::list(bytes).map_err(|e| {
-        format!("not the operations api/adapter-operations.schema.json describes: {e}")
+        format!(
+            "not the operations api/adapter-operations.schema.json describes: {}",
+            super::super::shown(&e.to_string(), false)
+        )
     })?;
     let say = |why: &str| {
         Err(format!(
@@ -156,7 +159,10 @@ pub fn read(bytes: &[u8]) -> Result<Operations, String> {
             return say("an operation's text is not empty");
         }
         if !seen.insert(&o.name) {
-            return Err(format!("the operation {} is named twice", o.name));
+            return Err(format!(
+                "the operation {} is named twice",
+                super::super::shown(&o.name, true)
+            ));
         }
     }
     Ok(l)
@@ -231,7 +237,7 @@ mod tests {
         let why = refused(b"1").unwrap_or_default();
         assert!(
             why.starts_with(
-                "not the operations api/adapter-operations.schema.json describes: invalid type: integer `1`, expected struct List "
+                "not the operations api/adapter-operations.schema.json describes: \"invalid type: integer `1`, expected struct List"
             ),
             "{why}"
         );
@@ -307,5 +313,28 @@ mod tests {
                 String::from_utf8_lossy(bytes)
             );
         }
+    }
+
+    /// A key the list does not know and a word none of its own are copied
+    /// from the file into the reason: quoted, every character that does
+    /// not print escaped, and cut.
+    #[test]
+    fn a_parse_error_shows_the_file_s_text_escaped_and_cut() {
+        let k = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+        let sample = api("adapter-operations.sample.json");
+        let mut unknown = sample.clone();
+        unknown[k.as_str()] = json!(1);
+        let mut word = sample.clone();
+        word["operations"][0]["type"] = json!(k);
+        let mut got = Vec::new();
+        for (what, t) in [("an unknown key", unknown), ("an unknown word", word)] {
+            match refused(t.to_string().as_bytes()) {
+                None => got.push(format!("{what}: read")),
+                Some(why) => {
+                    got.extend(super::super::super::unruly(&why).map(|e| format!("{what}: {e}")))
+                }
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

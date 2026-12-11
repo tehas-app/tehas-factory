@@ -50,6 +50,14 @@
 //! it is the recorded one; another project writes nothing, the write is
 //! `Unread(Inconsistent)` and the handle reports it (`Handle::confirm`).
 //! An id not on record pins nothing.
+//! The factory's own account is the host's to judge, never the adapter's
+//! (`cross::from::account`): each handle opens with the bot id the host
+//! gives (`BotId`), its answers read a bot of that id as `Ours` and
+//! nothing else, and an answer that names an account `ours` itself is
+//! `Unread(Malformed)`. A comment is edited only on a handle of the
+//! factory's own actor that knows the bot id, and only where the read
+//! side reads the comment's author as that account first; else the edit
+//! is `Forbidden`, or the read's own failure, with nothing sent.
 //! Each entry of a port method names the method to the store's data, by
 //! its name in the route table (`tickets.what_is`), with the call's typed
 //! values (`Entry`), so the gate of the call begins that method's call
@@ -277,17 +285,17 @@ impl Fault {
 
 /// The answers of a call asked of each of `keys`, read, in the order of
 /// `keys`: a key the answer leaves out is `Unread`, one it was not asked
-/// of is dropped, and an answer that does not read is dropped too.
+/// of is dropped, and an answer that does not read is dropped too. An
+/// answer that names an account `ours` fails every key (`from::batch`).
 fn matched<K: Clone + PartialEq, W, R>(
     keys: &[K],
     answered: Vec<W>,
     read: impl FnMut(W) -> Got<(K, Got<R>)>,
 ) -> Vec<(K, Got<R>)> {
-    let read: Vec<(K, Got<R>)> = answered
-        .into_iter()
-        .map(read)
-        .filter_map(Result::ok)
-        .collect();
+    let read = from::batch(|| {
+        let each = answered.into_iter().map(read);
+        each.filter_map(Result::ok).collect()
+    });
     let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
     keys.iter()
         .map(|k| {
@@ -413,6 +421,17 @@ impl Entry {
         self
     }
 
+    /// The entry with ticket `key`'s number beside its values as `no`,
+    /// the word a write route shared with blueprints and changes binds
+    /// its issue by. A key of no number gives none, so such a route is
+    /// left out of its call.
+    fn issue(mut self, key: &TicketKey) -> Entry {
+        if let TicketKey::Number(n) = key {
+            self.values.push(("no", as_number(n.get())));
+        }
+        self
+    }
+
     /// The values of the argument `name`; None where the call has none.
     fn value(&self, name: &str) -> Option<Vec<String>> {
         self.values
@@ -472,6 +491,23 @@ pub struct Adapter<T: 'static> {
     /// The project's id on record, which a write handle compares before
     /// its first write; None where none is on record, which pins nothing.
     pin: Option<ProjectId>,
+    /// Where each handle reads the factory's own account id as it opens.
+    bot: Arc<dyn BotId>,
+}
+
+/// Where the shim reads the factory's own account id, the bot id, as a
+/// handle opens: the caller's word for the call in flight. A bot whose id
+/// it is reads as `Ours` on that handle, and nothing else does; None
+/// makes no account ours (`cross::from::account`).
+pub trait BotId: Send + Sync {
+    fn bot_id(&self) -> Option<NonZeroU64>;
+}
+
+/// A bot id given outright, the same for every handle.
+impl BotId for Option<NonZeroU64> {
+    fn bot_id(&self) -> Option<NonZeroU64> {
+        *self
+    }
 }
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
@@ -507,13 +543,15 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// project-pin`): the write handles of the site refuse a write whose
     /// project has another id, as `Handle::confirm` tells. None, where none
     /// is on record, pins nothing: every write goes as it did before the
-    /// pin.
+    /// pin. `bot` gives the factory's own account id each handle is opened
+    /// with (`BotId`).
     pub fn new(
         mut store: Store<T>,
         component: &Component,
         linker: &Linker<T>,
         links: Arc<dyn Links>,
         pin: Option<ProjectId>,
+        bot: Arc<dyn BotId>,
     ) -> wasmtime::Result<Adapter<T>> {
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
@@ -535,6 +573,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             until: None,
             links,
             pin,
+            bot,
         })
     }
 
@@ -589,6 +628,8 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 pin: None,
                 confirmed: Cell::new(false),
                 refused: Cell::new(0),
+                bot: self.bot.bot_id(),
+                ours: matches!(by, Actor::Ours(_)),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
@@ -792,6 +833,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             until: Some(until),
             links: Arc::clone(&self.links),
             pin: self.pin.clone(),
+            bot: Arc::clone(&self.bot),
         })
     }
 }
@@ -822,6 +864,11 @@ struct Handle<T: 'static> {
     /// Writes refused because the project's id was not the recorded one,
     /// for the reports.
     refused: Cell<u32>,
+    /// The factory's own account id as the handle was opened with it: its
+    /// answers read a bot of this id as `Ours`.
+    bot: Option<NonZeroU64>,
+    /// The handle was opened by the factory's own actor.
+    ours: bool,
 }
 
 /// What a pinned write handle compares: the project's id the instance has
@@ -858,7 +905,10 @@ impl<T: Given + Send + 'static> Handle<T> {
         past(self.until)?;
         self.confirm()?;
         match self.raw(Some(entry), call) {
-            Ok(Ok(value)) => read(value),
+            Ok(Ok(value)) => {
+                let _bot = from::bot(self.bot);
+                read(value)
+            }
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&fault)),
         }
@@ -980,6 +1030,7 @@ impl<T: Given + Send + 'static> Handle<T> {
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
         };
+        let _bot = from::bot(self.bot);
         matched(keys, answered, read)
     }
 
@@ -1127,7 +1178,7 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         self.0.ask(
             &entry,
             Box::new(|g, s, h| g.identity().call_me(s, h)),
-            |a| Ok(from::account(a)),
+            from::account,
         )
     }
 
@@ -1147,7 +1198,7 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         self.0.ask(
             &entry,
             Box::new(move |g, s, h| g.identity().call_account(s, h, &who)),
-            |a| Ok(from::account(a)),
+            from::account,
         )
     }
 
@@ -1160,7 +1211,7 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         self.0.ask(
             &entry,
             Box::new(move |g, s, h| g.identity().call_account_by_login(s, h, &login)),
-            |a| Ok(from::account(a)),
+            from::account,
         )
     }
 
@@ -1881,7 +1932,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         key: &TicketKey,
         step: &Step,
     ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
-        let entry = Entry::of("ticket-writes.apply", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.apply", vec![("key", as_key(key))]).issue(key);
         let asked = first_part(step);
         let stopped = |why: Outcome| {
             let mut out = Applied::default();
@@ -1955,7 +2006,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
-        let entry = Entry::of("ticket-writes.mark", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.mark", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let mark = to::mark(mark);
         self.did(
@@ -1965,7 +2016,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
-        let entry = Entry::of("ticket-writes.unmark", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.unmark", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let mark = to::mark(mark);
         self.did(
@@ -1975,7 +2026,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
-        let entry = Entry::of("ticket-writes.close", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.close", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let reason = to::close_reason(reason);
         self.did(
@@ -1985,7 +2036,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
-        let entry = Entry::of("ticket-writes.close_at", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.close_at", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let reason = to::close_reason(reason);
         self.writes.ask(
@@ -1999,7 +2050,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         let entry = Entry::of(
             "ticket-writes.note",
             vec![("key", as_key(key)), ("body", as_text(body))],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let body = body.to_string();
         let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
@@ -2035,7 +2087,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
                 ("title", title.map(str::to_string).into_iter().collect()),
                 ("text", text.map(str::to_string).into_iter().collect()),
             ],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let title = title.map(str::to_string);
         let text = text.map(str::to_string);
@@ -2059,7 +2112,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn reopen(&mut self, key: &TicketKey) -> Did {
-        let entry = Entry::of("ticket-writes.reopen", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.reopen", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         self.did(
             &entry,
@@ -2068,7 +2121,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
-        let entry = Entry::of("ticket-writes.set_kind", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.set_kind", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let kind = kind.map(to::kind);
         self.did(
@@ -2078,7 +2131,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        let entry = Entry::of("ticket-writes.set_priority", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.set_priority", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let p = to::priority(&p);
         self.did(
@@ -2088,7 +2141,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
-        let entry = Entry::of("ticket-writes.wait_on", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.wait_on", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let on = to::item(on);
         self.did(
@@ -2098,7 +2151,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
-        let entry = Entry::of("ticket-writes.stop_waiting", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.stop_waiting", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let on = to::item(on);
         self.did(
@@ -2111,7 +2164,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         let entry = Entry::of(
             "ticket-writes.assign",
             vec![("key", as_key(key)), ("who", as_text(who.as_str()))],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let who = who.as_str().to_string();
         self.did(
@@ -2186,7 +2240,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
                     target.map(|v| v.as_str().to_string()).into_iter().collect(),
                 ),
             ],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let target = target.map(|t| t.as_str().to_string());
         self.did(
@@ -2550,6 +2605,23 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
     }
 }
 
+/// The in tree rule of a comment's edit (`blueprint_writes`): the comment
+/// as read is the factory's own, a bot of the bot id read as `Ours`. A
+/// failed read is its own outcome; a comment that names no author, or
+/// another, is `Forbidden`.
+fn own_comment(read: Got<Comment>, bot: NonZeroU64) -> Got<()> {
+    let id = bot.to_string();
+    let own = read?.author.is_some_and(|a| {
+        a.kind == tehas_ports::AccountKind::Ours
+            && a.id.as_ref().map(AccountId::as_str) == Some(&id)
+    });
+    if own {
+        Ok(())
+    } else {
+        Err(Outcome::Forbidden)
+    }
+}
+
 /// A blueprints write handle over the adapter's `blueprint-writes`
 /// resource, beside the read handle of the same actor and caller, as the
 /// tickets write handle stands beside its reads (10.2, Q-12).
@@ -2741,6 +2813,23 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
             "blueprint-writes.edit_comment",
             vec![("id", as_text(id.as_str())), ("body", as_text(body))],
         );
+        // The factory edits its own comments alone, as in tree: the
+        // handle is the factory's and knows the bot id, and the comment,
+        // read first on the read side, is the factory's. Else nothing is
+        // sent. The pin is held first, as for every write, so a wrong pin
+        // spends no read of the author.
+        let bot = match self.writes.bot {
+            Some(bot) if self.writes.ours => bot,
+            _ => return Err(Outcome::Forbidden),
+        };
+        past(self.writes.until)?;
+        self.writes.confirm()?;
+        let read = self.reads.comments_by_id(std::slice::from_ref(id));
+        let read = read.into_iter().find(|(k, _)| k == id).map(|(_, c)| c);
+        own_comment(
+            read.unwrap_or(Err(Outcome::Unread(Unread::Inconsistent))),
+            bot,
+        )?;
         let id = id.as_str().to_string();
         let body = body.to_string();
         let markers = to::marker_edit(markers);
@@ -4025,9 +4114,67 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        cap, refuse_remote, remote_authority, remote_holds, secs, Outcome, Refusal, MARGIN,
-        POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
+        cap, own_comment, refuse_remote, remote_authority, remote_holds, secs, Outcome, Refusal,
+        MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
     };
+    use std::num::NonZeroU64;
+    use tehas_ports as p;
+
+    fn comment_by(author: Option<(p::AccountKind, &str)>) -> p::Got<p::Comment> {
+        let mut c = p::Comment::new(
+            p::CommentId::new("c1"),
+            p::At::new(0),
+            p::Revision::new("r1"),
+            p::WebLink::new("https://example.com/c1").unwrap(),
+        );
+        c.author = author.map(|(kind, id)| {
+            let mut a = p::Account::new(p::Realm::CodeHost, p::Login::new("tehas-bot"), kind);
+            a.id = Some(p::AccountId::new(id));
+            a
+        });
+        Ok(c)
+    }
+
+    const BOT: Option<NonZeroU64> = NonZeroU64::new(42);
+
+    #[test]
+    fn its_own_comment_is_the_factorys_with_the_bot_id() {
+        let bot = BOT.unwrap();
+        let own = comment_by(Some((p::AccountKind::Ours, "42")));
+        assert_eq!(own_comment(own, bot), Ok(()));
+    }
+
+    #[test]
+    fn a_comment_with_no_author_is_not_its_own() {
+        let bot = BOT.unwrap();
+        assert_eq!(own_comment(comment_by(None), bot), Err(Outcome::Forbidden));
+    }
+
+    #[test]
+    fn a_comment_of_another_author_is_not_its_own() {
+        let bot = BOT.unwrap();
+        for (kind, id) in [
+            (p::AccountKind::Bot, "42"),
+            (p::AccountKind::Bot, "43"),
+            (p::AccountKind::Person, "42"),
+            (p::AccountKind::Unknown, "42"),
+            (p::AccountKind::Ours, "43"),
+        ] {
+            let other = comment_by(Some((kind, id)));
+            assert_eq!(
+                own_comment(other, bot),
+                Err(Outcome::Forbidden),
+                "{kind:?} {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_read_of_the_comment_is_its_own_outcome() {
+        let bot = BOT.unwrap();
+        let malformed = Outcome::Unread(p::Unread::Malformed);
+        assert_eq!(own_comment(Err(malformed.clone()), bot), Err(malformed));
+    }
 
     /// The values are written here, not read from the constants, so a
     /// change of a constant fails the law: spec 10.9 fixes the poll's

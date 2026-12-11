@@ -490,7 +490,9 @@ pub struct Calls {
     pub bound: Duration,
     /// The bound of one store call, as tehas_core::call has it.
     pub store_bound: Duration,
-    pub gh: String,
+    /// The gh program, on the built-in branch. None where the poll's site is
+    /// the operator's: a gh read then runs nothing, counts nothing and fails.
+    pub gh: Option<String>,
     pub store: String,
     pub gh_count: u32,
     /// The GitHub App's token, taken once at the poll's first gh call and kept
@@ -523,7 +525,7 @@ impl Calls {
             home: std::env::var("TEHAS_HOME").ok().filter(|h| !h.is_empty()),
             bound: Duration::from_secs(30),
             store_bound,
-            gh: "gh".into(),
+            gh: Some("gh".into()),
             store,
             gh_count: 0,
             gh_token: None,
@@ -539,12 +541,18 @@ impl Calls {
     /// prints them. A poll builds its `Calls` this way and never by assigning
     /// `retry` afterwards: a `Calls` of the poll that forgot the argument would
     /// quietly own its own budget and its own lines, and nothing would say so.
-    pub fn for_poll(store_bound: Duration, store: String, retry: &RetryPolicy) -> Calls {
+    /// `gh` is None where the poll's site is the operator's.
+    pub fn for_poll(
+        store_bound: Duration,
+        store: String,
+        retry: &RetryPolicy,
+        gh: Option<String>,
+    ) -> Calls {
         Calls {
             home: std::env::var("TEHAS_HOME").ok().filter(|h| !h.is_empty()),
             bound: Duration::from_secs(30),
             store_bound,
-            gh: "gh".into(),
+            gh,
             store,
             gh_count: 0,
             gh_token: None,
@@ -552,6 +560,20 @@ impl Calls {
             run_gh: gh_process,
         }
     }
+}
+
+/// The line of a failed gh read, by its first two words.
+fn failed_word(args: &[String]) -> String {
+    let two: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
+    format!("ERROR: gh {} failed", two.join(" "))
+}
+
+/// Why a gh read was refused: the poll has no gh side.
+pub(crate) const NO_GH: &str = "no gh where the site is the operator's";
+
+/// The words of a gh read refused because the poll has no gh side.
+fn no_gh(word: &str) -> GhFail {
+    GhFail::words(format!("{word}: {NO_GH}"))
 }
 
 /// The request `store batch` reads: the same `READ_BOUND` the store bounds its
@@ -643,7 +665,12 @@ impl Calls {
     pub fn gh_all(&mut self, calls: &[Vec<String>]) -> Vec<Result<Value, GhFail>> {
         let bound = self.bound;
         let run_gh = self.run_gh;
-        let gh = self.gh.clone();
+        let Some(gh) = self.gh.clone() else {
+            return calls
+                .iter()
+                .map(|args| Err(no_gh(&failed_word(args))))
+                .collect();
+        };
         // The token, owned, so each spawned call holds its own view of it and
         // the borrow of self ends here.
         let token = self.gh_token.clone();
@@ -656,7 +683,7 @@ impl Calls {
                         let gh = gh.clone();
                         let token = token.clone();
                         s.spawn(move || {
-                            let word = format!("ERROR: gh {} {} failed", args[0], args[1]);
+                            let word = failed_word(args);
                             if !gh_reads(args) {
                                 // No process ran, so the rule has no answer to
                                 // class and the read owes no retry.
@@ -709,7 +736,7 @@ impl Calls {
                 Ok(_) => false,
                 Err(f) => f.owed(),
             };
-            let word = format!("ERROR: gh {} {} failed", args[0], args[1]);
+            let word = failed_word(args);
             if !owed || !gh_reads(args) {
                 continue;
             }
@@ -717,7 +744,7 @@ impl Calls {
             // it are new processes of the poll, and a read GitHub refused outright
             // never reaches this line at all.
             let extra = gh_env(self.gh_token.as_deref());
-            let outcome = policy.read(&word, &mut || (self.run_gh)(&self.gh, args, bound, &extra));
+            let outcome = policy.read(&word, &mut || (self.run_gh)(&gh, args, bound, &extra));
             self.gh_count += outcome.attempts.saturating_sub(1);
             if answered(&outcome.ran) {
                 // A bad minute the retry cleared leaves no line: the poll reads
@@ -731,14 +758,17 @@ impl Calls {
     /// gh's answer as JSON, Err with the line the poll logs.
     pub fn gh(&mut self, args: &[&str]) -> Result<Value, GhFail> {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let word = format!("ERROR: gh {} {} failed", args[0], args[1]);
+        let word = failed_word(&args);
         if !gh_reads(&args) {
             return Err(GhFail::words(format!("{word}: refused, it is no read")));
         }
+        let Some(gh) = self.gh.as_deref() else {
+            return Err(no_gh(&word));
+        };
         let extra = gh_env(self.gh_token.as_deref());
-        let outcome = self.retry.read(&word, &mut || {
-            (self.run_gh)(&self.gh, &args, self.bound, &extra)
-        });
+        let outcome = self
+            .retry
+            .read(&word, &mut || (self.run_gh)(gh, &args, self.bound, &extra));
         self.gh_count += outcome.attempts;
         // Every attempt may have exited 0 and still left nothing that could be
         // read: the read failed, and the caller is told so rather than handed
@@ -1105,7 +1135,7 @@ printf '[{{"number":1}}]\n'
             STUB_BOUND,
             home.join("store").to_string_lossy().into_owned(),
         );
-        calls.gh = home.join("gh").to_string_lossy().into_owned();
+        calls.gh = Some(home.join("gh").to_string_lossy().into_owned());
         calls
     }
 
@@ -1312,7 +1342,7 @@ printf '[{{"number":1}}]\n'
         let home = token_home("token-write", true);
         let mut calls = calls_of(&home);
         calls.gh_token = read_gh_token(&home, STUB_BOUND);
-        let gh = calls.gh.clone();
+        let gh = calls.gh.clone().unwrap();
         let extra = gh_env(calls.gh_token.as_deref());
         let r = run_input_env(
             &gh,
@@ -1509,5 +1539,40 @@ printf '[{{"number":1}}]\n'
             calls.retry.taken().is_empty(),
             "a cleared read leaves no line"
         );
+    }
+
+    /// A gh that must never run.
+    fn unreached(_: &str, args: &[String], _: Duration, _: &[(&str, &str)]) -> Ran {
+        panic!("gh ran with no gh side: {args:?}")
+    }
+
+    /// Calls with no gh side run no gh, count none and fail every gh read,
+    /// one at a time or side by side.
+    #[test]
+    fn calls_without_gh_run_none_and_count_none() {
+        let mut calls = Calls::idle(STUB_BOUND, "store".into());
+        (calls.gh, calls.run_gh) = (None, unreached);
+        let one = calls.gh(&["api", "rate_limit"]).err().unwrap();
+        assert!(
+            one.line
+                .ends_with("rate_limit failed: no gh where the site is the operator's"),
+            "{}",
+            one.line
+        );
+        assert!(one.ran.is_none());
+        let all = calls.gh_all(&[a(&["api", "rate_limit"]), a(&["api", "repos"])]);
+        assert!(all.iter().all(Result::is_err));
+        assert_eq!(calls.gh_count, 0);
+        assert!(calls.retry.taken().is_empty());
+    }
+
+    /// A read of fewer than two words with no gh side fails; it never
+    /// indexes past the words it was given.
+    #[test]
+    fn a_short_read_with_no_gh_fails_and_does_not_panic() {
+        let mut calls = Calls::idle(STUB_BOUND, "store".into());
+        (calls.gh, calls.run_gh) = (None, unreached);
+        let all = calls.gh_all(&[a(&["api"]), Vec::new()]);
+        assert_eq!(all.iter().filter(|r| r.is_err()).count(), 2);
     }
 }

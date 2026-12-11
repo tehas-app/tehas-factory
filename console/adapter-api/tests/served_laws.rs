@@ -315,7 +315,7 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
     };
     assert_eq!(site.tickets(&full(), C).err(), Some(unreached.clone()));
     assert_eq!(site.ticket_writes(&full(), C).err(), Some(unreached));
-    let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None);
+    let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None, None);
     assert!(down.err().is_some_and(|d| d.why.contains(SOCK_DIR)));
     // Set but empty or blank has its own reason, which names the variable.
     for blank in ["", " "] {
@@ -323,6 +323,7 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
             &|name| (name == SOCK_DIR).then(|| blank.to_string()),
             Socket::Dispatch,
             Ok(None),
+            None,
             None,
         );
         let why = down.err().expect("a blank directory is down").why;
@@ -358,7 +359,7 @@ fn a_value_that_is_no_text_is_refused_with_the_named_reason() {
     );
     // The connect path carries the same reason, so the caller's stop
     // names the variable too.
-    let down = operator::connect_with(&found, Socket::Dispatch, Ok(None), None)
+    let down = operator::connect_with(&found, Socket::Dispatch, Ok(None), None, None)
         .err()
         .expect("bytes that are no text connect to no host");
     assert!(
@@ -1417,4 +1418,55 @@ fn links_are_the_calls_alone_over_the_socket() {
     };
     let changes: Got<Whole<ChangeItem>> = decode(&item).unwrap();
     assert_eq!(changes.expect("they read").items()[0].closing.len(), 1);
+}
+
+/// `w` served by the probe, one adapter for each connection, each handle's
+/// bot id the desk's: the one the open in flight carried.
+fn bot_on_the_desk(w: &World) -> Served {
+    let world = w.clone();
+    Served::start_with(&dir(), move |desk| {
+        let gives = probe::HostGives {
+            bot: desk.bot(),
+            ..probe::HostGives::new(desk.links())
+        };
+        let made = probe::made_linked(
+            FakeSite::new(&world),
+            probe::Lie::None,
+            Arc::default(),
+            probe::MEMORY,
+            probe::Kind::Forward,
+            gives,
+        );
+        Arc::new(made.expect("the probe answers the world"))
+    })
+    .expect("the sockets bind")
+}
+
+/// The kind of the author of ticket 1, read over a site that names `bot`.
+fn author_kind(served: &Served, w: &World, bot: Option<u64>) -> AccountKind {
+    let site = AdapterSite::connect_as(served.dir(), Socket::Dispatch, Ok(None), bot, None)
+        .expect("the site connects");
+    let mut h = site.tickets(&full(), C).expect("the tickets open");
+    let ticket = h.ticket(&w.key(1), Depth::All, None).expect("it reads");
+    ticket.digest.author.expect("the factory wrote it").kind
+}
+
+/// The bot id rides the open: a caller that names the factory's id reads
+/// its account as ours, one that names none or another id reads a bot.
+#[test]
+fn the_bot_id_rides_the_open_frame() {
+    let w = World::same_item().ticket(1, |t| t.title("ours"));
+    let served = bot_on_the_desk(&w);
+    let factory = tehas_ports::fake::FACTORY_ID;
+    assert_eq!(author_kind(&served, &w, Some(factory)), AccountKind::Ours);
+    assert_eq!(author_kind(&served, &w, None), AccountKind::Bot);
+    assert_eq!(
+        author_kind(&served, &w, Some(0)),
+        AccountKind::Bot,
+        "0 names none"
+    );
+    assert_eq!(
+        author_kind(&served, &w, Some(factory + 1)),
+        AccountKind::Bot
+    );
 }

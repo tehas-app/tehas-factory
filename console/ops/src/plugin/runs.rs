@@ -101,13 +101,13 @@ fn digest(view: &Path) -> std::io::Result<String> {
             path.extend_from_slice(name);
             let kind = entry.file_type()?;
             let refused = |why: &str| {
-                let shown = String::from_utf8_lossy(&path).into_owned();
+                let shown = super::quoted(&String::from_utf8_lossy(&path));
                 std::io::Error::other(format!("{shown} {why}"))
             };
             if kind.is_dir() {
                 todo.push((entry.path(), path));
             } else if kind.is_file() {
-                let shown = String::from_utf8_lossy(&path).into_owned();
+                let shown = super::quoted(&String::from_utf8_lossy(&path));
                 let hex = file_sum(&entry.path(), &shown, &mut left)?;
                 files.push((path, hex));
             } else if !kind.is_symlink() {
@@ -146,7 +146,7 @@ fn as_kept(own: &Path, kept: &BTreeMap<String, Option<String>>) -> std::io::Resu
             let entry = entry?;
             let name = entry.file_name();
             let path = format!("{rel}{}", name.to_string_lossy());
-            let shown = format!("_tehas/{path}");
+            let shown = super::quoted(&format!("_tehas/{path}"));
             let refused = |why: &str| std::io::Error::other(format!("{shown} {why}"));
             let Some(want) = name.to_str().and(kept.get(&path)) else {
                 return Err(refused("is not what keep wrote"));
@@ -594,5 +594,18 @@ mod tests {
         std::fs::remove_file(stamps.join("commit")).unwrap();
         std::fs::write(stamps.join("commit"), format!("{c}\n")).unwrap();
         assert_eq!(view_made_at(&home, "floorplan").as_deref(), Some(c));
+    }
+
+    /// A name the plugin wrote shows quoted, escaped and cut in a refusal.
+    #[test]
+    fn a_name_in_made_is_shown_cut() {
+        let (home, made, outside, _) = home_with_view("runs-long-name");
+        std::fs::hard_link(
+            &outside,
+            made.join(format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200))),
+        )
+        .unwrap();
+        let e = put_view(&home, "floorplan", &made, "c2", &none()).unwrap_err();
+        assert_eq!(super::super::unruly(&e.to_string()), None);
     }
 }

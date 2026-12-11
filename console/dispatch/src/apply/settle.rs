@@ -330,9 +330,12 @@ impl Writer {
                 args.push("--paginate".into());
             }
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            w.calls
-                .gh(&refs)
-                .map_err(|_| format!("gh api {path} failed"))
+            // With no gh on the host none ran: its line gives that alone.
+            let on_host = w.gh_on_host;
+            w.calls.gh(&refs).map_err(|_| match on_host {
+                true => format!("gh api {path} failed"),
+                false => format!("{} (would read {path})", crate::read::run::NO_GH),
+            })
         };
         match kind {
             "label-add" | "label-remove" | "label-remove-only" => {

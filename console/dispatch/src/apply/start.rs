@@ -391,12 +391,19 @@ impl Writer {
     /// the hold starts again. A probe the host could not run records nothing,
     /// and the poll starts as it did before there was a probe: the start's own
     /// check decides. `TEHAS_PUSH_PROBE_CMD` stands in for the token and the
-    /// container in a test. A dry run asks nothing and keeps the hold.
+    /// container in a test. A dry run asks nothing and keeps the hold, and
+    /// so does a poll whose site is the operator's, with a line.
     ///
     /// The lines it says, and whether the record on file still holds the poll.
     pub fn push_probe(&mut self, dry: bool) -> (Vec<String>, bool) {
         if dry {
             return (Vec::new(), true);
+        }
+        // The probe hands the App's cycle token to a container: none is
+        // asked where the site is the operator's.
+        if !self.gh_on_host {
+            let line = "push probe: not run where the site is the operator's: the fault holds";
+            return (vec![line.into()], true);
         }
         let tree = Home::new(&self.home).state(State::PushProbe);
         let said = self.push_probe_in(&tree);

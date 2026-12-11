@@ -687,10 +687,10 @@ pub fn instance(
             upstream,
         )?,
     );
-    // The adapter host reads no state store: the links are the caller's,
-    // carried with each board call and read through the desk, and the
-    // caller holds the pin over the socket.
-    Adapter::new(store, component, &linker, desk.links(), None)
+    // The adapter host reads no state store: the links and the bot id are
+    // the caller's, carried with its calls and read through the desk, and
+    // the caller holds the pin over the socket.
+    Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
         .map_err(|why| format!("the adapter does not answer: {why}"))
 }
 

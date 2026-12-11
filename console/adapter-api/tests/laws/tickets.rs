@@ -8,7 +8,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::probe::{self, Lie};
 use tehas_adapter_api::shim::NO_LINK;
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, World, FACTORY};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -777,6 +777,26 @@ fn a_deltas_page_is_held_to_its_bound() {
         assert_eq!(read([1, 2]), Ok([1, 2]));
         for past in [[2, 2], [3, 1], [1, 3]] {
             assert_eq!(read(past), Err(Outcome::Unread(Unread::Cut)), "{past:?}");
+        }
+    }
+}
+
+/// A component that names one author of a batch `ours` fails the whole
+/// answer, as a list read does.
+#[test]
+fn a_components_ours_fails_every_ticket_of_the_batch() {
+    for w in both() {
+        let w = w
+            .ticket(1, |t| t.title("a").author(FACTORY))
+            .ticket(2, |t| t.title("b").author(FACTORY));
+        let keys = [w.key(1), w.key(2)];
+        let (_a, mut h) = through(&w, Lie::None);
+        assert!(h.several(&keys).iter().all(|(_, d)| d.is_ok()), "honest");
+        let (_a, mut h) = through(&w, Lie::Ours);
+        let read = h.several(&keys);
+        assert_eq!(read.len(), 2);
+        for (k, d) in read {
+            assert_eq!(d, Err(Outcome::Unread(Unread::Malformed)), "{k:?}");
         }
     }
 }

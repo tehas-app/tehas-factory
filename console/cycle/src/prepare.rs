@@ -645,6 +645,9 @@ pub struct Tree {
     pub push_wait: u64,
     pub console: String,
     pub stop: Stop,
+    /// The handles the no cycle comment is a note through where the
+    /// operator's adapter serves them; none says it by gh.
+    pub notes: Option<crate::apply::HandlesOf>,
 }
 
 fn ran(cmd: &mut Command) -> bool {
@@ -1066,7 +1069,7 @@ pub fn preflight_line(preflight: &Path) -> String {
 /// of a push, and its own words say what stopped it. The check ends 78 for one
 /// docker or `timeout` could not start, and the empty line of a log that could
 /// not be read records nothing here.
-pub fn push_fault(home: &Path, issue: u64, line: &str) {
+pub fn push_fault(home: &Path, issue: u64, line: &str, notes: Option<crate::apply::HandlesOf>) {
     if line.is_empty() {
         return;
     }
@@ -1087,6 +1090,8 @@ pub fn push_fault(home: &Path, issue: u64, line: &str) {
         }
     }
     start::tell(
+        home,
+        notes,
         issue,
         &env("TEHAS_REPO"),
         // The wait of every comment a start posts, not the shorter one of the
@@ -1304,7 +1309,7 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         // that could not be run at all is not: it wrote no words of its own, and
         // the filesystem fault that stopped it is no refusal of a push.
         if rc == i32::from(NO_PUSH) {
-            push_fault(home, t.issue, &preflight_line(&preflight));
+            push_fault(home, t.issue, &preflight_line(&preflight), t.notes);
         }
         return rc;
     }
@@ -1379,6 +1384,9 @@ pub struct Record {
     /// The issue's images, as -v and -e options.
     pub images: Vec<String>,
     pub stop: Stop,
+    /// The handles the no cycle comment is a note through where the
+    /// operator's adapter serves them; none says it by gh.
+    pub notes: Option<crate::apply::HandlesOf>,
 }
 
 /// How many cycles hold their lock, this one with them.
@@ -1475,6 +1483,8 @@ fn on_record(home: &Path, r: &Record, state: &Value, seen: &Seen) -> bool {
         refused.line
     );
     start::tell(
+        home,
+        r.notes,
         r.issue,
         &env("TEHAS_REPO"),
         r.text_wait,
@@ -2044,6 +2054,7 @@ mod tests {
             gap: String::new(),
             images: Vec::new(),
             stop: Stop(Arc::new(AtomicBool::new(false)), Arc::default()),
+            notes: None,
         };
         let tag = "tehas-sandbox:latest";
         // The image is the word before the runner, as the table of runs reads it.
@@ -2104,6 +2115,7 @@ mod tests {
             gap: String::new(),
             images: Vec::new(),
             stop: Stop::default(),
+            notes: None,
         };
         let seen: Seen = Some((format!("sha256:{}", "e".repeat(64)), None));
         // Busy once: the second ask puts the image on the record. Busy twice:
@@ -2176,6 +2188,40 @@ mod tests {
     /// by the store because `an_end` counts it an end; `console/store` has its
     /// own test of a word it does not name. With no attempt of a dispatch, no
     /// record is ended: a run by hand owns none.
+    /// A served start's push fault is said by a note through the port of
+    /// the start's handles, the host's gh never run.
+    #[test]
+    fn a_served_push_fault_is_a_note_through_the_port_and_runs_no_gh() {
+        let _env = fault_env();
+        let d = tehas_core::testdir::TestDir::new("push-fault-served");
+        fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
+        let log = d.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+        crate::apply::world::set(&w);
+        let g = crate::work::Given {
+            issue: 7,
+            restart: false,
+            driver: None,
+            console: String::new(),
+            writes: |_, _, _| Err(tehas_ports::Outcome::NotFound),
+            handles: crate::apply::world::handles,
+            served: true,
+        };
+        std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
+        std::env::set_var("TEHAS_GH_BIN", &gh);
+        push_fault(d.path(), 7, "remote: Permission denied.", g.notes());
+        std::env::remove_var("TEHAS_GH_BIN");
+        let notes = w
+            .wrote()
+            .into_iter()
+            .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
+        assert_eq!(notes.count(), 1);
+        assert!(!log.exists(), "gh ran");
+    }
+
     #[test]
     fn a_push_fault_ends_the_start_of_the_supervisor() {
         let _env = fault_env();
@@ -2197,7 +2243,7 @@ mod tests {
             } else {
                 std::env::set_var("TEHAS_CYCLE_ATTEMPT", attempt);
             }
-            push_fault(d.path(), 7, git.trim_end());
+            push_fault(d.path(), 7, git.trim_end(), None);
         }
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
         std::env::remove_var("TEHAS_FAULT_CALLS");
@@ -2226,6 +2272,7 @@ mod tests {
             push_wait: 1,
             console: String::new(),
             stop: Stop::default(),
+            notes: None,
         };
         let nowhere = Path::new("/nonexistent/tehas/work.jsonl.preflight");
         // A log that cannot be opened is the host's fault and said in its own
@@ -2242,7 +2289,7 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("push-fault-unmade");
         fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
         fs::write(d.join(PUSH_FAULT), "a fault of an earlier start\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(nowhere));
+        push_fault(d.path(), 7, &preflight_line(nowhere), None);
         assert_eq!(
             fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end(),
             "a fault of an earlier start"
@@ -2307,7 +2354,7 @@ mod tests {
             "\nremote: Permission to acme/widget denied to acme-app[bot].\n",
         )
         .unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight));
+        push_fault(d.path(), 7, &preflight_line(&preflight), None);
         let file = d.join(PUSH_FAULT);
         let v: Value = serde_json::from_str(fs::read_to_string(&file).unwrap().trim_end()).unwrap();
         assert_eq!(v["login"], "acme-app[bot]");
@@ -2338,7 +2385,7 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("push-fault-no-attempt");
         let preflight = d.join("work-7.preflight");
         fs::write(&preflight, "fatal: could not read from remote repository\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight));
+        push_fault(d.path(), 7, &preflight_line(&preflight), None);
         let v: Value =
             serde_json::from_str(fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end())
                 .unwrap();

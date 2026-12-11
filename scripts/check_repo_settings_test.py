@@ -558,6 +558,15 @@ class CheckRepoSettings(unittest.TestCase):
         for path in ["api/engine/", "api/wit/"]:
             self.assertIn(path, GATE)
 
+    def test_a_codeowners_without_the_vetted_list_line_fails_naming_it(self):
+        # The vetted list's schema and samples are gate files: a CODEOWNERS
+        # that drops their line fails, and the failure names the glob.
+        self.assertIn("api/vetted-list*", GATE)
+        lines = ["* @octo"] + [f"{p} @octo" for p in GATE if p != "api/vetted-list*"]
+        fails = self.world(codeowners=lines).fails()
+        self.assertTrue(any("api/vetted-list*" in f and "no code owner" in f for f in fails), fails)
+        self.assertEqual(self.world(codeowners=lines + ["api/vetted-list* @octo"]).fails(), [])
+
     def test_a_gate_directory_without_its_own_line_has_no_owner(self):
         for gate in ("api/wit/", "api/engine/"):
             lines = ["* @octo"] + [f"{p} @octo" for p in GATE if p != gate]

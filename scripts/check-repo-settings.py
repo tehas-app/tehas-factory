@@ -72,6 +72,7 @@ GATE_PATHS = [
     "api/plugins-signers*",
     "api/plugins-default*",
     "api/plugins-review-account*",
+    "api/vetted-list*",
     ".github/CODEOWNERS",
     ".github/merge-train.json",
     ".github/workflows/engine.yml",

@@ -625,6 +625,233 @@ fn a_table_core_refuses_is_refused_with_cores_reason() {
     assert!(why.starts_with("dist/routes.json: mapping is 1"), "{why}");
 }
 
+/// The laws' route table of write routes shared by tickets, blueprints
+/// and changes, under the instance's repository, each binding the item
+/// by the intent word `no`, and the port methods on them, each one write
+/// with the intent `no`.
+const SHARED: &str = include_str!("../../tests/fixtures/shared-write-routes.json");
+
+/// The shared table, loaded for the laws' repository.
+fn bound_table() -> Table {
+    Table::load(SHARED.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+}
+
+/// The method and path template of the shared table's route `op`.
+fn shared_route_of(op: &str) -> (String, String) {
+    let t = super::replay_tests::json(SHARED, tehas_core::call::store_failed);
+    let r = t["routes"]
+        .as_array()
+        .expect("a list of routes")
+        .iter()
+        .find(|r| r["operation"] == op)
+        .unwrap_or_else(|| panic!("the table routes {op}"));
+    let text = |k: &str| r[k].as_str().expect("a text").to_string();
+    (text("method"), text("path"))
+}
+
+/// A wire that answers every request and keeps the path of each.
+struct Kept(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Wire for Kept {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(out.url.path().to_string());
+        Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// A write the laws below ask of the port.
+#[derive(Clone, Copy, Debug)]
+enum Asked {
+    Mark,
+    Unmark,
+    Note,
+    Close,
+    Edit,
+    BlueprintComment,
+    ChangeMark,
+}
+
+/// The paths that left the host when the port asks `asked` of ticket
+/// `key` (blueprint or change 7 for theirs), and the adapter asks the
+/// host's `http` one request of its shared route with `args`.
+fn sent_by(
+    asked: Asked,
+    key: &tehas_ports::TicketKey,
+    args: &'static [(&'static str, &'static str)],
+) -> Vec<String> {
+    use super::sent_tests::common::{full, shim, Kind, C};
+    use tehas_ports::{BlueprintNo, ChangeNo, CloseReason, Mark, MarkerEdit, Revision, Site as _};
+    let (method, path) = shared_route_of(match asked {
+        Asked::Mark | Asked::ChangeMark => "issue_labels.add",
+        Asked::Unmark => "issue_labels.remove",
+        Asked::Note | Asked::BlueprintComment => "issues.comment",
+        Asked::Close | Asked::Edit => "issues.update",
+    });
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let data = super::Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(std::sync::Arc::new(bound_table())),
+        Box::new(Kept(kept.clone())),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    let kind = Kind::Rest { method, path, args };
+    let (_engine, adapter) = shim(data, kind);
+    let by = full();
+    let seven = || BlueprintNo::new(7).expect("a number");
+    match asked {
+        Asked::Mark | Asked::Unmark | Asked::Note | Asked::Close | Asked::Edit => {
+            let mut h = adapter.ticket_writes(&by, C).expect("the handle opens");
+            let _ = match asked {
+                Asked::Mark => h.mark(key, &Mark::Epic).err(),
+                Asked::Unmark => h.unmark(key, &Mark::Epic).err(),
+                Asked::Note => h.note(key, "body", &[]).err(),
+                Asked::Close => h.close(key, &CloseReason::Done).err(),
+                _ => h
+                    .edit(
+                        key,
+                        Some("title"),
+                        None,
+                        &MarkerEdit::default(),
+                        &Revision::new("r1"),
+                    )
+                    .err(),
+            };
+        }
+        Asked::BlueprintComment => {
+            let mut h = adapter.blueprint_writes(&by, C).expect("the handle opens");
+            let _ = h.comment(seven(), "body", &[]);
+        }
+        Asked::ChangeMark => {
+            let mut h = adapter.code_host_writes(&by, C).expect("the handle opens");
+            let _ = h.mark_change(ChangeNo::new(7).expect("a number"), &Mark::Epic);
+        }
+    }
+    let paths = kept.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    paths
+}
+
+/// Issue 7, as the adapter names it, with a label where its route asks one.
+const SEVEN: &[(&str, &str)] = &[("no", "7")];
+const SEVEN_LABEL: &[(&str, &str)] = &[("no", "7"), ("label", "x")];
+/// Issue 8, as the adapter names it, with a label where its route asks one.
+const EIGHT: &[(&str, &str)] = &[("no", "8")];
+const EIGHT_LABEL: &[(&str, &str)] = &[("no", "8"), ("label", "x")];
+/// No issue named by the adapter, so the host fills it from the call.
+const UNNAMED: &[(&str, &str)] = &[];
+const UNNAMED_LABEL: &[(&str, &str)] = &[("label", "x")];
+
+/// The args of one write: the adapter naming issue 7, issue 8, or none.
+type Args = [&'static [(&'static str, &'static str)]; 3];
+
+/// The ticket writes of the laws below, each with its args and the path
+/// issue 7's request leaves the host on.
+const TICKET_WRITES: [(Asked, Args, &str); 5] = [
+    (
+        Asked::Mark,
+        [SEVEN, EIGHT, UNNAMED],
+        "/repos/acme/widgets/items/7/marks",
+    ),
+    (
+        Asked::Unmark,
+        [SEVEN_LABEL, EIGHT_LABEL, UNNAMED_LABEL],
+        "/repos/acme/widgets/items/7/marks/x",
+    ),
+    (
+        Asked::Note,
+        [SEVEN, EIGHT, UNNAMED],
+        "/repos/acme/widgets/items/7/notes",
+    ),
+    (
+        Asked::Close,
+        [SEVEN, EIGHT, UNNAMED],
+        "/repos/acme/widgets/items/7",
+    ),
+    (
+        Asked::Edit,
+        [SEVEN, EIGHT, UNNAMED],
+        "/repos/acme/widgets/items/7",
+    ),
+];
+
+fn ticket(n: u64) -> tehas_ports::TicketKey {
+    tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).expect("a number"))
+}
+
+/// A ticket write names its issue as the intent word `no`, so a shared
+/// route that binds `no` sends a mark, an unmark, a note, a close and an
+/// edit of ticket 7 to issue 7, whether the adapter names issue 7 or
+/// leaves it to the host.
+#[test]
+fn a_ticket_write_binds_its_issue_on_a_shared_route() {
+    for (asked, [seven, _, unnamed], path) in TICKET_WRITES {
+        assert_eq!(sent_by(asked, &ticket(7), seven), [path], "{asked:?}");
+        assert_eq!(sent_by(asked, &ticket(7), unnamed), [path], "{asked:?}");
+    }
+}
+
+/// A ticket write of ticket 7 whose adapter asks issue 8 is refused at
+/// the gate with nothing sent.
+#[test]
+fn a_ticket_write_to_another_issue_is_refused_with_nothing_sent() {
+    for (asked, [_, eight, _], _) in TICKET_WRITES {
+        assert_eq!(
+            sent_by(asked, &ticket(7), eight),
+            Vec::<String>::new(),
+            "{asked:?}"
+        );
+    }
+}
+
+/// A blueprint comment and a change mark bind `no` as before: issue 7
+/// is sent, issue 8 is refused with nothing sent.
+#[test]
+fn a_blueprint_comment_and_a_change_mark_bind_their_number() {
+    for (asked, path) in [
+        (Asked::BlueprintComment, "/repos/acme/widgets/items/7/notes"),
+        (Asked::ChangeMark, "/repos/acme/widgets/items/7/marks"),
+    ] {
+        assert_eq!(sent_by(asked, &ticket(7), SEVEN), [path], "{asked:?}");
+        assert_eq!(
+            sent_by(asked, &ticket(7), EIGHT),
+            Vec::<String>::new(),
+            "{asked:?}"
+        );
+    }
+}
+
+/// A ticket key of a tracker of its own names no issue number, so it
+/// gives no `no`: a route that binds `no` is left out of its call, and
+/// its request is refused with nothing sent, whether the adapter names
+/// an issue or leaves it to the host.
+#[test]
+fn a_ticket_key_of_no_number_is_refused_where_its_route_binds_no() {
+    let key = tehas_ports::TicketKey::Key(tehas_ports::KeyText::new("ABC-12").expect("a key"));
+    for (asked, [seven, _, unnamed], _) in TICKET_WRITES {
+        for args in [seven, unnamed] {
+            assert_eq!(
+                sent_by(asked, &key, args),
+                Vec::<String>::new(),
+                "{asked:?} {args:?}"
+            );
+        }
+    }
+}
+
 /// A rest route of `operation` sending `method` to `path`, under the
 /// instance's repository: its owner written, its `{repo}` the instance's,
 /// each query key of `keys` with its ty.

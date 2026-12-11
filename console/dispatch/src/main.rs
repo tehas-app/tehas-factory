@@ -15,9 +15,10 @@
 //! The poll's ports come from the operator's adapter only where the adapter
 //! host is installed and the host's own units give the poll its socket
 //! directory: the adapter is on and $TEHAS_HOME's libexec directory holds
-//! `tehas-adapter`, where install.sh puts it. This release's units give it
-//! none, so the poll reads GitHub directly, as in 2.0. Where they do, the
-//! ports come over the dispatcher's own caller socket
+//! `tehas-adapter`, where install.sh puts it. The units give it where the
+//! plugin part is installed (`bootstrap.sh plugins <user>` writes the drop
+//! in); elsewhere they give none and the poll reads GitHub directly, as in
+//! 2.0. Where they do, the ports come over the dispatcher's own caller socket
 //! (console/adapter-api, 10.5): the realm question is
 //! asked on the bare connection before the poll runs, and a host that is
 //! down, silent or unreadable stops the command there. Otherwise, and in a
@@ -163,6 +164,7 @@ fn main() {
             mark_name,
             marker_text,
             assignee: assignee(&PathBuf::from(&home), &settings.repo),
+            gh_on_host: OPERATOR.get().is_none(),
         },
     ));
 }
@@ -201,6 +203,9 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
         lookup,
         tehas_adapter_api::sockets::Socket::Dispatch,
         tehas_github::project_pin(home),
+        // The bot id on record, as the in tree site reads it: the host
+        // reads the factory's own account by it.
+        tehas_core::accounts::bot(home).1,
         // The dispatcher cannot reach the app's mint, which is ops': it
         // lends nothing yet.
         None,
@@ -345,7 +350,12 @@ fn board(
     bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
-    board_of(|| site(home, repo, gh, token, bound, calls))
+    let counted = OPERATOR.get().map(|_| calls.clone());
+    let made = board_of(|| site(home, repo, gh, token, bound, calls))?;
+    Ok(match counted {
+        Some(calls) => tehas_dispatch::counted::board(made, &calls),
+        None => made,
+    })
 }
 
 /// The board of `board` on the branch [`poll_site`] picks, for a test to
@@ -366,7 +376,12 @@ fn handles(
     bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
-    handles_of(|| site(home, repo, gh, token, bound, calls))
+    let counted = OPERATOR.get().map(|_| calls.clone());
+    let made = handles_of(|| site(home, repo, gh, token, bound, calls))?;
+    Ok(match counted {
+        Some(calls) => tehas_dispatch::counted::handles(made, &calls),
+        None => made,
+    })
 }
 
 /// The handles of `handles` on the branch [`poll_site`] picks, for a test
@@ -529,7 +544,7 @@ mod tests {
         // directory; never under the gh stub. The adapter is on by
         // default; a checkout installs no program for it, and so takes
         // the direct path, as does an install whose units give it none,
-        // as in this release.
+        // one without the plugin part.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -599,7 +614,7 @@ mod tests {
         preflight(&lookup(&[]), &no_home()).expect("by default, no program, the direct path");
         preflight(&lookup(&[named]), &no_home()).expect("no program, the direct path");
         // Installed, and the host's own units give no socket directory:
-        // direct, as every install is in this release.
+        // direct, as an install without the plugin part is.
         preflight(&lookup(&[]), &home).expect("installed, unset, the direct path");
         preflight(&lookup(&[named]), &home).expect("installed, unset, the direct path");
         // Installed and named empty: a stop with its own reason.

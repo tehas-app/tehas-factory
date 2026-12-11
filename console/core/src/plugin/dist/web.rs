@@ -82,7 +82,8 @@ fn html_at(text: &str, budget: &page::Budget, depth: usize) -> Read {
             }
             Part::Error { why, line } => {
                 r.refusals.push(format!(
-                    "line {line}: markup a browser reads only by recovering from an error ({why})"
+                    "line {line}: markup a browser reads only by recovering from an error ({})",
+                    super::super::shown(&why, false)
                 ));
                 continue;
             }
@@ -183,7 +184,8 @@ fn tag_attributes(
     for (name, value) in attrs {
         if name.starts_with("on") {
             r.refusals.push(format!(
-                "line {line}: a script written into the page: {name}"
+                "line {line}: a script written into the page: {}",
+                super::super::shown(name, super::super::is_key(name))
             ));
             continue;
         }

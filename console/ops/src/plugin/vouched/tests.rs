@@ -100,11 +100,11 @@ fn a_hard_link_in_place_of_the_file_is_refused() {
 
 #[test]
 fn a_plugin_on_the_releases_named_list_keeps_its_blessing_through_held() {
-    let named = Blessing::from_list("R_kgDOH3xk7c\n").unwrap();
+    let named = Blessing::from_list("1468331042\n").unwrap();
     let (dir, uid) = with("vouched-named", &entry(), 0o600);
     let (blessing, said) = held(&dir, &named, uid);
     assert_eq!(said, None);
-    assert!(blessing.names("R_kgDOH3xk7c"), "the named list is kept");
+    assert!(blessing.names("1468331042"), "the named list is kept");
     assert_eq!(blessing.vouched_annexes().len(), 1, "the set is held");
     // No file, and a refused one, keep the named list and vouch for
     // nothing.
@@ -112,7 +112,7 @@ fn a_plugin_on_the_releases_named_list_keeps_its_blessing_through_held() {
     let (bad, _) = with("vouched-named-bad", "not json", 0o600);
     for at in [&none, &bad] {
         let (blessing, _) = held(at, &named, uid);
-        assert!(blessing.names("R_kgDOH3xk7c"));
+        assert!(blessing.names("1468331042"));
         assert!(blessing.vouched_annexes().is_empty());
     }
 }
