@@ -603,6 +603,91 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 | `item.url` | Where the site itself holds the issue's page: `https`, with no user part and no space. |
 | `item.parentStableId` | The stable id of the issue this one is a part of. |
 
+## Our own plugins: the vetted list
+
+Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted
+through a signed list rather than a person's approval. A host will fetch
+the list, `plugins.json`, with its Sigstore signature and trust it only
+through that signature. The fetch, the stored record and what
+`tehas status` says of the list arrive in a later prerelease: nothing
+fetches, stores or applies a vetted list yet, and what follows are the
+rules of its reader. Its shape is `api/vetted-list.schema.json`, which
+ships from 2.1.0-beta.3 and is frozen at 2.1 and only added to after it.
+Every object is closed: a field the reader does not know refuses the list.
+
+The list has `api`, `serial`, `expires` and `plugins`. Each plugin row has
+its `name`, `asks`, `model`, `needs`, `state` (`building`, `vetted`,
+`refused` or `revoked`) and, for a vetted or revoked row, its `vetted`
+entry. The entry binds:
+
+| Field | What it holds |
+| --- | --- |
+| `repo` | The plugin's repository, owner and name. |
+| `commit` | The vetted commit. |
+| `version` | The release the commit is: its tag without the `v`, as `1.2.0`, equal to the manifest's `version` at the commit. |
+| `dist_sha256`, `manifest_sha256` | The hashes of `dist/` and of the manifest. |
+| `routes_sha256`, `origins` | An adapter's route table hash and its origins; an ordinary plugin has neither. |
+| `vendor`, `wasm` | Each library with its upstream, and each module, hashed and rebuilt. |
+| `grants` | The grants the commit asks. |
+| `policy`, `tests`, `blessed`, `state`, `at`, `by` | The policy world, the tests' word, the blessed mark, the state and who made the entry when. |
+| `refusal` | The reason a revoked entry carries. |
+
+The reader keeps a memory of the lists it accepts, and these are its
+rules. A host will apply them once it fetches a list.
+
+- **Every entry is seen.** The entry of a vetted row, of a revoked row and
+  of a row these rules refuse is remembered by plugin, repository, version,
+  commit and the grants it asked. A repository's name compares in any
+  case, as the code host does, and so do revocations.
+- **One commit per version.** The first commit seen for a repository's
+  version is that version's commit for good: the version at another commit
+  is refused, whatever became of the first. A list that names one version
+  at two commits binds neither: both are refused.
+- **One repository per plugin.** The first repository seen for a plugin is
+  its repository for good: the plugin from another repository, a renamed
+  one among them, is refused. A rename is a new plugin name.
+- **Taken releases.** A release is taken once an accepted list has it
+  vetted, not revoked and passing these rules. It stays taken, with the
+  grants it asked when it was first taken. A release refused first and
+  passing in a later list is taken with the later grants.
+- **A release asks no more than it was taken with.** The same plugin,
+  repository, version and commit asking a grant beyond those is refused.
+- **A new grant is at least a minor bump.** An entry may not ask a grant
+  that the highest taken release of the same plugin below it on the same
+  `<major>.<minor>` did not ask. With no taken release below it on that
+  line, there is no limit. The refusal names that highest release. So
+  `1.2.1` may ask less than `1.2.0`, but a grant `1.2.1` dropped comes
+  back only with a minor bump: `1.2.2` may not ask it again, `1.3.0` or
+  `2.0.0` may. A grant new to the line waits the same way. A release that
+  arrives below one already taken is measured the same way, and the
+  higher one is measured against it in turn. Refused releases never count.
+- **The order of the rows changes nothing.** The memory after a list, and
+  every answer after it, is the same in any order of its rows.
+- **A pin is its own plugin's.** A pin will be approved only when its
+  plugin's own entry at the pin passes against the memory as it will be
+  once the list is accepted, so nothing is approved that will not then
+  run. Another plugin's row at the same commit never decides it.
+- **The tag is the manifest's version.** A pin will be approved only when
+  its entry's `version` equals the `version` of the manifest at the pinned
+  commit; when they differ, both are named.
+- **A hold names its cause.** A plugin that holds will say why: every
+  entry revoked, the rule that refused the newest entry, or no entry at
+  all.
+
+Who may sign the list is the release's gate file `api/plugins-signers`,
+its shape `api/plugins-signers.schema.json`, which ships from
+2.1.0-beta.3 on the same terms. It has `api` and `signers`; each signer
+names the `issuer`, the `repository` by `name` and by `id`, the numeric
+repository id (1 to 20 digits with no leading zero, as `1468331042`), the
+`workflow` (the repository's own `vet.yml` at
+`refs/heads/main`), the `source_ref` and the `triggers` that may sign, `push` or
+`workflow_dispatch`, never a pull request trigger. A file with no signers,
+or no file, accepts no list. The release's own file arrives in a later
+prerelease. The release's blessed list, `api/plugins-blessed`, names
+each repository by the numeric repository id too, one per line; a line
+that is no numeric repository id, a node id such as `R_kgDOV4T0Ig`
+among them, refuses the file and blesses nobody.
+
 ## Reference
 
 - [tehas plugin](/tools-control#tehas-plugin): the subcommands, the fetch at
@@ -617,5 +702,7 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
   `plugin.schema.json`, `plugin-review.schema.json`,
   `plugin-context.schema.json`, `plugin-ctx.schema.json`,
   `plugin-test.schema.json`, `plugin-verdict.schema.json`,
-  `adapter-routes.schema.json`, an adapter's route table, and
-  `adapter-operations.schema.json`, its persisted GraphQL operations.
+  `adapter-routes.schema.json`, an adapter's route table,
+  `adapter-operations.schema.json`, its persisted GraphQL operations,
+  `vetted-list.schema.json`, the vetted list, and
+  `plugins-signers.schema.json`, who may sign it.

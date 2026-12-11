@@ -31,6 +31,17 @@ const WORKFLOW: &str = "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/h
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LATER: i64 = 1_800_000_000;
+/// The release every fixture entry names, unless a law bends it.
+const VERSION: &str = "1.2.0";
+
+/// The manifest's version at the fixture pin: the entries' own.
+fn manifest_version() -> Option<crate::plugin::manifest::Version> {
+    Some(crate::plugin::manifest::Version {
+        major: 1,
+        minor: 2,
+        patch: 0,
+    })
+}
 
 fn now() -> Now {
     Now(1_750_000_000)
@@ -41,11 +52,15 @@ fn after_expiry() -> Now {
     Now(LATER)
 }
 
+/// The numeric repository id of the producer, as `api/plugins-signers`
+/// names it.
+const SIGNER_ID: &str = "1468331042";
+
 fn allowed() -> AllowedIdentity {
     AllowedIdentity {
         issuer: ISSUER.to_string(),
         repository: PRODUCER.to_string(),
-        repository_id: "R_kgDO1234".to_string(),
+        repository_id: SIGNER_ID.to_string(),
         workflow: WORKFLOW.to_string(),
         source_ref: "refs/heads/main".to_string(),
         triggers: vec![Trigger::Push, Trigger::WorkflowDispatch],
@@ -56,7 +71,7 @@ fn signer() -> SigningIdentity {
     SigningIdentity {
         issuer: ISSUER.to_string(),
         repository: PRODUCER.to_string(),
-        repository_id: Some("R_kgDO1234".to_string()),
+        repository_id: Some(SIGNER_ID.to_string()),
         workflow: WORKFLOW.to_string(),
         source_ref: Some("refs/heads/main".to_string()),
         trigger: Some("push".to_string()),
@@ -91,7 +106,7 @@ fn entry_json_at(commit: &str, grants: &[&str], policy: &str, at: &str) -> Strin
         ""
     };
     format!(
-        "{{\"repo\":\"tehas-app/tehas-plugin-review\",\"commit\":\"{commit}\",\
+        "{{\"repo\":\"tehas-app/tehas-plugin-review\",\"commit\":\"{commit}\",\"version\":\"{VERSION}\",\
          \"dist_sha256\":\"{HASH}\",\"manifest_sha256\":\"{HASH}\"{routes},\
          \"vendor\":{{\"serde_json\":{{\"version\":\"1.0\",\"upstream\":\"github.com/serde-rs/json\",\"matches\":true}}}},\
          \"wasm\":{{\"review.wasm\":{{\"sha256\":\"{HASH}\",\"rebuilt\":true}}}},\
@@ -132,7 +147,8 @@ fn list_json(serial: u64, expires: &str, rows: &[String]) -> String {
 }
 
 /// A one-plugin list with one vetted commit and one older vetted row of
-/// the same plugin, the fixture the revocation laws ride.
+/// the same plugin, the fixture the revocation laws ride. The older row
+/// is an older release: one version is bound to one commit.
 fn fixture_list(serial: u64) -> Vec<u8> {
     list_json(
         serial,
@@ -146,10 +162,11 @@ fn fixture_list(serial: u64) -> Vec<u8> {
             row_json(
                 "review-old",
                 "vetted",
-                Some(&entry_json(
+                Some(&release_entry(
+                    "1.1.0",
                     "1111111111111111111111111111111111111111",
                     &["view"],
-                    &plugin_world(),
+                    None,
                 )),
             ),
         ],
@@ -186,6 +203,7 @@ fn record_with(revocations: Vec<Revocation>, actives: Vec<Active>) -> AcceptedRe
         expires: LATER,
         last_fetch: now().0,
         revocations,
+        releases: Vec::new(),
         actives,
     }
 }
@@ -462,6 +480,7 @@ fn a_revoked_commit_stops_at_once_and_the_newest_survivor_runs() {
         },
         &revoked_commit,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     // The only vetted row of "review" is the revoked one: the plugin
     // holds, named. The list keeps one row per plugin; what ran before
@@ -480,6 +499,7 @@ fn a_revoked_commit_stops_at_once_and_the_newest_survivor_runs() {
         },
         &revoked_commit,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     let run = out.expect("the other plugin still runs");
     assert_eq!(run.commit, "1111111111111111111111111111111111111111");
@@ -491,6 +511,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
     let entry = |commit: &str| Entry {
         repo: "tehas-app/tehas-plugin-github".to_string(),
         commit: commit.to_string(),
+        version: VERSION.to_string(),
         dist_sha256: HASH.to_string(),
         manifest_sha256: HASH.to_string(),
         routes_sha256: Some(HASH.to_string()),
@@ -542,6 +563,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the default runs");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
@@ -559,6 +581,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         },
         &revoked_pin,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the default still runs");
     assert_eq!(run.commit, "3333333333333333333333333333333333333333");
@@ -577,6 +600,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         },
         &revoked_default,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::AllRevoked));
     // The entry shape: an adapter's default entry parses under the same
@@ -613,11 +637,12 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the pin runs");
     assert_eq!(run.source, EntrySource::AdminPin);
     // A revoked pin is not run, and nothing else is left for a blessed
-    // plugin without a default: hold.
+    // plugin without a default: hold, every candidate revoked (R10).
     let revoked_pin = |_: &str, c: &str| c == COMMIT;
     let out = which_entry(
         &WhichCase {
@@ -630,8 +655,9 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
         },
         &revoked_pin,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
-    assert_eq!(out, Err(HoldReason::NoEntry));
+    assert_eq!(out, Err(HoldReason::AllRevoked));
     // A pin the vetted entries do not name is no pin: nothing of the pin
     // runs.
     let mut pins = pins_empty();
@@ -654,6 +680,7 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::NoEntry));
 }
@@ -685,6 +712,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
     .expect("the narrower entry runs");
     assert_eq!(run.commit, COMMIT);
@@ -701,6 +729,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(
         out,
@@ -721,6 +750,7 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &|p: &Policy| p.minor > 5,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::UnsupportedWorld(plugin_world())));
     // No entry at all.
@@ -735,15 +765,19 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     );
     assert_eq!(out, Err(HoldReason::NoEntry));
 }
 
 // ---- the blessed source, and the seam that asks it ----
 
-/// The immutable id of the plugin repository, as `api/plugins-blessed`
-/// would name it.
-const BLESSED_ID: &str = "R_kgDO9876";
+/// The numeric repository id of the plugin repository, as
+/// `api/plugins-blessed` would name it.
+const BLESSED_ID: &str = "987654321";
+
+/// Another numeric repository id, named by no list.
+const OTHER_ID: &str = "1122334455";
 
 /// The list of one plugin whose vetted entry carries the blessed mark,
 /// with the release default of the same entry: what a first-party
@@ -795,7 +829,12 @@ fn run_at_seam(
         &grants,
         blessing,
     );
-    which_entry(&case, &no_revocations, &supports_all)
+    which_entry(
+        &case,
+        &no_revocations,
+        &supports_all,
+        &AcceptedRecord::initial(),
+    )
 }
 
 #[test]
@@ -822,7 +861,7 @@ fn blessed_only_for_a_listed_immutable_id() {
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     // The id of another repository: the mark is taken for nobody, the
     // ordinary path answers and runs the list entry.
-    let run = run_at_seam(&list, &defaults, "review", Some("R_other"), &blessing)
+    let run = run_at_seam(&list, &defaults, "review", Some(OTHER_ID), &blessing)
         .expect("the list entry runs");
     assert_eq!(run.source, EntrySource::List);
     // No id known is the same answer: fail closed.
@@ -958,7 +997,7 @@ fn a_malformed_file_refuses_the_file_whole() {
     let text = format!("{BLESSED_ID}\n# a comment\nR kg DO own ed\n");
     let err = Blessing::from_list(&text).expect_err("a space is no id");
     assert!(err.contains("line 3"), "{err}");
-    for bad in ["owner/name", "R_kg/DO", "R_kg;DO", &"a".repeat(65)] {
+    for bad in ["owner/name", "R_kg/DO", "R_kg;DO", &"1".repeat(65)] {
         assert!(
             Blessing::from_list(bad).is_err(),
             "the file names {bad} as a blessed repository"
@@ -983,7 +1022,7 @@ fn a_line_padded_with_other_whitespace_is_malformed() {
     for bad in [
         format!("{BLESSED_ID}\u{a0}"),
         format!("\u{2003}{BLESSED_ID}"),
-        "R\u{a0}other".to_string(),
+        "1\u{a0}22".to_string(),
     ] {
         assert!(
             Blessing::from_list(&bad).is_err(),
@@ -994,11 +1033,11 @@ fn a_line_padded_with_other_whitespace_is_malformed() {
 
 #[test]
 fn the_reader_keeps_one_id_per_line_and_skips_comments_and_blanks() {
-    let text = format!("# the release's blessed list\n\n  \n# another comment\n{BLESSED_ID}\nR_other\n{BLESSED_ID}\n");
+    let text = format!("# the release's blessed list\n\n  \n# another comment\n{BLESSED_ID}\n{OTHER_ID}\n{BLESSED_ID}\n");
     let blessing = Blessing::from_list(&text).expect("the fixture file");
     assert!(blessing.names(BLESSED_ID));
-    assert!(blessing.names("R_other"));
-    assert!(!blessing.names("R_missing"));
+    assert!(blessing.names(OTHER_ID));
+    assert!(!blessing.names("5544332211"));
 }
 
 // ---- turning one of our own plugins on gives its vetted grants ----
@@ -1030,6 +1069,7 @@ fn run_of(list: &VettedList, plugin: &str, grants_given: &[String]) -> Result<Ru
         },
         &no_revocations,
         &supports_all,
+        &AcceptedRecord::initial(),
     )
 }
 
@@ -1194,7 +1234,10 @@ fn an_offline_restart_runs_the_record_on_disk() {
 #[test]
 fn a_corrupt_record_is_rebuilt_and_approves_nothing_until_a_list_lands() {
     assert!(AcceptedRecord::from_json("{\"nope\":1}").is_err());
-    let rebuilt = AcceptedRecord::rebuilt(vec![revoked("tehas-app/tehas-plugin-review", COMMIT)]);
+    let rebuilt = AcceptedRecord::rebuilt(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        Vec::new(),
+    );
     // No list has been verified since: nothing new is auto-approved.
     assert!(!rebuilt.auto_approvable(now()));
     // And a commit known revoked by the revocations kept through the
@@ -1399,6 +1442,8 @@ fn a_pin_equal_to_a_vetted_entry_is_approved_with_the_serial() {
             accepted: &accepted,
             candidate_digest: &"c".repeat(64),
             now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(
@@ -1429,6 +1474,8 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert!(matches!(
@@ -1449,6 +1496,8 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(
@@ -1465,6 +1514,8 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &accepted.digest,
             now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert!(matches!(out, AutoApproval::Approved { .. }));
@@ -1494,6 +1545,8 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(out, AutoApproval::Refused(AutoApprovalRefusal::Expired));
@@ -1512,6 +1565,8 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(out, AutoApproval::Refused(AutoApprovalRefusal::Revoked));
@@ -1534,6 +1589,8 @@ fn auto_approval_refuses_what_4_1_names() {
             accepted: &accepted,
             candidate_digest: &dig,
             now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(
@@ -1571,7 +1628,7 @@ fn every_field_of_the_identity_is_checked() {
         ),
         (
             SigningIdentity {
-                repository_id: Some("R_other".to_string()),
+                repository_id: Some(OTHER_ID.to_string()),
                 ..signer()
             },
             IdentityField::RepositoryId,
@@ -1712,6 +1769,18 @@ fn a_parse_error_shows_the_file_s_text_escaped_and_cut() {
             .err(),
         ),
         (
+            "the list, an entry's version",
+            parse(
+                list.replacen(
+                    &format!("\"version\":\"{VERSION}\""),
+                    &format!("\"version\":{key}"),
+                    1,
+                )
+                .as_bytes(),
+            )
+            .err(),
+        ),
+        (
             "the defaults, an unknown key",
             parse_defaults(
                 defaults
@@ -1737,4 +1806,2544 @@ fn policy_words_parse_and_the_world_minor_answers() {
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0")).is_none());
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0.0.0")).is_none());
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@x.0.0")).is_none());
+}
+
+// ---- the version a vetted entry names (tehas-app/tehas-factory#4145) ----
+
+fn list_with_version(version: &str) -> String {
+    String::from_utf8(fixture_list(7)).expect("utf8").replace(
+        &format!("\"version\":\"{VERSION}\""),
+        &format!("\"version\":\"{version}\""),
+    )
+}
+
+#[test]
+fn the_entry_names_its_version_one_way() {
+    let none = String::from_utf8(fixture_list(7))
+        .expect("utf8")
+        .replace(&format!("\"version\":\"{VERSION}\","), "");
+    assert!(
+        !none.contains(&format!("\"version\":\"{VERSION}\"")),
+        "the fixture lost it"
+    );
+    let err = parse(none.as_bytes()).expect_err("an entry with no version");
+    assert!(err.contains("version"), "{err}");
+    for bad in [
+        "1.2",
+        "v1.2.0",
+        "1.2.0-rc.1",
+        "01.2.0",
+        "1.02.0",
+        "1.2.0.0",
+        "",
+    ] {
+        assert!(
+            parse(list_with_version(bad).as_bytes()).is_err(),
+            "the entry names {bad:?}"
+        );
+    }
+    for good in ["1.2.0", "0.1.0", "0.0.0", "10.20.30"] {
+        let list = parse(list_with_version(good).as_bytes()).expect(good);
+        assert_eq!(
+            list.plugins[0].vetted.as_ref().expect("vetted").version,
+            good
+        );
+    }
+}
+
+#[test]
+fn parse_defaults_refuses_a_default_entry_with_no_version() {
+    let entry = entry_json(COMMIT, &["view"], &plugin_world());
+    let text = format!(
+        "{{\"api\":1,\"entries\":[{{\"plugin\":\"review\",\"list_serial\":3,\"entry\":{entry}}}]}}"
+    );
+    assert!(parse_defaults(text.as_bytes()).is_ok());
+    let none = text.replace(&format!("\"version\":\"{VERSION}\","), "");
+    assert!(parse_defaults(none.as_bytes()).is_err());
+    let bad = text.replace(
+        &format!("\"version\":\"{VERSION}\""),
+        "\"version\":\"v1.2.0\"",
+    );
+    assert!(parse_defaults(bad.as_bytes()).is_err());
+}
+
+// ---- the schemas of api/ held to their readers ----
+
+use crate::plugin::schema::{api, closed, fits};
+use serde_json::{json, Value};
+
+/// What a node of a document is to its schema.
+enum Shape {
+    /// An object the schema closes: a key of no reader's may be added.
+    Closed,
+    /// A map: its keys are data, so the walk enters its values only.
+    Map,
+    List,
+}
+
+/// Every object and list of `doc` with the place of `schema` that holds
+/// it, each by its JSON pointer: (shape, schema pointer, document
+/// pointer). The two come as text, so the walk holds its documents.
+fn shapes(schema: &str, doc: &str) -> Vec<(Shape, String, String)> {
+    let s: Value = serde_json::from_str(schema).expect("the schema reads");
+    let v: Value = serde_json::from_str(doc).expect("the document reads");
+    let mut out = Vec::new();
+    let mut todo = vec![(String::new(), String::new())];
+    while let Some((sp, at)) = todo.pop() {
+        let here = s.pointer(&sp).unwrap_or(&Value::Null);
+        match v.pointer(&at) {
+            Some(Value::Object(m)) => {
+                let map = here
+                    .get("additionalProperties")
+                    .is_some_and(Value::is_object);
+                for k in m.keys() {
+                    let under = if map {
+                        format!("{sp}/additionalProperties")
+                    } else {
+                        format!("{sp}/properties/{k}")
+                    };
+                    todo.push((under, format!("{at}/{k}")));
+                }
+                out.push((if map { Shape::Map } else { Shape::Closed }, sp, at));
+            }
+            Some(Value::Array(a)) => {
+                for i in 0..a.len() {
+                    todo.push((format!("{sp}/items"), format!("{at}/{i}")));
+                }
+                out.push((Shape::List, sp, at));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every object of `doc` that the schema closes, by its JSON pointer.
+fn closed_objects(schema: &str, doc: &str) -> Vec<String> {
+    shapes(schema, doc)
+        .into_iter()
+        .filter(|(shape, _, _)| matches!(shape, Shape::Closed))
+        .map(|(_, _, at)| at)
+        .collect()
+}
+
+/// The schema names the reader's fields at every level of `full`, a value
+/// with every field the reader has: the same property names, the same
+/// required set (a field is required when the reader's types refuse the
+/// value without it) and every object closed. `reads` is the reader's
+/// types alone, with no check of the values.
+fn agrees(schema: &str, full: &str, reads: &dyn Fn(&str) -> bool) {
+    assert!(reads(full), "the reader takes the full value");
+    let s: Value = serde_json::from_str(schema).expect("the schema reads");
+    let v: Value = serde_json::from_str(full).expect("the value reads");
+    assert!(fits(&v, &s), "the full value fits the schema");
+    for (shape, sp, at) in shapes(schema, full) {
+        let here = s.pointer(&sp).unwrap_or(&Value::Null);
+        let node = v.pointer(&at).expect("the node is there");
+        match shape {
+            Shape::List => assert!(
+                node.as_array().is_some_and(|a| !a.is_empty()),
+                "{at}: the full value fills the list"
+            ),
+            Shape::Map => {
+                assert!(here.get("properties").is_none(), "{at} is a map");
+                assert!(
+                    node.as_object().is_some_and(|m| !m.is_empty()),
+                    "{at}: the full value fills the map"
+                );
+            }
+            Shape::Closed => {
+                assert_eq!(here["additionalProperties"], json!(false), "{at} is closed");
+                let mut names: Vec<&str> = here["properties"]
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{at} names no properties"))
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                names.sort();
+                let m = node.as_object().expect("an object");
+                let mut keys: Vec<&str> = m.keys().map(String::as_str).collect();
+                keys.sort();
+                assert_eq!(names, keys, "the fields of {at}");
+                let mut required: Vec<&str> = here["required"]
+                    .as_array()
+                    .map(|r| r.iter().map(|k| k.as_str().unwrap()).collect())
+                    .unwrap_or_default();
+                required.sort();
+                let needed: Vec<&str> = keys
+                    .iter()
+                    .copied()
+                    .filter(|k| {
+                        let mut less = v.clone();
+                        less.pointer_mut(&at)
+                            .and_then(Value::as_object_mut)
+                            .expect("the object is there")
+                            .remove(*k);
+                        !reads(&less.to_string())
+                    })
+                    .collect();
+                assert_eq!(required, needed, "the required fields of {at}");
+            }
+        }
+    }
+}
+
+/// A list with every field the reader has, each filled: an adapter's
+/// vetted entry with its routes, origins, libraries and modules, and a
+/// refusal.
+fn full_list() -> VettedList {
+    VettedList {
+        api: 1,
+        about: Some("the vetted list".to_string()),
+        serial: 3,
+        expires: "2027-06-30T00:00:00Z".to_string(),
+        plugins: vec![Plugin {
+            name: "github".to_string(),
+            about: Some("the code host".to_string()),
+            repo: Some("https://example.com/tehas-plugin-github".to_string()),
+            asks: vec!["view".to_string()],
+            model: false,
+            needs: Needs {
+                tehas: "2.1".to_string(),
+            },
+            state: Word::Vetted,
+            vetted: Some(Entry {
+                repo: "tehas-app/tehas-plugin-github".to_string(),
+                commit: COMMIT.to_string(),
+                version: VERSION.to_string(),
+                dist_sha256: HASH.to_string(),
+                manifest_sha256: HASH.to_string(),
+                routes_sha256: Some(HASH.to_string()),
+                vendor: BTreeMap::from([(
+                    "serde_json".to_string(),
+                    Vendor {
+                        version: "1.0".to_string(),
+                        upstream: "example.com/serde-rs/json".to_string(),
+                        matches: true,
+                    },
+                )]),
+                wasm: BTreeMap::from([(
+                    "github.wasm".to_string(),
+                    Wasm {
+                        sha256: HASH.to_string(),
+                        rebuilt: true,
+                    },
+                )]),
+                origins: Some(vec![Origin {
+                    id: "api".to_string(),
+                    host: "api.example.com".to_string(),
+                    credential: true,
+                }]),
+                grants: vec!["view".to_string()],
+                policy: adapter_world(),
+                tests: "passed".to_string(),
+                blessed: true,
+                state: Word::Vetted,
+                at: "2026-12-02T00:00:00Z".to_string(),
+                by: "vet.yml".to_string(),
+                refusal: Some("kept for the record".to_string()),
+            }),
+        }],
+    }
+}
+
+#[test]
+fn the_list_schema_names_the_readers_fields() {
+    let s = api("vetted-list.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/vetted-list.schema.json"
+    );
+    closed(&s);
+    let full = serde_json::to_value(full_list()).expect("the list writes");
+    agrees(&s.to_string(), &full.to_string(), &|t| {
+        serde_json::from_str::<VettedList>(t).is_ok()
+    });
+    // The bounds the reader holds and the schema states.
+    let entry = &s["properties"]["plugins"]["items"]["properties"]["vetted"];
+    let manifest = api("plugin-manifest.schema.json");
+    assert_eq!(
+        entry["properties"]["version"]["pattern"], manifest["properties"]["version"]["pattern"],
+        "the entry's version is written as the manifest's"
+    );
+    assert_eq!(
+        s["properties"]["plugins"]["items"]["properties"]["name"]["maxLength"],
+        json!(super::super::NAME_MAX)
+    );
+    assert_eq!(s["properties"]["api"]["const"], json!(1));
+    assert_eq!(s["properties"]["serial"]["minimum"], json!(1));
+    assert_eq!(
+        entry["properties"]["state"]["enum"],
+        json!(["building", "vetted", "refused", "revoked"])
+    );
+    assert_eq!(entry["properties"]["tests"]["const"], json!("passed"));
+    let description = s["description"].as_str().expect("a description");
+    assert!(description.contains("frozen at 2.1"), "{description}");
+    // The version pattern takes what the reader takes, and refuses what
+    // it refuses.
+    let pattern = &entry["properties"]["version"];
+    for good in ["1.2.0", "0.1.0", "999999999.0.0"] {
+        assert!(fits(&json!(good), pattern), "{good}");
+    }
+    for bad in ["1.2", "v1.2.0", "1.2.0-rc.1", "01.2.0", "1000000000.0.0"] {
+        assert!(!fits(&json!(bad), pattern), "{bad}");
+        assert!(parse(list_with_version(bad).as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn every_list_sample_parses() {
+    let s = api("vetted-list.schema.json");
+    for name in ["sample", "revoked"] {
+        let sample = api(&format!("vetted-list.{name}.json"));
+        assert!(fits(&sample, &s), "{name} fits the schema");
+        let list =
+            parse(sample.to_string().as_bytes()).unwrap_or_else(|e| panic!("{name} parses: {e}"));
+        assert!(!list.plugins.is_empty(), "{name}");
+        let at = closed_objects(&s.to_string(), &sample.to_string());
+        assert!(at.len() > 2, "{name}: {at:?}");
+        for pointer in at {
+            let mut more = sample.clone();
+            more.pointer_mut(&pointer)
+                .and_then(Value::as_object_mut)
+                .expect("an object")
+                .insert("unknown".to_string(), json!(true));
+            assert!(
+                parse(more.to_string().as_bytes()).is_err(),
+                "{name}: a key at {pointer:?} is refused"
+            );
+            assert!(!fits(&more, &s), "{name}: the schema refuses {pointer:?}");
+        }
+    }
+    // What each sample holds, as the brief of the shape says.
+    let sample = parse(api("vetted-list.sample.json").to_string().as_bytes()).expect("sample");
+    let states: Vec<Word> = sample.plugins.iter().map(|p| p.state).collect();
+    assert_eq!(states, [Word::Vetted, Word::Building, Word::Refused]);
+    let vetted = sample.plugins[0].vetted.as_ref().expect("vetted");
+    assert!(vetted.routes_sha256.is_none() && vetted.origins.is_none());
+    let revoked = parse(api("vetted-list.revoked.json").to_string().as_bytes()).expect("revoked");
+    assert!(revoked.plugins.iter().any(
+        |p| p.state == Word::Revoked && p.vetted.as_ref().is_some_and(|e| e.refusal.is_some())
+    ));
+    assert!(revoked.plugins.iter().any(|p| p
+        .vetted
+        .as_ref()
+        .is_some_and(|e| e.routes_sha256.is_some() && e.origins.is_some())));
+}
+
+// ---- the signers file, api/plugins-signers ----
+
+macro_rules! signers_json {
+    () => {
+        json!({
+            "api": 1,
+            "signers": [{
+                "issuer": ISSUER,
+                "repository": {"name": PRODUCER, "id": SIGNER_ID},
+                "workflow": WORKFLOW,
+                "source_ref": "refs/heads/main",
+                "triggers": ["push", "workflow_dispatch"],
+            }]
+        })
+    };
+}
+
+fn signers_of(doc: &impl std::fmt::Display) -> Result<Vec<AllowedIdentity>, String> {
+    parse_signers(doc.to_string().as_bytes())
+}
+
+#[test]
+fn the_signers_schema_names_the_readers_fields() {
+    let s = api("plugins-signers.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugins-signers.schema.json"
+    );
+    closed(&s);
+    agrees(&s.to_string(), &signers_json!().to_string(), &|t| {
+        serde_json::from_str::<SignersFile>(t).is_ok()
+    });
+    let signer = &s["properties"]["signers"]["items"]["properties"];
+    assert_eq!(signer["issuer"]["const"], json!(SIGNER_ISSUER));
+    assert_eq!(signer["source_ref"]["const"], json!(SIGNER_SOURCE_REF));
+    assert_eq!(
+        signer["triggers"]["items"]["enum"],
+        json!([Trigger::Push.word(), Trigger::WorkflowDispatch.word()])
+    );
+    for id in [SIGNER_ID, "1", "12345678901234567890"] {
+        assert!(
+            fits(&json!(id), &signer["repository"]["properties"]["id"]),
+            "{id}"
+        );
+    }
+    for id in [
+        "",
+        "owner/name",
+        "R kg",
+        "R_kgDOV4T0Ig",
+        "01468331042",
+        "+1468331042",
+        "123456789012345678901",
+    ] {
+        assert!(
+            !fits(&json!(id), &signer["repository"]["properties"]["id"]),
+            "{id}"
+        );
+    }
+    assert!(!fits(&json!(["pull_request"]), &signer["triggers"]));
+    let description = s["description"].as_str().expect("a description");
+    assert!(!description.contains("PLACEHOLDER"), "{description}");
+    assert!(description.contains("frozen at 2.1"), "{description}");
+}
+
+#[test]
+fn parse_signers_reads_the_sample() {
+    let sample = api("plugins-signers.sample.json");
+    assert!(fits(&sample, &api("plugins-signers.schema.json")));
+    assert_eq!(sample, signers_json!(), "the sample is the fixture here");
+    assert_eq!(
+        signers_of(&sample),
+        Ok(vec![AllowedIdentity {
+            issuer: ISSUER.to_string(),
+            repository: PRODUCER.to_string(),
+            repository_id: SIGNER_ID.to_string(),
+            workflow: WORKFLOW.to_string(),
+            source_ref: "refs/heads/main".to_string(),
+            triggers: vec![Trigger::Push, Trigger::WorkflowDispatch],
+        }])
+    );
+}
+
+#[test]
+fn parse_signers_refuses_what_names_no_signer() {
+    let set = |pointer: &str, v: Value| {
+        let mut doc = signers_json!();
+        *doc.pointer_mut(pointer).expect(pointer) = v;
+        doc
+    };
+    // An unknown key at each level.
+    for pointer in ["", "/signers/0", "/signers/0/repository"] {
+        let mut doc = signers_json!();
+        doc.pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .expect("an object")
+            .insert("unknown".to_string(), json!(true));
+        assert!(signers_of(&doc).is_err(), "a key at {pointer:?}");
+    }
+    // The pull request triggers, and any other word.
+    for word in ["pull_request", "pull_request_target", "schedule", ""] {
+        let doc = set("/signers/0/triggers", json!(["push", word]));
+        assert!(signers_of(&doc).is_err(), "{word}");
+    }
+    assert!(signers_of(&set("/signers/0/triggers", json!([]))).is_err());
+    assert!(signers_of(&set("/signers/0/triggers", json!(["push", "push"]))).is_err());
+    // Each field empty.
+    for pointer in [
+        "/signers/0/issuer",
+        "/signers/0/repository/name",
+        "/signers/0/repository/id",
+        "/signers/0/workflow",
+        "/signers/0/source_ref",
+    ] {
+        assert!(signers_of(&set(pointer, json!(""))).is_err(), "{pointer}");
+    }
+    // A repository id that is none.
+    for id in ["owner/name", "R kg", "R;kg", &"a".repeat(65)] {
+        let doc = set("/signers/0/repository/id", json!(id));
+        assert!(signers_of(&doc).is_err(), "{id}");
+    }
+    // A workflow that is not the producer's vet.yml at a branch.
+    for workflow in [
+        "tehas-app/tehas-plugins/.github/workflows/other.yml@refs/heads/main",
+        "tehas-app/tehas-plugins/.github/workflows/vet.yml",
+        "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/pull/1/merge",
+        "someone/else/.github/workflows/vet.yml@refs/heads/main",
+        "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/",
+    ] {
+        let doc = set("/signers/0/workflow", json!(workflow));
+        assert!(signers_of(&doc).is_err(), "{workflow}");
+    }
+    // Another issuer, another source ref, another api.
+    assert!(signers_of(&set("/signers/0/issuer", json!("https://evil.example"))).is_err());
+    assert!(signers_of(&set("/signers/0/source_ref", json!("refs/heads/topic"))).is_err());
+    assert!(signers_of(&set("/api", json!(2))).is_err());
+    // A byte order mark, named.
+    let mut bytes = "\u{feff}".as_bytes().to_vec();
+    bytes.extend(signers_json!().to_string().as_bytes());
+    let err = parse_signers(&bytes).expect_err("a byte order mark");
+    assert!(err.contains("byte order mark"), "{err}");
+}
+
+#[test]
+fn an_empty_signers_list_allows_nobody() {
+    let allowed = parse_signers(b"{\"api\":1,\"signers\":[]}").expect("an empty list parses");
+    assert!(allowed.is_empty());
+    assert!(match_identity(&signer(), &allowed).is_err());
+    for trigger in ["push", "workflow_dispatch"] {
+        let s = SigningIdentity {
+            trigger: Some(trigger.to_string()),
+            ..signer()
+        };
+        assert!(match_identity(&s, &allowed).is_err());
+    }
+}
+
+/// Ids that are no numeric repository id: a node id, a leading zero, a
+/// sign, 21 digits, and an empty value.
+const NOT_NUMERIC_IDS: [&str; 7] = [
+    "R_kgDOV4T0Ig",
+    "01468331042",
+    "0",
+    "+1468331042",
+    "-1468331042",
+    "123456789012345678901",
+    "",
+];
+
+#[test]
+fn parse_signers_takes_the_numeric_repository_id_only() {
+    for id in NOT_NUMERIC_IDS {
+        let mut doc = signers_json!();
+        doc["signers"][0]["repository"]["id"] = json!(id);
+        let err = signers_of(&doc).expect_err(id);
+        assert!(err.contains("repository id"), "{id}: {err}");
+    }
+    for id in [SIGNER_ID, "1", "12345678901234567890"] {
+        let mut doc = signers_json!();
+        doc["signers"][0]["repository"]["id"] = json!(id);
+        let allowed = signers_of(&doc).expect(id);
+        assert_eq!(allowed[0].repository_id, id);
+    }
+}
+
+#[test]
+fn the_blessed_list_takes_the_numeric_repository_id_only() {
+    for id in NOT_NUMERIC_IDS.into_iter().filter(|id| !id.is_empty()) {
+        let err = Blessing::from_list(&format!("# blessed\n{SIGNER_ID}\n{id}\n")).expect_err(id);
+        assert!(err.contains("line 3"), "{id}: {err}");
+        assert!(err.contains("numeric repository id"), "{id}: {err}");
+    }
+    // An empty line is a blank line, skipped; it names nobody.
+    let blessing = Blessing::from_list("\n\n").expect("blank lines");
+    assert!(!blessing.names(""));
+    for id in [SIGNER_ID, "1", "12345678901234567890"] {
+        assert!(Blessing::from_list(id).expect(id).names(id));
+    }
+}
+
+// ---- the release memory (tehas-app/tehas-factory#4145) ----
+
+/// A list of one vetted plugin whose entry names `version` at `commit`
+/// with `grants`, and a revoked row of another commit beside it. The
+/// revoked row is of another version, so it binds no version of the
+/// vetted one; it is seen as any row is (R1), never taken.
+fn release_list(serial: u64, version: &str, commit: &str, grants: &[&str]) -> VettedList {
+    let entry = entry_json(commit, grants, &plugin_world()).replace(
+        &format!("\"version\":\"{VERSION}\""),
+        &format!("\"version\":\"{version}\""),
+    );
+    let s = list_json(
+        serial,
+        "2026-12-31T00:00:00Z",
+        &[
+            row_json("review", "vetted", Some(&entry)),
+            row_json(
+                "review-old",
+                "revoked",
+                Some(&release_entry(
+                    "9.9.9",
+                    "9999999999999999999999999999999999999999",
+                    &["view"],
+                    None,
+                )),
+            ),
+        ],
+    );
+    parse(s.as_bytes()).expect("the release fixture parses")
+}
+
+fn accept(record: &AcceptedRecord, list: &VettedList) -> AcceptedRecord {
+    let outcome =
+        VerifyOutcome::Accepted(Verified::for_fixture(list.clone(), list.serial, signer()));
+    accept_candidate(record, outcome, &"c".repeat(64), now()).expect("the list is accepted")
+}
+
+const OTHER: &str = "2222222222222222222222222222222222222222";
+
+#[test]
+fn moved_tag_is_refused() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    assert_eq!(first.releases.len(), 2, "the release and the revoked row");
+    // The same version at another commit: the tag moved.
+    let moved = release_list(9, "1.2.0", OTHER, &["view"]);
+    let entry = moved.plugins[0].vetted.clone().expect("vetted");
+    assert_eq!(
+        release_check(&first, "review", &entry),
+        Err(ReleaseRefusal::MovedTag {
+            repo: entry.repo.clone(),
+            version: "1.2.0".to_string(),
+            was: COMMIT.to_string(),
+            now: OTHER.to_string(),
+        })
+    );
+    // The list is still accepted whole, its revocations with it.
+    let next = accept(&first, &moved);
+    assert_eq!(next.serial, 9);
+    assert!(next.is_revoked(&entry.repo, "9999999999999999999999999999999999999999"));
+    // The first binding is kept; the moved one is seen, binds nothing
+    // and is not taken (R1, R2).
+    assert_eq!(next.releases[..2], first.releases[..]);
+    assert_eq!(next.releases[0].commit, COMMIT);
+    assert_eq!(next.releases.len(), 3);
+    assert!(!next.releases[2].binds && !next.releases[2].taken);
+    // which_entry never returns the moved entry.
+    let out = which_entry(
+        &WhichCase {
+            list: &moved,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &next,
+    );
+    assert_eq!(
+        out,
+        Err(HoldReason::Release(ReleaseRefusal::MovedTag {
+            repo: entry.repo.clone(),
+            version: "1.2.0".to_string(),
+            was: COMMIT.to_string(),
+            now: OTHER.to_string(),
+        }))
+    );
+    // And it is not auto-approved.
+    let bytes = b"moved";
+    let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
+        moved.clone(),
+        9,
+        signer(),
+    )));
+    let pin = Pin {
+        commit: OTHER.to_string(),
+        ..pin_ok()
+    };
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: bytes,
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin,
+            accepted: &next,
+            candidate_digest: &"c".repeat(64),
+            now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
+        },
+    );
+    assert!(
+        matches!(
+            out,
+            AutoApproval::Refused(AutoApprovalRefusal::Release(
+                ReleaseRefusal::MovedTag { .. }
+            ))
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn same_version_same_commit_again_is_no_move() {
+    let list = release_list(8, "1.2.0", COMMIT, &["view"]);
+    let first = accept(&record_with(Vec::new(), Vec::new()), &list);
+    assert_eq!(first.releases.len(), 2, "the release is remembered");
+    let again = accept(&first, &release_list(9, "1.2.0", COMMIT, &["view"]));
+    assert_eq!(again.releases, first.releases, "kept once");
+    let entry = list.plugins[0].vetted.clone().expect("vetted");
+    assert_eq!(release_check(&again, "review", &entry), Ok(()));
+    let run = which_entry(
+        &WhichCase {
+            list: &list,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &again,
+    )
+    .expect("the same release runs");
+    assert_eq!(run.commit, COMMIT);
+}
+
+#[test]
+fn a_new_grant_needs_a_minor_bump() {
+    let base = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view", "menu"]),
+    );
+    let check = |version: &str, grants: &[&str]| {
+        let list = release_list(9, version, OTHER, grants);
+        release_check(
+            &base,
+            "review",
+            list.plugins[0].vetted.as_ref().expect("vetted"),
+        )
+    };
+    // A patch that asks a new grant.
+    assert_eq!(
+        check("1.2.1", &["view", "menu", "record"]),
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["record".to_string()],
+        })
+    );
+    // A minor, or a major, that asks it; a patch that asks less.
+    assert_eq!(check("1.3.0", &["view", "menu", "record"]), Ok(()));
+    assert_eq!(check("2.0.0", &["view", "menu", "record"]), Ok(()));
+    assert_eq!(check("1.2.1", &["view"]), Ok(()));
+    assert_eq!(check("1.2.1", &["view", "menu"]), Ok(()));
+    // The refused patch is remembered as refused, and the list still
+    // lands.
+    let grown = release_list(9, "1.2.1", OTHER, &["view", "menu", "record"]);
+    let next = accept(&base, &grown);
+    assert_eq!(next.releases.len(), 3);
+    assert_eq!(next.releases[0], base.releases[0]);
+    assert!(!next.releases[2].taken, "{:?}", next.releases[2]);
+    // It never runs, and is not approved.
+    let out = which_entry(
+        &WhichCase {
+            list: &grown,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string(), "menu".to_string(), "record".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &next,
+    );
+    assert_eq!(
+        out,
+        Err(HoldReason::Release(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["record".to_string()],
+        }))
+    );
+    // The highest release before it on the minor is the one compared: a
+    // narrower 1.2.1 taken, then a 1.2.2 asking menu back.
+    let narrow = accept(&base, &release_list(9, "1.2.1", OTHER, &["view"]));
+    assert_eq!(narrow.releases.len(), 3);
+    let back = release_list(10, "1.2.2", THIRD, &["view", "menu"]);
+    assert!(matches!(
+        release_check(&narrow, "review", back.plugins[0].vetted.as_ref().expect("vetted")),
+        Err(ReleaseRefusal::GrantNeedsMinor { ref prior, .. }) if prior == "1.2.1"
+    ));
+}
+
+/// R6: a grant a patch dropped comes back only with a minor bump. The
+/// highest taken release below on the line is the measure, not every one.
+#[test]
+fn a_grant_dropped_in_a_patch_comes_back_only_with_a_minor() {
+    let wide = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view", "menu"]),
+    );
+    let narrow = accept(&wide, &release_list(9, "1.2.1", OTHER, &["view"]));
+    assert!(
+        narrow.releases.iter().filter(|r| r.taken).count() == 2,
+        "both taken: {:?}",
+        narrow.releases
+    );
+    let check = |version: &str| {
+        let list = release_list(10, version, THIRD, &["view", "menu"]);
+        release_check(&narrow, "review", &named_entry(&list, "review"))
+    };
+    assert_eq!(
+        check("1.2.2"),
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.2".to_string(),
+            prior: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    );
+    assert_eq!(check("1.3.0"), Ok(()));
+}
+
+#[test]
+fn the_entry_version_is_the_manifest_version() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    let bytes = list_bytes_of(8);
+    let fake = Fake(accepted_outcome(&bytes));
+    let pin = pin_ok();
+    let case = |manifest_version| ApprovalCase {
+        list: &bytes,
+        bundle: b"b",
+        allowed: &[],
+        pin: &pin,
+        accepted: &accepted,
+        candidate_digest: "c",
+        now: now(),
+        manifest_version,
+        plugin: "review",
+    };
+    let other = crate::plugin::manifest::Version {
+        major: 1,
+        minor: 2,
+        patch: 1,
+    };
+    assert_eq!(
+        check_auto_approval(&fake, &case(Some(other))),
+        AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
+            entry: VERSION.to_string(),
+            manifest: Some(other),
+        })
+    );
+    assert_eq!(
+        check_auto_approval(&fake, &case(None)),
+        AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
+            entry: VERSION.to_string(),
+            manifest: None,
+        })
+    );
+    assert!(matches!(
+        check_auto_approval(&fake, &case(manifest_version())),
+        AutoApproval::Approved { serial: 8, .. }
+    ));
+}
+
+#[test]
+fn releases_are_never_dropped() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    assert_eq!(
+        first.releases[0],
+        Release {
+            plugin: "review".to_string(),
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            commit: COMMIT.to_string(),
+            grants: vec!["view".to_string()],
+            binds: true,
+            taken: true,
+        }
+    );
+    // A later list that drops the row keeps the release remembered.
+    let empty = parse(list_json(9, "2026-12-31T00:00:00Z", &[]).as_bytes()).expect("empty");
+    let next = accept(&first, &empty);
+    assert_eq!(next.releases, first.releases);
+    // A revoked row is seen, and never taken.
+    assert!(next
+        .releases
+        .iter()
+        .any(|r| r.commit.starts_with('9') && r.binds && !r.taken));
+    // The record's JSON keeps them, and a record without them is corrupt:
+    // the field has no default.
+    let text = next.to_json().expect("writes");
+    let back = AcceptedRecord::from_json(&text).expect("reads");
+    assert_eq!(back.releases, first.releases);
+    let mut extra: Value = serde_json::from_str(&text).expect("json");
+    extra["releases"][0]["tag"] = json!("v1.2.0");
+    assert!(AcceptedRecord::from_json(&extra.to_string()).is_err());
+    let mut old: Value = serde_json::from_str(&text).expect("json");
+    old.as_object_mut().expect("object").remove("releases");
+    assert!(AcceptedRecord::from_json(&old.to_string()).is_err());
+    // A rebuilt or initial record starts with none.
+    assert!(AcceptedRecord::rebuilt(Vec::new(), Vec::new())
+        .releases
+        .is_empty());
+    assert!(AcceptedRecord::initial().releases.is_empty());
+}
+
+// ---- the release memory against a list chosen to move a tag ----
+
+const THIRD: &str = "3333333333333333333333333333333333333333";
+
+/// The release check of `plugin`'s entry.
+fn check(record: &AcceptedRecord, plugin: &str, entry: &Entry) -> Result<(), ReleaseRefusal> {
+    release_check(record, plugin, entry)
+}
+
+/// Whether `out` is the refusal the variant `word` names.
+fn named(out: &Result<(), ReleaseRefusal>, word: &str) -> bool {
+    format!("{out:?}").starts_with(&format!("Err({word} "))
+}
+
+/// An entry of the review repository, or of `repo`, at `version` and
+/// `commit` asking `grants`.
+fn release_entry(version: &str, commit: &str, grants: &[&str], repo: Option<&str>) -> String {
+    let e = entry_json(commit, grants, &plugin_world()).replace(
+        &format!("\"version\":\"{VERSION}\""),
+        &format!("\"version\":\"{version}\""),
+    );
+    match repo {
+        Some(r) => e.replace("tehas-app/tehas-plugin-review", r),
+        None => e,
+    }
+}
+
+/// A list whose rows are each a vetted plugin of that name and entry.
+fn rows_list(serial: u64, rows: &[(&str, String)]) -> VettedList {
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(name, e)| row_json(name, "vetted", Some(e)))
+        .collect();
+    parse(list_json(serial, "2026-12-31T00:00:00Z", &rows).as_bytes()).expect("the list parses")
+}
+
+fn named_entry(list: &VettedList, plugin: &str) -> Entry {
+    list.plugins
+        .iter()
+        .find(|p| p.name == plugin)
+        .and_then(|p| p.vetted.clone())
+        .expect("the plugin has an entry")
+}
+
+fn which_of(
+    list: &VettedList,
+    plugin: &str,
+    record: &AcceptedRecord,
+) -> Result<Running, HoldReason> {
+    let given: Vec<String> = ["view", "menu", "record", "net:fetch"]
+        .iter()
+        .map(|g| g.to_string())
+        .collect();
+    which_entry(
+        &WhichCase {
+            list,
+            defaults: &defaults_none(),
+            plugin,
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &given,
+        },
+        &no_revocations,
+        &supports_all,
+        record,
+    )
+}
+
+#[test]
+fn release_memory_does_not_depend_on_row_order() {
+    // The lenses' lists: a 1.2.1 that grows a grant over the 1.2.0 of the
+    // same repository, listed before it, then after it.
+    let cases: [(&str, &str, &str); 3] = [
+        ("aaa", "bbb", "aaa"),
+        ("aaa", "review", "review"),
+        ("review", "review-b", "review"),
+    ];
+    for (grown, base, later_name) in cases {
+        let grown_row = (
+            grown,
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        );
+        let base_row = (base, release_entry("1.2.0", COMMIT, &["view"], None));
+        let grown_first = rows_list(8, &[grown_row.clone(), base_row.clone()]);
+        let base_first = rows_list(8, &[base_row, grown_row]);
+        let empty = record_with(Vec::new(), Vec::new());
+        let a = accept(&empty, &grown_first);
+        let b = accept(&empty, &base_first);
+        assert_eq!(a.releases, b.releases, "{grown} before {base}");
+        let later = rows_list(
+            9,
+            &[(
+                later_name,
+                release_entry("1.2.2", THIRD, &["view", "menu"], None),
+            )],
+        );
+        for (list, name) in [
+            (&grown_first, grown),
+            (&grown_first, base),
+            (&later, later_name),
+        ] {
+            let e = named_entry(list, name);
+            assert_eq!(
+                check(&a, name, &e),
+                check(&b, name, &e),
+                "{name} {}",
+                e.version
+            );
+        }
+        // R6 measures a plugin against its own taken releases: the grown
+        // 1.2.1 of another plugin than the 1.2.0 is taken in either order.
+        let grown_entry = named_entry(&grown_first, grown);
+        assert_eq!(check(&a, grown, &grown_entry), Ok(()), "{grown}");
+    }
+}
+
+#[test]
+fn a_refused_release_keeps_its_tag() {
+    let base = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    // 1.2.1 at OTHER asks a new grant: refused, and remembered.
+    let next = accept(&base, &release_list(9, "1.2.1", OTHER, &["view", "record"]));
+    assert_eq!(next.releases.len(), 3, "the refused binding is remembered");
+    // 1.2.1 at a third commit later: the tag moved.
+    let moved = release_list(10, "1.2.1", THIRD, &["view"]);
+    assert_eq!(
+        check(&next, "review", &named_entry(&moved, "review")),
+        Err(ReleaseRefusal::MovedTag {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            was: OTHER.to_string(),
+            now: THIRD.to_string(),
+        })
+    );
+    assert!(which_of(&moved, "review", &accept(&next, &moved)).is_err());
+    // Grants are compared with the releases the host took only: a 1.2.2
+    // asking the refused grant is measured against 1.2.0.
+    let again = release_list(10, "1.2.2", THIRD, &["view", "record"]);
+    assert_eq!(
+        check(&next, "review", &named_entry(&again, "review")),
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.2".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["record".to_string()],
+        })
+    );
+}
+
+#[test]
+fn the_release_memory_reads_a_repository_in_any_case() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    for repo in [
+        "Tehas-App/Tehas-Plugin-Review",
+        "TEHAS-APP/TEHAS-PLUGIN-REVIEW",
+    ] {
+        let moved = rows_list(
+            9,
+            &[(
+                "review",
+                release_entry("1.2.0", OTHER, &["view"], Some(repo)),
+            )],
+        );
+        let e = named_entry(&moved, "review");
+        assert_eq!(
+            check(&first, "review", &e),
+            Err(ReleaseRefusal::MovedTag {
+                repo: repo.to_string(),
+                version: "1.2.0".to_string(),
+                was: COMMIT.to_string(),
+                now: OTHER.to_string(),
+            }),
+            "{repo}"
+        );
+        let next = accept(&first, &moved);
+        assert_eq!(
+            next.releases[..2],
+            first.releases[..],
+            "{repo}: the first binding is kept"
+        );
+        assert!(
+            !next.releases[2].binds,
+            "{repo}: the moved one binds nothing"
+        );
+        assert!(which_of(&moved, "review", &next).is_err(), "{repo}");
+    }
+}
+
+#[test]
+fn a_known_plugin_from_another_repository_is_refused() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    let renamed = "tehas-app/tehas-plugin-review-renamed";
+    for version in ["1.2.0", "1.2.1", "2.0.0"] {
+        let moved = rows_list(
+            9,
+            &[(
+                "review",
+                release_entry(version, OTHER, &["view"], Some(renamed)),
+            )],
+        );
+        let e = named_entry(&moved, "review");
+        let out = check(&first, "review", &e);
+        assert!(named(&out, "RepoDiffers"), "{version}: {out:?}");
+        let next = accept(&first, &moved);
+        assert!(
+            named(&check(&next, "review", &e), "RepoDiffers"),
+            "{version}"
+        );
+        assert!(which_of(&moved, "review", &next).is_err(), "{version}");
+        let pin = Pin {
+            repo: renamed.to_string(),
+            commit: OTHER.to_string(),
+            dist_sha256: HASH.to_string(),
+        };
+        let parts = version_parts(version).expect("a version");
+        assert!(
+            matches!(
+                approval_for(&moved, &first, "review", &pin, parts),
+                AutoApproval::Refused(AutoApprovalRefusal::Release(_))
+            ),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn the_same_binding_may_not_ask_more() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    let grown = release_list(9, "1.2.0", COMMIT, &["view", "net:fetch"]);
+    let e = named_entry(&grown, "review");
+    let out = check(&first, "review", &e);
+    assert!(out.is_err(), "{out:?}");
+    let next = accept(&first, &grown);
+    assert_eq!(
+        next.releases, first.releases,
+        "the binding keeps its grants"
+    );
+    assert_eq!(check(&next, "review", &e), out);
+    assert!(which_of(&grown, "review", &next).is_err());
+    // The same binding asking what it asked, or less, is the release.
+    let same = release_list(9, "1.2.0", COMMIT, &["view"]);
+    assert_eq!(
+        check(&next, "review", &named_entry(&same, "review")),
+        Ok(())
+    );
+}
+
+#[test]
+fn auto_approval_judges_against_the_memory_after_the_merge() {
+    let empty = record_with(Vec::new(), Vec::new());
+    // A 1.2.1 that grows a grant over the plugin's taken 1.2.0.
+    let base = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.0", COMMIT, &["view"], None))],
+        ),
+    );
+    let list = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "record"], None),
+        )],
+    );
+    let pin = Pin {
+        commit: OTHER.to_string(),
+        ..pin_ok()
+    };
+    let out = approval_for(&list, &base, "review", &pin, (1, 2, 1));
+    let after = accept(&base, &list);
+    let e = named_entry(&list, "review");
+    assert!(check(&after, "review", &e).is_err());
+    assert_eq!(
+        out,
+        AutoApproval::Refused(AutoApprovalRefusal::Release(
+            check(&after, "review", &e).expect_err("refused")
+        ))
+    );
+    // One list binding 1.2.0 to two commits: neither is approved, and
+    // neither runs after the accept, in either order.
+    let x = ("x", release_entry("1.2.0", COMMIT, &["view"], None));
+    let y = ("y", release_entry("1.2.0", OTHER, &["view"], None));
+    let xy = rows_list(8, &[x.clone(), y.clone()]);
+    let yx = rows_list(8, &[y, x]);
+    assert_eq!(accept(&empty, &xy).releases, accept(&empty, &yx).releases);
+    for (name, commit) in [("x", COMMIT), ("y", OTHER)] {
+        let pin = Pin {
+            commit: commit.to_string(),
+            ..pin_ok()
+        };
+        let out = approval_for(&xy, &empty, name, &pin, (1, 2, 0));
+        assert!(
+            matches!(
+                out,
+                AutoApproval::Refused(AutoApprovalRefusal::Release(
+                    ReleaseRefusal::MovedTag { .. }
+                ))
+            ),
+            "{name}: {out:?}"
+        );
+        let after = accept(&empty, &xy);
+        assert!(which_of(&xy, name, &after).is_err(), "{name}");
+    }
+}
+
+/// The record a host rebuilds, keeping the revocations and the releases
+/// its caller still holds.
+fn rebuild(revocations: Vec<Revocation>, releases: Vec<Release>) -> AcceptedRecord {
+    AcceptedRecord::rebuilt(revocations, releases)
+}
+
+#[test]
+fn a_rebuilt_record_keeps_the_releases_its_caller_holds() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    let rebuilt = rebuild(first.revocations.clone(), first.releases.clone());
+    assert_eq!(rebuilt.releases, first.releases);
+    assert_eq!(rebuilt.serial, 0, "nothing else of the lost record is kept");
+    let moved = release_list(9, "1.2.0", OTHER, &["view"]);
+    assert!(matches!(
+        check(&rebuilt, "review", &named_entry(&moved, "review")),
+        Err(ReleaseRefusal::MovedTag { .. })
+    ));
+}
+
+#[test]
+fn a_signer_workflow_is_vet_yml_on_main_only() {
+    let file = |workflow: &str| {
+        format!(
+            "{{\"api\":1,\"signers\":[{{\"issuer\":\"{ISSUER}\",\"repository\":{{\"name\":\"{PRODUCER}\",\"id\":\"{SIGNER_ID}\"}},\
+             \"workflow\":\"{workflow}\",\"source_ref\":\"refs/heads/main\",\"triggers\":[\"push\"]}}]}}"
+        )
+    };
+    assert!(parse_signers(file(WORKFLOW).as_bytes()).is_ok());
+    for branch in ["attacker-branch", "Main", "main2", "release", "main/x"] {
+        let workflow = format!("{PRODUCER}/.github/workflows/vet.yml@refs/heads/{branch}");
+        let out = parse_signers(file(&workflow).as_bytes());
+        assert!(
+            out.as_ref().is_err_and(|e| e.contains("refs/heads/main")),
+            "{branch}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn which_entry_names_the_release_refusal() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    let moved = release_list(9, "1.2.0", OTHER, &["view"]);
+    let next = accept(&first, &moved);
+    let out = which_of(&moved, "review", &next);
+    assert!(
+        format!("{out:?}").starts_with("Err(Release(MovedTag "),
+        "{out:?}"
+    );
+    // A blessed plugin whose only default is no release names it too.
+    let defaults = Defaults {
+        api: 1,
+        entries: vec![DefaultEntry {
+            plugin: "review".to_string(),
+            list_serial: 9,
+            entry: named_entry(&moved, "review"),
+        }],
+    };
+    let out = which_entry(
+        &WhichCase {
+            list: &moved,
+            defaults: &defaults,
+            plugin: "review",
+            blessed: true,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &next,
+    );
+    assert!(
+        format!("{out:?}").starts_with("Err(Release(MovedTag "),
+        "{out:?}"
+    );
+}
+
+// ---- round five: the rules of the release memory, each held by a law ----
+
+/// A list whose rows are each a plugin of that name, state and entry.
+fn state_list(serial: u64, rows: &[(&str, &str, String)]) -> VettedList {
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(name, state, e)| row_json(name, state, Some(e)))
+        .collect();
+    parse(list_json(serial, "2026-12-31T00:00:00Z", &rows).as_bytes()).expect("the list parses")
+}
+
+/// which_entry of `plugin` with the record's own revocations.
+fn which_kept(
+    list: &VettedList,
+    plugin: &str,
+    record: &AcceptedRecord,
+) -> Result<Running, HoldReason> {
+    let given: Vec<String> = ["view", "menu", "record", "net:fetch"]
+        .iter()
+        .map(|g| g.to_string())
+        .collect();
+    which_entry(
+        &WhichCase {
+            list,
+            defaults: &defaults_none(),
+            plugin,
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &given,
+        },
+        &|repo: &str, commit: &str| record.is_revoked(repo, commit),
+        &supports_all,
+        record,
+    )
+}
+
+/// The approval of `plugin`'s pin.
+fn approval_for(
+    list: &VettedList,
+    record: &AcceptedRecord,
+    plugin: &str,
+    pin: &Pin,
+    version: (u32, u32, u32),
+) -> AutoApproval {
+    let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
+        list.clone(),
+        list.serial,
+        signer(),
+    )));
+    check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: b"candidate",
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin,
+            accepted: record,
+            candidate_digest: &"d".repeat(64),
+            now: now(),
+            manifest_version: Some(crate::plugin::manifest::Version {
+                major: version.0,
+                minor: version.1,
+                patch: version.2,
+            }),
+            plugin,
+        },
+    )
+}
+
+/// The memory after the review plugin took 1.2.0 at COMMIT with `grants`.
+fn took_review(grants: &[&str]) -> AcceptedRecord {
+    accept(
+        &record_with(Vec::new(), Vec::new()),
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.0", COMMIT, grants, None))],
+        ),
+    )
+}
+
+const RENAMED: &str = "tehas-app/tehas-plugin-review-renamed";
+
+/// R1 and R2: a version seen only on a revoked row is seen, and its
+/// commit is the version's commit for good (Correctness medium).
+#[test]
+fn a_version_seen_only_revoked_keeps_its_tag() {
+    let base = took_review(&["view"]);
+    let revoked_row = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], None),
+        )],
+    );
+    let seen = accept(&base, &revoked_row);
+    let moved = rows_list(
+        9,
+        &[("review", release_entry("1.2.1", THIRD, &["view"], None))],
+    );
+    let e = named_entry(&moved, "review");
+    assert_eq!(
+        check(&seen, "review", &e),
+        Err(ReleaseRefusal::MovedTag {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            was: OTHER.to_string(),
+            now: THIRD.to_string(),
+        })
+    );
+    let after = accept(&seen, &moved);
+    assert!(which_kept(&moved, "review", &after).is_err());
+}
+
+/// R4 and R5: a binding first seen refused and later taken is taken with
+/// the later grants, and may not grow past them (SecondCorrectness medium).
+#[test]
+fn a_binding_refused_then_taken_is_taken_with_its_grants() {
+    let base = took_review(&["view", "menu"]);
+    let wide = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu", "record"], None),
+        )],
+    );
+    let refused = accept(&base, &wide);
+    assert!(named(
+        &check(&refused, "review", &named_entry(&wide, "review")),
+        "GrantNeedsMinor"
+    ));
+    let narrow = rows_list(
+        10,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
+    let taken = accept(&refused, &narrow);
+    assert_eq!(
+        check(&taken, "review", &named_entry(&narrow, "review")),
+        Ok(())
+    );
+    assert_eq!(
+        which_kept(&narrow, "review", &taken).map(|r| r.commit),
+        Ok(OTHER.to_string())
+    );
+    let row = taken
+        .releases
+        .iter()
+        .find(|r| r.version == "1.2.1")
+        .expect("the binding is remembered");
+    assert!(row.taken, "{row:?}");
+    assert_eq!(row.grants, vec!["view".to_string()]);
+    let grown = rows_list(
+        11,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&taken, "review", &named_entry(&grown, "review")),
+        Err(ReleaseRefusal::BindingGrew {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            commit: OTHER.to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    );
+    assert!(which_kept(&grown, "review", &accept(&taken, &grown)).is_err());
+}
+
+/// R3: a plugin known only by refused rows keeps its first repository
+/// (Security medium, both of its inputs).
+#[test]
+fn a_plugin_known_only_by_refused_rows_keeps_its_repository() {
+    let empty = record_with(Vec::new(), Vec::new());
+    // The plugin's first rows are refused: a split version.
+    let split = rows_list(
+        8,
+        &[
+            ("review", release_entry("1.2.0", COMMIT, &["view"], None)),
+            ("helper", release_entry("1.2.0", OTHER, &["view"], None)),
+        ],
+    );
+    let seen = accept(&empty, &split);
+    assert!(named(
+        &check(&seen, "review", &named_entry(&split, "review")),
+        "MovedTag"
+    ));
+    for version in ["1.2.0", "1.2.1"] {
+        let renamed = rows_list(
+            9,
+            &[(
+                "review",
+                release_entry(version, THIRD, &["view", "menu"], Some(RENAMED)),
+            )],
+        );
+        let e = named_entry(&renamed, "review");
+        assert_eq!(
+            check(&seen, "review", &e),
+            Err(ReleaseRefusal::RepoDiffers {
+                plugin: "review".to_string(),
+                was: "tehas-app/tehas-plugin-review".to_string(),
+                now: RENAMED.to_string(),
+            }),
+            "{version}"
+        );
+        assert!(which_kept(&renamed, "review", &accept(&seen, &renamed)).is_err());
+    }
+    // The plugin's first row is revoked: it is seen all the same.
+    let revoked_first = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    let seen = accept(&empty, &revoked_first);
+    let renamed = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", THIRD, &["view", "menu"], Some(RENAMED)),
+        )],
+    );
+    assert!(named(
+        &check(&seen, "review", &named_entry(&renamed, "review")),
+        "RepoDiffers"
+    ));
+}
+
+/// R5 is per plugin: two plugins of one binding with other grants are two
+/// bindings, whatever their names (SecondCorrectness low).
+#[test]
+fn binding_grew_is_per_plugin() {
+    let empty = record_with(Vec::new(), Vec::new());
+    for (a, b) in [("aaa", "bbb"), ("bbb", "aaa")] {
+        let list = rows_list(
+            8,
+            &[
+                (a, release_entry("1.2.0", COMMIT, &["view"], None)),
+                (b, release_entry("1.2.0", COMMIT, &["view", "menu"], None)),
+            ],
+        );
+        let after = accept(&empty, &list);
+        for name in [a, b] {
+            assert_eq!(
+                check(&after, name, &named_entry(&list, name)),
+                Ok(()),
+                "{name}"
+            );
+            assert!(which_kept(&list, name, &after).is_ok(), "{name}");
+        }
+    }
+}
+
+/// R6: a lower patch taken after a higher one measures the higher one too
+/// (Adversarial low).
+#[test]
+fn a_lower_patch_arriving_later_is_measured_too() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let high = rows_list(
+        8,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    let first = accept(&empty, &high);
+    assert_eq!(
+        check(&first, "review", &named_entry(&high, "review")),
+        Ok(())
+    );
+    let low = rows_list(
+        9,
+        &[("review", release_entry("1.2.0", COMMIT, &["view"], None))],
+    );
+    let both = accept(&first, &low);
+    assert_eq!(check(&both, "review", &named_entry(&low, "review")), Ok(()));
+    let again = rows_list(
+        10,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    let out = check(&both, "review", &named_entry(&again, "review"));
+    assert_eq!(
+        out,
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    );
+    assert_eq!(
+        which_kept(&again, "review", &accept(&both, &again)),
+        Err(HoldReason::Release(out.expect_err("refused")))
+    );
+}
+
+/// R1, R2 and R7: a version one list revokes at one commit and vets at
+/// another binds neither, in either order (Adversarial low).
+#[test]
+fn a_version_revoked_and_vetted_in_one_list_binds_neither() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let a = (
+        "a",
+        "revoked",
+        release_entry("1.2.0", COMMIT, &["view"], None),
+    );
+    let b = (
+        "b",
+        "vetted",
+        release_entry("1.2.0", OTHER, &["view", "net:fetch"], None),
+    );
+    let ab = state_list(8, &[a.clone(), b.clone()]);
+    let ba = state_list(8, &[b, a]);
+    let after = accept(&empty, &ab);
+    assert_eq!(after, accept(&empty, &ba));
+    assert_eq!(after.releases.len(), 2, "both are seen");
+    assert!(after.releases.iter().all(|r| !r.taken));
+    assert!(named(
+        &check(&after, "b", &named_entry(&ab, "b")),
+        "MovedTag"
+    ));
+    assert!(which_kept(&ab, "b", &after).is_err());
+}
+
+/// R8: the approval reads the pinned plugin's row alone, a decoy row of
+/// another plugin at the same commit first or last (Adversarial medium).
+#[test]
+fn approval_reads_the_pinned_plugins_row_with_a_decoy_first_and_last() {
+    let base = took_review(&["view"]);
+    let decoy = (
+        "aaa",
+        release_entry("1.2.0", OTHER, &["view", "net:fetch"], Some(RENAMED)),
+    );
+    let review = (
+        "review",
+        release_entry("1.2.0", OTHER, &["view", "net:fetch"], Some(RENAMED)),
+    );
+    let pin = Pin {
+        repo: RENAMED.to_string(),
+        commit: OTHER.to_string(),
+        dist_sha256: HASH.to_string(),
+    };
+    for list in [
+        rows_list(9, &[decoy.clone(), review.clone()]),
+        rows_list(9, &[review.clone(), decoy.clone()]),
+    ] {
+        let after = accept(&base, &list);
+        let out = approval_for(&list, &base, "review", &pin, (1, 2, 0));
+        assert!(
+            matches!(
+                out,
+                AutoApproval::Refused(AutoApprovalRefusal::Release(
+                    ReleaseRefusal::RepoDiffers { .. }
+                ))
+            ),
+            "{out:?}"
+        );
+        assert!(which_kept(&list, "review", &after).is_err());
+        // The decoy is a plugin of its own: its pin is approved, and it
+        // runs that commit.
+        let out = approval_for(&list, &base, "aaa", &pin, (1, 2, 0));
+        assert!(matches!(out, AutoApproval::Approved { .. }), "{out:?}");
+        assert_eq!(
+            which_kept(&list, "aaa", &after).map(|r| r.commit),
+            Ok(OTHER.to_string())
+        );
+    }
+}
+
+/// R8: two plugins of one repository at one commit and one dist hash are
+/// each judged as themselves (Correctness low, Security low).
+#[test]
+fn approval_of_two_plugins_of_one_repository_at_one_commit() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let base = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("aa", release_entry("1.2.0", COMMIT, &["view"], None))],
+        ),
+    );
+    let aa = ("aa", release_entry("1.2.1", OTHER, &["view", "menu"], None));
+    let bb = ("bb", release_entry("1.2.1", OTHER, &["view"], None));
+    let pin = Pin {
+        commit: OTHER.to_string(),
+        ..pin_ok()
+    };
+    for list in [
+        rows_list(9, &[aa.clone(), bb.clone()]),
+        rows_list(9, &[bb.clone(), aa.clone()]),
+    ] {
+        let after = accept(&base, &list);
+        let refusal = check(&after, "aa", &named_entry(&list, "aa")).expect_err("aa grows");
+        assert_eq!(
+            approval_for(&list, &base, "aa", &pin, (1, 2, 1)),
+            AutoApproval::Refused(AutoApprovalRefusal::Release(refusal.clone()))
+        );
+        assert_eq!(
+            which_kept(&list, "aa", &after),
+            Err(HoldReason::Release(refusal))
+        );
+        assert!(matches!(
+            approval_for(&list, &base, "bb", &pin, (1, 2, 1)),
+            AutoApproval::Approved { .. }
+        ));
+        assert_eq!(
+            which_kept(&list, "bb", &after).map(|r| r.commit),
+            Ok(OTHER.to_string())
+        );
+    }
+    // A plugin taken from another repository, listed beside one of the
+    // same commit: its pin names its own refusal.
+    let other = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[(
+                "reviewb",
+                release_entry("1.1.0", THIRD, &["view"], Some("tehas-app/other-repo")),
+            )],
+        ),
+    );
+    let list = rows_list(
+        9,
+        &[
+            ("review", release_entry("1.2.0", COMMIT, &["view"], None)),
+            ("reviewb", release_entry("1.2.0", COMMIT, &["view"], None)),
+        ],
+    );
+    let out = approval_for(&list, &other, "reviewb", &pin_ok(), (1, 2, 0));
+    assert!(
+        matches!(
+            out,
+            AutoApproval::Refused(AutoApprovalRefusal::Release(
+                ReleaseRefusal::RepoDiffers { .. }
+            ))
+        ),
+        "{out:?}"
+    );
+    assert!(matches!(
+        which_kept(&list, "reviewb", &accept(&other, &list)),
+        Err(HoldReason::Release(ReleaseRefusal::RepoDiffers { .. }))
+    ));
+}
+
+/// R9: a revocation reads its repository ASCII case folded, as the memory
+/// does (SecondCorrectness low, Adversarial low).
+#[test]
+fn revocations_read_a_repository_in_any_case() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let revoking = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], None),
+        )],
+    );
+    let record = accept(&empty, &revoking);
+    let variant = "Tehas-App/Tehas-Plugin-Review";
+    assert!(record.is_revoked(variant, OTHER));
+    let list = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view"], Some(variant)),
+        )],
+    );
+    let pin = Pin {
+        repo: variant.to_string(),
+        commit: OTHER.to_string(),
+        dist_sha256: HASH.to_string(),
+    };
+    assert_eq!(
+        approval_for(&list, &record, "review", &pin, (1, 2, 1)),
+        AutoApproval::Refused(AutoApprovalRefusal::Revoked)
+    );
+    let after = accept(&record, &list);
+    assert_eq!(
+        which_kept(&list, "review", &after),
+        Err(HoldReason::AllRevoked)
+    );
+    // The merge keeps one revocation for both spellings.
+    let again = state_list(
+        10,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], Some(variant)),
+        )],
+    );
+    assert_eq!(accept(&after, &again).revocations.len(), 1);
+}
+
+/// R10: every candidate revoked is AllRevoked, whatever the release rules
+/// say of it (Correctness low).
+#[test]
+fn which_entry_names_all_revoked_before_a_release_refusal() {
+    let base = took_review(&["view"]);
+    let moved = rows_list(
+        9,
+        &[("review", release_entry("1.2.0", OTHER, &["view"], None))],
+    );
+    let after = accept(&base, &moved);
+    let out = which_entry(
+        &WhichCase {
+            list: &moved,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &|_: &str, c: &str| c == OTHER,
+        &supports_all,
+        &after,
+    );
+    assert_eq!(out, Err(HoldReason::AllRevoked));
+}
+
+/// R10: the blessed pin path names the release refusal of the pinned
+/// entry (Adversarial low).
+#[test]
+fn the_blessed_pin_names_its_release_refusal() {
+    let base = took_review(&["view"]);
+    let list = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.0", OTHER, &["view"], Some(RENAMED)),
+        )],
+    );
+    let after = accept(&base, &list);
+    let mut pins = pins_empty();
+    pins.insert(
+        "review".to_string(),
+        Some(Pin {
+            repo: RENAMED.to_string(),
+            commit: OTHER.to_string(),
+            dist_sha256: HASH.to_string(),
+        }),
+    );
+    let out = which_entry(
+        &WhichCase {
+            list: &list,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: true,
+            pins: &pins,
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &after,
+    );
+    assert!(
+        matches!(
+            out,
+            Err(HoldReason::Release(ReleaseRefusal::RepoDiffers { .. }))
+        ),
+        "{out:?}"
+    );
+}
+
+/// The work a signed list can make: the merge of many rows and the check
+/// of a row with many grants stay near n log n (Security low). The sizes
+/// are those at which the quadratic merge took minutes.
+#[test]
+fn a_large_list_merges_and_checks_in_n_log_n() {
+    const ROWS: usize = 8000;
+    const GRANTS: usize = 80_000;
+    let rows: Vec<String> = (0..ROWS)
+        .map(|i| {
+            row_json(
+                &format!("p{i}"),
+                "vetted",
+                Some(&release_entry(
+                    &format!("1.2.{i}"),
+                    &format!("{i:040x}"),
+                    &["view"],
+                    None,
+                )),
+            )
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let list = parse(list_json(8, "2026-12-31T00:00:00Z", &rows).as_bytes()).expect("parses");
+    let after = accept(&record_with(Vec::new(), Vec::new()), &list);
+    let again = accept(&after, &list);
+    assert_eq!(again.releases.len(), ROWS);
+    let merge = started.elapsed();
+    let words: Vec<String> = (0..GRANTS).map(|i| format!("g{i}")).collect();
+    let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+    let wide = rows_list(9, &[("wide", release_entry("2.0.0", COMMIT, &refs, None))]);
+    let taken = accept(&record_with(Vec::new(), Vec::new()), &wide);
+    let started = std::time::Instant::now();
+    assert_eq!(check(&taken, "wide", &named_entry(&wide, "wide")), Ok(()));
+    let grants = started.elapsed();
+    eprintln!(
+        "{ROWS} rows parsed and merged twice in {merge:?}; {GRANTS} grants checked in {grants:?}"
+    );
+    assert!(merge.as_secs() < 20, "{ROWS} rows took {merge:?}");
+    assert!(grants.as_secs() < 5, "{GRANTS} grants took {grants:?}");
+}
+
+// ---- the model law: R1 to R7 as plain data, against the code ----
+
+const M_PLUGINS: [&str; 2] = ["aa", "bb"];
+/// Two repositories and a case variant of the first.
+const M_REPOS: [&str; 3] = ["tehas-app/one", "tehas-app/two", "Tehas-App/One"];
+/// Each repository folded: the variant is the first.
+const M_FOLD: [usize; 3] = [0, 1, 0];
+const M_VERSIONS: [&str; 3] = ["1.2.0", "1.2.1", "1.3.0"];
+const M_PARTS: [(u32, u32, u32); 3] = [(1, 2, 0), (1, 2, 1), (1, 3, 0)];
+const M_COMMITS: [&str; 3] = [
+    "1111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222",
+    "3333333333333333333333333333333333333333",
+];
+const M_GRANTS: [&[&str]; 2] = [&["view"], &["view", "menu"]];
+
+/// One row of the domain: a repository, version, commit and grant set by
+/// index, and whether the row is revoked.
+#[derive(Clone, Copy, Debug)]
+struct MRow {
+    repo: usize,
+    version: usize,
+    commit: usize,
+    grants: usize,
+    revoked: bool,
+}
+
+/// Every row of the domain: 108.
+fn m_rows() -> Vec<MRow> {
+    let mut rows = Vec::new();
+    for repo in 0..3 {
+        for version in 0..3 {
+            for commit in 0..3 {
+                for grants in 0..2 {
+                    for revoked in [false, true] {
+                        rows.push(MRow {
+                            repo,
+                            version,
+                            commit,
+                            grants,
+                            revoked,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+fn m_strings(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+/// What was seen of one repository's version (R1, R2).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct MTag {
+    seen: [bool; 3],
+    /// The version's commit for good; none when the first list that saw
+    /// the version bound it to two commits.
+    bound: Option<usize>,
+    present: bool,
+}
+
+/// The rules R1 to R7 written plainly, from the module doc, not from the
+/// code.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Model {
+    /// By folded repository and version (R1, R2).
+    tags: [[MTag; 3]; 2],
+    /// Each plugin's repository as first seen (R3).
+    homes: [Option<usize>; 2],
+    /// The grants each binding was taken with, by plugin, folded
+    /// repository, version and commit (R4).
+    taken: [[[[Option<usize>; 3]; 3]; 2]; 2],
+    /// The revoked commits, by folded repository (R9).
+    revoked: [[bool; 3]; 2],
+}
+
+impl Model {
+    /// What release_check must answer for plugin `p`'s entry `row`.
+    fn check(&self, p: usize, row: MRow) -> Result<(), ReleaseRefusal> {
+        let (rf, v, c) = (M_FOLD[row.repo], row.version, row.commit);
+        let repo = M_REPOS[row.repo].to_string();
+        let version = M_VERSIONS[v].to_string();
+        // R2: the version's commit for good, or none at all after a split.
+        let tag = self.tags[rf][v];
+        if tag.present {
+            let was = match tag.bound {
+                Some(b) => (b != c).then_some(b),
+                None => (0..3).find(|&o| tag.seen[o] && o != c),
+            };
+            if let Some(was) = was {
+                return Err(ReleaseRefusal::MovedTag {
+                    repo,
+                    version,
+                    was: M_COMMITS[was].to_string(),
+                    now: M_COMMITS[c].to_string(),
+                });
+            }
+        }
+        // R3: the plugin's first repository.
+        if let Some(home) = self.homes[p] {
+            if M_FOLD[home] != rf {
+                return Err(ReleaseRefusal::RepoDiffers {
+                    plugin: M_PLUGINS[p].to_string(),
+                    was: M_REPOS[home].to_string(),
+                    now: repo,
+                });
+            }
+        }
+        let asks = M_GRANTS[row.grants];
+        // R5: the same binding asks no more than it was taken with.
+        if let Some(g) = self.taken[p][rf][v][c] {
+            let more: Vec<String> = m_strings(asks)
+                .into_iter()
+                .filter(|a| !M_GRANTS[g].contains(&a.as_str()))
+                .collect();
+            if !more.is_empty() {
+                return Err(ReleaseRefusal::BindingGrew {
+                    repo,
+                    version,
+                    commit: M_COMMITS[c].to_string(),
+                    grants: more,
+                });
+            }
+        }
+        // R6: only grants the highest taken release of the plugin below it
+        // on the line asked, unless the line has none below.
+        let (major, minor, patch) = M_PARTS[v];
+        let mut prior: Option<usize> = None;
+        for taken in self.taken[p] {
+            for (v2, commits) in taken.iter().enumerate() {
+                let (a, b, q) = M_PARTS[v2];
+                if (a, b) == (major, minor)
+                    && q < patch
+                    && commits.iter().any(Option::is_some)
+                    && prior.is_none_or(|old| M_PARTS[old].2 < q)
+                {
+                    prior = Some(v2);
+                }
+            }
+        }
+        if let Some(prior) = prior {
+            let mut allowed: Vec<&str> = Vec::new();
+            for taken in self.taken[p] {
+                for g in taken[prior].iter().flatten() {
+                    allowed.extend(M_GRANTS[*g]);
+                }
+            }
+            let more: Vec<String> = m_strings(asks)
+                .into_iter()
+                .filter(|a| !allowed.contains(&a.as_str()))
+                .collect();
+            if !more.is_empty() {
+                return Err(ReleaseRefusal::GrantNeedsMinor {
+                    repo,
+                    version,
+                    prior: M_VERSIONS[prior].to_string(),
+                    grants: more,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The model after a list whose row of plugin p is `list[p]`.
+    fn step(&mut self, list: &[Option<MRow>; 2]) {
+        let rows: Vec<(usize, MRow)> = (0..2).filter_map(|p| list[p].map(|r| (p, r))).collect();
+        for (_, r) in &rows {
+            if r.revoked {
+                self.revoked[M_FOLD[r.repo]][r.commit] = true;
+            }
+        }
+        // R2: the commits a list gives a version it is the first to see.
+        let mut fresh = [[[false; 3]; 3]; 2];
+        for (_, r) in &rows {
+            if !self.tags[M_FOLD[r.repo]][r.version].present {
+                fresh[M_FOLD[r.repo]][r.version][r.commit] = true;
+            }
+        }
+        for (rf, versions) in fresh.iter().enumerate() {
+            for (v, commits) in versions.iter().enumerate() {
+                let named: Vec<usize> = (0..3).filter(|&c| commits[c]).collect();
+                if !named.is_empty() {
+                    self.tags[rf][v] = MTag {
+                        seen: *commits,
+                        bound: (named.len() == 1).then_some(named[0]),
+                        present: true,
+                    };
+                }
+            }
+        }
+        // R1 and R3: every row is seen.
+        for (p, r) in &rows {
+            self.tags[M_FOLD[r.repo]][r.version].seen[r.commit] = true;
+            self.homes[*p].get_or_insert(r.repo);
+        }
+        // R4: taken when vetted, not revoked and passing at this list.
+        let passing: Vec<bool> = rows
+            .iter()
+            .map(|(p, r)| self.check(*p, *r).is_ok())
+            .collect();
+        for ((p, r), ok) in rows.iter().zip(passing) {
+            let slot = &mut self.taken[*p][M_FOLD[r.repo]][r.version][r.commit];
+            if ok && !r.revoked && !self.revoked[M_FOLD[r.repo]][r.commit] && slot.is_none() {
+                *slot = Some(r.grants);
+            }
+        }
+    }
+
+    /// What which_entry must answer for plugin p of the list just merged,
+    /// every grant given and every world supported (R10).
+    fn which(&self, list: &[Option<MRow>; 2], p: usize) -> Result<String, HoldReason> {
+        let Some(r) = list[p] else {
+            return Err(HoldReason::NoEntry);
+        };
+        if r.revoked || self.revoked[M_FOLD[r.repo]][r.commit] {
+            return Err(HoldReason::AllRevoked);
+        }
+        self.check(p, r).map_err(HoldReason::Release)?;
+        Ok(M_COMMITS[r.commit].to_string())
+    }
+}
+
+/// The parsed pieces the walk reuses: each row as plugin p's list row,
+/// and the lists `prebuilt` keeps, in both row orders, built once.
+struct MDomain {
+    rows: Vec<MRow>,
+    plugins: [Vec<Plugin>; 2],
+    built: BTreeMap<usize, [VettedList; 2]>,
+}
+
+impl MDomain {
+    /// The whole domain, each list of at most one row built once.
+    fn new() -> MDomain {
+        MDomain::of(m_rows(), &|rows| rows <= 1)
+    }
+
+    /// The domain of `rows`, the lists of as many rows as `prebuilt`
+    /// keeps built once.
+    fn of(rows: Vec<MRow>, prebuilt: &dyn Fn(usize) -> bool) -> MDomain {
+        let plugin = |p: usize, r: &MRow| {
+            let state = if r.revoked {
+                Word::Revoked
+            } else {
+                Word::Vetted
+            };
+            Plugin {
+                name: M_PLUGINS[p].to_string(),
+                about: None,
+                repo: None,
+                asks: Vec::new(),
+                model: false,
+                needs: Needs {
+                    tehas: "2.1".to_string(),
+                },
+                state,
+                vetted: Some(Entry {
+                    repo: M_REPOS[r.repo].to_string(),
+                    commit: M_COMMITS[r.commit].to_string(),
+                    version: M_VERSIONS[r.version].to_string(),
+                    dist_sha256: HASH.to_string(),
+                    manifest_sha256: HASH.to_string(),
+                    routes_sha256: None,
+                    vendor: BTreeMap::new(),
+                    wasm: BTreeMap::new(),
+                    origins: None,
+                    grants: m_strings(M_GRANTS[r.grants]),
+                    policy: plugin_world(),
+                    tests: "passed".to_string(),
+                    blessed: false,
+                    state,
+                    at: "2026-12-01T00:00:00Z".to_string(),
+                    by: "vet.yml".to_string(),
+                    refusal: r.revoked.then(|| "withdrawn".to_string()),
+                }),
+            }
+        };
+        let plugins = [0, 1].map(|p| rows.iter().map(|r| plugin(p, r)).collect());
+        let mut d = MDomain {
+            rows,
+            plugins,
+            built: BTreeMap::new(),
+        };
+        let built: BTreeMap<usize, [VettedList; 2]> = (0..d.lists())
+            .filter(|&i| prebuilt(d.list(i).iter().flatten().count()))
+            .map(|i| (i, [false, true].map(|r| d.vetted_list(d.list(i), r))))
+            .collect();
+        d.built = built;
+        d
+    }
+
+    /// The list of list number `n`: each plugin absent or one of the rows.
+    fn list(&self, n: usize) -> [Option<usize>; 2] {
+        let k = self.rows.len() + 1;
+        [n / k, n % k].map(|i| i.checked_sub(1))
+    }
+
+    /// The number of the list whose rows are `list`.
+    fn number(&self, list: [Option<usize>; 2]) -> usize {
+        let k = self.rows.len() + 1;
+        list[0].map_or(0, |i| i + 1) * k + list[1].map_or(0, |i| i + 1)
+    }
+
+    fn lists(&self) -> usize {
+        (self.rows.len() + 1) * (self.rows.len() + 1)
+    }
+
+    /// The list's rows in plugin order, or the other way round.
+    fn vetted_list(&self, list: [Option<usize>; 2], reversed: bool) -> VettedList {
+        let mut plugins: Vec<Plugin> = (0..2)
+            .filter_map(|p| list[p].map(|i| self.plugins[p][i].clone()))
+            .collect();
+        if reversed {
+            plugins.reverse();
+        }
+        VettedList {
+            api: 1,
+            about: None,
+            serial: 1,
+            expires: "2026-12-31T00:00:00Z".to_string(),
+            plugins,
+        }
+    }
+
+    fn mrows(&self, list: [Option<usize>; 2]) -> [Option<MRow>; 2] {
+        list.map(|i| i.map(|i| self.rows[i]))
+    }
+}
+
+/// The code's answers after the list `list` was merged into `record`, and
+/// the model's, compared; the record after it returned.
+fn m_node(
+    d: &MDomain,
+    record: &AcceptedRecord,
+    model: &Model,
+    list: [Option<usize>; 2],
+    trail: &dyn Fn() -> String,
+) -> (AcceptedRecord, Model) {
+    let rows = d.mrows(list);
+    let built;
+    let [vetted, reversed] = match d.built.get(&d.number(list)) {
+        Some([v, r]) => [v, r],
+        None => {
+            built = [false, true].map(|r| d.vetted_list(list, r));
+            [&built[0], &built[1]]
+        }
+    };
+    let entry = |p: usize| vetted.plugins.iter().find(|x| x.name == M_PLUGINS[p]);
+    // Every row of the list against the memory before it.
+    for p in 0..2 {
+        if let (Some(r), Some(pl)) = (rows[p], entry(p)) {
+            let e = pl.vetted.as_ref().expect("an entry");
+            let got = release_check(record, M_PLUGINS[p], e);
+            assert_eq!(
+                got,
+                model.check(p, r),
+                "before, {}: {}",
+                M_PLUGINS[p],
+                trail()
+            );
+        }
+    }
+    let after = record.merged(vetted, "d", now());
+    // R7: the other order gives the same record.
+    if rows.iter().all(Option::is_some) {
+        let other = record.merged(reversed, "d", now());
+        assert_eq!(after, other, "row order: {}", trail());
+    }
+    let mut next = *model;
+    next.step(&rows);
+    for p in 0..2 {
+        if let (Some(r), Some(pl)) = (rows[p], entry(p)) {
+            let e = pl.vetted.as_ref().expect("an entry");
+            let got = release_check(&after, M_PLUGINS[p], e);
+            assert_eq!(
+                got,
+                next.check(p, r),
+                "after, {}: {}",
+                M_PLUGINS[p],
+                trail()
+            );
+        }
+        let given = m_strings(M_GRANTS[1]);
+        let got = which_entry(
+            &WhichCase {
+                list: vetted,
+                defaults: &defaults_none(),
+                plugin: M_PLUGINS[p],
+                blessed: false,
+                pins: &pins_empty(),
+                grants_given: &given,
+            },
+            &|repo: &str, commit: &str| after.is_revoked(repo, commit),
+            &supports_all,
+            &after,
+        )
+        .map(|r| r.commit);
+        assert_eq!(
+            got,
+            next.which(&rows, p),
+            "which, {}: {}",
+            M_PLUGINS[p],
+            trail()
+        );
+    }
+    // R4: the memory takes what the model takes, with its grants.
+    let index = |names: &[&str], s: &str| names.iter().position(|n| *n == s).expect("domain");
+    let mut taken = 0;
+    for r in &after.releases {
+        let (p, rf) = (
+            index(&M_PLUGINS, &r.plugin),
+            M_FOLD[index(&M_REPOS, &r.repo)],
+        );
+        let slot = next.taken[p][rf][index(&M_VERSIONS, &r.version)][index(&M_COMMITS, &r.commit)];
+        assert_eq!(r.taken, slot.is_some(), "taken {r:?}: {}", trail());
+        if let Some(g) = slot.filter(|_| r.taken) {
+            assert_eq!(
+                r.grants,
+                m_strings(M_GRANTS[g]),
+                "grants {r:?}: {}",
+                trail()
+            );
+            taken += 1;
+        }
+    }
+    let modelled = next
+        .taken
+        .iter()
+        .flatten()
+        .flatten()
+        .flatten()
+        .flatten()
+        .count();
+    assert_eq!(taken, modelled, "taken count: {}", trail());
+    (after, next)
+}
+
+/// Every entry of the domain against a memory: release_check as the model.
+fn m_every_entry(d: &MDomain, record: &AcceptedRecord, model: &Model, trail: &dyn Fn() -> String) {
+    for (i, r) in d.rows.iter().enumerate().filter(|(_, r)| !r.revoked) {
+        for p in 0..2 {
+            let e = d.plugins[p][i].vetted.as_ref().expect("an entry");
+            assert_eq!(
+                release_check(record, M_PLUGINS[p], e),
+                model.check(p, *r),
+                "every entry, {} {r:?}: {}",
+                M_PLUGINS[p],
+                trail()
+            );
+        }
+    }
+}
+
+/// A fixed generator for the sample: sequence `i` is the same on every
+/// run, whatever the number of threads.
+struct MRandom(u64);
+
+impl MRandom {
+    fn of(i: usize) -> MRandom {
+        MRandom(0x9e37_79b9_7f4a_7c15 ^ (i as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9) | 1)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// Stops the other threads of the walk once one has failed.
+struct MStop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for MStop<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Runs `work` on every number below `items`, spread over threads; one
+/// failing stops the others.
+fn m_spread(items: usize, work: &(dyn Fn(usize) + Sync)) {
+    let threads = std::thread::available_parallelism().map_or(4, |t| t.get().min(16));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for t in 0..threads {
+            let stop = &stop;
+            s.spawn(move || {
+                let _stop = MStop(stop);
+                for i in (t..items).step_by(threads) {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    work(i);
+                }
+            });
+        }
+    });
+}
+
+/// The model law, over the domain of `MDomain`: two plugins; two
+/// repositories and a case variant of the first; versions 1.2.0, 1.2.1
+/// and 1.3.0; three commits; two grant sets; rows vetted or revoked. A
+/// list holds each plugin's row or not: 108 rows a plugin, 11881 lists.
+/// After each list of a sequence, release_check of every row of the list
+/// answers as the model before the merge and after it, which_entry of
+/// each plugin answers as the model, the memory takes what the model
+/// takes, and the other row order gives the same record (R1 to R7, R10).
+///
+/// Exhaustive: every list, with every entry of the domain checked against
+/// the memory it makes; every sequence of up to three lists of at most one
+/// row each; every pair of lists one of which has at most one row. A fixed
+/// seeded sample of 200000 sequences of three lists of up to two rows,
+/// every entry checked against the memory after the second. Every pair of
+/// two-row lists, 136 million, is past the time a debug build has.
+#[test]
+fn the_release_memory_is_the_model() {
+    let d = MDomain::new();
+    let n = d.lists();
+    let singles: Vec<usize> = (0..n)
+        .filter(|&i| d.list(i).iter().flatten().count() <= 1)
+        .collect();
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    let mut times = Vec::new();
+    let started = std::time::Instant::now();
+    m_spread(n, &|a| {
+        let la = d.list(a);
+        let trail = || show(&[la]);
+        let (r, m) = m_node(&d, &empty, &model, la, &trail);
+        m_every_entry(&d, &r, &m, &trail);
+    });
+    times.push(("every list", n, started.elapsed()));
+    let started = std::time::Instant::now();
+    m_spread(singles.len(), &|a| {
+        let la = d.list(singles[a]);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &|| show(&[la]));
+        for &b in &singles {
+            let lb = d.list(b);
+            let (r2, m2) = m_node(&d, &r1, &m1, lb, &|| show(&[la, lb]));
+            for &c in &singles {
+                let lc = d.list(c);
+                m_node(&d, &r2, &m2, lc, &|| show(&[la, lb, lc]));
+            }
+        }
+    });
+    let k = singles.len();
+    times.push(("one-row triples", k * k * k, started.elapsed()));
+    let started = std::time::Instant::now();
+    m_spread(n, &|a| {
+        let la = d.list(a);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &|| show(&[la]));
+        for &b in &singles {
+            let lb = d.list(b);
+            m_node(&d, &r1, &m1, lb, &|| show(&[la, lb]));
+        }
+    });
+    m_spread(k, &|a| {
+        let la = d.list(singles[a]);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &|| show(&[la]));
+        for b in 0..n {
+            let lb = d.list(b);
+            m_node(&d, &r1, &m1, lb, &|| show(&[la, lb]));
+        }
+    });
+    times.push(("pairs with a one-row list", 2 * n * k, started.elapsed()));
+    const SAMPLE: usize = 200_000;
+    let started = std::time::Instant::now();
+    m_spread(SAMPLE, &|i| {
+        let mut random = MRandom::of(i);
+        let ls = [0; 3].map(|_| d.list(random.below(n)));
+        let trail = || show(&ls);
+        let (r1, m1) = m_node(&d, &empty, &model, ls[0], &trail);
+        let (r2, m2) = m_node(&d, &r1, &m1, ls[1], &trail);
+        m_every_entry(&d, &r2, &m2, &trail);
+        m_node(&d, &r2, &m2, ls[2], &trail);
+    });
+    times.push(("sampled triples", SAMPLE, started.elapsed()));
+    for (what, count, took) in times {
+        eprintln!("model law: {count} {what} in {took:?}");
+    }
+}
+
+/// The model law, exhaustive on a smaller domain: plugins `aa` and `bb`;
+/// repositories `tehas-app/one` and `tehas-app/two`; the one version
+/// 1.2.0; commits c1 (`1111..`) and c2 (`2222..`); grant sets [view] and
+/// [view, menu]; rows vetted and revoked. A list holds at most one row a
+/// plugin: 16 rows a plugin, 289 lists. Every sequence of up to three
+/// lists, 289 + 289^2 + 289^3, gets the checks of
+/// `the_release_memory_is_the_model` at each list, and after the first
+/// and the second list every entry of the domain is checked against the
+/// memory.
+///
+/// A list's checks read only the record and the model before it and the
+/// list, so the third lists are walked once from each distinct record and
+/// model the first two leave: every sequence is still checked, and a
+/// failure names one sequence that reaches it.
+///
+/// The versions are the axis cut from two (1.2.0, 1.2.1) to one: with one
+/// grant set instead, neither R5 nor R6 could refuse anything, while one
+/// version keeps R5 and loses only R6, which the law above and its own
+/// laws hold. Measured: 87.3 s in a debug test build on 16 threads.
+#[test]
+fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
+    let rows: Vec<MRow> = m_rows()
+        .into_iter()
+        .filter(|r| r.repo < 2 && r.version == 0 && r.commit < 2)
+        .collect();
+    assert_eq!(rows.len(), 16);
+    let d = MDomain::of(rows, &|_| true);
+    let n = d.lists();
+    assert_eq!(n, 289);
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    type Reached = (AcceptedRecord, Model, [[Option<usize>; 2]; 2]);
+    let reached: std::sync::Mutex<std::collections::HashMap<(String, Model), Reached>> =
+        std::sync::Mutex::new(std::collections::HashMap::new());
+    let started = std::time::Instant::now();
+    m_spread(n, &|a| {
+        let la = d.list(a);
+        let trail = || show(&[la]);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &trail);
+        m_every_entry(&d, &r1, &m1, &trail);
+        for b in 0..n {
+            let lb = d.list(b);
+            let trail = || show(&[la, lb]);
+            let (r2, m2) = m_node(&d, &r1, &m1, lb, &trail);
+            m_every_entry(&d, &r2, &m2, &trail);
+            reached
+                .lock()
+                .expect("the map")
+                .entry((format!("{r2:?}"), m2))
+                .or_insert((r2, m2, [la, lb]));
+        }
+    });
+    let reached: Vec<Reached> = reached
+        .into_inner()
+        .expect("the map")
+        .into_values()
+        .collect();
+    m_spread(reached.len(), &|i| {
+        let (r2, m2, [la, lb]) = &reached[i];
+        for c in 0..n {
+            let lc = d.list(c);
+            m_node(&d, r2, m2, lc, &|| show(&[*la, *lb, lc]));
+        }
+    });
+    eprintln!(
+        "model law, small domain: {} sequences, {} distinct after two lists, in {:?}",
+        n + n * n + n * n * n,
+        reached.len(),
+        started.elapsed()
+    );
 }

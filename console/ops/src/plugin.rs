@@ -828,8 +828,10 @@ mod tests {
             named(),
             blessed(include_str!("../../../api/plugins-blessed"))
         );
-        assert!(blessed("R_kgDOH3xk7c\n").names("R_kgDOH3xk7c"));
-        assert_eq!(blessed("R_kgDOH3xk7c\nnot an id\n"), Blessing::none());
+        assert!(blessed("1468331042\n").names("1468331042"));
+        assert_eq!(blessed("1468331042\nnot an id\n"), Blessing::none());
+        // A node id is no numeric repository id: the file blesses nobody.
+        assert_eq!(blessed("R_kgDOH3xk7c\n"), Blessing::none());
     }
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
