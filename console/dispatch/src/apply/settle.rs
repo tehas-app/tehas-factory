@@ -330,14 +330,11 @@ impl Writer {
                 args.push("--paginate".into());
             }
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            // With no gh on the host none ran: its line says so.
+            // With no gh on the host none ran: its line gives that alone.
             let on_host = w.gh_on_host;
-            w.calls.gh(&refs).map_err(|f| {
-                if on_host {
-                    format!("gh api {path} failed")
-                } else {
-                    f.line.trim_start_matches("ERROR: ").to_string()
-                }
+            w.calls.gh(&refs).map_err(|_| match on_host {
+                true => format!("gh api {path} failed"),
+                false => format!("{} (would read {path})", crate::read::run::NO_GH),
             })
         };
         match kind {

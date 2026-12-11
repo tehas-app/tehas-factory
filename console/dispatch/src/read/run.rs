@@ -568,9 +568,12 @@ fn failed_word(args: &[String]) -> String {
     format!("ERROR: gh {} failed", two.join(" "))
 }
 
+/// Why a gh read was refused: the poll has no gh side.
+pub(crate) const NO_GH: &str = "no gh where the site is the operator's";
+
 /// The words of a gh read refused because the poll has no gh side.
 fn no_gh(word: &str) -> GhFail {
-    GhFail::words(format!("{word}: no gh where the site is the operator's"))
+    GhFail::words(format!("{word}: {NO_GH}"))
 }
 
 /// The request `store batch` reads: the same `READ_BOUND` the store bounds its

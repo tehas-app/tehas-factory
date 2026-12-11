@@ -149,11 +149,9 @@ fn a_journal_row_of_the_old_kind_is_settled_with_no_gh() {
     no_gh_ran(&w);
     has(&r.out, "the journal's action 1 (label-add on #7");
     // The line says why no read was made, not that a gh call failed.
-    has(
-        &r.out,
-        "no gh where the site is the operator's; the next poll",
-    );
-    lacks(&r.out, "/issues/7 failed;");
+    let why = "no gh where the site is the operator's (would read repos/fake/project/issues/7);";
+    has(&r.out, why);
+    lacks(&r.out, "issues/7 failed");
 }
 
 /// A push fault past its wait, with an issue to start: the probe would ask
