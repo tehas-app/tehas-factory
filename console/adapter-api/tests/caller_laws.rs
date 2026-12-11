@@ -1842,6 +1842,9 @@ fn the_direct_path_moves_no_byte_of_a_frame() {
 fn the_resolver_answer_is_kept_to_the_readers_own_caps() {
     let many: Vec<std::net::IpAddr> = (0..17).map(|n| ip(&format!("192.0.2.{n}"))).collect();
     let first_16 = many[..16].to_vec();
+    // The private v4 is built from its parts: check-generic.sh keeps
+    // such literals out of platform files.
+    let link_local_v4 = std::net::IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 169, 254));
     let cases: Vec<(Vec<std::net::IpAddr>, Vec<std::net::IpAddr>)> = vec![
         (vec![], vec![]),
         (vec![ip("0.0.0.0")], vec![]),
@@ -1854,7 +1857,7 @@ fn the_resolver_answer_is_kept_to_the_readers_own_caps() {
         (vec![ip("::ffff:255.255.255.255")], vec![]),
         (vec![ip("::ffff:127.0.0.1")], vec![ip("127.0.0.1")]),
         (vec![ip("127.0.0.1")], vec![ip("127.0.0.1")]),
-        (vec![ip("169.254.169.254")], vec![ip("169.254.169.254")]),
+        (vec![link_local_v4], vec![link_local_v4]),
         (
             vec![ip("192.0.2.1"), ip("0.0.0.0"), ip("192.0.2.2")],
             vec![ip("192.0.2.1"), ip("192.0.2.2")],

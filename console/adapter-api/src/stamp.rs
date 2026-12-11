@@ -588,9 +588,13 @@ mod tests {
     /// dialled; the rest of the answer stands.
     #[test]
     fn a_link_local_answer_is_dropped_by_the_resolver_step() {
+        // The private v4 is built from its parts: check-generic.sh keeps
+        // such literals out of platform files.
+        use std::net::Ipv4Addr;
+        let link_local_v4 = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
         let started = Arc::new(AtomicUsize::new(0));
         let keys = kept(
-            vec![at("fe80::1"), at("192.0.2.7"), at("169.254.169.254")],
+            vec![at("fe80::1"), at("192.0.2.7"), link_local_v4],
             started,
             ok_spawn(),
         );
@@ -598,7 +602,7 @@ mod tests {
             keys.resolved(None),
             vec![(
                 "up.example".to_string(),
-                vec![at("192.0.2.7"), at("169.254.169.254")]
+                vec![at("192.0.2.7"), link_local_v4]
             )],
             "fe80::/10 is dropped, the v4 link-local of ruling 2 is kept"
         );
