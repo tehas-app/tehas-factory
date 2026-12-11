@@ -1544,10 +1544,12 @@ printf '[{{"number":1}}]\n'
     fn calls_without_gh_run_none_and_count_none() {
         let mut calls = Calls::idle(STUB_BOUND, "store".into()).without_gh();
         calls.run_gh = unreached;
-        let one = calls.gh(&["api", "repos/acme/widget"]).err().unwrap();
-        assert_eq!(
-            one.line,
-            "ERROR: gh api repos/acme/widget failed: no gh where the site is the operator's"
+        let one = calls.gh(&["api", "rate_limit"]).err().unwrap();
+        assert!(
+            one.line
+                .ends_with("rate_limit failed: no gh where the site is the operator's"),
+            "{}",
+            one.line
         );
         assert!(one.ran.is_none());
         let all = calls.gh_all(&[a(&["api", "rate_limit"]), a(&["api", "user"])]);

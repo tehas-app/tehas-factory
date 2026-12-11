@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{has, lacks, Run, World};
+use common::{git, has, lacks, Run, World};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
@@ -33,14 +33,8 @@ fn poll(site: Arc<dyn tehas_ports::Site>, repo: &str) -> (World, Run) {
     w.env(tehas_core::features::TEST_VAR, "adapter");
     w.env(tehas_core::features::GH_STUB_VAR, "");
     // The checkout is a clone of the setting, whatever the site names.
-    let origin = std::process::Command::new("git")
-        .arg("-C")
-        .arg(w.checkout())
-        .args(["remote", "set-url", "origin"])
-        .arg(format!("https://example.test/{repo}.git"))
-        .status()
-        .unwrap();
-    assert!(origin.success());
+    let origin = format!("https://example.test/{repo}.git");
+    git(&["remote", "set-url", "origin", &origin], &w.checkout());
     w.slots(
         1,
         &[
