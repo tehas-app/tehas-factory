@@ -285,17 +285,17 @@ impl Fault {
 
 /// The answers of a call asked of each of `keys`, read, in the order of
 /// `keys`: a key the answer leaves out is `Unread`, one it was not asked
-/// of is dropped, and an answer that does not read is dropped too.
+/// of is dropped, and an answer that does not read is dropped too. An
+/// answer that names an account `ours` fails every key (`from::batch`).
 fn matched<K: Clone + PartialEq, W, R>(
     keys: &[K],
     answered: Vec<W>,
     read: impl FnMut(W) -> Got<(K, Got<R>)>,
 ) -> Vec<(K, Got<R>)> {
-    let read: Vec<(K, Got<R>)> = answered
-        .into_iter()
-        .map(read)
-        .filter_map(Result::ok)
-        .collect();
+    let read = from::batch(|| {
+        let each = answered.into_iter().map(read);
+        each.filter_map(Result::ok).collect()
+    });
     let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
     keys.iter()
         .map(|k| {

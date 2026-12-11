@@ -611,6 +611,21 @@ pub enum Lie {
     /// before it reads every file it was given (one that posts each file
     /// to the site as it reads it). The count is the requests it sent.
     Eager(Arc<AtomicUsize>),
+    /// `comments-by-id` and `tickets.several` name the first item's
+    /// author `ours`, as only the host may (`ours`).
+    Ours,
+}
+
+/// The author of an item the probe claims as the factory's own: `ours`,
+/// with the fake's id for the factory where it names none.
+pub(crate) fn ours(author: &mut Option<w::Account>) {
+    let a = author.get_or_insert_with(|| w::Account {
+        realm: w::Realm::CodeHost,
+        login: tehas_ports::fake::FACTORY.to_string(),
+        kind: w::AccountKind::Bot,
+        id: Some(tehas_ports::fake::FACTORY_ID.to_string()),
+    });
+    a.kind = w::AccountKind::Ours;
 }
 
 /// The probe's host: the site it asks, and the handles it made.

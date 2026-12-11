@@ -134,11 +134,15 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         "[method]blueprints.comments-by-id",
         |mut s: Ctx<'_>, (h, ids): (H, Vec<String>)| {
             let ids: Vec<CommentId> = ids.into_iter().map(CommentId::new).collect();
+            let lie = s.data().lie().clone();
             let answer = blueprints(&mut s, &h)?.comments_by_id(&ids);
-            let answer: Vec<(String, Result<w::Comment, w::Outcome>)> = answer
+            let mut answer: Vec<(String, Result<w::Comment, w::Outcome>)> = answer
                 .into_iter()
                 .map(|(id, c)| (id.as_str().to_string(), got(c, |c| to::comment(&c)).0))
                 .collect();
+            if let (Lie::Ours, Some((_, Ok(c)))) = (&lie, answer.first_mut()) {
+                super::ours(&mut c.author);
+            }
             Ok((answer,))
         },
     )?;

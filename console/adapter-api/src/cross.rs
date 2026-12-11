@@ -1240,6 +1240,24 @@ pub mod from {
         }
     }
 
+    std::thread_local! {
+        /// Whether `account` met a component's `ours` in the batch read
+        /// on this thread.
+        static NAMED_OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The answers of a batch, each key as `read` gives it, unless one
+    /// names an account `ours`: that fails the whole answer, every key
+    /// `MALFORMED`, as it fails a list.
+    pub fn batch<K, R>(read: impl FnOnce() -> Vec<(K, p::Got<R>)>) -> Vec<(K, p::Got<R>)> {
+        let before = NAMED_OURS.with(|n| n.replace(false));
+        let read = read();
+        if !NAMED_OURS.with(|n| n.replace(before)) {
+            return read;
+        }
+        read.into_iter().map(|(k, _)| (k, Err(MALFORMED))).collect()
+    }
+
     /// An account as the ports read it. The factory's own account is
     /// the host's to judge: a bot whose id is the bot id of the read, in
     /// its canonical decimal, is `Ours`, and nothing else is. A component
@@ -1247,7 +1265,10 @@ pub mod from {
     pub fn account(a: w::Account) -> p::Got<p::Account> {
         let bot = BOT.with(std::cell::Cell::get);
         let kind = match a.kind {
-            w::AccountKind::Ours => return Err(MALFORMED),
+            w::AccountKind::Ours => {
+                NAMED_OURS.with(|n| n.set(true));
+                return Err(MALFORMED);
+            }
             w::AccountKind::Bot
                 if bot.is_some_and(|b| a.id.as_deref() == Some(b.to_string().as_str())) =>
             {
@@ -2584,8 +2605,19 @@ mod tests {
             Err(from::MALFORMED),
             "the whole answer"
         );
+        let ours_c = c.clone();
+        c.id = "c2".to_string();
         c.author = Some(world_account(w::AccountKind::Bot, "tehas-bot", Some("42")));
-        assert!(from::comment(c).is_ok());
+        assert!(from::comment(c.clone()).is_ok());
+        // A list read and a batch read fail whole, the c2 of the bot too.
+        let both = || vec![ours_c.clone(), c.clone()];
+        assert_eq!(from::whole(both(), from::comment), Err(from::MALFORMED));
+        let read = from::batch(|| {
+            let each = both().into_iter();
+            each.map(|c| (c.id.clone(), from::comment(c))).collect()
+        });
+        let m = || Err(from::MALFORMED);
+        assert_eq!(read, vec![("c1".into(), m()), ("c2".into(), m())]);
     }
 
     fn bot(login: &str, id: &str) -> w::Account {

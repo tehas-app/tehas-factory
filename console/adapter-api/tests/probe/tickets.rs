@@ -177,6 +177,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
                 .into_iter()
                 .map(|(k, d)| (to::ticket_key(&k), got(d, |d| to::ticket_digest(&d)).0))
                 .collect();
+            if let (Lie::Ours, Some((_, Ok(d)))) = (&lie, answer.first_mut()) {
+                super::ours(&mut d.author);
+            }
             if matches!(lie, Lie::Several) {
                 let _left_out = answer.remove(0);
                 answer.push((

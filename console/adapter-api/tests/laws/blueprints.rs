@@ -1103,3 +1103,29 @@ fn edit_comment_of_its_own_comment_is_sent_once() {
         assert_eq!(site.calls(EDITS), 1, "one edit reached the adapter");
     }
 }
+
+/// A component that names one author of a batch `ours` fails the whole
+/// answer: no key reads, not even one whose author is the factory's by
+/// the bot id.
+#[test]
+fn a_components_ours_fails_every_comment_of_the_batch() {
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| {
+            b.title("a plan")
+                .comment(FACTORY, "first")
+                .comment(FACTORY, "second")
+        });
+        let (_a, mut h) = reads(&w, Lie::None);
+        let all = h.comments(bp(no), b(10)).unwrap().into_items();
+        let ids: Vec<CommentId> = all.into_iter().map(|c| c.id).collect();
+        let read = h.comments_by_id(&ids);
+        assert!(read.iter().all(|(_, c)| c.is_ok()), "honest: {read:?}");
+        let (_a, mut h) = reads(&w, Lie::Ours);
+        let read = h.comments_by_id(&ids);
+        assert_eq!(read.len(), 2);
+        for (id, c) in read {
+            assert_eq!(c, Err(Outcome::Unread(Unread::Malformed)), "{id:?}");
+        }
+    }
+}
