@@ -294,12 +294,17 @@ fn usable_in(feature: &Feature, get: &dyn Fn(&str) -> String, tested: bool) -> b
 }
 
 /// Whether the feature's setting, as `get` gives it, turns it on: a switch
-/// set to on, or a selector that names nothing.
+/// set to on, or a selector that names nothing or, once released, names a
+/// value its rule takes.
 fn turned_on(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
     let value = get(feature.setting);
     match feature.shape {
         Shape::Switch => switch(&value) == Some(true),
-        Shape::Selector => names_nothing(feature, &value),
+        Shape::Selector => {
+            names_nothing(feature, &value)
+                || (released(feature)
+                    && crate::settings::rules::check(feature.setting, &value).is_ok())
+        }
     }
 }
 
@@ -1122,7 +1127,7 @@ mod tests {
                 "{none:?}"
             );
         }
-        assert!(tested("") && !tested("https://adapter.example.org"));
+        assert!(tested("") && tested("https://adapter.example.org"));
         let upstream = vars(&[("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")]);
         assert_eq!(refuse_building(&upstream), Ok(()));
         // The adapter's own selector takes no word: `direct` is refused there.
