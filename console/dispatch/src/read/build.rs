@@ -364,6 +364,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // standing, so the poll reads the repository's name and checks it
     // against the setting.
     s["repo"] = json!(repo_name(src, &c.repo));
+    s["repo_on_code_host"] = json!(!src.gh_on_host);
     let calls = &mut src.calls;
     if let Some(labels) = q.labels.take() {
         s["tehas_labels"] = labels;

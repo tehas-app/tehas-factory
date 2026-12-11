@@ -122,7 +122,7 @@ fn a_renamed_repository_stops_the_poll_with_the_rename_line() {
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
         &r.out,
-        "ERROR: acme/widget is now fake/project on GitHub: set TEHAS_REPO in ",
+        "ERROR: acme/widget is now fake/project on the code host: set TEHAS_REPO in ",
     );
     assert_eq!(w.started(), "");
     assert!(!denied(&w).lines().any(|l| l.starts_with("gh ")));
@@ -231,7 +231,10 @@ fn a_name_with_control_characters_is_cut_in_the_rename_line() {
     let world = tehas_ports::fake::World::new().named("fake/x\n2026 INFO: forged\u{1b}[31m");
     let (_w, r) = poll(Arc::new(FakeSite::new(&world)), "acme/widget");
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "is now fake/x?2026 INFO: forged?[31m on GitHub");
+    has(
+        &r.out,
+        "is now fake/x?2026 INFO: forged?[31m on the code host",
+    );
     assert!(
         !r.out.lines().any(|l| l.starts_with("2026 INFO")),
         "{}",
