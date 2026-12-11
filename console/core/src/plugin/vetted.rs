@@ -1270,30 +1270,39 @@ impl AcceptedRecord {
     /// Private to the accept rule: `accept_candidate` is its only caller,
     /// so the merge is how a list is accepted and nothing else is.
     fn merged(&self, list: &VettedList, digest: &str, now: Now) -> AcceptedRecord {
+        // Revocations fold the repository's case (R9), and join in one
+        // order whatever the order of the rows (R7).
         let mut revocations = self.revocations.clone();
-        for p in list
+        let mut known: BTreeSet<(String, &str)> = self
+            .revocations
+            .iter()
+            .map(|r| (r.repo.to_ascii_lowercase(), r.commit.as_str()))
+            .collect();
+        let mut fresh: Vec<&Entry> = list
             .plugins
             .iter()
             .filter(|p| p.state == Word::Revoked)
             .filter_map(|p| p.vetted.as_ref())
-        {
-            let (repo, commit) = (p.repo.clone(), p.commit.clone());
-            let reason = p.refusal.clone();
-            if !revocations
-                .iter()
-                .any(|r| r.repo == repo && r.commit == commit)
-            {
+            .collect();
+        fresh.sort_by_cached_key(|e| {
+            (
+                e.repo.to_ascii_lowercase(),
+                e.commit.clone(),
+                e.repo.clone(),
+                e.refusal.clone(),
+            )
+        });
+        for e in fresh {
+            if known.insert((e.repo.to_ascii_lowercase(), &e.commit)) {
                 revocations.push(Revocation {
-                    repo,
-                    commit,
-                    reason,
+                    repo: e.repo.clone(),
+                    commit: e.commit.clone(),
+                    reason: e.refusal.clone(),
                 });
             }
         }
         let releases = merged_releases(&self.releases, list, &|repo, commit| {
-            revocations
-                .iter()
-                .any(|r| r.repo == repo && r.commit == commit)
+            known.contains(&(repo.to_ascii_lowercase(), commit))
         });
         AcceptedRecord {
             digest: digest.to_string(),
@@ -1306,12 +1315,13 @@ impl AcceptedRecord {
         }
     }
 
-    /// Whether the host knows this commit of this repository as revoked.
-    /// Only a validly signed list ever put it here (4.1).
+    /// Whether the host knows this commit of this repository as revoked,
+    /// the repository ASCII case folded as the release memory reads it
+    /// (R9). Only a validly signed list ever put it here (4.1).
     pub fn is_revoked(&self, repo: &str, commit: &str) -> bool {
         self.revocations()
             .iter()
-            .any(|r| r.repo == repo && r.commit == commit)
+            .any(|r| same_repo(&r.repo, repo) && r.commit == commit)
     }
 
     /// Whether new commits may be auto-approved: an expired list turns
@@ -1894,7 +1904,12 @@ pub struct VouchedAnnex<'a> {
 /// fails [`release_check`] against it is no entry at all, so a moved tag
 /// or a grant without a minor bump never runs. A revoked adapter falls
 /// back to the newest non-revoked entry the host has, the release's
-/// default included, and holds only when there is none.
+/// default included, and holds only when there is none. A hold names its
+/// cause (R10): `AllRevoked` when every candidate entry is revoked,
+/// `Release` when the newest candidate not revoked is refused by the
+/// release rules, and `NoEntry` only when there is no candidate: the
+/// list names no entry of the plugin, or for a blessed plugin neither the
+/// pin nor the release defaults name one.
 pub struct WhichCase<'a> {
     pub list: &'a VettedList,
     pub defaults: &'a Defaults,
@@ -1960,135 +1975,116 @@ pub fn which_entry(
     supports: &dyn Fn(&Policy) -> bool,
     accepted: &AcceptedRecord,
 ) -> Result<Running, HoldReason> {
-    // An entry that is no release the host takes is no entry here: it
-    // never runs, from the list, a pin or a default.
-    let released = |e: &Entry| release_check(accepted, case.plugin, e).is_ok();
-    // Why no entry is left, when the newest one not revoked is refused
-    // as a release: the hold names that refusal rather than no entry.
-    let refused = |entries: Vec<&Entry>| -> HoldReason {
-        entries
-            .into_iter()
-            .filter(|e| !revoked(&e.repo, &e.commit))
-            .max_by(|a, b| a.at.cmp(&b.at))
-            .and_then(|e| release_check(accepted, case.plugin, e).err())
-            .map_or(HoldReason::NoEntry, HoldReason::Release)
-    };
+    let memory = Memory::of(&accepted.releases);
     let list = case.list;
     let defaults = case.defaults;
     let plugin = case.plugin;
-    let blessed = case.blessed;
     let grants_given = case.grants_given;
-    let pin = case.pins.get(plugin).cloned().flatten();
+    // An entry that is no release the host takes is no entry here: it
+    // never runs, from the list, a pin or a default.
+    let refusal = |e: &Entry| release_refusal(&memory, plugin, e);
+    let gone = |e: &Entry| e.state == Word::Revoked || revoked(&e.repo, &e.commit);
     let newest = |entries: Vec<(&Entry, EntrySource)>| -> Option<(Entry, EntrySource)> {
         entries
             .into_iter()
-            .filter(|(e, _)| !revoked(&e.repo, &e.commit) && released(e))
+            .filter(|(e, _)| !gone(e) && refusal(e).is_none())
             .max_by(|(a, _), (b, _)| a.at.cmp(&b.at))
             .map(|(e, s)| ((*e).clone(), s))
     };
-
-    if blessed {
-        // The pin if set and not revoked, and of the vetted repository;
-        // the pinned commit is run by its vetted entry, never by a free
-        // hand: an entry that names the pin's commit and repository.
-        if let Some(p) = &pin {
-            if !revoked(&p.repo, &p.commit) {
-                let cands: Vec<(&Entry, EntrySource)> = list
-                    .plugins
-                    .iter()
-                    .filter(|pl| pl.name == plugin)
-                    .filter_map(|pl| pl.vetted.as_ref())
-                    .filter(|e| e.state == Word::Vetted && e.repo == p.repo && e.commit == p.commit)
-                    .map(|e| (e, EntrySource::AdminPin))
-                    .chain(
-                        defaults
-                            .entries
-                            .iter()
-                            .filter(|d| d.plugin == plugin)
-                            .map(|d| (&d.entry, EntrySource::AdminPin)),
-                    )
-                    .filter(|(e, _)| e.repo == p.repo && e.commit == p.commit)
-                    .collect();
-                if let Some((e, source)) = newest(cands) {
-                    return Ok(running(&e, source));
-                }
-            }
-            // The pin is revoked, or no entry of the vetted repository
-            // names it: a blessed plugin still runs a default, and 4.1
-            // says the default is never replaced by the pin's absence;
-            // an entry naming a commit the host knows as revoked is
-            // never run, so only non-revoked defaults answer.
+    // Why nothing of `candidates` runs, when none was found to run.
+    let hold = |candidates: &[&Entry]| -> Option<HoldReason> {
+        if candidates.is_empty() {
+            return Some(HoldReason::NoEntry);
         }
-        let cands: Vec<(&Entry, EntrySource)> = defaults
+        let live: Vec<&Entry> = candidates.iter().copied().filter(|e| !gone(e)).collect();
+        if live.is_empty() {
+            return Some(HoldReason::AllRevoked);
+        }
+        if live.iter().all(|e| refusal(e).is_some()) {
+            let newest = live
+                .into_iter()
+                .max_by(|a, b| a.at.cmp(&b.at))
+                .expect("live is not empty");
+            return refusal(newest).map(HoldReason::Release);
+        }
+        None
+    };
+    let pin = case.pins.get(plugin).cloned().flatten();
+
+    if case.blessed {
+        // The pin if set, the pinned commit run by its vetted entry,
+        // never by a free hand: an entry that names the pin's commit and
+        // repository.
+        let pinned: Vec<&Entry> = match &pin {
+            Some(p) => list
+                .plugins
+                .iter()
+                .filter(|pl| pl.name == plugin)
+                .filter_map(|pl| pl.vetted.as_ref())
+                .chain(
+                    defaults
+                        .entries
+                        .iter()
+                        .filter(|d| d.plugin == plugin)
+                        .map(|d| &d.entry),
+                )
+                .filter(|e| e.repo == p.repo && e.commit == p.commit)
+                .collect(),
+            None => Vec::new(),
+        };
+        let pin_live = pin.as_ref().is_some_and(|p| !revoked(&p.repo, &p.commit));
+        let from_pin = pinned.iter().filter(|_| pin_live);
+        if let Some((e, source)) = newest(from_pin.map(|e| (*e, EntrySource::AdminPin)).collect()) {
+            return Ok(running(&e, source));
+        }
+        // The pin is revoked, refused or names no entry: a blessed plugin
+        // still runs a default, and 4.1 says the default is never
+        // replaced by the pin's absence.
+        let own: Vec<&Entry> = defaults
             .entries
             .iter()
             .filter(|d| d.plugin == plugin)
-            .filter(|d| Policy::parse(&d.entry.policy).is_some_and(|p| supports(&p)))
-            .map(|d| (&d.entry, EntrySource::ReleaseDefault))
-            .collect();
-        let any_default = defaults
-            .entries
-            .iter()
-            .any(|d| d.plugin == plugin && released(&d.entry));
-        let unrevoked: Vec<&Entry> = defaults
-            .entries
-            .iter()
-            .filter(|d| d.plugin == plugin && released(&d.entry))
-            .filter(|d| !revoked(&d.entry.repo, &d.entry.commit))
             .map(|d| &d.entry)
             .collect();
-        return match newest(cands) {
-            Some((e, source)) => Ok(running(&e, source)),
-            None if !any_default => Err(refused(
-                defaults
-                    .entries
-                    .iter()
-                    .filter(|d| d.plugin == plugin)
-                    .map(|d| &d.entry)
-                    .collect(),
-            )),
-            None if unrevoked.is_empty() => Err(HoldReason::AllRevoked),
-            None => Err(HoldReason::UnsupportedWorld(unrevoked[0].policy.clone())),
-        };
+        let cands: Vec<(&Entry, EntrySource)> = own
+            .iter()
+            .filter(|e| Policy::parse(&e.policy).is_some_and(|p| supports(&p)))
+            .map(|e| (*e, EntrySource::ReleaseDefault))
+            .collect();
+        if let Some((e, source)) = newest(cands) {
+            return Ok(running(&e, source));
+        }
+        let all: Vec<&Entry> = pinned.iter().chain(own.iter()).copied().collect();
+        if let Some(reason) = hold(&all) {
+            return Err(reason);
+        }
+        let unsupported = own
+            .iter()
+            .find(|e| !gone(e) && refusal(e).is_none())
+            .map_or_else(String::new, |e| e.policy.clone());
+        return Err(HoldReason::UnsupportedWorld(unsupported));
     }
 
     // An ordinary plugin: the newest vetted entry of the list that is not
     // revoked, fits the grants the factory gave and whose world the host
     // supports, falling to older non-revoked entries when the newest is
     // revoked or asks more.
-    let rows: Vec<&Entry> = list
+    let entries: Vec<&Entry> = list
         .plugins
         .iter()
         .filter(|pl| pl.name == plugin)
         .filter_map(|pl| pl.vetted.as_ref())
-        .filter(|e| e.state == Word::Vetted && released(e))
-        .filter(|e| !revoked(&e.repo, &e.commit))
         .collect();
-    if rows.is_empty() {
-        return Err(
-            if list
-                .plugins
-                .iter()
-                .filter(|pl| pl.name == plugin)
-                .filter_map(|pl| pl.vetted.as_ref())
-                .any(|e| e.state == Word::Vetted && released(e))
-            {
-                HoldReason::AllRevoked
-            } else {
-                refused(
-                    list.plugins
-                        .iter()
-                        .filter(|pl| pl.name == plugin)
-                        .filter_map(|pl| pl.vetted.as_ref())
-                        .filter(|e| e.state == Word::Vetted)
-                        .collect(),
-                )
-            },
-        );
+    if let Some(reason) = hold(&entries) {
+        return Err(reason);
     }
+    let rows: Vec<&Entry> = entries
+        .into_iter()
+        .filter(|e| !gone(e) && refusal(e).is_none())
+        .collect();
     let fitting: Vec<&Entry> = rows
         .iter()
-        .cloned()
+        .copied()
         .filter(|e| {
             Policy::parse(&e.policy).is_some_and(|p| supports(&p))
                 && e.grants.iter().all(|g| grants_given.contains(g))
@@ -2101,7 +2097,7 @@ pub fn which_entry(
     let newest = rows
         .into_iter()
         .max_by(|a, b| a.at.cmp(&b.at))
-        .expect("rows is not empty");
+        .expect("a candidate is neither revoked nor refused");
     if let Some(p) = Policy::parse(&newest.policy) {
         if !supports(&p) {
             return Err(HoldReason::UnsupportedWorld(newest.policy.clone()));

@@ -642,7 +642,7 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
     .expect("the pin runs");
     assert_eq!(run.source, EntrySource::AdminPin);
     // A revoked pin is not run, and nothing else is left for a blessed
-    // plugin without a default: hold.
+    // plugin without a default: hold, every candidate revoked (R10).
     let revoked_pin = |_: &str, c: &str| c == COMMIT;
     let out = which_entry(
         &WhichCase {
@@ -657,7 +657,7 @@ fn the_admin_pin_runs_while_not_revoked_and_of_the_vetted_repository() {
         &supports_all,
         &AcceptedRecord::initial(),
     );
-    assert_eq!(out, Err(HoldReason::NoEntry));
+    assert_eq!(out, Err(HoldReason::AllRevoked));
     // A pin the vetted entries do not name is no pin: nothing of the pin
     // runs.
     let mut pins = pins_empty();
@@ -3437,4 +3437,123 @@ fn approval_of_two_plugins_of_one_repository_at_one_commit() {
         which_kept(&list, "reviewb", &accept(&other, &list)),
         Err(HoldReason::Release(ReleaseRefusal::RepoDiffers { .. }))
     ));
+}
+
+/// R9: a revocation reads its repository ASCII case folded, as the memory
+/// does (SecondCorrectness low, Adversarial low).
+#[test]
+fn revocations_read_a_repository_in_any_case() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let revoking = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], None),
+        )],
+    );
+    let record = accept(&empty, &revoking);
+    let variant = "Tehas-App/Tehas-Plugin-Review";
+    assert!(record.is_revoked(variant, OTHER));
+    let list = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view"], Some(variant)),
+        )],
+    );
+    let pin = Pin {
+        repo: variant.to_string(),
+        commit: OTHER.to_string(),
+        dist_sha256: HASH.to_string(),
+    };
+    assert_eq!(
+        approval_for(&list, &record, "review", &pin, (1, 2, 1)),
+        AutoApproval::Refused(AutoApprovalRefusal::Revoked)
+    );
+    let after = accept(&record, &list);
+    assert_eq!(
+        which_kept(&list, "review", &after),
+        Err(HoldReason::AllRevoked)
+    );
+    // The merge keeps one revocation for both spellings.
+    let again = state_list(
+        10,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], Some(variant)),
+        )],
+    );
+    assert_eq!(accept(&after, &again).revocations.len(), 1);
+}
+
+/// R10: every candidate revoked is AllRevoked, whatever the release rules
+/// say of it (Correctness low).
+#[test]
+fn which_entry_names_all_revoked_before_a_release_refusal() {
+    let base = took_review(&["view"]);
+    let moved = rows_list(
+        9,
+        &[("review", release_entry("1.2.0", OTHER, &["view"], None))],
+    );
+    let after = accept(&base, &moved);
+    let out = which_entry(
+        &WhichCase {
+            list: &moved,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &|_: &str, c: &str| c == OTHER,
+        &supports_all,
+        &after,
+    );
+    assert_eq!(out, Err(HoldReason::AllRevoked));
+}
+
+/// R10: the blessed pin path names the release refusal of the pinned
+/// entry (Adversarial low).
+#[test]
+fn the_blessed_pin_names_its_release_refusal() {
+    let base = took_review(&["view"]);
+    let list = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.0", OTHER, &["view"], Some(RENAMED)),
+        )],
+    );
+    let after = accept(&base, &list);
+    let mut pins = pins_empty();
+    pins.insert(
+        "review".to_string(),
+        Some(Pin {
+            repo: RENAMED.to_string(),
+            commit: OTHER.to_string(),
+            dist_sha256: HASH.to_string(),
+        }),
+    );
+    let out = which_entry(
+        &WhichCase {
+            list: &list,
+            defaults: &defaults_none(),
+            plugin: "review",
+            blessed: true,
+            pins: &pins,
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &after,
+    );
+    assert!(
+        matches!(
+            out,
+            Err(HoldReason::Release(ReleaseRefusal::RepoDiffers { .. }))
+        ),
+        "{out:?}"
+    );
 }
