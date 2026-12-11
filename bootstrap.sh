@@ -691,7 +691,8 @@ plugin_dropin_text() { # <id> <instance>
 
 # Checks the drop ins of <user>, as that user: each is not there, or is a
 # regular file that bootstrap wrote, for any instance, since the user's
-# instance may change. Where each goes, the user must be able to write.
+# instance may change, with no <file>.new that is not a regular file. Where
+# each goes, the user must be able to write.
 plugin_dropins_check() { # <user>
   local user=$1 u files=() out line f i=0 mark re='^[0-9a-f]{8} ' script
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
@@ -703,6 +704,7 @@ for f; do
   p=${f%/*}
   while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; done
   if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "!"
+  elif [ -L "$f.new" ] || { [ -e "$f.new" ] && [ ! -f "$f.new" ]; }; then echo "n"
   elif [ ! -d "$p" ] || [ ! -w "$p" ] || [ ! -x "$p" ]; then echo "?"
   elif [ -f "$f" ]; then printf "= "; head -c 4097 -- "$f" | head -n 1 | tr -d "\n"; echo
   else echo "-"; fi
@@ -716,6 +718,7 @@ EOF
     i=$((i + 1))
     case $line in
       -) ;;
+      n) die "$f.new is there and is not a regular file; nothing was changed" ;;
       "?") die "$user cannot write $f: a link or a directory not $user's is on its way, and root writes it only as $user; nothing was changed" ;;
       "= $mark"*) [[ ${line#"= $mark"} =~ $re ]] || die "$f is there and was not written by bootstrap.sh; nothing was changed" ;;
       *) die "$f is there and was not written by bootstrap.sh; nothing was changed" ;;
@@ -740,7 +743,7 @@ for f; do
 done
 EOF
   )
-  runuser -u "$user" -- sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "${files[@]}" ||
+  runuser -u "$user" -- timeout 10 sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "${files[@]}" ||
     die "could not write the drop ins of $user as $user"
 }
 

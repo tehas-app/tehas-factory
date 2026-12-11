@@ -104,8 +104,7 @@ t_eq "$(grep -h ^InaccessiblePaths= "$etc"/systemd/system/*.service | tr ' =' '\
 t_eq "$(grep -c '^LimitCORE=0$\|^MemorySwapMax=0$' "$unit")" 2
 t_contains "$(cat "$etc/systemd/system/tehas-op-$a.service")" "PrivateNetwork=yes"
 t_contains "$(cat "$etc/systemd/system/tehas-af-$a.service")" "ReadOnlyPaths=$var/tehas/$a/fetch"
-for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done
-t_contains "$t_out" "alice's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
+for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done; t_contains "$t_out" "alice's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
 # The adapter host's units carry the login uid: their ProtectHome and
 # InaccessiblePaths hide the instance directory the host could otherwise
 # take it from, so the render is where the host learns its callers.
@@ -124,8 +123,7 @@ alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service"
 t_eq "$(t_calls systemctl | grep -v '^show ')" "daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 t_contains "$t_out" "plugin part done for the instance $a"
-# Root reads the pointer, asks who owns the instance directory, and reads and writes the drop ins as alice.
-t_eq "$(t_calls runuser | grep "^-u " | cut -d' ' -f1-5 | paste -sd,)" "-u alice -- timeout 10,-u alice -- test -O,-u alice -- timeout 10,-u alice -- sh -c"
+t_eq "$(t_calls runuser | grep "^-u " | cut -d' ' -f1-5 | paste -sd,)" "-u alice -- timeout 10,-u alice -- test -O,-u alice -- timeout 10,-u alice -- timeout 10" # the pointer, the owner of the instance directory, the drop ins' check and write: as alice
 t_contains "$(t_calls runuser)" "test -O $T/srv/a"
 
 t_case "plugins run again changes nothing"
@@ -227,7 +225,7 @@ t_eq "$([ -e "$etc/tehas/instances/$a" ] && echo there)" ""
 t_case "a role group with no account, an account, a unit or a directory not of the instance each stop the run"
 for planted in "group:the group tehas-ad-$a is there without its account" \
   "comment:the account tehas-op-$a is there and is not the op user" \
-  "unit:tehas-af-$a.timer is there and was not written for the instance $a" \
+  "unit:tehas-af-$a.timer is there and was not written for the instance $a" "new:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new is there and is not a regular file" \
   "dir:view is there and is not alice:tehas-op-$a" "dropin:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "link:alice cannot write $T/alice/.config/systemd/user/tehas-cycle@.service.d/tehas-adapter.conf"; do
   fresh
   t_run "$bootstrap plugins alice --repo acme/widget"
@@ -237,6 +235,7 @@ for planted in "group:the group tehas-ad-$a is there without its account" \
     unit) sed -i 1d "$etc/systemd/system/tehas-af-$a.timer" ;;
     dir) echo "1002 1002 750" >"$db/own/$(printf %s "$var/tehas/$a/view" | tr / %)" ;;
     dropin) sed -i 1d "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf" ;;
+    new) mkdir "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new" ;;
     link) mkdir -m 555 "$T/alice/.config/systemd/locked" && rm -r "$T/alice/.config/systemd/user/tehas-cycle@.service.d" && ln -s ../locked "$T/alice/.config/systemd/user/tehas-cycle@.service.d" ;; # to a directory alice cannot write: written as alice, nothing goes through it
   esac
   refused "$bootstrap plugins alice --repo acme/widget" "${planted#*:}"

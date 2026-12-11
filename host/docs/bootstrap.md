@@ -149,7 +149,14 @@ From then on the record counts, not the hash. For each instance it makes:
   adapter host and the operator, and start the fetch-only run, as one full
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
   them through it;
-- for each of `<user>`'s callers of the adapter host, `tehas-dispatch.service`, `tehas-cycle@.service`, `tehas-mcp.service` and `tehas-plugin-gate.service`, the drop in `~/.config/systemd/user/<unit>.d/tehas-adapter.conf` with `Environment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`, read and written as `<user>`, never as root; one that bootstrap did not write, or one `<user>` cannot write, stops the run before any change.
+- for each of `<user>`'s callers of the adapter host, `tehas-dispatch.service`,
+  `tehas-cycle@.service`, `tehas-mcp.service` and
+  `tehas-plugin-gate.service`, the drop in
+  `~/.config/systemd/user/<unit>.d/tehas-adapter.conf` with
+  `Environment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`, read and
+  written as `<user>`, never as root; one that bootstrap did not write, one
+  `<user>` cannot write, or a `tehas-adapter.conf.new` beside it that is not
+  a regular file, stops the run before any change.
 
 `--repo` names the instance's repository, the `TEHAS_REPO` of its
 settings, which root does not read. The adapter host's unit carries it as
