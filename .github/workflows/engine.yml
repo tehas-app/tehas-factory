@@ -2,9 +2,10 @@
 # for the `engine` world of api/engine that loads each plugin's JavaScript as
 # text at run time, with WASI-Virt removing standard input and output (the
 # operator spec, part 1). componentize-js builds are not bit reproducible, so
-# the engine is built once and carried: the release tarball of tehas carries
-# it, and api/engine/pin names the release that carries its bytes and their
-# sha256.
+# the engine is built once and carried: api/engine/pin names the release
+# that published its bytes, as assets beside that release's tarball, and
+# their sha256, and each release from v2.1.0-beta.3 carries those bytes
+# inside its own tarball at libexec/engine/.
 # Written by a person, not a work cycle: CI files are protected.
 #
 # A pull request that changes what the engine is built from builds it and
