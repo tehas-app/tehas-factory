@@ -1,7 +1,7 @@
 //! The feature registry: every optional feature, whether this release ships it
 //! or is still building it, and the setting that turns it on: a switch, or a
-//! selector, which is on unset or empty and takes no other value yet. A
-//! building feature cannot be on: the settings load refuses its switch set to
+//! selector, which is on unset or empty, and whose rule says what other
+//! values it takes. A building feature cannot be on: the settings load refuses its switch set to
 //! on, or its selector given a value, with 78, and `tehas api --json` lists it
 //! in `flags` as false and not in `features`. Promoting one to shipped only
 //! adds.
@@ -113,17 +113,15 @@ pub const FEATURES: &[Feature] = &[
         programs: &["tehas-adapter"],
         units: &[],
     },
-    // The adapter's upstream and its pinning: still being built when the
-    // adapter ships, and reserved under `adapter` since 2.0 (hence its
-    // since). Its selector names the upstream: unset, empty or `direct`,
-    // the adapter speaks to GitHub directly. Nothing reads them yet: the
-    // feature only reserves the settings, so a line that names an upstream
-    // or sets one of the others stops every command with 78 before any call
-    // to GitHub, Docker or git. It has no program of its own: the adapter
-    // host is the adapter's.
+    // The adapter's upstream and its pinning, reserved under `adapter` since
+    // 2.0 (hence its since). Its selector names the upstream; unset, empty
+    // or `direct` names none, and the adapter speaks to GitHub directly. Its
+    // own settings are the upstream's pins and the client certificate, each
+    // checked by its rule (settings/rules.rs). It has no program of its
+    // own: the adapter host is the adapter's.
     Feature {
         name: "adapter-upstream",
-        stage: Stage::Building,
+        stage: Stage::Shipped,
         setting: "TEHAS_ADAPTER_UPSTREAM",
         shape: Shape::Selector,
         settings: &[
@@ -743,6 +741,10 @@ mod tests {
             "TEHAS_PLUGIN",
             "TEHAS_PLUGINS",
             "TEHAS_ADAPTER",
+            "TEHAS_ADAPTER_UPSTREAM",
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
         ] {
             assert!(!building_setting(name), "{name}");
         }
@@ -775,16 +777,18 @@ mod tests {
     }
 
     #[test]
-    fn plugins_and_adapter_are_shipped_in_the_registrys_order() {
-        for name in ["plugins", "adapter"] {
+    fn plugins_the_adapter_and_its_upstream_are_shipped_in_the_registrys_order() {
+        for name in ["plugins", "adapter", "adapter-upstream"] {
             assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped), "{name}");
             assert!(!building_setting(find(name).unwrap().setting), "{name}");
         }
-        assert_eq!(shipped(), ["plugins", "adapter"]);
+        assert_eq!(shipped(), ["plugins", "adapter", "adapter-upstream"]);
         assert_eq!(find("adapter").unwrap().programs, ["tehas-adapter"]);
         assert_eq!(find("adapter").unwrap().units, &[] as &[&str]);
-        for setting in find("plugins").unwrap().settings {
-            assert!(!building_setting(setting), "{setting}");
+        for f in ["plugins", "adapter-upstream"] {
+            for setting in find(f).unwrap().settings {
+                assert!(!building_setting(setting), "{setting}");
+            }
         }
     }
 
@@ -1107,10 +1111,7 @@ mod tests {
     #[test]
     fn direct_is_no_upstream_to_every_reader_of_the_registry() {
         let name = "adapter-upstream";
-        let tested = |value: &str| {
-            let pairs = [("TEHAS_ADAPTER_UPSTREAM", value), (TEST_VAR, name)];
-            on_in(name, &vars(&pairs))
-        };
+        let tested = |value: &str| on_in(name, &vars(&[("TEHAS_ADAPTER_UPSTREAM", value)]));
         for none in ["", "direct"] {
             let set = vars(&[("TEHAS_ADAPTER_UPSTREAM", none)]);
             assert_eq!(refuse_building(&set), Ok(()), "{none:?}");
@@ -1123,7 +1124,7 @@ mod tests {
         }
         assert!(tested("") && !tested("https://adapter.example.org"));
         let upstream = vars(&[("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")]);
-        assert!(refuse_building(&upstream).is_err());
+        assert_eq!(refuse_building(&upstream), Ok(()));
         // The adapter's own selector takes no word: `direct` is refused there.
         let adapter = vars(&[("TEHAS_ADAPTER", "direct")]);
         assert!(!on_in("adapter", &adapter));
@@ -1248,29 +1249,23 @@ mod tests {
     #[test]
     fn every_line_of_a_reserved_adapter_setting_in_a_file_is_found() {
         let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='https://adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
-        let upstream = "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)";
+        // The upstream has shipped: its line is its rule's to check.
         let egress = [
             "TEHAS_ADAPTER_EGRESS_DENY is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)",
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)",
         ];
-        let all = [upstream, egress[0], egress[1]];
-        assert_eq!(found_in_with(text, "/i/instance.env", &vars(&[])), all);
-        assert_eq!(
-            found_in_with(text, "/i/instance.env", &vars(&[(TEST_VAR, "adapter")])),
-            all
-        );
-        assert_eq!(
-            found_in_with(
-                text,
-                "/i/instance.env",
-                &vars(&[(TEST_VAR, "adapter-upstream")])
-            ),
-            egress
-        );
+        for named in ["", "adapter", "adapter-upstream"] {
+            let get = vars(&[(TEST_VAR, named)]);
+            assert_eq!(
+                found_in_with(text, "/i/instance.env", &get),
+                egress,
+                "{named}"
+            );
+        }
         assert!(found_in_with(
             text,
             "/i/instance.env",
-            &vars(&[(TEST_VAR, "adapter-upstream adapter-egress")])
+            &vars(&[(TEST_VAR, "adapter-egress")])
         )
         .is_empty());
         // The adapter has shipped: its selector's line is its rule's to refuse.

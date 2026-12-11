@@ -397,12 +397,10 @@ pub const TABLE: &[Setting] = &[
     // The adapter's selector (core/src/features.rs): unset or empty, and no
     // default, for the adapter the release names as its default.
     given("TEHAS_ADAPTER", Rule::Selector),
-    // The adapter's upstream, being built (core/src/features.rs). While it
-    // is building the load refuses a line that names an upstream or sets
-    // one of its own, but not an upstream of `direct`, which names none;
-    // the rows hold the shape 2.1 will read: the upstream an https address,
-    // unset, empty or `direct` for none, and its pins one or two sha256 of
-    // the upstream's server key, which an upstream needs (load.rs).
+    // The adapter's upstream, shipped (core/src/features.rs): its four rows
+    // are public. The upstream is an https address, unset, empty or `direct`
+    // for none, and its pins one or two sha256 of the upstream's server key,
+    // which an upstream needs (load.rs).
     given("TEHAS_ADAPTER_UPSTREAM", Rule::Upstream(DIRECT)),
     given("TEHAS_ADAPTER_UPSTREAM_SPKI", Rule::Pins),
     given("TEHAS_ADAPTER_UPSTREAM_CERT", Rule::Path),

@@ -1709,61 +1709,65 @@ mod tests {
         assert!(!vars.is_set("TEHAS_ADAPTER"));
     }
 
+    /// The pair rule's words for an upstream named without its pins.
+    fn no_pins() -> String {
+        format!("TEHAS_ADAPTER_UPSTREAM names an upstream and TEHAS_ADAPTER_UPSTREAM_SPKI is not set: give one or two sha256 pins of the upstream's server key (see {FILE})")
+    }
+
     #[test]
-    fn the_adapter_upstream_settings_stop_a_release_load_naming_their_feature() {
-        for (name, value, feature) in [
-            (
-                "TEHAS_ADAPTER_UPSTREAM",
-                "https://adapter.example.org:8443",
-                "adapter-upstream",
-            ),
-            ("TEHAS_ADAPTER_UPSTREAM_SPKI", SPKI, "adapter-upstream"),
-            (
-                "TEHAS_ADAPTER_UPSTREAM_CERT",
-                "/home/u/tehas/adapter.crt",
-                "adapter-upstream",
-            ),
+    fn the_adapter_upstream_settings_load_in_a_release_and_an_upstream_needs_its_pins() {
+        for (name, value) in [
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", SPKI),
+            ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/u/tehas/adapter.crt"),
             (
                 "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
                 "/home/u/tehas/adapter.key",
-                "adapter-upstream",
             ),
-            ("TEHAS_ADAPTER_EGRESS_DENY", "pypi.org", "adapter-egress"),
         ] {
-            assert_eq!(
-                refused(&[&format!("{name}={value}")]),
-                format!("{name} is set and {feature} is still being built in this release: take the line out (see {FILE})")
-            );
-            // A malformed value is named as such before the feature.
+            loads(&[&format!("{name}={value}")]);
+            // A malformed value is named by its rule.
             let space = format!("{name}=two words");
             assert!(
                 refused(&[&space]).starts_with(&format!("{name} is not valid: ")),
                 "{space}"
             );
         }
-        // The family: one line per plugin, refused by the line the instance
-        // has, as the update names it.
-        assert_eq!(
-            refused(&["TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd"]),
-            format!("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-egress is still being built in this release: take the line out (see {FILE})")
-        );
-        // Naming the adapter alone leaves its upstream refused.
+        let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443";
+        assert_eq!(refused(&[url]), no_pins());
+        // Naming the adapter changes nothing of it.
         let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
-        let got = load(
-            &mut vars,
-            &mut Fake::with(&["TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443"]),
-            "1000",
-        );
-        assert_eq!(
-            got,
-            Err(format!("TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see {FILE})"))
-        );
-        // Lines left empty load: the reservation asks for nothing.
+        let got = load(&mut vars, &mut Fake::with(&[url]), "1000");
+        assert_eq!(got, Err(no_pins()));
+        // Lines left empty load.
         loads(&[
             "TEHAS_ADAPTER=",
             "TEHAS_ADAPTER_UPSTREAM=",
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=",
         ]);
+    }
+
+    #[test]
+    fn the_egress_settings_stop_a_release_load_naming_their_feature() {
+        // The family: one line per plugin, refused by the line the instance
+        // has, as the update names it.
+        for (name, value) in [
+            ("TEHAS_ADAPTER_EGRESS_DENY", "pypi.org"),
+            (
+                "TEHAS_PLUGIN_ORIGINS_FLOORPLAN",
+                "https://github.com/acme/floorplan@0123abcd",
+            ),
+        ] {
+            assert_eq!(
+                refused(&[&format!("{name}={value}")]),
+                format!("{name} is set and adapter-egress is still being built in this release: take the line out (see {FILE})")
+            );
+        }
+        // A malformed value is named as such before the feature.
+        let space = "TEHAS_ADAPTER_EGRESS_DENY=two words";
+        assert!(
+            refused(&[space]).starts_with("TEHAS_ADAPTER_EGRESS_DENY is not valid: "),
+            "{space}"
+        );
     }
 
     /// A malformed upstream or pin is refused by its rule before the
@@ -1834,7 +1838,7 @@ mod tests {
     fn a_release_loads_direct_as_no_upstream() {
         for line in ["TEHAS_ADAPTER_UPSTREAM=direct", "TEHAS_ADAPTER_UPSTREAM="] {
             let vars = loads(&[line]);
-            assert!(!crate::features::on_in("adapter-upstream", &|n| vars.text(n)));
+            assert!(crate::features::on_in("adapter-upstream", &|n| vars.text(n)));
         }
         let vars = loads(&["TEHAS_ADAPTER_UPSTREAM=direct"]);
         assert_eq!(vars.text("TEHAS_ADAPTER_UPSTREAM"), "direct");
@@ -1842,11 +1846,11 @@ mod tests {
         assert!(refused(&["TEHAS_ADAPTER=direct"]).starts_with("TEHAS_ADAPTER is not valid: "));
     }
 
-    /// A load where a test turns adapter-upstream on, so the rules of its
-    /// settings are reached past the building refusal.
+    /// A load of `lines` beside the minimal instance, with no test
+    /// variable: adapter-upstream has shipped, so its settings meet their
+    /// rules in a release.
     fn upstream_load(lines: &[&str]) -> Result<(), String> {
-        let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream")]);
-        load(&mut vars, &mut Fake::with(lines), "1000")
+        run(&mut Fake::with(lines)).1
     }
 
     #[test]
@@ -1868,12 +1872,10 @@ mod tests {
         assert_eq!(upstream_load(&[]), Ok(()));
     }
 
-    /// While adapter-upstream is building, what a release says first: a
-    /// malformed value by its shape, then the building refusal, which
-    /// comes before the pair rule.
+    /// What a release says first: a malformed value by its shape, then an
+    /// upstream named without its pins.
     #[test]
-    fn a_release_names_a_malformed_upstream_first_and_then_the_building_feature() {
-        let building = format!("TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see {FILE})");
+    fn a_release_names_a_malformed_upstream_first_and_then_the_missing_pins() {
         let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org";
         let pins = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
         // A malformed upstream, with its pins or without.
@@ -1888,13 +1890,13 @@ mod tests {
         assert!(refused(&[url, "TEHAS_ADAPTER_UPSTREAM_SPKI=x"])
             .starts_with("TEHAS_ADAPTER_UPSTREAM_SPKI is not valid: "),);
         // A well formed upstream with no pins, and a well formed pair.
-        assert_eq!(refused(&[url]), building);
-        assert_eq!(refused(&[url, &pins]), building);
+        assert_eq!(refused(&[url]), no_pins());
+        loads(&[url, &pins]);
     }
 
     #[test]
-    fn the_adapter_upstream_settings_load_where_a_test_turns_the_feature_on() {
-        let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream adapter-egress")]);
+    fn the_upstream_and_the_origins_load_where_a_test_turns_adapter_egress_on() {
+        let mut vars = start(&[(crate::features::TEST_VAR, "adapter-egress")]);
         let mut host = Fake::with(&[
             "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443",
             &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}"),
