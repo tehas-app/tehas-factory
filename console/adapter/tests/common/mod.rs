@@ -206,8 +206,8 @@ pub enum Kind {
     /// path template named here, with these args, and answers zeroed
     /// memory.
     Rest {
-        method: &'static str,
-        path: &'static str,
+        method: String,
+        path: String,
         args: &'static [(&'static str, &'static str)],
     },
     /// The board left to the host: `[static]board.open` answers

@@ -625,80 +625,28 @@ fn a_table_core_refuses_is_refused_with_cores_reason() {
     assert!(why.starts_with("dist/routes.json: mapping is 1"), "{why}");
 }
 
-/// The shared write routes of the laws below, each `(operation, method,
-/// path)`, under the instance's repository, each binding the issue by
-/// the intent word `no`.
-const SHARED: [(&str, &str, &str); 4] = [
-    (
-        "issues.update",
-        "PATCH",
-        "/repos/{owner}/{repo}/issues/{no}",
-    ),
-    (
-        "issues.comment",
-        "POST",
-        "/repos/{owner}/{repo}/issues/{no}/comments",
-    ),
-    (
-        "issue_labels.add",
-        "POST",
-        "/repos/{owner}/{repo}/issues/{no}/labels",
-    ),
-    (
-        "issue_labels.remove",
-        "DELETE",
-        "/repos/{owner}/{repo}/issues/{no}/labels/{label}",
-    ),
-];
+/// The laws' route table of write routes shared by tickets, blueprints
+/// and changes, under the instance's repository, each binding the item
+/// by the intent word `no`, and the port methods on them, each one write
+/// with the intent `no`.
+const SHARED: &str = include_str!("../../tests/fixtures/shared-write-routes.json");
 
-/// The port methods of the laws below, each on its shared route.
-const WRITES: [(&str, &str); 7] = [
-    ("ticket-writes.mark", "issue_labels.add"),
-    ("ticket-writes.unmark", "issue_labels.remove"),
-    ("ticket-writes.note", "issues.comment"),
-    ("ticket-writes.close", "issues.update"),
-    ("ticket-writes.edit", "issues.update"),
-    ("blueprint-writes.comment", "issues.comment"),
-    ("code-host-writes.mark_change", "issue_labels.add"),
-];
-
-/// A route table of the shared write routes, each method of `WRITES` one
-/// write with the intent `no`, loaded for the laws' repository.
+/// The shared table, loaded for the laws' repository.
 fn bound_table() -> Table {
-    let var = |n: &str, ty: &str, src: &str| {
-        format!("{{\"name\": \"{n}\", \"ty\": \"{ty}\", \"source\": \"{src}\"}}")
-    };
-    let routes: Vec<String> = SHARED
+    Table::load(SHARED.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+}
+
+/// The method and path template of the shared table's route `op`.
+fn route_of(op: &str) -> (String, String) {
+    let t = super::replay_tests::json(SHARED, tehas_core::call::store_failed);
+    let r = t["routes"]
+        .as_array()
+        .expect("a list of routes")
         .iter()
-        .map(|(op, method, path)| {
-            let mut vars = vec![
-                var("owner", "text(100)", "instance"),
-                var("repo", "text(100)", "instance"),
-                var("no", "number", "intent"),
-            ];
-            if path.ends_with("{label}") {
-                vars.push(var("label", "label", "argument"));
-            }
-            format!(
-                "{{\"operation\": \"{op}\", \"kind\": \"rest\", \"origin\": \"api\", \"method\": \"{method}\", \"path\": \"{path}\", \"pools\": [\"writes\"], \"credential\": \"none\", \"variables\": [{}]}}",
-                vars.join(", ")
-            )
-        })
-        .collect();
-    let methods: Vec<String> = WRITES
-        .iter()
-        .map(|(m, op)| {
-            format!(
-                "\"{m}\": {{\"credential\": \"none\", \"writes\": 1, \"intent\": {{\"no\": \"number\"}}, \"operations\": [\"{op}\"]}}"
-            )
-        })
-        .collect();
-    let table = format!(
-        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
-        routes.join(", "),
-        methods.join(", ")
-    );
-    Table::load(table.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+        .find(|r| r["operation"] == op)
+        .unwrap_or_else(|| panic!("the table routes {op}"));
+    let text = |k: &str| r[k].as_str().expect("a text").to_string();
+    (text("method"), text("path"))
 }
 
 /// A wire that answers every request and keeps the path of each.
@@ -744,12 +692,12 @@ fn sent_by(
 ) -> Vec<String> {
     use super::sent_tests::common::{full, shim, Kind, C};
     use tehas_ports::{BlueprintNo, ChangeNo, CloseReason, Mark, MarkerEdit, Revision, Site as _};
-    let route = match asked {
-        Asked::Mark | Asked::ChangeMark => SHARED[2],
-        Asked::Unmark => SHARED[3],
-        Asked::Note | Asked::BlueprintComment => SHARED[1],
-        Asked::Close | Asked::Edit => SHARED[0],
-    };
+    let (method, path) = route_of(match asked {
+        Asked::Mark | Asked::ChangeMark => "issue_labels.add",
+        Asked::Unmark => "issue_labels.remove",
+        Asked::Note | Asked::BlueprintComment => "issues.comment",
+        Asked::Close | Asked::Edit => "issues.update",
+    });
     let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let data = super::Data::with_wire(
         "p",
@@ -761,11 +709,7 @@ fn sent_by(
         Desk::new(limits().renew),
     )
     .expect("the data starts");
-    let kind = Kind::Rest {
-        method: route.1,
-        path: route.2,
-        args,
-    };
+    let kind = Kind::Rest { method, path, args };
     let (_engine, adapter) = shim(data, kind);
     let by = full();
     let seven = || BlueprintNo::new(7).expect("a number");
@@ -820,27 +764,27 @@ const TICKET_WRITES: [(Asked, Args, &str); 5] = [
     (
         Asked::Mark,
         [SEVEN, EIGHT, UNNAMED],
-        "/repos/acme/widgets/issues/7/labels",
+        "/repos/acme/widgets/items/7/marks",
     ),
     (
         Asked::Unmark,
         [SEVEN_LABEL, EIGHT_LABEL, UNNAMED_LABEL],
-        "/repos/acme/widgets/issues/7/labels/x",
+        "/repos/acme/widgets/items/7/marks/x",
     ),
     (
         Asked::Note,
         [SEVEN, EIGHT, UNNAMED],
-        "/repos/acme/widgets/issues/7/comments",
+        "/repos/acme/widgets/items/7/notes",
     ),
     (
         Asked::Close,
         [SEVEN, EIGHT, UNNAMED],
-        "/repos/acme/widgets/issues/7",
+        "/repos/acme/widgets/items/7",
     ),
     (
         Asked::Edit,
         [SEVEN, EIGHT, UNNAMED],
-        "/repos/acme/widgets/issues/7",
+        "/repos/acme/widgets/items/7",
     ),
 ];
 
@@ -878,11 +822,8 @@ fn a_ticket_write_to_another_issue_is_refused_with_nothing_sent() {
 #[test]
 fn a_blueprint_comment_and_a_change_mark_bind_their_number() {
     for (asked, path) in [
-        (
-            Asked::BlueprintComment,
-            "/repos/acme/widgets/issues/7/comments",
-        ),
-        (Asked::ChangeMark, "/repos/acme/widgets/issues/7/labels"),
+        (Asked::BlueprintComment, "/repos/acme/widgets/items/7/notes"),
+        (Asked::ChangeMark, "/repos/acme/widgets/items/7/marks"),
     ] {
         assert_eq!(sent_by(asked, &ticket(7), SEVEN), [path], "{asked:?}");
         assert_eq!(
