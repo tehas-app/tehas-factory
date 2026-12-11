@@ -39,9 +39,13 @@ const SHOWN_MAX: usize = 48;
 
 /// Text from a file or a caller as a refusal shows it: as it is only when
 /// it passed a grammar check (`plain`), as a well formed key, name, word,
-/// id or ask, and is at most [`SHOWN_MAX`] characters; else quoted as
-/// [`cut`] prints its start, so a broken or hostile value cannot shape the
-/// reason. Every reader of a plugin's files shows the text it copies so.
+/// id, ask or dist path, and is at most [`SHOWN_MAX`] characters; else
+/// quoted as [`cut`] prints its start, so a broken or hostile value cannot
+/// shape the reason. The manifest, a skill's frontmatter, the vetted list
+/// and its defaults, the vouched set, the annex package, dist vetting and
+/// a review's changes show the text they copy so, a parser's or serde's
+/// message among it. The plugin commands of tehas-ops hold a copy of the
+/// rule.
 fn shown(text: &str, plain: bool) -> String {
     if plain && text.chars().count() <= SHOWN_MAX {
         return text.to_string();
