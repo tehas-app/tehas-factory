@@ -850,6 +850,7 @@ fn a_ticket_key_of_no_number_is_refused_where_its_route_binds_no() {
             );
         }
     }
+}
 
 /// A rest route of `operation` sending `method` to `path`, under the
 /// instance's repository: its owner written, its `{repo}` the instance's,
