@@ -61,6 +61,20 @@ fn json_shown(json: String) -> String {
     }
 }
 
+/// The shape of an ask, which a refusal shows bare whether or not it is a
+/// grant: a word of `a-z`, `0-9` and `-`, then after a colon `a-z`, `0-9`
+/// and `._-:@,=/`.
+fn is_ask_shape(s: &str) -> bool {
+    let (front, value) = s.split_once(':').unwrap_or((s, ""));
+    !front.is_empty()
+        && front
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-:@,=/".contains(&b))
+}
+
 /// A key of a file's shape: an ASCII letter, then ASCII letters, digits,
 /// `_` and `-`. A refusal shows such a key bare, known or not.
 fn is_key(s: &str) -> bool {
@@ -574,10 +588,11 @@ fn cap(word: &str, granted: bool) -> Result<(Cap, Option<u64>), String> {
             "{word} is reserved: the merge is a person's, and no plugin is granted it in this release"
         ));
     }
+    let shown = shown(word, is_ask_shape(word));
     if reserved(word) {
-        return Err(format!("{word} {V2}"));
+        return Err(format!("{shown} {V2}"));
     }
-    Err(format!("{word} is no capability of plugins v1"))
+    Err(format!("{shown} is no capability of plugins v1"))
 }
 
 /// The capability an ask names, or why the word is refused.
@@ -979,7 +994,7 @@ mod tests {
                 "action:: an action's id is 1 to 16 characters of a-z and -",
             ),
             ("secrets", "secrets is no capability of plugins v1"),
-            ("View", "View is no capability of plugins v1"),
+            ("View", "\"View\" is no capability of plugins v1"),
         ];
         for (line, why) in cases {
             assert_eq!(grants(&format!("{C} {line}")).unwrap_err(), why, "{line}");
@@ -1167,6 +1182,28 @@ mod tests {
         assert!(got.unasked.is_empty());
         assert_eq!(got.refusals()[0], "the grants are for another commit");
         assert!(!compare(&[], Some(&g), C).granted());
+    }
+
+    /// An ask a manifest may write up to 69 characters long shows quoted
+    /// and cut when it is reserved or unknown.
+    #[test]
+    fn a_long_ask_is_shown_cut() {
+        let long = "a".repeat(64);
+        let got = compare(
+            &words(&[&format!("phase:{long}"), &format!("feed:{long}")]),
+            None,
+            C,
+        );
+        let mut bad: Vec<String> = got
+            .reserved
+            .iter()
+            .chain(&got.unknown)
+            .filter_map(|w| unruly(w))
+            .collect();
+        if got.reserved.is_empty() || got.unknown.is_empty() {
+            bad.push(format!("{got:?}"));
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

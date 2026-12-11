@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_key, is_name, json_shown, params, shown};
+use super::{is_action_id, is_ask_shape, is_key, is_name, json_shown, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -390,20 +390,6 @@ impl Refusals {
     fn say(&mut self, why: impl Into<String>) {
         self.0.push(why.into());
     }
-}
-
-/// The shape of an ask, which a refusal shows bare whether or not it is a
-/// grant: a word of `a-z`, `0-9` and `-`, then after a colon `a-z`, `0-9`
-/// and `._-:@,=/`.
-fn is_ask_shape(s: &str) -> bool {
-    let (front, value) = s.split_once(':').unwrap_or((s, ""));
-    !front.is_empty()
-        && front
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-:@,=/".contains(&b))
 }
 
 /// One line of 1 to `max` characters, no control character.
