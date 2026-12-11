@@ -65,8 +65,10 @@ pub struct Stamp {
 /// name core resolves an address under, and the name of the upstream the
 /// host is set to, so the two can never disagree. 1 to 253 bytes of
 /// labels split by dots, each 1 to 63 lower case letters, digits and
-/// hyphens, none beginning or ending with a hyphen; the last label is not
-/// all digits, so an address of four is no name. A single label is one.
+/// hyphens, none beginning or ending with a hyphen; the last label is
+/// neither all digits nor `0x` followed by hex digits only, none
+/// included, so an address of four, as the URL host parser reads one, is
+/// no name. A single label is one.
 pub fn dns_name(name: &str) -> bool {
     let label = |l: &str| {
         (1..=63).contains(&l.len())
@@ -77,10 +79,20 @@ pub fn dns_name(name: &str) -> bool {
     };
     (1..=253).contains(&name.len())
         && name.split('.').all(label)
-        && name
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
+        && name.rsplit('.').next().is_some_and(|last| !number(last))
+}
+
+/// Whether the URL host parser reads `label` as a number: all digits, or
+/// `0x` followed by lower case hex digits only, none included.
+fn number(label: &str) -> bool {
+    let hex = |l: &str| {
+        l.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    match label.strip_prefix("0x") {
+        Some(rest) => hex(rest),
+        None => label.bytes().all(|b| b.is_ascii_digit()),
+    }
 }
 
 /// What came back on the wire.
