@@ -47,7 +47,7 @@ esac'
 
 # A host with alice and bob, no records and nothing of the plugin part.
 fresh() {
-  rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails"
+  chmod -R u+w "$T/lk" 2>/dev/null; rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails" "$T/lk"
   mkdir -p "$db/own" "$etc" "$var" "$T/srv/a" "$T/srv/a-3p" "$T/alice/.config/tehas" "$T/bob/.config/tehas"
   echo 0 >"$db/uid"
   printf '%s\n' "root:x:0:0:root:/root:/bin/bash" "alice:x:1001:1001::$T/alice:/bin/bash" "bob:x:1002:1002::$T/bob:/bin/bash" >"$db/passwd"
@@ -64,8 +64,8 @@ owner() { cat "$db/own/$(printf %s "$1" | tr / %)" 2>/dev/null; }
 uid() { getent_db passwd "$1" 3; }
 gid() { getent_db group "$1" 3; }
 getent_db() { grep "^$2:" "$db/$1" | cut -d: -f"$3"; }
-# What the host holds: every account, group, owner and file of the part.
-state() { cat "$db/passwd" "$db/group"; grep -rs . "$db/own" "$etc" "$T"/*/.config/systemd | sort || :; }
+# What the host holds: every account, group, owner and file of the part, the drop ins' inodes and times too.
+state() { cat "$db/passwd" "$db/group"; { grep -r . "$db/own" "$etc" "$T"/*/.config/systemd "$T/lk"; find "$T"/*/.config/systemd "$T/lk" -printf '%p %i %T@\n'; } 2>/dev/null | sort || :; }
 # What a run changed; asking about a unit changes nothing.
 changes() { for c in useradd groupadd usermod gpasswd chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
 # A run that stops, and says <words>: refused stops before any change.
@@ -226,7 +226,7 @@ t_case "a role group with no account, an account, a unit or a directory not of t
 for planted in "group:the group tehas-ad-$a is there without its account" \
   "comment:the account tehas-op-$a is there and is not the op user" \
   "unit:tehas-af-$a.timer is there and was not written for the instance $a" "new:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new is there and is not a regular file" \
-  "dir:view is there and is not alice:tehas-op-$a" "dropin:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "link:alice cannot write $T/alice/.config/systemd/user/tehas-cycle@.service.d/tehas-adapter.conf"; do
+  "dir:view is there and is not alice:tehas-op-$a" "dropin:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "L.config:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user/tehas-cycle@.service.d:alice cannot write $T/alice/.config/systemd/user/tehas-cycle@" "L.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf:tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh"; do
   fresh
   t_run "$bootstrap plugins alice --repo acme/widget"
   case ${planted%%:*} in
@@ -236,7 +236,7 @@ for planted in "group:the group tehas-ad-$a is there without its account" \
     dir) echo "1002 1002 750" >"$db/own/$(printf %s "$var/tehas/$a/view" | tr / %)" ;;
     dropin) sed -i 1d "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf" ;;
     new) mkdir "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new" ;;
-    link) mkdir -m 555 "$T/alice/.config/systemd/locked" && rm -r "$T/alice/.config/systemd/user/tehas-cycle@.service.d" && ln -s ../locked "$T/alice/.config/systemd/user/tehas-cycle@.service.d" ;; # to a directory alice cannot write: written as alice, nothing goes through it
+    L*) p=$T/alice/${planted:1} && p=${p%%:*} && cp -r "$p" "$T/lk" && rm -r "$p" && ln -s "$T/lk" "$p" && chmod -R a-w "$T/lk" ;; # a link at each level to a copy alice cannot write: written as alice, nothing goes through it
   esac
   refused "$bootstrap plugins alice --repo acme/widget" "${planted#*:}"
 done
