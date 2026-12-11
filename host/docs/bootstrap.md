@@ -212,16 +212,19 @@ record names a path that is gone, stops the run. Record the move with
 or clear the instance as below when it is gone for good. The move is the
 instance of `<user>`'s, and its record is written only once every other check
 holds. When the instance moves to another login user, the user it was made
-for before leaves the group `tehas-<id>` at once in `/etc/group`, and
-bootstrap says so. Then bootstrap removes, as that user, its drop ins
+for before, and every other member but `<user>`, leave the group
+`tehas-<id>` at once in `/etc/group`, and bootstrap says so. Once all of
+them have left, bootstrap removes, as each of them, its drop ins
 `tehas-adapter.conf` that bootstrap wrote for the instance. It leaves one
 that bootstrap wrote for another instance without a word, and names each
-other one it leaves there. When it cannot clear them as that user, as when
-that read fails or takes over 10 seconds, it names the drop ins to remove by
-hand and goes on: that user cannot stop the move. A daemon-reload of that user's user manager is then
-that user's to do. Its programs that run now keep the group `tehas-<id>`
-until they end, and until then they still reach the instance's `fetch` and
-`staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them.
+other one it leaves there. Root's time limit of 10 seconds holds each
+removal, and bootstrap reads what it did from a file of root's once it has
+ended. When a removal fails or does not end within that limit, bootstrap
+names that user's drop ins to remove by hand and goes on with the move. A
+daemon-reload of that user's user manager is then that user's to do. Its
+programs that run now keep the group `tehas-<id>` until they end, and until
+then they still reach the instance's `fetch` and `staged` directories under
+`/var/lib/tehas/<id>`; bootstrap ends none of them.
 `loginctl terminate-user <user>` ends its user manager and every session it
 has open. The programs of its login sessions (ssh, console, tmux or screen,
 nohup) run in session scopes, not under its user manager, so stopping

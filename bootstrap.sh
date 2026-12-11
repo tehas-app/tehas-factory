@@ -592,6 +592,22 @@ plugin_read_records() {
   done
 }
 
+# Runs <script> with <args> as <user> under root's time limit, and prints its
+# output once it has ended. The output goes to a file of root's, not to a pipe,
+# so a process the user leaves behind cannot hold root, and a run with no end
+# line failed.
+plugin_as() { # <user> <script> [<arg>...]
+  local tmp out rc=0
+  tmp=$(mktemp) || return 1
+  timeout -k 5 10 runuser -u "$1" -- sh -c "$2
+echo; echo plugin_as_end" sh "${@:3}" </dev/null >"$tmp" 2>/dev/null || rc=$?
+  out=$(head -c 65536 -- "$tmp")
+  rm -f -- "$tmp"
+  [ "$out" != "${out%$'\n'plugin_as_end}" ] || [ "$rc" != 0 ] || rc=1
+  printf '%s' "${out%$'\n'plugin_as_end}"
+  return "$rc"
+}
+
 # The instance directory of <user>, as its own settings name it: the first
 # line of the pointer ~/.config/tehas/instance-dir, spaces and tabs around it
 # trimmed as the settings trim them, or ~/.config/tehas. The pointer is read as
@@ -718,7 +734,7 @@ for f; do
 done
 EOF
   )
-  out=$(timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "${files[@]}" </dev/null) ||
+  out=$(plugin_as "$user" "$script" "${files[@]}") ||
     die "could not read the drop ins of $user as $user; nothing was changed"
   while IFS= read -r line; do
     f=${files[i]}
@@ -761,7 +777,7 @@ for f; do
 done
 EOF
   )
-  out=$(timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}" </dev/null) ||
+  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
     die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
 }
 
@@ -792,7 +808,7 @@ for f; do
 done
 EOF
   )
-  if ! out=$(timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "$(plugin_mark "$3")" "$mark" "${files[@]}" </dev/null); then
+  if ! out=$(plugin_as "$user" "$script" "$(plugin_mark "$3")" "$mark" "${files[@]}"); then
     echo "bootstrap: could not clear the drop ins of $user as $user; remove by hand, as $user, each tehas-adapter.conf in ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of $user that names $plugin_var/$3/sock, then a daemon-reload of $user's user manager"
     return 0
   fi
@@ -1017,8 +1033,11 @@ plugin_apply() { # <user>
   # a user the instance was made for before it moved to this one. The members
   # are split on commas only, so none is a pattern, and an empty one is skipped.
   mapfile -t members < <(plugin_others "$id" "$user")
+  # Every member leaves before anything runs as one of them.
   for o in "${members[@]}"; do
     gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
+  done
+  for o in "${members[@]}"; do
     IFS=: read -r _ _ uid _ _ home _ <<<"$(passwd_of "$o")"
     if [ -n "$uid" ]; then
       echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$id -perm -2000 -user $o -print); bootstrap ends none of them"
