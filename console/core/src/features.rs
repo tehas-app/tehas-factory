@@ -1130,6 +1130,29 @@ mod tests {
         assert!(!on_in("adapter", &adapter));
     }
 
+    /// A shipped selector is on with any value its rule takes: naming a
+    /// choice never turns the feature off.
+    #[test]
+    fn a_shipped_selector_is_on_with_every_value_its_rule_takes() {
+        let name = "adapter-upstream";
+        for value in ["", "direct", "https://adapter.example.org:8443"] {
+            let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", value)]);
+            assert!(on_with(name, &get, true), "test build {value:?}");
+            assert!(on_with(name, &get, false), "release {value:?}");
+        }
+        assert!(on_with(name, &vars(&[]), false));
+        // The adapter's rule takes no value: it is on only unset or empty.
+        for value in ["", "on", "direct", "builtin", "plugin:github@0123"] {
+            let get = vars(&[("TEHAS_ADAPTER", value)]);
+            assert_eq!(
+                on_with("adapter", &get, false),
+                value.is_empty(),
+                "{value:?}"
+            );
+        }
+        assert!(on_with("adapter", &vars(&[]), false));
+    }
+
     #[test]
     fn adapter_egress_is_building_and_refuses_its_switch_the_deny_and_the_origins() {
         let name = "adapter-egress";
