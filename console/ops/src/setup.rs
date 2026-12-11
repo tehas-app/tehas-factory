@@ -827,7 +827,19 @@ fn check_app(
     Ok((login, id, token, repo_id))
 }
 
+/// The files half as `tehas setup` runs it: the home the app's files live
+/// under is the process's, and the asks are allowed when standard input is
+/// a terminal.
 fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    files_in(dir, args, &home, io::stdin().is_terminal())
+}
+
+/// The settings, the checks and the files, with the home and the terminal
+/// given: production takes them through `files` from the process, a law
+/// gives a home of its own and false, so no law changes the process's
+/// environment and none waits on a question.
+fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Written, Fail> {
     let mut g = parse(args)?;
     let given_app = !(g.app_id.is_empty() && g.app_key_file.is_empty());
     if given_app && (g.app_id.is_empty() || g.app_key_file.is_empty()) {
@@ -879,7 +891,6 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
         }
     }
 
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let config = home.join(".config/tehas");
     let env_file = config.join("env");
     let app_key = config.join("github-app.pem");
@@ -939,7 +950,7 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             "--new-app reads GitHub's code on standard input: give --model-key-file a file".into(),
         ));
     }
-    let tty = g.key_file != "-" && io::stdin().is_terminal();
+    let tty = g.key_file != "-" && is_tty;
     if tty {
         if g.repo.is_empty() {
             g.repo = ask("Product repository (owner/name)", false);
@@ -2033,7 +2044,7 @@ mod tests {
             ],
         ] {
             assert!(
-                matches!(files(none, &a(alone)), Err(Fail::Usage)),
+                matches!(files_law(none, &a(alone), &no_home()), Err(Fail::Usage)),
                 "{alone:?}"
             );
         }
@@ -2475,25 +2486,44 @@ mod tests {
         format!("sudo <root-owned copy>/bootstrap.sh plugins boss --repo acme/widget {opts}")
     }
 
-    /// setup finds `~/.config/tehas` through HOME; a law that drives
-    /// `files` past the app's choosing points it at an empty directory of
-    /// the run, so the run meets no file of the person's home.
-    struct HomeTo(Option<std::ffi::OsString>);
-
-    impl HomeTo {
-        fn to(dir: &Path) -> HomeTo {
-            let old = std::env::var_os("HOME");
-            std::env::set_var("HOME", dir);
-            HomeTo(old)
-        }
+    /// The home a law that never reaches the app's files gives `files_in`:
+    /// a path that is not there, so meeting it is impossible.
+    fn no_home() -> PathBuf {
+        PathBuf::from("/nonexistent/home")
     }
 
-    impl Drop for HomeTo {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
+    /// The run of `files_in` every law drives: the law's own home, and
+    /// `is_tty` false, so no law reaches `ask` and none reads the process's
+    /// environment.
+    fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
+        files_in(dir, args, home, false)
+    }
+
+    #[test]
+    fn the_run_takes_the_home_it_is_given_for_the_app_s_files() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("given-home");
+        // A key of another app planted where the run is told to look. An
+        // instance that names no app must stop naming that key: a run that
+        // read the process's HOME instead would find no key there and go
+        // on to ask GitHub for the model list.
+        let config = d.join(".config/tehas");
+        fs::create_dir_all(&config).unwrap();
+        let planted = config.join("github-app.pem");
+        fs::write(&planted, "someone else's key").unwrap();
+        let args = a(&[
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            "http://e/v1",
+        ]);
+        match files_law(d.path(), &args, d.path()) {
+            Err(Bad(m))
+                if m.contains(&planted.display().to_string()) && m.contains("names no app") => {}
+            Err(Bad(m)) => panic!("the run must stop at the planted key, not elsewhere: {m}"),
+            _ => panic!("the planted key must stop the run with 78"),
         }
     }
 
@@ -2535,7 +2565,7 @@ mod tests {
             let mut args = full.clone();
             args.drain(cut..cut + 2);
             assert!(
-                matches!(files(none, &a(&args)), Err(Fail::Usage)),
+                matches!(files_law(none, &a(&args), &no_home()), Err(Fail::Usage)),
                 "{args:?}"
             );
         }
@@ -2546,11 +2576,14 @@ mod tests {
             vec!["--upstream-cert-key", UP_KEY],
         ];
         for opt in &three {
-            assert!(matches!(files(none, &a(opt)), Err(Fail::Usage)), "{opt:?}");
+            assert!(
+                matches!(files_law(none, &a(opt), &no_home()), Err(Fail::Usage)),
+                "{opt:?}"
+            );
             let mut args = vec!["--upstream", "direct"];
             args.extend_from_slice(opt);
             assert!(
-                matches!(files(none, &a(&args)), Err(Fail::Usage)),
+                matches!(files_law(none, &a(&args), &no_home()), Err(Fail::Usage)),
                 "{args:?}: direct takes none of the three"
             );
         }
@@ -2565,12 +2598,12 @@ mod tests {
         }
         // The whole set, and direct alone, pass the set rule.
         assert!(
-            matches!(files(none, &a(&full)), Err(Bad(m)) if m.contains("no repository")),
+            matches!(files_law(none, &a(&full), &no_home()), Err(Bad(m)) if m.contains("no repository")),
             "the whole set must pass the set rule"
         );
         assert!(
             matches!(
-                files(none, &a(&["--upstream", "direct"])),
+                files_law(none, &a(&["--upstream", "direct"]), &no_home()),
                 Err(Bad(m)) if m.contains("no repository")
             ),
             "direct alone must pass the set rule"
@@ -2633,7 +2666,7 @@ mod tests {
         for (up, why) in cases {
             let mut args: Vec<&str> = base.to_vec();
             args.extend_from_slice(&up);
-            match files(dir, &a(&args)) {
+            match files_law(dir, &a(&args), &no_home()) {
                 Err(Bad(m)) if m.contains(why) => {}
                 Err(Bad(m)) => panic!("the words must hold the rule's reason {why:?}: {m}"),
                 _ => panic!("a value out of form must stop with 78, {up:?}"),
@@ -2732,7 +2765,6 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let pins = format!("{PIN_A} {PIN_B}");
         let d = scratch("up-conflict");
-        let _home = HomeTo::to(&d);
         let inst = d.join("instance.env");
         let app_key = d.join("github-app.pem");
         fs::write(&app_key, "k").unwrap();
@@ -2750,7 +2782,7 @@ mod tests {
         ];
         args.push(app_key.to_str().unwrap());
         args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
-        match files(d.path(), &a(&args)) {
+        match files_law(d.path(), &a(&args), d.path()) {
             Err(Bad(m)) if m.contains("--force") => {}
             Err(Bad(m)) => panic!("the conflict must name --force: {m}"),
             _ => panic!("a differing upstream line must stop with 78 before it calls anything"),
@@ -2762,7 +2794,7 @@ mod tests {
         );
         // With --force the conflict is taken, and the write replaces the line.
         args.push("--force");
-        match files(d.path(), &a(&args)) {
+        match files_law(d.path(), &a(&args), d.path()) {
             Err(Die(m)) if m.contains("models") => {}
             Err(Bad(m)) => panic!("--force must take the conflict, not refuse again: {m}"),
             _ => panic!("the run must go on past the conflict, not stop at it"),
@@ -2779,7 +2811,6 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let pins = format!("{PIN_A} {PIN_B}");
         let d = scratch("up-no-app");
-        let _home = HomeTo::to(&d);
         let mut args: Vec<&str> = vec![
             "--repo",
             "a/b",
@@ -2789,7 +2820,7 @@ mod tests {
             "http://e/v1",
         ];
         args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
-        match files(d.path(), &a(&args)) {
+        match files_law(d.path(), &a(&args), d.path()) {
             Err(Bad(m))
                 if m.contains("no GitHub App")
                     && m.contains("--new-app")
@@ -2804,7 +2835,6 @@ mod tests {
     fn the_certificate_and_its_key_are_taken_as_paths_never_opened() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let d = scratch("up-paths");
-        let _home = HomeTo::to(&d);
         let app_key = d.join("github-app.pem");
         fs::write(&app_key, "k").unwrap();
         // Root's files on the host; here a directory that is not even there.
@@ -2829,7 +2859,7 @@ mod tests {
             cert.to_str().unwrap(),
             cert_key.to_str().unwrap(),
         ));
-        match files(d.path(), &a(&args)) {
+        match files_law(d.path(), &a(&args), d.path()) {
             Err(Die(m)) if m.contains("models") => {}
             Err(Bad(m)) => panic!("a path to a file that is not there is taken: {m}"),
             _ => panic!("the run must go on, taking the two paths as paths"),
