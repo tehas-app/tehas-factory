@@ -370,8 +370,8 @@ pub fn lender(socket: Socket, lookup: &dyn Fn(&str) -> Option<String>) -> Option
 /// held, never taken direct. The load reads the same rule before a
 /// program ever runs (settings::load's own check of the setting), and
 /// the host's egress config builds its client from it; the law beside
-/// that client (`egress::config`'s tests) holds the three to one
-/// reading.
+/// that client (`egress::config`'s tests) holds two readings to one:
+/// the host's egress load and the stamp.
 fn names_upstream(url: &str) -> bool {
     !url.is_empty() && url != DIRECT
 }

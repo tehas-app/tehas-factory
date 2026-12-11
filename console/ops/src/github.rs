@@ -31,7 +31,7 @@
 //! on TEHAS_REPO with that narrowing, held in memory while they have
 //! at least 10 minutes left and never kept in a file. The other
 //! callers take the stamping lender, or none, from the adapter api
-//! directly: no path of theirs asks this module for a token.
+//! directly: no port call of theirs asks this module for a token.
 //!
 //! --login prints the app's login, `<slug>[bot]`. The installation of the app
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
