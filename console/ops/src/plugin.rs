@@ -949,8 +949,9 @@ mod tests {
         (home, pin)
     }
 
-    fn adapter_json(row: Row) -> serde_json::Value {
-        serde_json::from_str(&json(&[row]).dump()).unwrap()
+    /// What `--json` prints of the adapter's row alone.
+    fn adapter_dump(row: Row) -> String {
+        json(&[row]).dump()
     }
 
     /// The adapter's row is ready when the adapter host and a component of
@@ -961,7 +962,12 @@ mod tests {
         let bytes = b"\0asm the component";
         let sum = tehas_core::sum::sha256_hex(bytes);
         let (home, pin) = adapter_home("adapter-ready", Some(bytes), &sum);
-        let all = adapter_json(adapter_row(home.path(), &vars(&[]), &pin));
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+            home.path(),
+            &vars(&[]),
+            &pin,
+        )))
+        .unwrap();
         assert_eq!(all["adapter"], "github");
         let row = &all["plugins"][0];
         assert_eq!(row["kind"], "adapter");
@@ -991,7 +997,12 @@ mod tests {
         let bytes = b"\0asm the component";
         let sum = tehas_core::sum::sha256_hex(bytes);
         let refusal = |home: &Path, pin: &str| {
-            let all = adapter_json(adapter_row(home, &vars(&[]), pin));
+            let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+                home,
+                &vars(&[]),
+                pin,
+            )))
+            .unwrap();
             let row = all["plugins"][0].clone();
             assert_eq!(row["state"], "refused", "{row}");
             assert_eq!(row["kind"], "adapter");
@@ -1025,11 +1036,12 @@ mod tests {
         // A selector that names an adapter, which the load refuses, is
         // refused here too.
         let (home, pin) = adapter_home("adapter-named", Some(bytes), &sum);
-        let all = adapter_json(adapter_row(
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
             home.path(),
             &vars(&[("TEHAS_ADAPTER", "plugin:github")]),
             &pin,
-        ));
+        )))
+        .unwrap();
         assert_eq!(all["plugins"][0]["state"], "refused");
         assert_eq!(all["adapter"], "github");
     }
@@ -1047,7 +1059,12 @@ mod tests {
             .map(|l| format!("{l}\n"))
             .collect();
         for bad in [three.as_str(), "", "tag=v1\n"] {
-            let all = adapter_json(adapter_row(home.path(), &vars(&[]), bad));
+            let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+                home.path(),
+                &vars(&[]),
+                bad,
+            )))
+            .unwrap();
             let row = &all["plugins"][0];
             assert_eq!(row["state"], "refused", "{bad:?}");
             assert!(
@@ -1071,7 +1088,12 @@ mod tests {
         let pin = AdapterPin::parse(RELEASE_PIN).unwrap();
         for get in [vars(&[]), vars(&[("TEHAS_ADAPTER", "")])] {
             let home = TestDir::new("adapter-release-pin");
-            let all = adapter_json(adapter_row(home.path(), &get, RELEASE_PIN));
+            let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+                home.path(),
+                &get,
+                RELEASE_PIN,
+            )))
+            .unwrap();
             assert_eq!(all["adapter"], "github");
             let row = &all["plugins"][0];
             assert_eq!(row["commit"], pin.commit.as_str());
@@ -1233,7 +1255,7 @@ mod tests {
     #[test]
     fn the_words_are_a_list_or_a_review() {
         assert_eq!(words_of(&[]), Ok(Words::List { json: false }));
-        assert_eq!(words_of(&["--json"]), Ok(Words::List { json: true }));
+        assert_eq!(words_of(&[JSON]), Ok(Words::List { json: true }));
         assert_eq!(words_of(&["--json", "--json"]), Err(64));
         assert_eq!(
             words_of(&["review", "floorplan"]),

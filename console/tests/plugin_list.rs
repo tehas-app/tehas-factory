@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::testdir::TestDir;
 
+/// The flag that asks the list for one JSON object.
+const JSON: &str = "--json";
+
 const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A host with a fresh, empty home and an instance of the minimal settings
@@ -102,7 +105,7 @@ fn the_list_answers_under_the_hold() {
             out.lines().last().unwrap().starts_with("github\tadapter "),
             "{out}"
         );
-        let (rc, out, err) = h.tehas(&["plugin", "--json"]);
+        let (rc, out, err) = h.tehas(&["plugin", JSON]);
         assert_eq!(rc, 0, "{name}: {out}{err}");
         let j: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(j["api"], 1, "{out}");
@@ -147,9 +150,9 @@ fn every_other_verb_stops_under_the_hold() {
     let folder = folder.to_str().unwrap();
     for words in [
         &["plugin", "review", "floorplan"][..],
-        &["plugin", "review", "floorplan", "--json"],
+        &["plugin", "review", "floorplan", JSON],
         &["plugin", "skills"],
-        &["plugin", "skills", "--json"],
+        &["plugin", "skills", JSON],
         &["plugin", "test", folder],
     ] {
         let (rc, out, err) = h.tehas(words);
@@ -165,7 +168,7 @@ fn every_other_verb_stops_under_the_hold() {
 #[test]
 fn the_switch_on_stops_the_list_at_the_load() {
     let h = Fresh::new("switch", &["TEHAS_PLUGIN=on"]);
-    for words in [&["plugin"][..], &["plugin", "--json"]] {
+    for words in [&["plugin"][..], &["plugin", JSON]] {
         let (rc, out, err) = h.tehas(words);
         assert_eq!(rc, 78, "{words:?}: {out}{err}");
         assert!(
@@ -187,7 +190,7 @@ fn the_list_on_a_fresh_home_writes_nothing() {
         )],
     );
     let before = h.tree();
-    for words in [&["plugin"][..], &["plugin", "--json"]] {
+    for words in [&["plugin"][..], &["plugin", JSON]] {
         let (rc, out, err) = h.tehas(words);
         assert_eq!(rc, 0, "{words:?}: {out}{err}");
     }
@@ -210,7 +213,7 @@ fn the_list_under_the_hold_calls_no_store() {
     fs::write(&store, "#!/bin/sh\nexit 97\n").unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
     let before = h.tree();
-    for words in [&["plugin"][..], &["plugin", "--json"]] {
+    for words in [&["plugin"][..], &["plugin", JSON]] {
         let (rc, out, err) = h.tehas(words);
         assert_eq!(rc, 0, "{words:?}: {out}{err}");
     }
