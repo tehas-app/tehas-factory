@@ -1413,6 +1413,10 @@ pub enum HoldReason {
     GrantsBeyond(Vec<String>),
     /// The newest entry's world is one the host does not support.
     UnsupportedWorld(String),
+    /// No entry is left to run because the newest one that is not revoked
+    /// is no release the host takes: its tag moved, its plugin's
+    /// repository differs, or it asks a grant it may not.
+    Release(ReleaseRefusal),
 }
 
 /// An immutable repository id, as industry's vouched set names them:
@@ -1832,6 +1836,16 @@ pub fn which_entry(
     // An entry that is no release the host takes is no entry here: it
     // never runs, from the list, a pin or a default.
     let released = |e: &Entry| release_check(accepted, case.plugin, e).is_ok();
+    // Why no entry is left, when the newest one not revoked is refused
+    // as a release: the hold names that refusal rather than no entry.
+    let refused = |entries: Vec<&Entry>| -> HoldReason {
+        entries
+            .into_iter()
+            .filter(|e| !revoked(&e.repo, &e.commit))
+            .max_by(|a, b| a.at.cmp(&b.at))
+            .and_then(|e| release_check(accepted, case.plugin, e).err())
+            .map_or(HoldReason::NoEntry, HoldReason::Release)
+    };
     let list = case.list;
     let defaults = case.defaults;
     let plugin = case.plugin;
@@ -1898,7 +1912,14 @@ pub fn which_entry(
             .collect();
         return match newest(cands) {
             Some((e, source)) => Ok(running(&e, source)),
-            None if !any_default => Err(HoldReason::NoEntry),
+            None if !any_default => Err(refused(
+                defaults
+                    .entries
+                    .iter()
+                    .filter(|d| d.plugin == plugin)
+                    .map(|d| &d.entry)
+                    .collect(),
+            )),
             None if unrevoked.is_empty() => Err(HoldReason::AllRevoked),
             None => Err(HoldReason::UnsupportedWorld(unrevoked[0].policy.clone())),
         };
@@ -1927,7 +1948,14 @@ pub fn which_entry(
             {
                 HoldReason::AllRevoked
             } else {
-                HoldReason::NoEntry
+                refused(
+                    list.plugins
+                        .iter()
+                        .filter(|pl| pl.name == plugin)
+                        .filter_map(|pl| pl.vetted.as_ref())
+                        .filter(|e| e.state == Word::Vetted)
+                        .collect(),
+                )
             },
         );
     }

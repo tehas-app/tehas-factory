@@ -2342,7 +2342,15 @@ fn moved_tag_is_refused() {
         &supports_all,
         &next,
     );
-    assert_eq!(out, Err(HoldReason::NoEntry));
+    assert_eq!(
+        out,
+        Err(HoldReason::Release(ReleaseRefusal::MovedTag {
+            repo: entry.repo.clone(),
+            version: "1.2.0".to_string(),
+            was: COMMIT.to_string(),
+            now: OTHER.to_string(),
+        }))
+    );
     // And it is not auto-approved.
     let bytes = b"moved";
     let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
@@ -2454,7 +2462,15 @@ fn a_new_grant_needs_a_minor_bump() {
         &supports_all,
         &next,
     );
-    assert_eq!(out, Err(HoldReason::NoEntry));
+    assert_eq!(
+        out,
+        Err(HoldReason::Release(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["record".to_string()],
+        }))
+    );
     // The highest release before it on the minor is the one compared: a
     // narrower 1.2.1 remembered, then a 1.2.2 asking menu back.
     let narrow = accept(&base, &release_list(9, "1.2.1", OTHER, &["view"]));
@@ -2938,4 +2954,45 @@ fn a_signer_workflow_is_vet_yml_on_main_only() {
             "{branch}: {out:?}"
         );
     }
+}
+
+#[test]
+fn which_entry_names_the_release_refusal() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    let moved = release_list(9, "1.2.0", OTHER, &["view"]);
+    let next = accept(&first, &moved);
+    let out = which_of(&moved, "review", &next);
+    assert!(
+        format!("{out:?}").starts_with("Err(Release(MovedTag "),
+        "{out:?}"
+    );
+    // A blessed plugin whose only default is no release names it too.
+    let defaults = Defaults {
+        api: 1,
+        entries: vec![DefaultEntry {
+            plugin: "review".to_string(),
+            list_serial: 9,
+            entry: named_entry(&moved, "review"),
+        }],
+    };
+    let out = which_entry(
+        &WhichCase {
+            list: &moved,
+            defaults: &defaults,
+            plugin: "review",
+            blessed: true,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &next,
+    );
+    assert!(
+        format!("{out:?}").starts_with("Err(Release(MovedTag "),
+        "{out:?}"
+    );
 }
