@@ -1044,12 +1044,20 @@ impl tehas_adapter_api::site::Lender for Minted {
     }
 }
 
-/// The lender of `caller`'s token for the adapter host's port calls (spec
-/// 10.4), over this process's settings: None where they name no app, no
-/// home or no repository of `<owner>/<name>`, and the program then lends
-/// nothing, so no request that needs the factory's token is sent.
-pub fn lender(caller: Caller) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    lender_with(&|name| env::var(name).ok(), caller)
+/// The plugin gate's lender, the one composition (spec 10.4): on the
+/// upstream path the stamping lender, which stamps the gate's read bound
+/// and the upstream's addresses, lends no token and asks no mint; on the
+/// direct path the adapter's reads, minted by ops with their own
+/// narrowing; None where the settings name no app, so nothing needs one.
+/// Both halves read the settings `lookup` gives: the stamp's choice and
+/// the mint's never come from two sources. The gate's program and the
+/// law below call this one function, so the law runs the composition the
+/// gate runs.
+pub fn lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
+        .or_else(|| lender_with(lookup, Caller::AdapterRead))
 }
 
 /// [`lender`] over the settings `lookup` gives.
@@ -2061,13 +2069,22 @@ mod tests {
     // G1: with an upstream named the stamping lender stands where the
     // app's would: it lends no token and asks no mint, even with the
     // App's id and key in place. The mint goes through the App until a
-    // later change takes it upstream; on the upstream path GitHub is
-    // asked nothing, and there is no fallback to the mint.
+    // later change takes it upstream; the stamped port calls ask GitHub
+    // nothing, and there is no fallback to the mint. The law runs the
+    // gate's one lender function, so it holds the composition the gate
+    // runs and not one rebuilt beside it.
     #[test]
     fn an_upstream_named_asks_no_app_mint_even_with_the_app_present() {
         let d = dir("stamp-no-mint");
         let key = d.join("app.pem");
-        fs::write(&key, "a key\n").unwrap();
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
         let home = d.path().display().to_string();
         let key_at = key.display().to_string();
         let lookup = |name: &str| match name {
@@ -2081,21 +2098,12 @@ mod tests {
         // The app's lender would be made: the upstream path must not
         // reach it.
         assert!(super::lender_with(&lookup, Caller::AdapterRead).is_some());
-        let stamping = tehas_adapter_api::stamp::lender(
-            tehas_adapter_api::sockets::Socket::PluginGate,
-            &lookup,
-        )
-        .expect("an upstream named makes the stamping lender");
-        let bound = stamping.bound().expect("the gate stamps its read bound");
+        let keys = super::lender(&lookup).expect("the gate's lender is made");
+        let bound = keys.bound().expect("the gate stamps its read bound");
         assert!(
             bound.iter().all(|(_, level)| level == "read"),
             "the gate is a reader: {bound:?}"
         );
-        // The gate's composition: the stamping lender, the app's only
-        // where no upstream is named.
-        let keys = Some(stamping)
-            .or_else(|| super::lender_with(&lookup, Caller::AdapterRead))
-            .expect("a lender");
         let f = fake(&[SLUG, MINTED]);
         let got = against(&f, || keys.lend());
         assert!(got.is_none(), "the upstream path lends no token");
@@ -2104,6 +2112,86 @@ mod tests {
             0,
             "no App mint is asked with an upstream named"
         );
+    }
+
+    /// G1 fix: the gate's stamp choice and its mint choice read the one
+    /// `lookup`: with no upstream named the same settings make the mint,
+    /// and no stamping lender answers on the direct path.
+    #[test]
+    fn the_direct_composition_lends_the_mint_and_the_upstream_one_does_not() {
+        let d = dir("gate-lender-direct");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let base = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            _ => None,
+        };
+        // No upstream named: the mint's lender, not the stamp.
+        let direct = |name: &str| {
+            if name == "TEHAS_ADAPTER_UPSTREAM" {
+                Some("direct".to_string())
+            } else {
+                base(name)
+            }
+        };
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let keys = super::lender(&direct).expect("the settings make the mint's lender");
+        assert_eq!(keys.bound(), None, "the direct path stamps nothing");
+        let got = against(&f, || keys.lend());
+        assert!(got.is_some(), "the direct path keeps the mint's lender");
+        assert_eq!(f.count(MINTED.0), 1, "the factory's own token still goes through the App");
+    }
+
+    /// G1 fix: the stamp's reading of the upstream setting and the
+    /// load's agree on every form the load accepts, and the load's rule
+    /// is the one that refuses the rest (the load may refuse what the
+    /// stamp would hold upstream: a program never sees it).
+    #[test]
+    fn the_stamp_and_the_load_read_the_upstream_setting_as_one() {
+        use tehas_core::settings::rules;
+        let forms: Vec<(&str, Option<&str>)> = vec![
+            ("unset", None),
+            ("empty", Some("")),
+            ("direct", Some("direct")),
+            ("capitals", Some("Direct")),
+            ("padded", Some(" direct")),
+            ("https host", Some("https://h.example")),
+            ("trailing slash", Some("https://h.example/")),
+            ("with port", Some("https://h.example:8443")),
+            ("plain http", Some("http://h.example")),
+            ("surrounded", Some("  https://h.example  ")),
+        ];
+        for (what, form) in forms {
+            // The load takes the form only where its rule reads it: a
+            // form the load refuses is the load's, not the stamp's, to
+            // answer for.
+            if form.is_some_and(|value| rules::check("TEHAS_ADAPTER_UPSTREAM", value).is_err()) {
+                continue;
+            }
+            let named = form.is_some_and(|value| !value.is_empty() && value != "direct");
+            let lookup = |name: &str| {
+                (name == "TEHAS_ADAPTER_UPSTREAM")
+                    .then(|| form.unwrap_or_default().to_string())
+            };
+            let stamped = tehas_adapter_api::stamp::lender(
+                tehas_adapter_api::sockets::Socket::PluginGate,
+                &lookup,
+            )
+            .is_some();
+            assert_eq!(stamped, named, "{what}: the stamp and the load disagree");
+        }
     }
 
     #[test]

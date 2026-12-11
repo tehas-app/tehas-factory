@@ -157,13 +157,14 @@ fn adapter_ports(
         // The bot id on record, as the in tree site reads it: the host
         // reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
-        // On the upstream path the stamping lender: it stamps the
-        // gate's read bound and the upstream's addresses, and lends no
-        // token, and no App mint is asked. On the direct path, the
-        // adapter's reads, minted by ops with their own narrowing;
-        // none where the settings name no app, so nothing needs one.
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
-            .or_else(|| tehas_ops::github::lender(tehas_ops::github::Caller::AdapterRead)),
+        // The gate's lender, the one composition of ops (10.4): on the
+        // upstream path the stamping lender, which stamps the gate's
+        // read bound and the upstream's addresses, lends no token and
+        // asks no mint; on the direct path the adapter's reads, minted
+        // by ops with their own narrowing; none where the settings name
+        // no app, so nothing needs one. Both halves read this `lookup`,
+        // and the law in ops holds this one function.
+        tehas_ops::github::lender(lookup),
     )
     .map(|site| Ports::new(Arc::new(site)))
     .map_err(|down| down.why)
@@ -461,6 +462,29 @@ mod tests {
 
     /// The test variable naming the adapter, so that it is on.
     const NAMED: (&str, &str) = (tehas_core::features::TEST_VAR, "adapter");
+
+    /// G1: the connect site's lender is the one composition of ops: on
+    /// the upstream path it stamps the gate's read bound and lends no
+    /// token, and a wrong socket at the site reads a different bound
+    /// here.
+    #[test]
+    fn the_connect_site_lender_stamps_the_gate_bound() {
+        let lookup = |name: &str| {
+            (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
+        };
+        let keys = tehas_ops::github::lender(&lookup).expect("an upstream named makes the lender");
+        assert!(keys.lend().is_none(), "the upstream path lends no token");
+        let bound = keys.bound().expect("the gate stamps its bound");
+        assert_eq!(
+            bound,
+            vec![
+                ("contents".to_string(), "read".to_string()),
+                ("issues".to_string(), "read".to_string()),
+                ("pull_requests".to_string(), "read".to_string()),
+            ],
+            "the read bound, not the writer's"
+        );
+    }
 
     /// The environment of an adapter run: the pairs the case adds, the
     /// adapter named so that it is on, and no gh stub.
