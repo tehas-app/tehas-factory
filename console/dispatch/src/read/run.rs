@@ -1560,7 +1560,7 @@ printf '[{{"number":1}}]\n'
             one.line
         );
         assert!(one.ran.is_none());
-        let all = calls.gh_all(&[a(&["api", "rate_limit"]), a(&["api", "user"])]);
+        let all = calls.gh_all(&[a(&["api", "rate_limit"]), a(&["api", "repos"])]);
         assert!(all.iter().all(Result::is_err));
         assert_eq!(calls.gh_count, 0);
         assert!(calls.retry.taken().is_empty());
