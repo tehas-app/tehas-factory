@@ -1331,6 +1331,81 @@ fn every_tarball_member_fits_the_tar_name_field() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "v2.10.10-beta.10\n");
 }
 
+/// The paths the pack writes itself into the tarball, from the names pack.rs
+/// holds rather than copies of them. The engine and its WIT are named
+/// through super:: because this module's engine fixtures shadow the names.
+fn pack_written() -> Vec<String> {
+    let mut v = vec![
+        "VERSION".to_string(),
+        "COMMIT".to_string(),
+        "libexec/console".to_string(),
+        format!("libexec/{}", super::FRONT),
+        format!("libexec/{}", super::ENGINE),
+        format!("libexec/{}", super::ENGINE_WIT),
+        format!("libexec/{}", tehas_core::features::ADAPTER_COMPONENT),
+    ];
+    v.extend(PROGRAMS.iter().map(|(_, dest)| format!("libexec/{dest}")));
+    v
+}
+
+/// The paths under `rel` of the checkout, a directory with its trailing
+/// slash, each entry judged where it stands.
+fn walked(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let m = fs::symlink_metadata(root.join(rel))
+        .unwrap_or_else(|e| panic!("{rel} is missing from the checkout: {e}"));
+    if m.file_type().is_symlink() {
+        panic!(
+            "{rel} is a symbolic link: the strict reader takes regular files and directories alone"
+        );
+    }
+    if m.is_dir() {
+        out.push(format!("{rel}/"));
+        for e in fs::read_dir(root.join(rel)).unwrap() {
+            let name = e.unwrap().file_name();
+            walked(root, &format!("{rel}/{}", name.to_string_lossy()), out);
+        }
+    } else {
+        assert!(
+            m.is_file(),
+            "{rel} is neither a regular file nor a directory"
+        );
+        out.push(rel.to_string());
+    }
+}
+
+#[test]
+fn every_checkout_path_the_release_ships_fits_the_tar_name_field() {
+    // The same law read off the checkout, before a build: what
+    // lib/release.list names and what the pack writes by name must each
+    // fit the name field under the longest allowed top directory,
+    // tehas-v2.10.10-beta.10/ at 23 bytes, so 77 bytes inside it.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = fs::read_to_string(repo.join("lib/release.list")).unwrap();
+    let mut paths: Vec<String> = release_list(&list, "plain");
+    for section in ["dirs", "extra"] {
+        for e in release_list(&list, section) {
+            walked(&repo, &e, &mut paths);
+        }
+    }
+    paths.extend(pack_written());
+    for p in &paths {
+        assert!(
+            p.len() <= 77,
+            "released path {p} is {} bytes inside the top directory: {NAME_FIELD_WHY}",
+            p.len()
+        );
+        if let Ok(m) = fs::symlink_metadata(repo.join(p)) {
+            if m.file_type().is_symlink() {
+                panic!("{p} is a symbolic link: the strict reader takes regular files and directories alone");
+            }
+            assert!(
+                m.is_file() || m.is_dir(),
+                "{p} is neither a regular file nor a directory"
+            );
+        }
+    }
+}
+
 // The release workflow: the engine it carries, what it packs and the one file
 // it signs.
 
