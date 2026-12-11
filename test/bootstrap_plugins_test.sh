@@ -40,7 +40,8 @@ t_stub visudo "$visudo"
 t_stub systemctl 'case $1 in
   is-enabled) grep -qx "$3" "$T/db/enabled" 2>/dev/null ;;
   show) grep -qx "$2" "$T/db/stale" 2>/dev/null && echo NeedDaemonReload=yes || echo NeedDaemonReload=no ;;
-  daemon-reload) rm -f "$T/db/stale"; [ "${T_HOW:-}" != plant ] || { mkdir -p "$T/bob/.config/systemd/user/tehas-mcp.service.d" && echo usersown >"$T/bob/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf"; } ;;
+  daemon-reload) rm -f "$T/db/stale"
+    [ "${T_HOW:-}" != plant ] || { mkdir -p "$T/bob/.config/systemd/user/tehas-mcp.service.d" && echo usersown >"$T/bob/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf"; } ;;
   enable) [ ! -e "$T/enable-fails" ] || exit 1; shift 2; printf "%s\n" "$@" >>"$T/db/enabled" ;;
 esac'
 
@@ -122,8 +123,7 @@ alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service"
 t_eq "$(t_calls systemctl | grep -v '^show ')" "daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 t_contains "$t_out" "plugin part done for the instance $a"
-t_eq "$(t_calls runuser | grep "^-u " | cut -d' ' -f1-5 | paste -sd,)" "-u alice -- sh -c,-u alice -- test -O,-u alice -- sh -c,-u alice -- sh -c" # the pointer, the owner of the instance directory, the drop ins' check and write: as alice
-t_contains "$(t_calls runuser)" "test -O $T/srv/a"
+t_eq "$(t_calls runuser | grep "^-u " | cut -d' ' -f1-6 | paste -sd,)" "-u alice -- sh -c if,-u alice -- test -O $T/srv/a,-u alice -- sh -c for,-u alice -- sh -c umask" # the pointer, the owner of the instance directory, the drop ins' check and write: as alice
 
 t_case "plugins run again changes nothing"
 before=$(state) && rm -f "$T"/calls/*
