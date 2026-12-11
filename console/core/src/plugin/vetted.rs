@@ -771,12 +771,11 @@ pub struct Revocation {
     pub reason: Option<String>,
 }
 
-/// One release the host has seen vetted: the plugin and repository that
+/// One binding the host has seen (R1): the plugin and repository that
 /// named it, the version its tag names, the commit the tag was bound to,
-/// the grants that commit asked, and whether the host took it. A refused
-/// release is kept too, so its tag cannot move later; grants are compared
-/// with the taken ones only. The first binding of a version is the one
-/// kept. Repositories compare ASCII case folded, as the code host does.
+/// the grants it asked, whether this commit is the version's commit for
+/// good (R2), and whether the host took it (R4). A taken binding's grants
+/// are those it was first taken with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Release {
     pub plugin: String,
@@ -784,6 +783,7 @@ pub struct Release {
     pub version: String,
     pub commit: String,
     pub grants: Vec<String>,
+    pub binds: bool,
     pub taken: bool,
 }
 
@@ -791,32 +791,33 @@ pub struct Release {
 /// can say it (tehas-app/tehas-factory#4145).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReleaseRefusal {
-    /// The repository's version was seen vetted at another commit: the
-    /// tag moved.
+    /// The repository's version was seen at another commit: the tag
+    /// moved (R2). `was` is the version's commit, or for a version one
+    /// list bound to two commits the lowest other commit seen.
     MovedTag {
         repo: String,
         version: String,
         was: String,
         now: String,
     },
-    /// The entry asks grants a release the host took before it on the
-    /// same `<major>.<minor>` did not ask: a new grant is at least a
-    /// minor bump. `prior` is the highest such release.
+    /// The entry asks grants that no release the host took of the plugin
+    /// before it on the same `<major>.<minor>` asked: a new grant is at
+    /// least a minor bump (R6). `prior` is the highest such release.
     GrantNeedsMinor {
         repo: String,
         version: String,
         prior: String,
         grants: Vec<String>,
     },
-    /// The plugin's releases the host took came from another repository:
-    /// a respelled or renamed repository is no new history.
+    /// The plugin was first seen from another repository: a respelled or
+    /// renamed repository is no new history (R3).
     RepoDiffers {
         plugin: String,
         was: String,
         now: String,
     },
-    /// The same repository, version and commit asks grants the release
-    /// the host took did not: a moved binding.
+    /// The same plugin, repository, version and commit asks grants the
+    /// binding was not taken with (R5).
     BindingGrew {
         repo: String,
         version: String,
@@ -826,21 +827,17 @@ pub enum ReleaseRefusal {
 }
 
 /// Whether `plugin`'s `entry` is a release the host takes, against every
-/// release the record remembers (tehas-app/tehas-factory#4145). In this
-/// order: the same repository and version at another commit is a moved
-/// tag; a plugin whose taken releases came from another repository is
-/// refused; the same repository, version and commit is the release it was
-/// and may not ask more grants; otherwise a grant that a taken release
-/// below it on the same `<major>.<minor>` did not ask needs a minor bump.
-/// Pure: the record and the entry in, the answer out. An entry whose
-/// version does not read has no place among the releases and is refused,
-/// naming every grant it asks.
+/// binding the record remembers (tehas-app/tehas-factory#4145). In this
+/// order: a moved tag (R2), another repository (R3), a grown binding
+/// (R5), a new grant without a minor bump (R6). Pure: the record and the
+/// entry in, the answer out. An entry whose version does not read has no
+/// place among the releases and is refused, naming every grant it asks.
 pub fn release_check(
     record: &AcceptedRecord,
     plugin: &str,
     entry: &Entry,
 ) -> Result<(), ReleaseRefusal> {
-    match release_refusal(&record.releases, plugin, entry) {
+    match release_refusal(&Memory::of(&record.releases), plugin, entry) {
         Some(refusal) => Err(refusal),
         None => Ok(()),
     }
@@ -850,48 +847,128 @@ fn same_repo(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-fn grown(grants: &[String], over: &[&String]) -> Vec<String> {
-    grants
-        .iter()
-        .filter(|g| !over.contains(g))
-        .cloned()
-        .collect()
+/// What was seen of one repository's version (R1, R2).
+#[derive(Default)]
+struct Tag<'a> {
+    /// The version's commit for good; none when the first list that saw
+    /// the version bound it to two commits.
+    binds: Option<&'a str>,
+    seen: BTreeSet<&'a str>,
 }
 
-fn release_refusal(releases: &[Release], plugin: &str, entry: &Entry) -> Option<ReleaseRefusal> {
-    let of_repo = || releases.iter().filter(|r| same_repo(&r.repo, &entry.repo));
-    if let Some(r) = of_repo().find(|r| r.version == entry.version && r.commit != entry.commit) {
+impl<'a> Tag<'a> {
+    /// The commit a tag at `commit` moved from, if it moved.
+    fn moved(&self, commit: &str) -> Option<&'a str> {
+        match self.binds {
+            Some(c) => (c != commit).then_some(c),
+            None => self.seen.iter().find(|c| **c != commit).copied(),
+        }
+    }
+}
+
+/// The release memory indexed for the rules, so one check costs a
+/// logarithm of the memory and a row's grants once each.
+#[derive(Default)]
+struct Memory<'a> {
+    /// By repository, folded, and version.
+    tags: BTreeMap<(String, &'a str), Tag<'a>>,
+    /// Each plugin's repository as first seen (R3).
+    homes: BTreeMap<&'a str, &'a str>,
+    /// Each taken binding's grants, by plugin, folded repository, version
+    /// and commit (R4, R5).
+    taken: BTreeMap<(&'a str, String, &'a str, &'a str), BTreeSet<&'a str>>,
+    /// Each plugin's taken releases by line, patch to version (R6).
+    lines: BTreeMap<(&'a str, u32, u32), BTreeMap<u32, &'a str>>,
+    /// The lowest taken patch of a plugin's line that asked a grant (R6).
+    asked: BTreeMap<(&'a str, u32, u32, &'a str), u32>,
+}
+
+impl<'a> Memory<'a> {
+    fn of(releases: &'a [Release]) -> Memory<'a> {
+        let mut m = Memory::default();
+        for r in releases {
+            m.homes.entry(&r.plugin).or_insert(&r.repo);
+            let tag = m
+                .tags
+                .entry((r.repo.to_ascii_lowercase(), &r.version))
+                .or_default();
+            tag.seen.insert(&r.commit);
+            if r.binds {
+                tag.binds = Some(&r.commit);
+            }
+            if !r.taken {
+                continue;
+            }
+            m.taken
+                .entry((
+                    &r.plugin,
+                    r.repo.to_ascii_lowercase(),
+                    &r.version,
+                    &r.commit,
+                ))
+                .or_insert_with(|| r.grants.iter().map(String::as_str).collect());
+            if let Some((major, minor, patch)) = version_parts(&r.version) {
+                m.lines
+                    .entry((&r.plugin, major, minor))
+                    .or_default()
+                    .insert(patch, &r.version);
+                for g in &r.grants {
+                    let low = m.asked.entry((&r.plugin, major, minor, g)).or_insert(patch);
+                    *low = (*low).min(patch);
+                }
+            }
+        }
+        m
+    }
+}
+
+fn release_refusal<'a>(
+    memory: &Memory<'a>,
+    plugin: &'a str,
+    entry: &'a Entry,
+) -> Option<ReleaseRefusal> {
+    let folded = entry.repo.to_ascii_lowercase();
+    let tag = memory.tags.get(&(folded.clone(), entry.version.as_str()));
+    if let Some(was) = tag.and_then(|t| t.moved(&entry.commit)) {
         return Some(ReleaseRefusal::MovedTag {
             repo: entry.repo.clone(),
             version: entry.version.clone(),
-            was: r.commit.clone(),
+            was: was.to_string(),
             now: entry.commit.clone(),
         });
     }
-    if let Some(r) = releases
-        .iter()
-        .find(|r| r.taken && r.plugin == plugin && !same_repo(&r.repo, &entry.repo))
+    if let Some(home) = memory
+        .homes
+        .get(plugin)
+        .filter(|h| !same_repo(h, &entry.repo))
     {
         return Some(ReleaseRefusal::RepoDiffers {
             plugin: plugin.to_string(),
-            was: r.repo.clone(),
+            was: home.to_string(),
             now: entry.repo.clone(),
         });
     }
-    // No remembered binding of this version names another commit, so a
-    // taken one is this very release.
-    let taken: Vec<&Release> = of_repo()
-        .filter(|r| r.taken && r.version == entry.version)
-        .collect();
-    if !taken.is_empty() {
-        let bound: Vec<&String> = taken.iter().flat_map(|r| &r.grants).collect();
-        let more = grown(&entry.grants, &bound);
-        return (!more.is_empty()).then(|| ReleaseRefusal::BindingGrew {
-            repo: entry.repo.clone(),
-            version: entry.version.clone(),
-            commit: entry.commit.clone(),
-            grants: more,
-        });
+    let key = (
+        plugin,
+        folded,
+        entry.version.as_str(),
+        entry.commit.as_str(),
+    );
+    if let Some(bound) = memory.taken.get(&key) {
+        let more: Vec<String> = entry
+            .grants
+            .iter()
+            .filter(|g| !bound.contains(g.as_str()))
+            .cloned()
+            .collect();
+        if !more.is_empty() {
+            return Some(ReleaseRefusal::BindingGrew {
+                repo: entry.repo.clone(),
+                version: entry.version.clone(),
+                commit: entry.commit.clone(),
+                grants: more,
+            });
+        }
     }
     let Some((major, minor, patch)) = version_parts(&entry.version) else {
         return Some(ReleaseRefusal::GrantNeedsMinor {
@@ -901,91 +978,122 @@ fn release_refusal(releases: &[Release], plugin: &str, entry: &Entry) -> Option<
             grants: entry.grants.clone(),
         });
     };
-    // Every taken release below it on the line, the highest first: each
-    // must cover the entry, so a release taken out of order opens nothing.
-    let mut below: Vec<((u32, u32, u32), &Release)> = of_repo()
-        .filter(|r| r.taken)
-        .filter_map(|r| version_parts(&r.version).map(|v| (v, r)))
-        .filter(|((ma, mi, pa), _)| *ma == major && *mi == minor && *pa < patch)
-        .collect();
-    below.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
-    below.into_iter().find_map(|(_, prior)| {
-        let more = grown(&entry.grants, &prior.grants.iter().collect::<Vec<_>>());
-        (!more.is_empty()).then(|| ReleaseRefusal::GrantNeedsMinor {
-            repo: entry.repo.clone(),
-            version: entry.version.clone(),
-            prior: prior.version.clone(),
-            grants: more,
+    let (_, prior) = memory
+        .lines
+        .get(&(plugin, major, minor))?
+        .range(..patch)
+        .next_back()?;
+    let more: Vec<String> = entry
+        .grants
+        .iter()
+        .filter(|g| {
+            memory
+                .asked
+                .get(&(plugin, major, minor, g.as_str()))
+                .is_none_or(|low| *low >= patch)
         })
+        .cloned()
+        .collect();
+    (!more.is_empty()).then(|| ReleaseRefusal::GrantNeedsMinor {
+        repo: entry.repo.clone(),
+        version: entry.version.clone(),
+        prior: prior.to_string(),
+        grants: more,
     })
 }
 
-/// The releases `kept` becomes when `list` is merged: every vetted entry
-/// the host has not seen joins it, taken or refused, except one whose tag
-/// moved from a kept binding, since the first binding is the one kept.
-/// The result does not depend on the order of the list's rows: they are
-/// judged in version order, each against the kept releases and the
-/// list's lower ones, and a version the list binds to two commits that
-/// nothing kept binds is refused at both.
-fn merged_releases(kept: &[Release], list: &VettedList) -> Vec<Release> {
-    let mut rows: Vec<(&str, &Entry)> = list
+/// The releases `kept` becomes when `list` is merged, `revoked` answering
+/// for the revocations after the merge. Every entry of the list is seen
+/// (R1); each is judged against `kept` alone, but for the versions the
+/// list is the first to see, which bind the one commit the list names or,
+/// if it names two, neither (R2). Each plugin has one row in a list, so
+/// no row's answer depends on another's but by R2, and the order of the
+/// rows changes nothing (R7). A binding seen before joins nothing; one
+/// taken now for the first time is marked taken with its grants (R4).
+fn merged_releases(
+    kept: &[Release],
+    list: &VettedList,
+    revoked: &dyn Fn(&str, &str) -> bool,
+) -> Vec<Release> {
+    let memory = Memory::of(kept);
+    let rows: Vec<(&str, &Entry)> = list
         .plugins
         .iter()
         .filter_map(|p| p.vetted.as_ref().map(|e| (p.name.as_str(), e)))
-        .filter(|(_, e)| e.state == Word::Vetted)
         .collect();
-    rows.sort_by_cached_key(|(plugin, e)| {
+    let mut fresh: BTreeMap<(String, &str), BTreeSet<&str>> = BTreeMap::new();
+    for (_, e) in &rows {
+        let key = (e.repo.to_ascii_lowercase(), e.version.as_str());
+        if !memory.tags.contains_key(&key) {
+            fresh.entry(key).or_default().insert(&e.commit);
+        }
+    }
+    let mut judged: Vec<(&str, &Entry, String, bool, bool)> = rows
+        .iter()
+        .map(|&(plugin, e)| {
+            let folded = e.repo.to_ascii_lowercase();
+            let (passes, binds) = match fresh.get(&(folded.clone(), e.version.as_str())) {
+                Some(commits) if commits.len() > 1 => (false, false),
+                Some(_) => (release_refusal(&memory, plugin, e).is_none(), true),
+                None => (
+                    release_refusal(&memory, plugin, e).is_none(),
+                    memory
+                        .tags
+                        .get(&(folded.clone(), e.version.as_str()))
+                        .is_some_and(|t| t.binds == Some(e.commit.as_str())),
+                ),
+            };
+            let taken = passes && e.state == Word::Vetted && !revoked(&e.repo, &e.commit);
+            (plugin, e, folded, binds, taken)
+        })
+        .collect();
+    judged.sort_by_cached_key(|(plugin, e, folded, _, _)| {
         (
-            e.repo.to_ascii_lowercase(),
+            folded.clone(),
             version_parts(&e.version),
             e.commit.clone(),
             plugin.to_string(),
         )
     });
-    let split = |e: &Entry| -> Option<String> {
-        if kept
-            .iter()
-            .any(|r| same_repo(&r.repo, &e.repo) && r.version == e.version)
-        {
-            return None;
-        }
-        rows.iter()
-            .find(|(_, o)| {
-                same_repo(&o.repo, &e.repo) && o.version == e.version && o.commit != e.commit
-            })
-            .map(|(_, o)| o.commit.clone())
-    };
     let mut releases = kept.to_vec();
-    for (plugin, e) in &rows {
-        let known = kept.iter().any(|r| {
-            r.plugin == *plugin
-                && same_repo(&r.repo, &e.repo)
-                && r.version == e.version
-                && r.commit == e.commit
-        });
-        if known {
-            continue;
+    let mut index: BTreeMap<(String, String, String, String), usize> = BTreeMap::new();
+    for (i, r) in kept.iter().enumerate() {
+        index
+            .entry((
+                r.plugin.clone(),
+                r.repo.to_ascii_lowercase(),
+                r.version.clone(),
+                r.commit.clone(),
+            ))
+            .or_insert(i);
+    }
+    for (plugin, e, folded, binds, taken) in judged {
+        let key = (
+            plugin.to_string(),
+            folded,
+            e.version.clone(),
+            e.commit.clone(),
+        );
+        match index.get(&key) {
+            Some(&i) => {
+                if taken && !releases[i].taken {
+                    releases[i].taken = true;
+                    releases[i].grants = e.grants.clone();
+                }
+            }
+            None => {
+                index.insert(key, releases.len());
+                releases.push(Release {
+                    plugin: plugin.to_string(),
+                    repo: e.repo.clone(),
+                    version: e.version.clone(),
+                    commit: e.commit.clone(),
+                    grants: e.grants.clone(),
+                    binds,
+                    taken,
+                });
+            }
         }
-        let refusal = match split(e) {
-            Some(was) => Some(ReleaseRefusal::MovedTag {
-                repo: e.repo.clone(),
-                version: e.version.clone(),
-                was,
-                now: e.commit.clone(),
-            }),
-            None => match release_refusal(&releases, plugin, e) {
-                Some(ReleaseRefusal::MovedTag { .. }) => continue,
-                other => other,
-            },
-        };
-        releases.push(Release {
-            plugin: plugin.to_string(),
-            repo: e.repo.clone(),
-            version: e.version.clone(),
-            commit: e.commit.clone(),
-            grants: e.grants.clone(),
-            taken: refusal.is_none(),
-        });
     }
     releases
 }
@@ -1182,7 +1290,11 @@ impl AcceptedRecord {
                 });
             }
         }
-        let releases = merged_releases(&self.releases, list);
+        let releases = merged_releases(&self.releases, list, &|repo, commit| {
+            revocations
+                .iter()
+                .any(|r| r.repo == repo && r.commit == commit)
+        });
         AcceptedRecord {
             digest: digest.to_string(),
             serial: list.serial,
@@ -1325,6 +1437,7 @@ struct ReleaseWire {
     version: String,
     commit: String,
     grants: Vec<String>,
+    binds: bool,
     taken: bool,
 }
 
@@ -1366,6 +1479,7 @@ impl RecordWire {
                     version: r.version,
                     commit: r.commit,
                     grants: r.grants,
+                    binds: r.binds,
                     taken: r.taken,
                 })
                 .collect(),
@@ -2219,8 +2333,8 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
             {
                 // Judged against the memory as it is once this list is
                 // merged, so nothing is approved that will not then run.
-                let memory = merged_releases(&accepted.releases, list);
-                if let Some(refusal) = release_refusal(&memory, &p.name, e) {
+                let after = accepted.merged(list, candidate_digest, now);
+                if let Some(refusal) = release_refusal(&Memory::of(&after.releases), &p.name, e) {
                     return AutoApproval::Refused(AutoApprovalRefusal::Release(refusal));
                 }
                 let manifest = case.manifest_version;

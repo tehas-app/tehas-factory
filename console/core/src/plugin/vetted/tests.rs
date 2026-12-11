@@ -2269,7 +2269,9 @@ fn the_blessed_list_takes_the_numeric_repository_id_only() {
 // ---- the release memory (tehas-app/tehas-factory#4145) ----
 
 /// A list of one vetted plugin whose entry names `version` at `commit`
-/// with `grants`, and a revoked row of another commit beside it.
+/// with `grants`, and a revoked row of another commit beside it. The
+/// revoked row is of another version, so it binds no version of the
+/// vetted one; it is seen as any row is (R1), never taken.
 fn release_list(serial: u64, version: &str, commit: &str, grants: &[&str]) -> VettedList {
     let entry = entry_json(commit, grants, &plugin_world()).replace(
         &format!("\"version\":\"{VERSION}\""),
@@ -2283,10 +2285,11 @@ fn release_list(serial: u64, version: &str, commit: &str, grants: &[&str]) -> Ve
             row_json(
                 "review-old",
                 "revoked",
-                Some(&entry_json(
+                Some(&release_entry(
+                    "9.9.9",
                     "9999999999999999999999999999999999999999",
                     &["view"],
-                    &plugin_world(),
+                    None,
                 )),
             ),
         ],
@@ -2308,7 +2311,7 @@ fn moved_tag_is_refused() {
         &record_with(Vec::new(), Vec::new()),
         &release_list(8, "1.2.0", COMMIT, &["view"]),
     );
-    assert_eq!(first.releases.len(), 1);
+    assert_eq!(first.releases.len(), 2, "the release and the revoked row");
     // The same version at another commit: the tag moved.
     let moved = release_list(9, "1.2.0", OTHER, &["view"]);
     let entry = moved.plugins[0].vetted.clone().expect("vetted");
@@ -2325,9 +2328,12 @@ fn moved_tag_is_refused() {
     let next = accept(&first, &moved);
     assert_eq!(next.serial, 9);
     assert!(next.is_revoked(&entry.repo, "9999999999999999999999999999999999999999"));
-    // The first binding is kept, and the moved one is not remembered.
-    assert_eq!(next.releases, first.releases);
+    // The first binding is kept; the moved one is seen, binds nothing
+    // and is not taken (R1, R2).
+    assert_eq!(next.releases[..2], first.releases[..]);
     assert_eq!(next.releases[0].commit, COMMIT);
+    assert_eq!(next.releases.len(), 3);
+    assert!(!next.releases[2].binds && !next.releases[2].taken);
     // which_entry never returns the moved entry.
     let out = which_entry(
         &WhichCase {
@@ -2390,7 +2396,7 @@ fn moved_tag_is_refused() {
 fn same_version_same_commit_again_is_no_move() {
     let list = release_list(8, "1.2.0", COMMIT, &["view"]);
     let first = accept(&record_with(Vec::new(), Vec::new()), &list);
-    assert_eq!(first.releases.len(), 1, "the release is remembered");
+    assert_eq!(first.releases.len(), 2, "the release is remembered");
     let again = accept(&first, &release_list(9, "1.2.0", COMMIT, &["view"]));
     assert_eq!(again.releases, first.releases, "kept once");
     let entry = list.plugins[0].vetted.clone().expect("vetted");
@@ -2445,9 +2451,9 @@ fn a_new_grant_needs_a_minor_bump() {
     // lands.
     let grown = release_list(9, "1.2.1", OTHER, &["view", "menu", "record"]);
     let next = accept(&base, &grown);
-    assert_eq!(next.releases.len(), 2);
+    assert_eq!(next.releases.len(), 3);
     assert_eq!(next.releases[0], base.releases[0]);
-    assert!(!next.releases[1].taken, "{:?}", next.releases[1]);
+    assert!(!next.releases[2].taken, "{:?}", next.releases[2]);
     // It never runs, and is not approved.
     let out = which_entry(
         &WhichCase {
@@ -2471,18 +2477,19 @@ fn a_new_grant_needs_a_minor_bump() {
             grants: vec!["record".to_string()],
         }))
     );
-    // The highest release before it on the minor is the one compared: a
-    // narrower 1.2.1 remembered, then a 1.2.2 asking menu back.
+    // A grant some taken release below it on the line asked is no new
+    // grant (R6): a narrower 1.2.1 taken, then a 1.2.2 asking menu back,
+    // which 1.2.0 asked. A grant none of them asked is new, and the
+    // highest of them is named.
     let narrow = accept(&base, &release_list(9, "1.2.1", OTHER, &["view"]));
-    assert_eq!(narrow.releases.len(), 2);
-    let back = release_list(
-        10,
-        "1.2.2",
-        "3333333333333333333333333333333333333333",
-        &["view", "menu"],
-    );
+    assert_eq!(narrow.releases.len(), 3);
+    let back = |grants: &[&str]| {
+        let list = release_list(10, "1.2.2", THIRD, grants);
+        release_check(&narrow, "review", &named_entry(&list, "review"))
+    };
+    assert_eq!(back(&["view", "menu"]), Ok(()));
     assert!(matches!(
-        release_check(&narrow, "review", back.plugins[0].vetted.as_ref().expect("vetted")),
+        back(&["view", "record"]),
         Err(ReleaseRefusal::GrantNeedsMinor { ref prior, .. }) if prior == "1.2.1"
     ));
 }
@@ -2535,22 +2542,26 @@ fn releases_are_never_dropped() {
         &release_list(8, "1.2.0", COMMIT, &["view"]),
     );
     assert_eq!(
-        first.releases,
-        vec![Release {
+        first.releases[0],
+        Release {
             plugin: "review".to_string(),
             repo: "tehas-app/tehas-plugin-review".to_string(),
             version: "1.2.0".to_string(),
             commit: COMMIT.to_string(),
             grants: vec!["view".to_string()],
+            binds: true,
             taken: true,
-        }]
+        }
     );
     // A later list that drops the row keeps the release remembered.
     let empty = parse(list_json(9, "2026-12-31T00:00:00Z", &[]).as_bytes()).expect("empty");
     let next = accept(&first, &empty);
     assert_eq!(next.releases, first.releases);
-    // A revoked row is no release.
-    assert!(!next.releases.iter().any(|r| r.commit.starts_with('9')));
+    // A revoked row is seen, and never taken.
+    assert!(next
+        .releases
+        .iter()
+        .any(|r| r.commit.starts_with('9') && r.binds && !r.taken));
     // The record's JSON keeps them, and a record without them is corrupt:
     // the field has no default.
     let text = next.to_json().expect("writes");
@@ -2708,18 +2719,10 @@ fn release_memory_does_not_depend_on_row_order() {
                 e.version
             );
         }
-        // The grown 1.2.1 is refused in either order, and so is a 1.2.2
-        // that asks its grant.
+        // R6 measures a plugin against its own taken releases: the grown
+        // 1.2.1 of another plugin than the 1.2.0 is taken in either order.
         let grown_entry = named_entry(&grown_first, grown);
-        assert!(
-            named(&check(&a, grown, &grown_entry), "GrantNeedsMinor"),
-            "{grown}"
-        );
-        let e = named_entry(&later, later_name);
-        assert!(
-            named(&check(&a, later_name, &e), "GrantNeedsMinor"),
-            "{later_name}"
-        );
+        assert_eq!(check(&a, grown, &grown_entry), Ok(()), "{grown}");
     }
 }
 
@@ -2731,7 +2734,7 @@ fn a_refused_release_keeps_its_tag() {
     );
     // 1.2.1 at OTHER asks a new grant: refused, and remembered.
     let next = accept(&base, &release_list(9, "1.2.1", OTHER, &["view", "record"]));
-    assert_eq!(next.releases.len(), 2, "the refused binding is remembered");
+    assert_eq!(next.releases.len(), 3, "the refused binding is remembered");
     // 1.2.1 at a third commit later: the tag moved.
     let moved = release_list(10, "1.2.1", THIRD, &["view"]);
     assert_eq!(
@@ -2788,8 +2791,13 @@ fn the_release_memory_reads_a_repository_in_any_case() {
         );
         let next = accept(&first, &moved);
         assert_eq!(
-            next.releases, first.releases,
+            next.releases[..2],
+            first.releases[..],
             "{repo}: the first binding is kept"
+        );
+        assert!(
+            !next.releases[2].binds,
+            "{repo}: the moved one binds nothing"
         );
         assert!(which_of(&moved, "review", &next).is_err(), "{repo}");
     }
@@ -2863,29 +2871,33 @@ fn the_same_binding_may_not_ask_more() {
 #[test]
 fn auto_approval_judges_against_the_memory_after_the_merge() {
     let empty = record_with(Vec::new(), Vec::new());
-    // Two plugins of one repository: 1.2.1 grows a grant over 1.2.0.
+    // A 1.2.1 that grows a grant over the plugin's taken 1.2.0.
+    let base = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.0", COMMIT, &["view"], None))],
+        ),
+    );
     let list = rows_list(
-        8,
-        &[
-            ("review", release_entry("1.2.0", COMMIT, &["view"], None)),
-            (
-                "reviewb",
-                release_entry("1.2.1", OTHER, &["view", "record"], None),
-            ),
-        ],
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "record"], None),
+        )],
     );
     let pin = Pin {
         commit: OTHER.to_string(),
         ..pin_ok()
     };
-    let out = approval_of(&list, &empty, &pin, (1, 2, 1));
-    let after = accept(&empty, &list);
-    let e = named_entry(&list, "reviewb");
-    assert!(check(&after, "reviewb", &e).is_err());
+    let out = approval_of(&list, &base, &pin, (1, 2, 1));
+    let after = accept(&base, &list);
+    let e = named_entry(&list, "review");
+    assert!(check(&after, "review", &e).is_err());
     assert_eq!(
         out,
         AutoApproval::Refused(AutoApprovalRefusal::Release(
-            check(&after, "reviewb", &e).expect_err("refused")
+            check(&after, "review", &e).expect_err("refused")
         ))
     );
     // One list binding 1.2.0 to two commits: neither is approved, and
@@ -2995,4 +3007,301 @@ fn which_entry_names_the_release_refusal() {
         format!("{out:?}").starts_with("Err(Release(MovedTag "),
         "{out:?}"
     );
+}
+
+// ---- round five: the rules of the release memory, each held by a law ----
+
+/// A list whose rows are each a plugin of that name, state and entry.
+fn state_list(serial: u64, rows: &[(&str, &str, String)]) -> VettedList {
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(name, state, e)| row_json(name, state, Some(e)))
+        .collect();
+    parse(list_json(serial, "2026-12-31T00:00:00Z", &rows).as_bytes()).expect("the list parses")
+}
+
+/// which_entry of `plugin` with the record's own revocations.
+fn which_kept(
+    list: &VettedList,
+    plugin: &str,
+    record: &AcceptedRecord,
+) -> Result<Running, HoldReason> {
+    let given: Vec<String> = ["view", "menu", "record", "net:fetch"]
+        .iter()
+        .map(|g| g.to_string())
+        .collect();
+    which_entry(
+        &WhichCase {
+            list,
+            defaults: &defaults_none(),
+            plugin,
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &given,
+        },
+        &|repo: &str, commit: &str| record.is_revoked(repo, commit),
+        &supports_all,
+        record,
+    )
+}
+
+/// The memory after the review plugin took 1.2.0 at COMMIT with `grants`.
+fn took_review(grants: &[&str]) -> AcceptedRecord {
+    accept(
+        &record_with(Vec::new(), Vec::new()),
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.0", COMMIT, grants, None))],
+        ),
+    )
+}
+
+const RENAMED: &str = "tehas-app/tehas-plugin-review-renamed";
+
+/// R1 and R2: a version seen only on a revoked row is seen, and its
+/// commit is the version's commit for good (Correctness medium).
+#[test]
+fn a_version_seen_only_revoked_keeps_its_tag() {
+    let base = took_review(&["view"]);
+    let revoked_row = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], None),
+        )],
+    );
+    let seen = accept(&base, &revoked_row);
+    let moved = rows_list(
+        9,
+        &[("review", release_entry("1.2.1", THIRD, &["view"], None))],
+    );
+    let e = named_entry(&moved, "review");
+    assert_eq!(
+        check(&seen, "review", &e),
+        Err(ReleaseRefusal::MovedTag {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            was: OTHER.to_string(),
+            now: THIRD.to_string(),
+        })
+    );
+    let after = accept(&seen, &moved);
+    assert!(which_kept(&moved, "review", &after).is_err());
+}
+
+/// R4 and R5: a binding first seen refused and later taken is taken with
+/// the later grants, and may not grow past them (SecondCorrectness medium).
+#[test]
+fn a_binding_refused_then_taken_is_taken_with_its_grants() {
+    let base = took_review(&["view", "menu"]);
+    let wide = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu", "record"], None),
+        )],
+    );
+    let refused = accept(&base, &wide);
+    assert!(named(
+        &check(&refused, "review", &named_entry(&wide, "review")),
+        "GrantNeedsMinor"
+    ));
+    let narrow = rows_list(
+        10,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
+    let taken = accept(&refused, &narrow);
+    assert_eq!(
+        check(&taken, "review", &named_entry(&narrow, "review")),
+        Ok(())
+    );
+    assert_eq!(
+        which_kept(&narrow, "review", &taken).map(|r| r.commit),
+        Ok(OTHER.to_string())
+    );
+    let row = taken
+        .releases
+        .iter()
+        .find(|r| r.version == "1.2.1")
+        .expect("the binding is remembered");
+    assert!(row.taken, "{row:?}");
+    assert_eq!(row.grants, vec!["view".to_string()]);
+    let grown = rows_list(
+        11,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&taken, "review", &named_entry(&grown, "review")),
+        Err(ReleaseRefusal::BindingGrew {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            commit: OTHER.to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    );
+    assert!(which_kept(&grown, "review", &accept(&taken, &grown)).is_err());
+}
+
+/// R3: a plugin known only by refused rows keeps its first repository
+/// (Security medium, both of its inputs).
+#[test]
+fn a_plugin_known_only_by_refused_rows_keeps_its_repository() {
+    let empty = record_with(Vec::new(), Vec::new());
+    // The plugin's first rows are refused: a split version.
+    let split = rows_list(
+        8,
+        &[
+            ("review", release_entry("1.2.0", COMMIT, &["view"], None)),
+            ("helper", release_entry("1.2.0", OTHER, &["view"], None)),
+        ],
+    );
+    let seen = accept(&empty, &split);
+    assert!(named(
+        &check(&seen, "review", &named_entry(&split, "review")),
+        "MovedTag"
+    ));
+    for version in ["1.2.0", "1.2.1"] {
+        let renamed = rows_list(
+            9,
+            &[(
+                "review",
+                release_entry(version, THIRD, &["view", "menu"], Some(RENAMED)),
+            )],
+        );
+        let e = named_entry(&renamed, "review");
+        assert_eq!(
+            check(&seen, "review", &e),
+            Err(ReleaseRefusal::RepoDiffers {
+                plugin: "review".to_string(),
+                was: "tehas-app/tehas-plugin-review".to_string(),
+                now: RENAMED.to_string(),
+            }),
+            "{version}"
+        );
+        assert!(which_kept(&renamed, "review", &accept(&seen, &renamed)).is_err());
+    }
+    // The plugin's first row is revoked: it is seen all the same.
+    let revoked_first = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    let seen = accept(&empty, &revoked_first);
+    let renamed = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.1", THIRD, &["view", "menu"], Some(RENAMED)),
+        )],
+    );
+    assert!(named(
+        &check(&seen, "review", &named_entry(&renamed, "review")),
+        "RepoDiffers"
+    ));
+}
+
+/// R5 is per plugin: two plugins of one binding with other grants are two
+/// bindings, whatever their names (SecondCorrectness low).
+#[test]
+fn binding_grew_is_per_plugin() {
+    let empty = record_with(Vec::new(), Vec::new());
+    for (a, b) in [("aaa", "bbb"), ("bbb", "aaa")] {
+        let list = rows_list(
+            8,
+            &[
+                (a, release_entry("1.2.0", COMMIT, &["view"], None)),
+                (b, release_entry("1.2.0", COMMIT, &["view", "menu"], None)),
+            ],
+        );
+        let after = accept(&empty, &list);
+        for name in [a, b] {
+            assert_eq!(
+                check(&after, name, &named_entry(&list, name)),
+                Ok(()),
+                "{name}"
+            );
+            assert!(which_kept(&list, name, &after).is_ok(), "{name}");
+        }
+    }
+}
+
+/// R6: a lower patch taken after a higher one measures the higher one too
+/// (Adversarial low).
+#[test]
+fn a_lower_patch_arriving_later_is_measured_too() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let high = rows_list(
+        8,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    let first = accept(&empty, &high);
+    assert_eq!(
+        check(&first, "review", &named_entry(&high, "review")),
+        Ok(())
+    );
+    let low = rows_list(
+        9,
+        &[("review", release_entry("1.2.0", COMMIT, &["view"], None))],
+    );
+    let both = accept(&first, &low);
+    assert_eq!(check(&both, "review", &named_entry(&low, "review")), Ok(()));
+    let again = rows_list(
+        10,
+        &[(
+            "review",
+            release_entry("1.2.1", OTHER, &["view", "menu"], None),
+        )],
+    );
+    let out = check(&both, "review", &named_entry(&again, "review"));
+    assert_eq!(
+        out,
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    );
+    assert_eq!(
+        which_kept(&again, "review", &accept(&both, &again)),
+        Err(HoldReason::Release(out.expect_err("refused")))
+    );
+}
+
+/// R1, R2 and R7: a version one list revokes at one commit and vets at
+/// another binds neither, in either order (Adversarial low).
+#[test]
+fn a_version_revoked_and_vetted_in_one_list_binds_neither() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let a = (
+        "a",
+        "revoked",
+        release_entry("1.2.0", COMMIT, &["view"], None),
+    );
+    let b = (
+        "b",
+        "vetted",
+        release_entry("1.2.0", OTHER, &["view", "net:fetch"], None),
+    );
+    let ab = state_list(8, &[a.clone(), b.clone()]);
+    let ba = state_list(8, &[b, a]);
+    let after = accept(&empty, &ab);
+    assert_eq!(after, accept(&empty, &ba));
+    assert_eq!(after.releases.len(), 2, "both are seen");
+    assert!(after.releases.iter().all(|r| !r.taken));
+    assert!(named(
+        &check(&after, "b", &named_entry(&ab, "b")),
+        "MovedTag"
+    ));
+    assert!(which_kept(&ab, "b", &after).is_err());
 }
