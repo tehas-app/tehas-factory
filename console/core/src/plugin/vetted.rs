@@ -14,10 +14,56 @@
 //!
 //! The accepted state is one record, replaced in one transaction (4.1):
 //! the accepted list's digest, serial and expiry, every revocation the host
-//! has ever accepted, every release it has seen vetted by version and
-//! commit, and for each plugin its active commit with the hashes and the
-//! serial it was approved under. A candidate that fails any check
-//! is discarded: the accepted state is unchanged.
+//! has ever accepted, every binding it has seen (the release memory), and
+//! for each plugin its active commit with the hashes and the serial it was
+//! approved under. A candidate that fails any check is discarded: the
+//! accepted state is unchanged.
+//!
+//! The release memory keeps these rules (tehas-app/tehas-factory#4145):
+//!
+//! - R1 Seen. Every vetted entry of every list the host accepts is seen,
+//!   whatever its row's state: vetted, revoked, or refused by the release
+//!   rules. Seeing records the binding: plugin, repository (ASCII case
+//!   folded), version, commit, and the grants it asked.
+//! - R2 One commit per version. The first commit seen for a (repository,
+//!   version) is that version's commit for good. Any later entry of that
+//!   repository and version at another commit is refused (`MovedTag`),
+//!   whatever state the first one had. Within one list, a version bound to
+//!   two commits binds neither: both are refused and both are remembered
+//!   as seen.
+//! - R3 One repository per plugin. The first repository seen for a plugin
+//!   name, in any state, is that plugin's repository for good. A later
+//!   entry of that plugin from another repository is refused
+//!   (`RepoDiffers`). A rename is a new plugin name, never a continuation.
+//! - R4 Taken. A binding is taken once an accepted list has it vetted, not
+//!   revoked (its row's state, or a revocation the host knows after that
+//!   list), and passing the release rules at that list. Taken never goes
+//!   back. The grants recorded as taken are those it asked when it was
+//!   first taken: a binding first seen refused and taken later is taken
+//!   with the grants of the later list.
+//! - R5 Same binding, no more grants. An entry whose plugin, repository,
+//!   version and commit equal a taken binding may not ask a grant beyond
+//!   that binding's taken grants (`BindingGrew`).
+//! - R6 Minor bump. An entry may not ask a grant that no taken release of
+//!   the same plugin on the same `<major>.<minor>` at a lower version
+//!   asked, unless no taken release of that plugin is below it on that
+//!   line (`GrantNeedsMinor` names the highest such taken release).
+//!   Refused and only seen rows never count here.
+//! - R7 Order. The memory after a list, and every answer after it, is the
+//!   same for any order of that list's rows.
+//! - R8 Approval. [`check_auto_approval`] knows which plugin the pin is
+//!   for, and approves only when that plugin's entry at the pin passes
+//!   against the memory as it will be after the list is merged, and
+//!   [`which_entry`] would then run exactly that commit. Rows of other
+//!   plugins at the same commit never decide it.
+//! - R9 Revocation. Revocations match the repository ASCII case folded,
+//!   the same as the memory.
+//! - R10 Hold reasons. [`which_entry`] names the refusal: `AllRevoked`
+//!   when every candidate is revoked, `Release(..)` when a candidate is
+//!   refused by the rules, `NoEntry` only when there is no candidate: the
+//!   list names no entry for the plugin, or for a blessed plugin neither
+//!   the pin nor the release defaults do. The blessed pin path names the
+//!   release refusal the same way.
 
 use crate::time;
 use serde::{Deserialize, Serialize};
@@ -1240,9 +1286,10 @@ impl AcceptedRecord {
     /// known as revoked only by the lost record could run again, and a
     /// version known only by the lost record could come back at another
     /// commit, so the rebuild keeps the revocations and the releases the
-    /// caller passes, which the edge reads from the store's copy before it
-    /// failed its checksum, if anything. The serial starts at none: no new
-    /// commit is auto-approved before a first verified list.
+    /// caller passes. No store keeps a record yet: the edge that will
+    /// keep one is to pass what it can still read of it. The serial starts
+    /// at none: no new commit is auto-approved before a first verified
+    /// list.
     pub fn rebuilt(revocations: Vec<Revocation>, releases: Vec<Release>) -> AcceptedRecord {
         AcceptedRecord {
             digest: String::new(),
@@ -1382,7 +1429,7 @@ impl AcceptedRecord {
         &self.actives
     }
 
-    /// The record's own JSON, the one text the store keeps for the
+    /// The record's own JSON, the one text a store will keep for the
     /// transaction and the checksum. The text is read back before it is
     /// handed over: a text the reader would refuse is never written.
     pub fn to_json(&self) -> Result<String, String> {

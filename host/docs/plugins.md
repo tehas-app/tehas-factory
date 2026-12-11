@@ -632,30 +632,45 @@ entry. The entry binds:
 | `policy`, `tests`, `blessed`, `state`, `at`, `by` | The policy world, the tests' word, the blessed mark, the state and who made the entry when. |
 | `refusal` | The reason a revoked entry carries. |
 
-The reader keeps a memory of every release it has seen vetted, by
-plugin, repository, version and commit, taken or refused, and never
-forgets one. A repository's name compares in any case, as the code host
-does. The rows of one list are judged in version order, so their order in
-the list changes nothing. A pin is judged against the memory as it is once
-its list is accepted, so nothing is approved that will not then run.
+The reader keeps a memory of the lists it accepts, and these are its
+rules. A host will apply them once it fetches a list.
 
-- **A moved tag is refused.** The same version at another commit never
-  runs and is never approved. The list is still accepted, its revocations
-  with it, and the first commit of that version is the one remembered, a
-  refused release's too. A list that binds one version to two commits
-  binds neither.
-- **A plugin keeps its repository.** A plugin whose releases came from one
-  repository is refused from another, a renamed one among them.
-- **A release asks no more than it did.** The same version and commit
-  asking a grant it did not ask before is refused.
-- **A new grant is at least a minor bump.** An entry that asks a grant
-  that a release taken before it on the same `<major>.<minor>` did not ask
-  is refused: `1.2.1` may ask less than `1.2.0`, and only `1.3.0` or
-  `2.0.0` may ask more. A refused release keeps its tag but is never what
-  a grant is measured against.
-- **The tag is the manifest's version.** A pin is approved only when its
-  entry's `version` equals the `version` of the manifest at the pinned
+- **Every entry is seen.** The entry of a vetted row, of a revoked row and
+  of a row these rules refuse is remembered by plugin, repository, version,
+  commit and the grants it asked. A repository's name compares in any
+  case, as the code host does, and so do revocations.
+- **One commit per version.** The first commit seen for a repository's
+  version is that version's commit for good: the version at another commit
+  is refused, whatever became of the first. A list that names one version
+  at two commits binds neither: both are refused.
+- **One repository per plugin.** The first repository seen for a plugin is
+  its repository for good: the plugin from another repository, a renamed
+  one among them, is refused. A rename is a new plugin name.
+- **Taken releases.** A release is taken once an accepted list has it
+  vetted, not revoked and passing these rules. It stays taken, with the
+  grants it asked when it was first taken. A release refused first and
+  passing in a later list is taken with the later grants.
+- **A release asks no more than it was taken with.** The same plugin,
+  repository, version and commit asking a grant beyond those is refused.
+- **A new grant is at least a minor bump.** An entry may not ask a grant
+  that no taken release of the same plugin below it on the same
+  `<major>.<minor>` asked, unless there is none below it: `1.2.1` may ask
+  less than `1.2.0`, a `1.2.2` may ask again what `1.2.0` asked, and a
+  grant new to the line waits for `1.3.0` or `2.0.0`. A release that
+  arrives below one already taken is measured the same way, and the
+  higher one is measured against it in turn. Refused releases never count.
+- **The order of the rows changes nothing.** The memory after a list, and
+  every answer after it, is the same in any order of its rows.
+- **A pin is its own plugin's.** A pin will be approved only when its
+  plugin's own entry at the pin passes against the memory as it will be
+  once the list is accepted, so nothing is approved that will not then
+  run. Another plugin's row at the same commit never decides it.
+- **The tag is the manifest's version.** A pin will be approved only when
+  its entry's `version` equals the `version` of the manifest at the pinned
   commit; when they differ, both are named.
+- **A hold names its cause.** A plugin that holds will say why: every
+  entry revoked, the rule that refused the newest entry, or no entry at
+  all.
 
 Who may sign the list is the release's gate file `api/plugins-signers`,
 its shape `api/plugins-signers.schema.json`, which ships from
