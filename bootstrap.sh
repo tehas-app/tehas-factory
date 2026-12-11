@@ -612,24 +612,26 @@ upstream_given() {
 }
 
 # The sources of the credentials, as root and systemd's LoadCredential= read
-# them, links followed: each must end at a regular file root can read, and the
-# path, the file it ends at and every directory above either must be root's,
-# a directory or file written by no one else, and the key's file has no bit
-# for its group or others. Only the path is looked at;
-# nothing reads the files. Exits 78 naming the path and what failed.
+# them: each must end at a regular file root can read. Every link met on the
+# way, every directory the path passes through, from / down, and the file it
+# ends at must be root's, and no directory or file may be written by its
+# group or others; the key's file has no bit for its group or others at all.
+# Only the path is looked at; nothing reads the files. Exits 78 naming the
+# path and what failed.
 upstream_sources() {
-  local o p f t ou om
+  local o p f t ps ou om
   [ -n "$plug_up" ] || return 0
   for o in --upstream-cert --upstream-cert-key; do
     f=$plug_up_cert && [ "$o" = --upstream-cert ] || f=$plug_up_key
     t=$(realpath -e -- "$f" 2>/dev/null) || up_stop 78 "$o $f is not there"
     [ -f "$t" ] || up_stop 78 "$o $f is not a regular file"
     [ -r "$t" ] || up_stop 78 "$o $f: root cannot read it"
+    ps=$(path_walk "$f") || up_stop 78 "$o $f: more than 40 links on the way"
     while read -r p; do
       read -r ou _ om <<<"$(owner_of "$p")"
       [ "$ou" = 0 ] || up_stop 78 "$o $f: $p is not root's"
       [ -L "$p" ] || (((8#$om & 8#022) == 0)) || up_stop 78 "$o $f: $p is writable by its group or others"
-    done < <(up_to_root "$f"; up_to_root "$t")
+    done <<<"$ps"
     read -r _ _ om <<<"$(owner_of "$t")"
     [ "$o" = --upstream-cert ] || (((8#$om & 8#077) == 0)) ||
       up_stop 78 "$o $f: $t has mode $om; the key must be 0600 or stricter, for root alone"
@@ -788,6 +790,33 @@ login_only() { # <path> <login uid> <login gid>
   [ "$ou" = 0 ] || [ "$ou" = "$2" ] || return 1
   (((8#$om & 8#002) == 0)) || return 1
   (((8#$om & 8#020) == 0)) || [ "$og" = 0 ] || [ "$og" = "$3" ]
+}
+
+# Every path the kernel looks at to open the absolute <path>, one part at a
+# time as namei does: /, then each part, a link followed where it is met, a
+# relative one from the directory that holds it. Fails past 40 links.
+path_walk() { # <path>
+  local dir="" rest=$1 part l hops=0
+  printf '/\n'
+  while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    rest=${rest#"$part"}
+    rest=${rest#/}
+    case $part in
+      "" | .) continue ;;
+      ..) dir=${dir%/*} && continue ;;
+    esac
+    printf '%s\n' "$dir/$part"
+    if [ -L "$dir/$part" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] || return 1
+      l=$(readlink -- "$dir/$part") || return 1
+      [[ $l != /* ]] || dir=""
+      rest=$l/$rest
+    else
+      dir=$dir/$part
+    fi
+  done
 }
 
 # Every directory from <path> up to /, the path itself first.

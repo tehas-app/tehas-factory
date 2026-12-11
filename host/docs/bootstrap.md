@@ -224,14 +224,16 @@ stops the run. Every adapter host unit stops for good, with no restart, on
 
 Keep the two files in `/etc/tehas/upstream/<user>/`: the directory root's
 and 0700, the key root's and 0600, the certificate root's and 0644 or 0600.
-Before any change, `root` and `plugins` look at each path as root, following
-its links as systemd does, and stop with 78, naming the path and what failed,
-when it does not end at a regular file root can read, or when the path, the
-file it ends at or any directory above either is not root's, or is a
-directory or file its group or others can write, or when the key's file
-has any bit for its group or others (0600 or stricter). A link must be
-root's; it may point elsewhere, and what it ends at is held to the same
-rule. Neither reads the files: only the paths.
+Before any change, `root` and `plugins` walk each path as root, one part at
+a time from `/` as the kernel does, following every link where they meet it,
+a relative one from the directory that holds it, up to 40 links. They stop
+with 78, naming the path and what failed, when it does not end at a regular
+file root can read, when a link met on the way, a directory the walk passes
+through or the file it ends at is not root's, when such a directory or the
+file is one its group or others can write, or when the key's file has any
+bit for its group or others (0600 or stricter). So a link may point
+elsewhere, through more links, but each of them and each directory on the
+way is root's. Neither reads the files: only the paths.
 
 `install.sh` reads the four lines of the installed `tehas-ad-<id>.service`
 before it changes anything and stops with 78 when they differ from the

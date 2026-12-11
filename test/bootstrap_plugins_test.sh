@@ -548,7 +548,7 @@ t_contains "$t_out" "there is no adapter host unit $unit"
 # The upstream: its sources are root's in the stat stub's table unless a case says otherwise.
 c=$T/up/alice/cert.pem k=$T/up/alice/key.pem P1=$(printf 'a%.0s' {1..64}) P2=$(printf 'b%.0s' {1..64})
 up="--upstream https://adapter.example.org:8443 --upstream-spki '$P1 $P2' --upstream-cert $c --upstream-cert-key $k"
-upfresh() { chmod -R u+rwx "$T/up" 2>/dev/null; rm -rf "$T/up"; fresh; mkdir -p "$T/up/alice" && echo c >"$c" && echo k >"$k" && own "$c" "0 0 644" && own "$k" "0 0 600"; }
+upfresh() { chmod -R u+rwx "$T/up" 2>/dev/null; rm -rf "$T/up" "$T/ud" "$T/uh" "$T/uf"; fresh; mkdir -p "$T/up/alice" && echo c >"$c" && echo k >"$k" && own "$c" "0 0 644" && own "$k" "0 0 600"; }
 upl() { grep '^RestartPrevent\|UPSTREAM\|^LoadCredential' "$unit"; }
 rc_refused() { before=$(state) && rm -f "$T"/calls/* && t_run "$2"; t_eq "$t_rc:$(changes):$(state)" "$1::$before"; t_contains "$t_out" "$3"; } # <rc> <command> <words>
 t_case "the upstream options render the upstream, its quoted pins and both credentials on the adapter host's unit alone, beside 243"
@@ -605,6 +605,25 @@ done
 own "$T/lk" "0 0 700"
 t_run "$bootstrap plugins alice --repo acme/widget $up"
 t_eq "$t_rc:$(grep '^LoadCredential=upstream-key:' "$unit")" "0:LoadCredential=upstream-key:$k"
+t_case "a source through a link or a directory another account owns or may write, at any hop, gives 78; a chain of root's alone passes"
+hops() { mkdir -p "$T/uh" "$T/uf" && mv "$1" "$T/uf/${1##*/}" && own "$T/uf/${1##*/}" "$(owner "$1")" && ln -s "../uf/${1##*/}" "$T/uh/${1##*/}" && ln -s "$T/uh/${1##*/}" "$1"; } # <source>: a link to a relative link in $T/uh to the file in $T/uf
+for s in "$c" "$k"; do
+  for bad in "mid:$T/uh/${s##*/} is not root's" "dir:$T/uh is not root's" "open:$T/uh is writable by its group or others" "through:$T/ud/${s##*/} is not root's"; do
+    upfresh
+    hops "$s"
+    case ${bad%%:*} in
+      mid) own "$T/uh/${s##*/}" "1001 1001 777" ;; dir) own "$T/uh" "1001 1001 755" ;; open) own "$T/uh" "0 0 777" ;;
+      through) mv "$T/up/alice" "$T/ud" && ln -s "$T/ud" "$T/up/alice" && own "$T/ud/${k##*/}" "0 0 600" && own "$T/ud/${s##*/}" "1001 1001 777" ;;
+    esac
+    rc_refused 78 "$bootstrap plugins alice --repo acme/widget $up" "${bad#*:}"
+  done
+done
+upfresh
+hops "$c"
+hops "$k"
+t_run "$bootstrap plugins alice --repo acme/widget $up"
+t_eq "$t_rc:$(upl | tail -n 2)" "0:LoadCredential=upstream-cert:$c
+LoadCredential=upstream-key:$k"
 t_case "root takes the upstream options to its plugin part, and refuses a bad source before it installs anything"
 upfresh
 own "$c" "1001 1001 644"
