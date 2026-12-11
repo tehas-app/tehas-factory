@@ -62,6 +62,8 @@ pub struct Given {
     pub handles: crate::apply::HandlesOf,
     /// The site's time of a merged change, for the raise of `change.merged`.
     pub merge_at: crate::apply::MergeAtOf,
+    /// The operator's adapter serves the ports (src/main.rs).
+    pub served: bool,
 }
 
 /// What a number is, as GitHub answers for it. The factory works on open issues

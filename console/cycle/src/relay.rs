@@ -337,13 +337,15 @@ pub fn writes_of(home: &Path, repo: &str, of: WritesOf) -> Writes {
 }
 
 /// What the relay runs: gh, the command that prints the app's token with the
-/// seconds it may take, and the handle its writes go through.
+/// seconds it may take, and the handle its writes go through. `served`: the
+/// operator's adapter answers the handle.
 pub struct Via {
     pub gh: PathBuf,
     pub token: PathBuf,
     pub token_args: Vec<String>,
     pub token_wait: u64,
     pub writes: Writes,
+    pub served: bool,
 }
 
 /// The gh program of a run: the one the run was given, else the name of
@@ -359,7 +361,7 @@ pub(crate) fn gh_word() -> PathBuf {
 impl Via {
     /// gh from PATH (TEHAS_GH_BIN in tests) and `<home>/bin/tehasbot
     /// github-token`, the command the renewer asks too.
-    pub fn from_env(home: &Path, writes: Writes) -> Via {
+    pub fn from_env(home: &Path, writes: Writes, served: bool) -> Via {
         let gh = gh_word();
         Via {
             gh,
@@ -367,6 +369,7 @@ impl Via {
             token_args: vec!["github-token".to_string()],
             token_wait: TOKEN_WAIT,
             writes,
+            served,
         }
     }
 }
@@ -1508,6 +1511,7 @@ mod tests {
             token_args: vec![],
             token_wait: 10,
             writes,
+            served: false,
         }
     }
 
@@ -2286,6 +2290,7 @@ mod tests {
             token_args: vec![],
             token_wait: 1,
             writes: writes_on(&w),
+            served: false,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (r, s) = (relay.clone(), stop.clone());
@@ -2349,6 +2354,7 @@ mod tests {
             token_args: Vec::new(),
             token_wait: 5,
             writes: writes_on(&w),
+            served: false,
         };
         let mut scope = Scope::new(3);
         let args: Vec<String> = ["issue", "comment", "4", "--body", "x"]
@@ -2397,6 +2403,7 @@ mod tests {
                 )
                 .map(|w| w as Box<dyn BlueprintWrites>)
             }),
+            served: false,
         };
         let mut scope = Scope::new(3);
         let args: Vec<String> = ["issue", "comment", "3", "--body", "x"]

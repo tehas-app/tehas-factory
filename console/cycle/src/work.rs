@@ -363,6 +363,8 @@ pub struct Given {
     pub writes: relay::WritesOf,
     /// The handles the start reads its issue through.
     pub handles: crate::apply::HandlesOf,
+    /// The operator's adapter serves the ports (src/main.rs).
+    pub served: bool,
 }
 
 fn env(name: &str) -> String {
@@ -1151,7 +1153,11 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         &relay_dir,
         &env("TEHAS_REPO"),
         n,
-        relay::Via::from_env(home, relay::writes_of(home, &env("TEHAS_REPO"), g.writes)),
+        relay::Via::from_env(
+            home,
+            relay::writes_of(home, &env("TEHAS_REPO"), g.writes),
+            g.served,
+        ),
         RELAY_END_WAIT,
     );
     let given = watch::Given {
@@ -1361,6 +1367,7 @@ mod tests {
                 token: bot.clone(),
                 token_args: vec!["github-token".to_string()],
                 token_wait: 10,
+                served: false,
                 // The handle's write is the gh it is given, run once.
                 writes: Box::new(move |mut gh| {
                     let _ = gh.run(&["issue", "comment", "3", "--body", "hi"]);
@@ -1422,6 +1429,7 @@ mod tests {
                 token,
                 token_args: vec![],
                 token_wait: 30,
+                served: false,
                 writes: Box::new(|_| Ok(fake_writes())),
             },
             Duration::from_secs(1),
