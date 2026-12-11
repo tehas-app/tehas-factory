@@ -50,6 +50,14 @@
 //! it is the recorded one; another project writes nothing, the write is
 //! `Unread(Inconsistent)` and the handle reports it (`Handle::confirm`).
 //! An id not on record pins nothing.
+//! The factory's own account is the host's to judge, never the adapter's
+//! (`cross::from::account`): each handle opens with the bot id the host
+//! gives (`BotId`), its answers read a bot of that id as `Ours` and
+//! nothing else, and an answer that names an account `ours` itself is
+//! `Unread(Malformed)`. A comment is edited only on a handle of the
+//! factory's own actor that knows the bot id, and only where the read
+//! side reads the comment's author as that account first; else the edit
+//! is `Forbidden`, or the read's own failure, with nothing sent.
 //! Each entry of a port method names the method to the store's data, by
 //! its name in the route table (`tickets.what_is`), with the call's typed
 //! values (`Entry`), so the gate of the call begins that method's call
@@ -2582,6 +2590,23 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
     }
 }
 
+/// The in tree rule of a comment's edit (`blueprint_writes`): the comment
+/// as read is the factory's own, a bot of the bot id read as `Ours`. A
+/// failed read is its own outcome; a comment that names no author, or
+/// another, is `Forbidden`.
+fn own_comment(read: Got<Comment>, bot: NonZeroU64) -> Got<()> {
+    let id = bot.to_string();
+    let own = read?.author.is_some_and(|a| {
+        a.kind == tehas_ports::AccountKind::Ours
+            && a.id.as_ref().map(AccountId::as_str) == Some(&id)
+    });
+    if own {
+        Ok(())
+    } else {
+        Err(Outcome::Forbidden)
+    }
+}
+
 /// A blueprints write handle over the adapter's `blueprint-writes`
 /// resource, beside the read handle of the same actor and caller, as the
 /// tickets write handle stands beside its reads (10.2, Q-12).
@@ -2773,6 +2798,20 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
             "blueprint-writes.edit_comment",
             vec![("id", as_text(id.as_str())), ("body", as_text(body))],
         );
+        // The factory edits its own comments alone, as in tree: the
+        // handle is the factory's and knows the bot id, and the comment,
+        // read first on the read side, is the factory's. Else nothing is
+        // sent.
+        let bot = match self.writes.bot {
+            Some(bot) if self.writes.ours => bot,
+            _ => return Err(Outcome::Forbidden),
+        };
+        let read = self.reads.comments_by_id(std::slice::from_ref(id));
+        let read = read.into_iter().find(|(k, _)| k == id).map(|(_, c)| c);
+        own_comment(
+            read.unwrap_or(Err(Outcome::Unread(Unread::Inconsistent))),
+            bot,
+        )?;
         let id = id.as_str().to_string();
         let body = body.to_string();
         let markers = to::marker_edit(markers);
@@ -4057,9 +4096,67 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        cap, refuse_remote, remote_authority, remote_holds, secs, Outcome, Refusal, MARGIN,
-        POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
+        cap, own_comment, refuse_remote, remote_authority, remote_holds, secs, Outcome, Refusal,
+        MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
     };
+    use std::num::NonZeroU64;
+    use tehas_ports as p;
+
+    fn comment_by(author: Option<(p::AccountKind, &str)>) -> p::Got<p::Comment> {
+        let mut c = p::Comment::new(
+            p::CommentId::new("c1"),
+            p::At::new(0),
+            p::Revision::new("r1"),
+            p::WebLink::new("https://example.com/c1").unwrap(),
+        );
+        c.author = author.map(|(kind, id)| {
+            let mut a = p::Account::new(p::Realm::CodeHost, p::Login::new("tehas-bot"), kind);
+            a.id = Some(p::AccountId::new(id));
+            a
+        });
+        Ok(c)
+    }
+
+    const BOT: Option<NonZeroU64> = NonZeroU64::new(42);
+
+    #[test]
+    fn its_own_comment_is_the_factorys_with_the_bot_id() {
+        let bot = BOT.unwrap();
+        let own = comment_by(Some((p::AccountKind::Ours, "42")));
+        assert_eq!(own_comment(own, bot), Ok(()));
+    }
+
+    #[test]
+    fn a_comment_with_no_author_is_not_its_own() {
+        let bot = BOT.unwrap();
+        assert_eq!(own_comment(comment_by(None), bot), Err(Outcome::Forbidden));
+    }
+
+    #[test]
+    fn a_comment_of_another_author_is_not_its_own() {
+        let bot = BOT.unwrap();
+        for (kind, id) in [
+            (p::AccountKind::Bot, "42"),
+            (p::AccountKind::Bot, "43"),
+            (p::AccountKind::Person, "42"),
+            (p::AccountKind::Unknown, "42"),
+            (p::AccountKind::Ours, "43"),
+        ] {
+            let other = comment_by(Some((kind, id)));
+            assert_eq!(
+                own_comment(other, bot),
+                Err(Outcome::Forbidden),
+                "{kind:?} {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_read_of_the_comment_is_its_own_outcome() {
+        let bot = BOT.unwrap();
+        let malformed = Outcome::Unread(p::Unread::Malformed);
+        assert_eq!(own_comment(Err(malformed.clone()), bot), Err(malformed));
+    }
 
     /// The values are written here, not read from the constants, so a
     /// change of a constant fails the law: spec 10.9 fixes the poll's

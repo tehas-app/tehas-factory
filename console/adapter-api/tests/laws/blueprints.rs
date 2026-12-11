@@ -9,10 +9,12 @@
 //! answers the request, and the shim sends it through the store's `http`
 //! and writes the answer into the caller's writer.
 
+use std::sync::Arc;
+
 use crate::probe::{self, Lie};
 use tehas_adapter_api::bindings::tehas::adapter::http::{Error as HttpError, Rule};
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
-use tehas_ports::fake::{FakeSite, World, FACTORY, OPERATOR};
+use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, World, FACTORY, OPERATOR};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -960,4 +962,142 @@ fn a_blueprints_comments_are_held_to_the_depths_window() {
             .map(drop),
         Err(Outcome::Unread(Unread::Cut))
     );
+}
+
+/// What an edit of a comment reaches the adapter with: the fake behind a
+/// `Faulty` that counts the calls the probe hands it, a read of the
+/// comments by id answering `read` where given, each handle's bot id
+/// `bot`.
+fn edit_rig(w: &World, read: Option<Fault>, bot: Option<u64>) -> (Arc<Faulty<FakeSite>>, Adapter) {
+    let mut site = Faulty::new(FakeSite::new(w));
+    if let Some(fault) = read {
+        site = site.on(Op::Blueprints(BlueprintsOp::CommentsById), fault);
+    }
+    let site = Arc::new(site);
+    let gives = probe::HostGives {
+        bot: Arc::new(bot.and_then(std::num::NonZeroU64::new)),
+        ..probe::HostGives::new(Arc::new(SameItem))
+    };
+    let adapter = probe::made_linked(
+        Arc::clone(&site),
+        Lie::None,
+        Arc::default(),
+        probe::MEMORY,
+        probe::Kind::Forward,
+        gives,
+    )
+    .expect("the probe answers the world");
+    (site, adapter)
+}
+
+/// A blueprint with a comment by each of the factory, a person and
+/// another bot, and the id of the one whose body is `body`.
+fn commented(w: &World) -> (World, impl Fn(&str) -> CommentId) {
+    let no = first_blueprint(w);
+    let w = w
+        .clone()
+        .with_account("helper", AccountKind::Bot, Standing::Write)
+        .blueprint(no, |b| {
+            b.title("a plan")
+                .comment(FACTORY, "the factory's")
+                .comment("alice", "a person's")
+                .comment("helper", "another bot's")
+        });
+    let all = FakeSite::new(&w)
+        .blueprints(&full(), C)
+        .unwrap()
+        .comments(bp(no), b(10))
+        .unwrap()
+        .into_items();
+    let id = move |body: &str| all.iter().find(|c| c.body == body).unwrap().id.clone();
+    (w, id)
+}
+
+const EDITS: Op = Op::Blueprints(BlueprintsOp::EditComment);
+
+/// An edit of comment `id` at the revision the handle reads, or at one
+/// that reads nothing where it reads none.
+fn edit(h: &mut (dyn BlueprintWrites + Send), id: &CommentId) -> Got<WebLink> {
+    let none = MarkerEdit {
+        set: vec![],
+        drop: vec![],
+    };
+    let since = h.comments_by_id(std::slice::from_ref(id))[0]
+        .1
+        .as_ref()
+        .map_or(Revision::new("r"), |c| c.revision.clone());
+    h.edit_comment(id, "edited", &none, &since)
+}
+
+const FACTORY_BOT: Option<u64> = Some(tehas_ports::fake::FACTORY_ID);
+
+#[test]
+fn edit_comment_of_another_author_is_forbidden_and_sends_nothing() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let (site, adapter) = edit_rig(&w, None, FACTORY_BOT);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        for body in ["a person's", "another bot's"] {
+            assert_eq!(
+                edit(h.as_mut(), &id(body)),
+                Err(Outcome::Forbidden),
+                "{body}"
+            );
+        }
+        assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
+    }
+}
+
+#[test]
+fn edit_comment_whose_author_is_not_read_sends_nothing() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let (site, adapter) = edit_rig(&w, Some(Fault::Timeout), FACTORY_BOT);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        let got = edit(h.as_mut(), &id("the factory's"));
+        assert!(
+            matches!(got, Err(Outcome::Unavailable { .. })),
+            "the read's own failure: {got:?}"
+        );
+        assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
+    }
+}
+
+#[test]
+fn edit_comment_of_a_handle_not_the_factorys_is_forbidden() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let (site, adapter) = edit_rig(&w, None, FACTORY_BOT);
+        let mut h = adapter.blueprint_writes(&Actor::Operator, C).unwrap();
+        assert_eq!(
+            edit(h.as_mut(), &id("the factory's")),
+            Err(Outcome::Forbidden)
+        );
+        assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
+    }
+}
+
+#[test]
+fn edit_comment_with_no_bot_id_is_forbidden() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let (site, adapter) = edit_rig(&w, None, None);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        assert_eq!(
+            edit(h.as_mut(), &id("the factory's")),
+            Err(Outcome::Forbidden)
+        );
+        assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
+    }
+}
+
+#[test]
+fn edit_comment_of_its_own_comment_is_sent_once() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let (site, adapter) = edit_rig(&w, None, FACTORY_BOT);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        assert!(edit(h.as_mut(), &id("the factory's")).is_ok());
+        assert_eq!(site.calls(EDITS), 1, "one edit reached the adapter");
+    }
 }
