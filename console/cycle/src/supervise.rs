@@ -390,6 +390,7 @@ fn said(e: &Outcome) -> String {
 /// port's write handle in `writes` where the operator's adapter serves it,
 /// else by `gh` on `repo`'s issue `key`. Three tries while the fault is the
 /// site's. Not found says the label is off already, which is what this wants.
+/// Err says how many tries and why.
 fn attention_off(
     served: bool,
     writes: &mut dyn Writes,
@@ -398,16 +399,19 @@ fn attention_off(
     gh: &str,
     wait: Duration,
 ) -> Result<(), String> {
+    let tries = |why| format!("3 tries, the last: {why}");
     if !served {
-        return clear_attention(gh, repo, key, wait).map(|_| ());
+        return clear_attention(gh, repo, key, wait)
+            .map(|_| ())
+            .map_err(tries);
     }
     let off = Write::Unmark {
         ticket: TicketKey::Number(key),
         mark: Mark::State(State::NeedsPerson),
     };
-    match tried(wait, &mut || writes.send(&off, &NoBlobs))? {
+    match tried(wait, &mut || writes.send(&off, &NoBlobs)).map_err(tries)? {
         Ok(_) | Err(Outcome::NotFound) => Ok(()),
-        Err(e) => Err(said(&e)),
+        Err(e) => Err(format!("one try, the site refused it: {}", said(&e))),
     }
 }
 
@@ -662,7 +666,7 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         let off = attention_off(g.served, &mut *h.writes, key, &repo, "gh", retry_wait());
         if let Err(why) = off {
             log(&format!(
-                "WARN: #{n}: needs-human-attention could not be taken off before its restart (3 tries, the last: {why})"
+                "WARN: #{n}: needs-human-attention could not be taken off before its restart ({why})"
             ));
         }
     }
@@ -799,6 +803,38 @@ mod tests {
         let asked = fs::read_to_string(&log).unwrap();
         for word in ["api -X DELETE", "acme/widget", ATTENTION] {
             assert!(asked.contains(word), "{word}: {asked}");
+        }
+    }
+
+    /// A served unmark the site refuses is one try, said as that, and never
+    /// falls back to gh; a fault of the site is tried three times.
+    #[test]
+    fn a_served_unmark_the_port_refuses_is_one_try_and_runs_no_gh() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Refusal, Scope, Site};
+        let d = TestDir::new("supervise-unmark-refused");
+        let log = d.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let gh = gh.to_string_lossy().into_owned();
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("cycle"));
+        let needs = Mark::State(State::NeedsPerson);
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.mark(needs.clone()));
+        let refused = Fault::Refused(Refusal::Unsupported);
+        for (fault, tries) in [(refused, 1), (Fault::Server { applied: false }, 3)] {
+            let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), fault);
+            let mut writer = tehas_ports::Writer {
+                tickets: site.ticket_writes(&by, c).unwrap(),
+                blueprints: site.blueprint_writes(&by, c).unwrap(),
+                code_host: site.code_host_writes(&by, c).unwrap(),
+            };
+            let key = NonZeroU64::new(7).unwrap();
+            let off = attention_off(true, &mut writer, key, "acme/widget", &gh, Duration::ZERO);
+            let why = off.expect_err("the mark stays");
+            assert_eq!(site.requests(), tries, "{fault:?}");
+            assert_eq!(why.starts_with("3 tries"), tries == 3, "{why}");
+            assert!(!log.exists(), "{fault:?}: gh ran");
         }
     }
 
