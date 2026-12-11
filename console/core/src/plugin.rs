@@ -49,6 +49,18 @@ fn shown(text: &str, plain: bool) -> String {
     quoted(text, Keep::Head)
 }
 
+/// A JSON value, given as its text, as a refusal shows it: a string
+/// quoted, cut and escaped, anything else as JSON, quoted and cut too when
+/// it is long or does not print.
+fn json_shown(json: String) -> String {
+    use serde_json::Value;
+    match serde_json::from_str::<Value>(&json) {
+        Ok(Value::String(s)) => shown(&s, false),
+        Ok(Value::Number(_) | Value::Bool(_) | Value::Null) => shown(&json, true),
+        _ => shown(&json, false),
+    }
+}
+
 /// A key of a file's shape: an ASCII letter, then ASCII letters, digits,
 /// `_` and `-`. A refusal shows such a key bare, known or not.
 fn is_key(s: &str) -> bool {
@@ -71,7 +83,7 @@ enum Keep {
     Tail,
     /// From a little before the byte offset given, where a fault lies:
     /// at most [`LEAD_MAX`] printed characters, so the fault and the text
-    /// after it always show.
+    /// after it always show. A text that fits whole shows whole.
     Near(usize),
 }
 
@@ -95,6 +107,9 @@ fn cut(text: &str, keep: Keep) -> String {
             String::from(if over { "…" } else { "" }) + &pieces.concat()
         }
         Keep::Near(at) => {
+            if !fit(text.chars(), SHOWN_MAX).1 {
+                return cut(text, Keep::Head);
+            }
             let mut from = at;
             let mut lead = 0;
             for (i, c) in text[..at].char_indices().rev() {

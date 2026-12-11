@@ -204,11 +204,9 @@ fn fits(v: &Value, s: &Value, path: &str) -> Result<(), String> {
         return Err(format!("{at}: expected {}", admits.join(" or ")));
     }
     if s.get("const").is_some_and(|c| c != v) {
-        let c = &s["const"];
-        let plain = c.is_number() || c.is_boolean() || c.is_null();
         return Err(format!(
             "{at}: expected {}",
-            super::shown(&c.to_string(), plain)
+            super::json_shown(s["const"].to_string())
         ));
     }
     if let Some(Value::Array(words)) = s.get("enum") {
@@ -518,6 +516,17 @@ mod tests {
         for (args, why) in cases {
             assert_eq!(check(&args, &s), Err(why.to_string()), "{args}");
         }
+    }
+
+    /// A string const shows once quoted, as the manifest shows a JSON value.
+    #[test]
+    fn a_string_const_is_shown_once_quoted() {
+        let mut s = every_keyword();
+        s["properties"]["v"]["const"] = json!("abc");
+        assert_eq!(
+            check(&json!({"q": "x", "v": "abd"}), &s),
+            Err("\"v\": expected \"abc\"".to_string())
+        );
     }
 
     #[test]

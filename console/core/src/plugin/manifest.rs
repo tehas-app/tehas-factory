@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_key, is_name, params, shown};
+use super::{is_action_id, is_key, is_name, json_shown, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -389,17 +389,6 @@ struct Refusals(Vec<String>);
 impl Refusals {
     fn say(&mut self, why: impl Into<String>) {
         self.0.push(why.into());
-    }
-}
-
-/// A JSON value, given as its text, as a refusal shows it: a string
-/// quoted, cut and escaped, anything else as JSON, quoted and cut too when
-/// it is long or does not print.
-fn json_shown(json: String) -> String {
-    match serde_json::from_str::<Value>(&json) {
-        Ok(Value::String(s)) => shown(&s, false),
-        Ok(Value::Number(_) | Value::Bool(_) | Value::Null) => shown(&json, true),
-        _ => shown(&json, false),
     }
 }
 

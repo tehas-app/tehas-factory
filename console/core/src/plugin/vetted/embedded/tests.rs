@@ -1198,6 +1198,14 @@ fn a_malformed_index_line_shows_where_its_fault_lies() {
     assert!(why.chars().count() < 200, "{} characters", why.len());
 }
 
+/// A line that fits the cut whole shows whole, wherever its fault lies.
+#[test]
+fn a_short_malformed_line_shows_whole() {
+    let line = format!("{}z", &sha256_hex(b"x")[..40]);
+    let why = malformed(&line);
+    assert!(why.contains(&format!("\"{line}\"")), "{why:?}");
+}
+
 #[test]
 fn a_malformed_index_line_prints_no_control_or_format_character() {
     for line in [
