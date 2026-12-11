@@ -3598,3 +3598,584 @@ fn a_large_list_merges_and_checks_in_n_log_n() {
     assert!(merge.as_secs() < 20, "{ROWS} rows took {merge:?}");
     assert!(grants.as_secs() < 5, "{GRANTS} grants took {grants:?}");
 }
+
+// ---- the model law: R1 to R7 as plain data, against the code ----
+
+const M_PLUGINS: [&str; 2] = ["aa", "bb"];
+/// Two repositories and a case variant of the first.
+const M_REPOS: [&str; 3] = ["tehas-app/one", "tehas-app/two", "Tehas-App/One"];
+/// Each repository folded: the variant is the first.
+const M_FOLD: [usize; 3] = [0, 1, 0];
+const M_VERSIONS: [&str; 3] = ["1.2.0", "1.2.1", "1.3.0"];
+const M_PARTS: [(u32, u32, u32); 3] = [(1, 2, 0), (1, 2, 1), (1, 3, 0)];
+const M_COMMITS: [&str; 3] = [
+    "1111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222",
+    "3333333333333333333333333333333333333333",
+];
+const M_GRANTS: [&[&str]; 2] = [&["view"], &["view", "menu"]];
+
+/// One row of the domain: a repository, version, commit and grant set by
+/// index, and whether the row is revoked.
+#[derive(Clone, Copy, Debug)]
+struct MRow {
+    repo: usize,
+    version: usize,
+    commit: usize,
+    grants: usize,
+    revoked: bool,
+}
+
+/// Every row of the domain: 108.
+fn m_rows() -> Vec<MRow> {
+    let mut rows = Vec::new();
+    for repo in 0..3 {
+        for version in 0..3 {
+            for commit in 0..3 {
+                for grants in 0..2 {
+                    for revoked in [false, true] {
+                        rows.push(MRow {
+                            repo,
+                            version,
+                            commit,
+                            grants,
+                            revoked,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+fn m_strings(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+/// What was seen of one repository's version (R1, R2).
+#[derive(Clone, Copy, Default)]
+struct MTag {
+    seen: [bool; 3],
+    /// The version's commit for good; none when the first list that saw
+    /// the version bound it to two commits.
+    bound: Option<usize>,
+    present: bool,
+}
+
+/// The rules R1 to R7 written plainly, from the module doc, not from the
+/// code.
+#[derive(Clone, Copy, Default)]
+struct Model {
+    /// By folded repository and version (R1, R2).
+    tags: [[MTag; 3]; 2],
+    /// Each plugin's repository as first seen (R3).
+    homes: [Option<usize>; 2],
+    /// The grants each binding was taken with, by plugin, folded
+    /// repository, version and commit (R4).
+    taken: [[[[Option<usize>; 3]; 3]; 2]; 2],
+    /// The revoked commits, by folded repository (R9).
+    revoked: [[bool; 3]; 2],
+}
+
+impl Model {
+    /// What release_check must answer for plugin `p`'s entry `row`.
+    fn check(&self, p: usize, row: MRow) -> Result<(), ReleaseRefusal> {
+        let (rf, v, c) = (M_FOLD[row.repo], row.version, row.commit);
+        let repo = M_REPOS[row.repo].to_string();
+        let version = M_VERSIONS[v].to_string();
+        // R2: the version's commit for good, or none at all after a split.
+        let tag = self.tags[rf][v];
+        if tag.present {
+            let was = match tag.bound {
+                Some(b) => (b != c).then_some(b),
+                None => (0..3).find(|&o| tag.seen[o] && o != c),
+            };
+            if let Some(was) = was {
+                return Err(ReleaseRefusal::MovedTag {
+                    repo,
+                    version,
+                    was: M_COMMITS[was].to_string(),
+                    now: M_COMMITS[c].to_string(),
+                });
+            }
+        }
+        // R3: the plugin's first repository.
+        if let Some(home) = self.homes[p] {
+            if M_FOLD[home] != rf {
+                return Err(ReleaseRefusal::RepoDiffers {
+                    plugin: M_PLUGINS[p].to_string(),
+                    was: M_REPOS[home].to_string(),
+                    now: repo,
+                });
+            }
+        }
+        let asks = M_GRANTS[row.grants];
+        // R5: the same binding asks no more than it was taken with.
+        if let Some(g) = self.taken[p][rf][v][c] {
+            let more: Vec<String> = m_strings(asks)
+                .into_iter()
+                .filter(|a| !M_GRANTS[g].contains(&a.as_str()))
+                .collect();
+            if !more.is_empty() {
+                return Err(ReleaseRefusal::BindingGrew {
+                    repo,
+                    version,
+                    commit: M_COMMITS[c].to_string(),
+                    grants: more,
+                });
+            }
+        }
+        // R6: a grant some taken lower release of the plugin on the line
+        // asked, unless the line has none below.
+        let (major, minor, patch) = M_PARTS[v];
+        let mut union: Vec<&str> = Vec::new();
+        let mut prior: Option<usize> = None;
+        for taken in self.taken[p] {
+            for (v2, commits) in taken.iter().enumerate() {
+                let (a, b, q) = M_PARTS[v2];
+                if (a, b) != (major, minor) || q >= patch {
+                    continue;
+                }
+                for g in commits.iter().flatten() {
+                    union.extend(M_GRANTS[*g]);
+                    if prior.is_none_or(|old| M_PARTS[old].2 < q) {
+                        prior = Some(v2);
+                    }
+                }
+            }
+        }
+        if let Some(prior) = prior {
+            let more: Vec<String> = m_strings(asks)
+                .into_iter()
+                .filter(|a| !union.contains(&a.as_str()))
+                .collect();
+            if !more.is_empty() {
+                return Err(ReleaseRefusal::GrantNeedsMinor {
+                    repo,
+                    version,
+                    prior: M_VERSIONS[prior].to_string(),
+                    grants: more,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The model after a list whose row of plugin p is `list[p]`.
+    fn step(&mut self, list: &[Option<MRow>; 2]) {
+        let rows: Vec<(usize, MRow)> = (0..2).filter_map(|p| list[p].map(|r| (p, r))).collect();
+        for (_, r) in &rows {
+            if r.revoked {
+                self.revoked[M_FOLD[r.repo]][r.commit] = true;
+            }
+        }
+        // R2: the commits a list gives a version it is the first to see.
+        let mut fresh = [[[false; 3]; 3]; 2];
+        for (_, r) in &rows {
+            if !self.tags[M_FOLD[r.repo]][r.version].present {
+                fresh[M_FOLD[r.repo]][r.version][r.commit] = true;
+            }
+        }
+        for (rf, versions) in fresh.iter().enumerate() {
+            for (v, commits) in versions.iter().enumerate() {
+                let named: Vec<usize> = (0..3).filter(|&c| commits[c]).collect();
+                if !named.is_empty() {
+                    self.tags[rf][v] = MTag {
+                        seen: *commits,
+                        bound: (named.len() == 1).then_some(named[0]),
+                        present: true,
+                    };
+                }
+            }
+        }
+        // R1 and R3: every row is seen.
+        for (p, r) in &rows {
+            self.tags[M_FOLD[r.repo]][r.version].seen[r.commit] = true;
+            self.homes[*p].get_or_insert(r.repo);
+        }
+        // R4: taken when vetted, not revoked and passing at this list.
+        let passing: Vec<bool> = rows
+            .iter()
+            .map(|(p, r)| self.check(*p, *r).is_ok())
+            .collect();
+        for ((p, r), ok) in rows.iter().zip(passing) {
+            let slot = &mut self.taken[*p][M_FOLD[r.repo]][r.version][r.commit];
+            if ok && !r.revoked && !self.revoked[M_FOLD[r.repo]][r.commit] && slot.is_none() {
+                *slot = Some(r.grants);
+            }
+        }
+    }
+
+    /// What which_entry must answer for plugin p of the list just merged,
+    /// every grant given and every world supported (R10).
+    fn which(&self, list: &[Option<MRow>; 2], p: usize) -> Result<String, HoldReason> {
+        let Some(r) = list[p] else {
+            return Err(HoldReason::NoEntry);
+        };
+        if r.revoked || self.revoked[M_FOLD[r.repo]][r.commit] {
+            return Err(HoldReason::AllRevoked);
+        }
+        self.check(p, r).map_err(HoldReason::Release)?;
+        Ok(M_COMMITS[r.commit].to_string())
+    }
+}
+
+/// The parsed pieces the walk reuses: each row as plugin p's list row,
+/// and each list of at most one row, built once.
+struct MDomain {
+    rows: Vec<MRow>,
+    plugins: [Vec<Plugin>; 2],
+    singles: BTreeMap<usize, VettedList>,
+}
+
+impl MDomain {
+    fn new() -> MDomain {
+        let rows = m_rows();
+        let plugin = |p: usize, r: &MRow| {
+            let state = if r.revoked {
+                Word::Revoked
+            } else {
+                Word::Vetted
+            };
+            Plugin {
+                name: M_PLUGINS[p].to_string(),
+                about: None,
+                repo: None,
+                asks: Vec::new(),
+                model: false,
+                needs: Needs {
+                    tehas: "2.1".to_string(),
+                },
+                state,
+                vetted: Some(Entry {
+                    repo: M_REPOS[r.repo].to_string(),
+                    commit: M_COMMITS[r.commit].to_string(),
+                    version: M_VERSIONS[r.version].to_string(),
+                    dist_sha256: HASH.to_string(),
+                    manifest_sha256: HASH.to_string(),
+                    routes_sha256: None,
+                    vendor: BTreeMap::new(),
+                    wasm: BTreeMap::new(),
+                    origins: None,
+                    grants: m_strings(M_GRANTS[r.grants]),
+                    policy: plugin_world(),
+                    tests: "passed".to_string(),
+                    blessed: false,
+                    state,
+                    at: "2026-12-01T00:00:00Z".to_string(),
+                    by: "vet.yml".to_string(),
+                    refusal: r.revoked.then(|| "withdrawn".to_string()),
+                }),
+            }
+        };
+        let plugins = [0, 1].map(|p| rows.iter().map(|r| plugin(p, r)).collect());
+        let mut d = MDomain {
+            rows,
+            plugins,
+            singles: BTreeMap::new(),
+        };
+        let singles: BTreeMap<usize, VettedList> = (0..d.lists())
+            .filter(|&i| d.list(i).iter().flatten().count() <= 1)
+            .map(|i| (i, d.vetted_list(d.list(i), false)))
+            .collect();
+        d.singles = singles;
+        d
+    }
+
+    /// The list of list number `n`: each plugin absent or one of the rows.
+    fn list(&self, n: usize) -> [Option<usize>; 2] {
+        let k = self.rows.len() + 1;
+        [n / k, n % k].map(|i| i.checked_sub(1))
+    }
+
+    /// The number of the list whose rows are `list`.
+    fn number(&self, list: [Option<usize>; 2]) -> usize {
+        let k = self.rows.len() + 1;
+        list[0].map_or(0, |i| i + 1) * k + list[1].map_or(0, |i| i + 1)
+    }
+
+    fn lists(&self) -> usize {
+        (self.rows.len() + 1) * (self.rows.len() + 1)
+    }
+
+    /// The list's rows in plugin order, or the other way round.
+    fn vetted_list(&self, list: [Option<usize>; 2], reversed: bool) -> VettedList {
+        let mut plugins: Vec<Plugin> = (0..2)
+            .filter_map(|p| list[p].map(|i| self.plugins[p][i].clone()))
+            .collect();
+        if reversed {
+            plugins.reverse();
+        }
+        VettedList {
+            api: 1,
+            about: None,
+            serial: 1,
+            expires: "2026-12-31T00:00:00Z".to_string(),
+            plugins,
+        }
+    }
+
+    fn mrows(&self, list: [Option<usize>; 2]) -> [Option<MRow>; 2] {
+        list.map(|i| i.map(|i| self.rows[i]))
+    }
+}
+
+/// The code's answers after the list `list` was merged into `record`, and
+/// the model's, compared; the record after it returned.
+fn m_node(
+    d: &MDomain,
+    record: &AcceptedRecord,
+    model: &Model,
+    list: [Option<usize>; 2],
+    trail: &dyn Fn() -> String,
+) -> (AcceptedRecord, Model) {
+    let rows = d.mrows(list);
+    let built;
+    let vetted = match d.singles.get(&d.number(list)) {
+        Some(v) => v,
+        None => {
+            built = d.vetted_list(list, false);
+            &built
+        }
+    };
+    let entry = |p: usize| vetted.plugins.iter().find(|x| x.name == M_PLUGINS[p]);
+    // Every row of the list against the memory before it.
+    for p in 0..2 {
+        if let (Some(r), Some(pl)) = (rows[p], entry(p)) {
+            let e = pl.vetted.as_ref().expect("an entry");
+            let got = release_check(record, M_PLUGINS[p], e);
+            assert_eq!(
+                got,
+                model.check(p, r),
+                "before, {}: {}",
+                M_PLUGINS[p],
+                trail()
+            );
+        }
+    }
+    let after = record.merged(vetted, "d", now());
+    // R7: the other order gives the same record.
+    if rows.iter().all(Option::is_some) {
+        let other = record.merged(&d.vetted_list(list, true), "d", now());
+        assert_eq!(after, other, "row order: {}", trail());
+    }
+    let mut next = *model;
+    next.step(&rows);
+    for p in 0..2 {
+        if let (Some(r), Some(pl)) = (rows[p], entry(p)) {
+            let e = pl.vetted.as_ref().expect("an entry");
+            let got = release_check(&after, M_PLUGINS[p], e);
+            assert_eq!(
+                got,
+                next.check(p, r),
+                "after, {}: {}",
+                M_PLUGINS[p],
+                trail()
+            );
+        }
+        let given = m_strings(M_GRANTS[1]);
+        let got = which_entry(
+            &WhichCase {
+                list: vetted,
+                defaults: &defaults_none(),
+                plugin: M_PLUGINS[p],
+                blessed: false,
+                pins: &pins_empty(),
+                grants_given: &given,
+            },
+            &|repo: &str, commit: &str| after.is_revoked(repo, commit),
+            &supports_all,
+            &after,
+        )
+        .map(|r| r.commit);
+        assert_eq!(
+            got,
+            next.which(&rows, p),
+            "which, {}: {}",
+            M_PLUGINS[p],
+            trail()
+        );
+    }
+    // R4: the memory takes what the model takes, with its grants.
+    let index = |names: &[&str], s: &str| names.iter().position(|n| *n == s).expect("domain");
+    let mut taken = 0;
+    for r in &after.releases {
+        let (p, rf) = (
+            index(&M_PLUGINS, &r.plugin),
+            M_FOLD[index(&M_REPOS, &r.repo)],
+        );
+        let slot = next.taken[p][rf][index(&M_VERSIONS, &r.version)][index(&M_COMMITS, &r.commit)];
+        assert_eq!(r.taken, slot.is_some(), "taken {r:?}: {}", trail());
+        if let Some(g) = slot.filter(|_| r.taken) {
+            assert_eq!(
+                r.grants,
+                m_strings(M_GRANTS[g]),
+                "grants {r:?}: {}",
+                trail()
+            );
+            taken += 1;
+        }
+    }
+    let modelled = next
+        .taken
+        .iter()
+        .flatten()
+        .flatten()
+        .flatten()
+        .flatten()
+        .count();
+    assert_eq!(taken, modelled, "taken count: {}", trail());
+    (after, next)
+}
+
+/// Every entry of the domain against a memory: release_check as the model.
+fn m_every_entry(d: &MDomain, record: &AcceptedRecord, model: &Model, trail: &dyn Fn() -> String) {
+    for (i, r) in d.rows.iter().enumerate().filter(|(_, r)| !r.revoked) {
+        for p in 0..2 {
+            let e = d.plugins[p][i].vetted.as_ref().expect("an entry");
+            assert_eq!(
+                release_check(record, M_PLUGINS[p], e),
+                model.check(p, *r),
+                "every entry, {} {r:?}: {}",
+                M_PLUGINS[p],
+                trail()
+            );
+        }
+    }
+}
+
+/// A fixed generator for the sample: sequence `i` is the same on every
+/// run, whatever the number of threads.
+struct MRandom(u64);
+
+impl MRandom {
+    fn of(i: usize) -> MRandom {
+        MRandom(0x9e37_79b9_7f4a_7c15 ^ (i as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9) | 1)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// Stops the other threads of the walk once one has failed.
+struct MStop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for MStop<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Runs `work` on every number below `items`, spread over threads; one
+/// failing stops the others.
+fn m_spread(items: usize, work: &(dyn Fn(usize) + Sync)) {
+    let threads = std::thread::available_parallelism().map_or(4, |t| t.get().min(16));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for t in 0..threads {
+            let stop = &stop;
+            s.spawn(move || {
+                let _stop = MStop(stop);
+                for i in (t..items).step_by(threads) {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    work(i);
+                }
+            });
+        }
+    });
+}
+
+/// The model law, over the domain of `MDomain`: two plugins; two
+/// repositories and a case variant of the first; versions 1.2.0, 1.2.1
+/// and 1.3.0; three commits; two grant sets; rows vetted or revoked. A
+/// list holds each plugin's row or not: 108 rows a plugin, 11881 lists.
+/// After each list of a sequence, release_check of every row of the list
+/// answers as the model before the merge and after it, which_entry of
+/// each plugin answers as the model, the memory takes what the model
+/// takes, and the other row order gives the same record (R1 to R7, R10).
+///
+/// Exhaustive: every list, with every entry of the domain checked against
+/// the memory it makes; every sequence of up to three lists of at most one
+/// row each; every pair of lists one of which has at most one row. A fixed
+/// seeded sample of 200000 sequences of three lists of up to two rows,
+/// every entry checked against the memory after the second. Every pair of
+/// two-row lists, 136 million, is past the time a debug build has.
+#[test]
+fn the_release_memory_is_the_model() {
+    let d = MDomain::new();
+    let n = d.lists();
+    let singles: Vec<usize> = (0..n)
+        .filter(|&i| d.list(i).iter().flatten().count() <= 1)
+        .collect();
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    let mut times = Vec::new();
+    let started = std::time::Instant::now();
+    m_spread(n, &|a| {
+        let la = d.list(a);
+        let trail = || show(&[la]);
+        let (r, m) = m_node(&d, &empty, &model, la, &trail);
+        m_every_entry(&d, &r, &m, &trail);
+    });
+    times.push(("every list", n, started.elapsed()));
+    let started = std::time::Instant::now();
+    m_spread(singles.len(), &|a| {
+        let la = d.list(singles[a]);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &|| show(&[la]));
+        for &b in &singles {
+            let lb = d.list(b);
+            let (r2, m2) = m_node(&d, &r1, &m1, lb, &|| show(&[la, lb]));
+            for &c in &singles {
+                let lc = d.list(c);
+                m_node(&d, &r2, &m2, lc, &|| show(&[la, lb, lc]));
+            }
+        }
+    });
+    let k = singles.len();
+    times.push(("one-row triples", k * k * k, started.elapsed()));
+    let started = std::time::Instant::now();
+    m_spread(n, &|a| {
+        let la = d.list(a);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &|| show(&[la]));
+        for &b in &singles {
+            let lb = d.list(b);
+            m_node(&d, &r1, &m1, lb, &|| show(&[la, lb]));
+        }
+    });
+    m_spread(k, &|a| {
+        let la = d.list(singles[a]);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &|| show(&[la]));
+        for b in 0..n {
+            let lb = d.list(b);
+            m_node(&d, &r1, &m1, lb, &|| show(&[la, lb]));
+        }
+    });
+    times.push(("pairs with a one-row list", 2 * n * k, started.elapsed()));
+    const SAMPLE: usize = 200_000;
+    let started = std::time::Instant::now();
+    m_spread(SAMPLE, &|i| {
+        let mut random = MRandom::of(i);
+        let ls = [0; 3].map(|_| d.list(random.below(n)));
+        let trail = || show(&ls);
+        let (r1, m1) = m_node(&d, &empty, &model, ls[0], &trail);
+        let (r2, m2) = m_node(&d, &r1, &m1, ls[1], &trail);
+        m_every_entry(&d, &r2, &m2, &trail);
+        m_node(&d, &r2, &m2, ls[2], &trail);
+    });
+    times.push(("sampled triples", SAMPLE, started.elapsed()));
+    for (what, count, took) in times {
+        eprintln!("model law: {count} {what} in {took:?}");
+    }
+}

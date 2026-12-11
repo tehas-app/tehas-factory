@@ -1974,14 +1974,22 @@ pub fn which_entry(
     supports: &dyn Fn(&Policy) -> bool,
     accepted: &AcceptedRecord,
 ) -> Result<Running, HoldReason> {
-    let memory = Memory::of(&accepted.releases);
+    // Read only once an entry is judged: a plugin with none needs no
+    // memory.
+    let memory = std::cell::OnceCell::new();
     let list = case.list;
     let defaults = case.defaults;
     let plugin = case.plugin;
     let grants_given = case.grants_given;
     // An entry that is no release the host takes is no entry here: it
     // never runs, from the list, a pin or a default.
-    let refusal = |e: &Entry| release_refusal(&memory, plugin, e);
+    let refusal = |e: &Entry| {
+        release_refusal(
+            memory.get_or_init(|| Memory::of(&accepted.releases)),
+            plugin,
+            e,
+        )
+    };
     let gone = |e: &Entry| e.state == Word::Revoked || revoked(&e.repo, &e.commit);
     let newest = |entries: Vec<(&Entry, EntrySource)>| -> Option<(Entry, EntrySource)> {
         entries
