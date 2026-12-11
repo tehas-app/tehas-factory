@@ -7,7 +7,7 @@
 # pinned tree is installed too.
 #
 #   sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>]
-#                           [--move <id> <path>]
+#                           [--move <id> <path>] [<upstream options>]
 #                                     the user if missing, system packages,
 #                                     Docker on the systemd cgroup driver, the
 #                                     docker group and lingering for <user>,
@@ -15,6 +15,7 @@
 #                                     part as <user> in the same run, unless
 #                                     --root-only
 #   sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>]
+#                           [<upstream options>]
 #                                     the system users, directories, units and
 #                                     sudo rule that run plugins for the
 #                                     instance of <user>; --repo is the
@@ -22,6 +23,16 @@
 #                                     host's unit carries, kept from it when
 #                                     not given; --move first records that the
 #                                     instance <id> moved to <path>
+#     <upstream options>, each at most once, kept from the adapter host's
+#     unit when none is given, as --repo is:
+#       --upstream direct     the unit names no upstream
+#       --upstream <https url> --upstream-spki "<pin>[ <pin>]"
+#           --upstream-cert <abs path> --upstream-cert-key <abs path>
+#                             the instance's TEHAS_ADAPTER_UPSTREAM, its
+#                             _SPKI, _CERT and _CERT_KEY: the unit carries the
+#                             upstream and its pins and loads the two files,
+#                             root's in /etc/tehas/upstream/<user>/, as the
+#                             credentials upstream-cert and upstream-key
 #   sudo ./bootstrap.sh slice         the systemd slice the sandbox containers
 #                                     run in, its unit and the udev rule that
 #                                     reloads systemd when memory is added
@@ -58,8 +69,10 @@
 # them to be present.
 #
 # Exit: 0 done, or check found everything; 1 something failed or check found
-# a tool missing or at another version; 64 usage, or slice not run as root;
-# 78 user or check, and the instance's settings do not load.
+# a tool missing or at another version; 64 usage, an upstream option out of
+# its form or set, or slice not run as root; 78 user or check, and the
+# instance's settings do not load, or root or plugins, and a source of an
+# upstream credential is not a file of root's that root can read.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -84,7 +97,7 @@ supported() {
 # --- root ---------------------------------------------------------------------
 do_root() {
   local user=${1:-} only="" move=() repo=() rc
-  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>] [--move <id> <path>]"
+  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>] [--move <id> <path>] $up_usage"
   [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -92,12 +105,17 @@ do_root() {
       --root-only) only=$1; shift ;;
       --repo) [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
       --move) [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key)
+        if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi
+        shift 2 ;;
       *) echo "$usage" >&2; exit 64 ;;
     esac
   done
+  upstream_given
   [ "$(id -u)" = 0 ] || die "the root part must run as root: sudo ./bootstrap.sh root $user"
   [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
   supported
+  upstream_sources
   # The plugin part is checked whole before the first package is installed,
   # and again just before it is made, after the slice.
   [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
@@ -528,6 +546,115 @@ repo_shaped() {
   [[ $1 =~ ^$w/$w$ ]]
 }
 
+# The adapter host's upstream: its address, its pins and the sources of the
+# client certificate and its key, from the four options or kept from the
+# installed unit. An empty address is no upstream. up_opts lists the options
+# given. The forms and reasons are the settings rules upstream, spki-pins and
+# path (console/core/src/settings/rules.rs): bootstrap runs before any of
+# tehas is built, so it holds them itself. None of them admits a newline,
+# quote, backslash, $ or %, so a value is a unit line as it is.
+plug_up="" plug_up_spki="" plug_up_cert="" plug_up_key="" up_opts=""
+up_usage="[--upstream direct | --upstream <https url> --upstream-spki \"<pin>[ <pin>]\" --upstream-cert <path> --upstream-cert-key <path>]"
+up_why="expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address"
+
+upstream_shaped() { # <url>
+  local l=0123456789abcdefghijklmnopqrstuvwxyz host last
+  local w="[$l]([$l-]{0,61}[$l])?"
+  [[ $1 =~ ^https://([^:]*)(:([1-9][0-9]{0,4}))?$ ]] || return 1
+  host=${BASH_REMATCH[1]} last=${host##*.}
+  [ "${BASH_REMATCH[3]:-1}" -le 65535 ] && [ "${#host}" -le 253 ] && [[ $host =~ ^($w\.)*$w$ ]] &&
+    ! [[ $last =~ ^([0123456789]+|0x[0123456789abcdef]*)$ ]]
+}
+pins_shaped() { # <pins>
+  local h='[0123456789abcdef]{64}'
+  [[ $1 =~ ^($h)( ($h))?$ ]] && [ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[3]}" ]
+}
+cred_path_shaped() { # <path>
+  [[ $1 =~ ^(/[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-]+)+$ ]] && [[ $1 != *..* ]]
+}
+
+# Takes one of the four options; false when it was given before.
+upstream_opt() { # <option> <value>
+  case "$up_opts " in *" $1 "*) return 1 ;; esac
+  up_opts+=" $1"
+  case $1 in
+    --upstream) plug_up=$2 ;; --upstream-spki) plug_up_spki=$2 ;;
+    --upstream-cert) plug_up_cert=$2 ;; *) plug_up_key=$2 ;;
+  esac
+}
+
+up_stop() { echo "bootstrap: ${*:2}; nothing was changed" >&2; exit "$1"; }
+
+# The options given, held to their forms and to the set they make: direct
+# alone, or an address with its pins and both sources. Exits 64 otherwise.
+upstream_given() {
+  local o p
+  [ -n "$up_opts" ] || return 0
+  [[ "$up_opts " == *" --upstream "* ]] ||
+    up_stop 64 "--upstream-spki, --upstream-cert and --upstream-cert-key go with --upstream <https address>"
+  if [ "$plug_up" = direct ]; then
+    [ "$up_opts" = " --upstream" ] || up_stop 64 "--upstream direct takes out the upstream and takes no other upstream option"
+    plug_up=""
+    return 0
+  fi
+  upstream_shaped "$plug_up" || up_stop 64 "--upstream takes $(printf %q "$plug_up"): $up_why"
+  for o in --upstream-spki --upstream-cert --upstream-cert-key; do
+    [[ "$up_opts " == *" $o "* ]] || up_stop 64 "--upstream $plug_up needs --upstream-spki, --upstream-cert and --upstream-cert-key"
+  done
+  pins_shaped "$plug_up_spki" ||
+    up_stop 64 "--upstream-spki takes $(printf %q "$plug_up_spki"): expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space"
+  for o in --upstream-cert --upstream-cert-key; do
+    p=$plug_up_cert && [ "$o" = --upstream-cert ] || p=$plug_up_key
+    cred_path_shaped "$p" ||
+      up_stop 64 "$o takes an absolute path of ASCII letters, digits, dots, dashes and underscores, with no .. and no empty part: expected an absolute path, not $(printf %q "$p")"
+  done
+}
+
+# The sources of the credentials, as root and systemd's LoadCredential= read
+# them, links followed: each must end at a regular file root can read, and the
+# path, the file it ends at and every directory above either must be root's,
+# a directory or file written by no one else. Only the path is looked at;
+# nothing reads the files. Exits 78 naming the path and what failed.
+upstream_sources() {
+  local o p f t ou om
+  [ -n "$plug_up" ] || return 0
+  for o in --upstream-cert --upstream-cert-key; do
+    f=$plug_up_cert && [ "$o" = --upstream-cert ] || f=$plug_up_key
+    t=$(realpath -e -- "$f" 2>/dev/null) || up_stop 78 "$o $f is not there"
+    [ -f "$t" ] || up_stop 78 "$o $f is not a regular file"
+    [ -r "$t" ] || up_stop 78 "$o $f: root cannot read it"
+    while read -r p; do
+      read -r ou _ om <<<"$(owner_of "$p")"
+      [ "$ou" = 0 ] || up_stop 78 "$o $f: $p is not root's"
+      [ -L "$p" ] || (((8#$om & 8#022) == 0)) || up_stop 78 "$o $f: $p is writable by its group or others"
+    done < <(up_to_root "$f"; up_to_root "$t")
+  done
+}
+
+# The upstream the installed adapter host unit of <id> carries, for a run
+# that names none: no unit, no upstream. A unit is read only as the
+# repository is, and only its four upstream lines as plugin_unit_text renders
+# them, in order and each value in its form; otherwise the run stops.
+plugin_unit_upstream() { # <id>
+  local f lines=() fix
+  f=$(plugin_unit_path ad.service "$1")
+  fix="run sudo ./bootstrap.sh plugins <user> with --upstream and the instance's upstream settings, or --upstream direct; nothing was changed"
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ ! -f "$f" ] || ! root_only "$f"; then
+    die "$f is not a regular file of root's that no one else writes, so its upstream is not kept: $fix"
+  fi
+  mapfile -t lines < <(grep -E '^(Environment="?TEHAS_ADAPTER_UPSTREAM|LoadCredential=)' -- "$f")
+  [ "${#lines[@]}" != 0 ] || return 0
+  if ! { [ "${#lines[@]}" = 4 ] &&
+    [[ ${lines[0]} =~ ^Environment=TEHAS_ADAPTER_UPSTREAM=(.*)$ ]] && plug_up=${BASH_REMATCH[1]} &&
+    [[ ${lines[1]} =~ ^Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=(.*)\"$ ]] && plug_up_spki=${BASH_REMATCH[1]} &&
+    [[ ${lines[2]} =~ ^LoadCredential=upstream-cert:(.*)$ ]] && plug_up_cert=${BASH_REMATCH[1]} &&
+    [[ ${lines[3]} =~ ^LoadCredential=upstream-key:(.*)$ ]] && plug_up_key=${BASH_REMATCH[1]} &&
+    upstream_shaped "$plug_up" && pins_shaped "$plug_up_spki" && cred_path_shaped "$plug_up_cert" && cred_path_shaped "$plug_up_key"; }; then
+    die "$f does not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept: $fix"
+  fi
+}
+
 # Takes the repository --repo gives, refused before anything is read or
 # written when it is not owner/name.
 plugin_repo() { # <owner/name>
@@ -674,12 +801,18 @@ up_to_root() {
 # learns who its callers are. Its own unit takes the repository the same way.
 plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <owner/name>
   # ProtectHome= empties /home and /root; a home elsewhere gets a tmpfs of its own.
-  local tmpfs="/^@HOMETMPFS@\$/d"
+  local tmpfs="/^@HOMETMPFS@\$/d" up="/^@UPSTREAM@\$/d"
   case "$6" in '' | *[!0-9]*) die "not a login uid: $6; nothing was changed" ;; esac
   repo_shaped "$7" || die "not a repository of the shape owner/name: $(printf %q "$7"); nothing was changed"
   case "$5" in /home/* | /root | /root/*) ;; *) tmpfs="s|^@HOMETMPFS@\$|TemporaryFileSystem=$5:ro|" ;; esac
+  if [ -n "${plug_up:-}" ]; then
+    if ! { upstream_shaped "$plug_up" && pins_shaped "$plug_up_spki" && cred_path_shaped "$plug_up_cert" && cred_path_shaped "$plug_up_key"; }; then
+      die "an upstream value is out of its form; nothing was changed"
+    fi
+    up="s|^@UPSTREAM@\$|Environment=TEHAS_ADAPTER_UPSTREAM=$plug_up\\nEnvironment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$plug_up_spki\"\\nLoadCredential=upstream-cert:$plug_up_cert\\nLoadCredential=upstream-key:$plug_up_key|"
+  fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
-    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" "$1"
+    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" -e "$up" "$1"
 }
 
 plugin_rule_text() { # <id> <login> <instance>
@@ -987,6 +1120,8 @@ plugin_plan() { # <user>
   [ -n "$plug_repo" ] || plugin_unit_repo "$plug_id"
   [ -n "$plug_repo" ] ||
     die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
+  [ -n "$up_opts" ] || plugin_unit_upstream "$plug_id"
+  upstream_sources
 }
 
 # Runs the system manager on units of the instance plug_id, for three asks
@@ -1107,23 +1242,28 @@ plugin_apply() { # <user>
   echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
 }
 
-do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>]
+do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream options>]
   local user=${1:-} move=() repo=()
-  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>]"
+  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>] $up_usage"
   [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --repo) [ "$#" -ge 2 ] && [ "${#repo[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
       --move) [ "$#" -ge 3 ] && [ "${#move[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key)
+        if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi
+        shift 2 ;;
       *) echo "$usage" >&2; exit 64 ;;
     esac
   done
+  upstream_given
   [ "$(id -u)" = 0 ] || die "the plugins part must run as root: sudo ./bootstrap.sh plugins $user"
   [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
   [ -n "$(passwd_of "$user")" ] || die "no such user: $user"
   [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
   [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
+  upstream_sources
   plugin_plan "$user"
   plugin_apply "$user"
 }
