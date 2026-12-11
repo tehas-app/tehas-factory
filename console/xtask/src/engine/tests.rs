@@ -425,3 +425,135 @@ fn the_command_prints_the_name_and_refuses_with_1() {
     let missing = dir.path().join("none.txt");
     assert_eq!(check(&args(&missing)).map_err(|(c, _)| c), Err(1));
 }
+
+/// The engine release the operator trusts, by its component's sha256.
+const PIN: &str = include_str!("../../../../api/engine/pin");
+
+/// The pin's keys, each once, in this order.
+const PIN_KEYS: [&str; 4] = ["tag", "commit", "sha256", "wit_sha256"];
+
+/// The pin's values in the order of PIN_KEYS, or why the text is no pin.
+/// Comment lines (`#`) and empty lines may come anywhere.
+fn pin(text: &str) -> Result<Vec<&str>, String> {
+    let mut values = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or(format!("not a key line: {line:?}"))?;
+        let want = PIN_KEYS
+            .get(values.len())
+            .ok_or(format!("a line after the keys: {line:?}"))?;
+        if key != *want {
+            return Err(format!("{key:?} where {want:?} goes"));
+        }
+        let hex = |len: usize| {
+            value.len() == len
+                && value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        let good = match key {
+            "tag" => engine_tag(value),
+            "commit" => hex(40),
+            _ => hex(64),
+        };
+        if !good {
+            return Err(format!("{key} is malformed: {value:?}"));
+        }
+        values.push(value);
+    }
+    if values.len() < PIN_KEYS.len() {
+        return Err(format!("{} is missing", PIN_KEYS[values.len()]));
+    }
+    Ok(values)
+}
+
+/// `engine-componentize-js-X.Y.Z` with an optional `-N`, as engine.yml
+/// takes its tags.
+fn engine_tag(tag: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some(rest) = tag.strip_prefix("engine-componentize-js-") else {
+        return false;
+    };
+    let (version, rebuild) = rest.split_once('-').unwrap_or((rest, "0"));
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| number(p)) && number(rebuild)
+}
+
+#[test]
+fn the_pin_names_a_tag_a_commit_and_two_sha256s() {
+    let values = pin(PIN).unwrap();
+    assert_eq!(values.len(), 4);
+}
+
+#[test]
+fn the_engine_check_is_tested_on_the_pinned_engines_wit() {
+    let values = pin(PIN).unwrap();
+    let sum: String = sha2::Sha256::digest(BUILT.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(sum, values[3]);
+}
+
+#[test]
+fn a_pin_out_of_form_is_refused() {
+    let good = "# a comment\n\ntag=engine-componentize-js-0.23.0\ncommit=".to_string()
+        + &"a".repeat(40)
+        + "\nsha256="
+        + &"b".repeat(64)
+        + "\nwit_sha256="
+        + &"c".repeat(64)
+        + "\n";
+    assert!(pin(&good).is_ok());
+    assert!(pin(&good.replace("0.23.0", "0.23.0-2")).is_ok());
+    let line = |key: &str| {
+        good.lines()
+            .find(|l| l.starts_with(&format!("{key}=")))
+            .unwrap()
+            .to_string()
+    };
+    let cases = [
+        ("a missing key", good.replace(&(line("sha256") + "\n"), "")),
+        (
+            "a missing last key",
+            good.replace(&(line("wit_sha256") + "\n"), ""),
+        ),
+        ("a repeated key", good.clone() + &line("wit_sha256") + "\n"),
+        (
+            "keys out of order",
+            good.replace(&line("tag"), "@")
+                .replace(&line("commit"), &line("tag"))
+                .replace('@', &line("commit")),
+        ),
+        ("an unknown key", good.replace("commit=", "head=")),
+        (
+            "upper case hex",
+            good.replace(&"b".repeat(64), &"B".repeat(64)),
+        ),
+        (
+            "a short hash",
+            good.replace(&"a".repeat(40), &"a".repeat(39)),
+        ),
+        ("a malformed tag", good.replace("0.23.0", "0.23")),
+        ("a malformed rebuild", good.replace("0.23.0", "0.23.0-")),
+        ("another tool's tag", good.replace("componentize-js", "jco")),
+        (
+            "trailing spaces",
+            good.replace(&line("tag"), &(line("tag") + "  ")),
+        ),
+        ("a key with spaces", good.replace("commit=", "commit =")),
+        (
+            "a line that is no key",
+            good.replace("# a comment", "a comment"),
+        ),
+        ("a blank line of spaces", good.replace("\n\n", "\n \n")),
+    ];
+    for (case, text) in cases {
+        assert_ne!(text, good, "{case} does not change the pin");
+        assert!(pin(&text).is_err(), "{case} passed");
+    }
+}
