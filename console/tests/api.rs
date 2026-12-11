@@ -349,7 +349,10 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
         r#"{"lean":false,"plugins":false,"adapter":true,"adapter-upstream":true,"work-orders":false,"remote-runner":false,"adapter-egress":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
-    assert_eq!(raw(r#".features | index("adapter-egress")"#, &r.out), "null");
+    assert_eq!(
+        raw(r#".features | index("adapter-egress")"#, &r.out),
+        "null"
+    );
     // The shipped words close the list, in the registry's order; a release
     // holds plugins off.
     assert_eq!(
