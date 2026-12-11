@@ -1834,9 +1834,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         // status or step of the runner exists, so the park says which step
         // failed, as far as tehas work left word of it, and the driver.
         let stopped_how = if before_runner && f.rc == 78 {
-            let driver = approved_driver(f)
-                .map_or(f.driver_default, |(d, _)| d)
-                .word();
+            // An old row that names the driver that was keeps its word for
+            // the line, as history; the reader of starts knows it no more.
+            let driver = if row_names_classic(f) {
+                tehas_core::driver::CLASSIC_WORD
+            } else {
+                approved_driver(f)
+                    .map_or(f.driver_default, |(d, _)| d)
+                    .word()
+            };
             let what = refused.as_ref().map_or(
                 "a step of `tehas work` failed, and the run log on the host says which",
                 |r| r.short.as_str(),
@@ -1849,7 +1855,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             "Tehas cycle stopped {stopped}: {stopped_how}.{refused_said}{why}{handoff_said} {kept_said}; {log_where}.{killed}{open_pr}{foreign}"
         );
         let mut park_why = "";
-        let mut lead = String::new();
+        let lead = String::new();
         r.arm = "parked";
         if never_started {
             r.arm = "never-ran";
@@ -1890,26 +1896,16 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 // no lean refusal, so a Retry is not held for the label.
                 let said = refused.as_ref().map_or("", |r| r.said.as_str());
                 let verb = Driver::Lean.verb();
-                parked = format!("Tehas started no cycle: this start's driver is `lean`, and tehas gave `{verb}` what it never takes (runner exit {runner_rc}). This is a fault in tehas, not in the issue or the sandbox image. It does not run classic in its place, and nothing of it ran. {said} Update tehas to a release that fixes it, then retry; {log_where}.");
+                parked = format!("Tehas started no cycle: this start's driver is `lean`, and tehas gave `{verb}` what it never takes (runner exit {runner_rc}). This is a fault in tehas, not in the issue or the sandbox image, and nothing of it ran. {said} Update tehas to a release that fixes it, then retry; {log_where}.");
             } else if rc != 4 {
                 let lacks = refused
                     .as_ref()
                     .map_or("The log names what the image lacks.", |r| r.said.as_str());
-                // Under a lean default taking `tehas:lean` off changes nothing:
-                // `tehas:classic` is what runs classic.
-                let (how, step) = if f.driver_default == Driver::Lean {
-                    let classic = Driver::Classic.label();
-                    (
-                        format!("apply `{classic}`"),
-                        format!("apply `{classic}` to"),
-                    )
-                } else {
-                    let lean = Driver::Lean.label();
-                    (format!("take `{lean}` off"), format!("take `{lean}` off"))
-                };
-                parked = format!("Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit {runner_rc}). It does not run classic in its place, and nothing of it ran. {lacks} To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, {how}, then retry; {log_where}.");
+                // The image cannot run the one driver as this start asks:
+                // nothing else starts in its place, so the park asks for the
+                // image to be rebuilt and the start asked for again.
+                parked = format!("Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit {runner_rc}), and nothing of it ran. {lacks} Rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again; {log_where}.");
                 park_why = tehas_core::question::LEAN_REFUSED;
-                lead = format!("To run it on classic instead, {step} this issue, then reply with one of the choices.");
             } else if files_changed {
                 park_why = crate::gives::FILES_CHANGED;
             }
@@ -2140,6 +2136,19 @@ fn lean_start(f: &Facts) -> bool {
 /// default chose it rather than a label; None when it is not read. A row that
 /// names no driver is read lean, as `Driver::of_record` says: since 2.2 every
 /// start names its driver, so an unnamed row is an old one.
+/// Whether the row of the start this report speaks of names the driver that
+/// was. Only the history readers ask: the reader of starts refuses that word.
+fn row_names_classic(f: &Facts) -> bool {
+    f.approval.as_ref().is_ok_and(|a| {
+        a.get("current")
+            .filter(|c| c["used_by"] == f.attempt)
+            .and_then(|c| c.get("input"))
+            .and_then(|i| i.get("driver"))
+            .and_then(Value::as_str)
+            == Some(tehas_core::driver::CLASSIC_WORD)
+    })
+}
+
 fn approved_driver(f: &Facts) -> Option<(Driver, bool)> {
     let Ok(a) = &f.approval else {
         return None;

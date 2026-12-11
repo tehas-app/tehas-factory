@@ -691,7 +691,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     );
     // The driver of a retry is on its record, whichever rule starts it. Only an
     // issue that carries a label that chooses the driver costs a read.
-    let read = crate::decide::driver_labels(c.driver_default);
+    let read = crate::decide::driver_labels();
     let lean: Vec<u64> = q
         .open
         .iter()

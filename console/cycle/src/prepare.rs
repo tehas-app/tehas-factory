@@ -172,10 +172,10 @@ pub fn deadline(now: i64, limit: u64) -> Option<i64> {
 
 /// The flags of the runner. A refresh passes --continue-pr: the cycle checks out
 /// the issue's open pull request and pushes to the same branch. A restart passes
-/// --restart to classic only: work-lean takes no such flag and has no attention
-/// gate, and every cycle is a fresh clone, so a lean run never finds a state
-/// file to discard. The dispatcher takes needs-human-attention off a lean start
-/// itself; on classic the cycle takes it off before the runner starts.
+/// no --restart: work-lean takes no such flag and has no attention gate, and
+/// every cycle is a fresh clone, so a lean run never finds a state file to
+/// discard. The dispatcher takes needs-human-attention off a lean start itself.
+/// The never-takes check stays as the guard of a flag tehas should never pass.
 fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver) -> Vec<String> {
     let mut flags = vec![
         "--timeout".to_string(),
@@ -499,13 +499,8 @@ pub fn check(c: &Check) -> i32 {
         Err(_) => (String::new(), 127),
     };
     // No step starts after the deadline: the cycle parks with a handoff instead.
-    // Lean names the same two features its own way.
-    let lean = c.driver == Driver::Lean;
-    let (channel, by_deadline) = if lean {
-        ("leanHandoffHost", " leanDeadline")
-    } else {
-        ("handoffChannel", " cycleDeadline")
-    };
+    // The one driver names its two features its own way.
+    let (channel, by_deadline) = ("leanHandoffHost", " leanDeadline");
     let mut features = channel.to_string();
     let last = deadline(time::now(), limit);
     match last {
@@ -556,12 +551,9 @@ pub fn check(c: &Check) -> i32 {
         .and_then(|r| r.get("refresh_of"))
         .map(|of| json!({"pr": of.get("pr"), "head": of.get("head_sha")}))
         .unwrap_or(Value::Null);
-    // A lean refresh is refused below unless the image lists --continue-pr for
-    // work-lean. A lean restart passes no flag (run_flags).
+    // A refresh is refused below unless the image lists --continue-pr for
+    // work-lean. A restart passes no flag (run_flags).
     let flags = run_flags(limit, c.restart, refresh, c.driver);
-    if c.restart && !lean {
-        features.push_str(" restartClearsAttention");
-    }
     let verb = c.driver.verb();
     let mut names = String::new();
     for word in vars.iter().filter(|w| w.starts_with("PI_ENSEMBLE_")) {
@@ -600,12 +592,9 @@ pub fn check(c: &Check) -> i32 {
         eprintln!(
             "tehas work: {image} does not support what this cycle is given, not starting a cycle:"
         );
-        if lean {
-            // tehasbot cycle parks a start that never ran, and classic does not
-            // run in its place.
-            let _ = fs::File::create(&c.lean_note);
-            eprintln!("    (driver lean, {verb}; it does not run classic in its place)");
-        }
+        // tehasbot cycle parks a start that never ran.
+        let _ = fs::File::create(&c.lean_note);
+        eprintln!("    (driver lean, {verb})");
         let lacking = mark_never_taken(&lacking, c.driver);
         for line in lacking.lines() {
             match line.strip_prefix(NEVER_TAKEN) {
@@ -2019,11 +2008,6 @@ mod tests {
             note,
             "never-taken the flag --restart\nthe flag --continue-pr\nthe input A\n"
         );
-        // Classic takes a restart: a missing one is the image's.
-        assert_eq!(
-            mark_never_taken("the flag --restart\n", Driver::Classic),
-            "the flag --restart\n"
-        );
         let r = refused_said(&format!("caps-lacking\n{note}")).unwrap();
         assert!(r.fault);
         assert_eq!(r.short, "tehas passed a flag the driver never takes");
@@ -2070,7 +2054,7 @@ mod tests {
                 &[],
                 "cid",
                 &run_image(seen, tag),
-                Driver::Classic.verb(),
+                Driver::Lean.verb(),
             );
             let at = words.iter().position(|w| w == sandbox::RUNNER).unwrap();
             (words[at - 1].clone(), words)
@@ -2150,31 +2134,27 @@ mod tests {
     #[test]
     fn the_runner_is_given_whole_minutes_at_least_one() {
         assert_eq!(
-            run_flags(21600, false, false, Driver::Classic),
+            run_flags(21600, false, false, Driver::Lean),
             ["--timeout", "360", "--json"]
         );
-        assert_eq!(run_flags(1, false, false, Driver::Classic)[1], "1");
-        assert_eq!(run_flags(61, false, false, Driver::Classic)[1], "2");
+        assert_eq!(run_flags(1, false, false, Driver::Lean)[1], "1");
+        assert_eq!(run_flags(61, false, false, Driver::Lean)[1], "2");
         assert_eq!(
-            run_flags(60, true, true, Driver::Classic),
-            ["--timeout", "1", "--json", "--restart", "--continue-pr"]
+            run_flags(60, true, true, Driver::Lean),
+            ["--timeout", "1", "--json", "--continue-pr"]
         );
     }
 
     #[test]
-    fn a_lean_restart_passes_no_restart_flag() {
+    fn a_restart_passes_no_restart_flag() {
         // work-lean takes no --restart, and every cycle is a fresh clone, so a
         // lean run has no state file to discard.
         assert_eq!(
             run_flags(21600, true, false, Driver::Lean),
             ["--timeout", "360", "--json"]
         );
-        assert_eq!(
-            run_flags(21600, true, false, Driver::Classic),
-            ["--timeout", "360", "--json", "--restart"]
-        );
-        // A lean refresh still asks for --continue-pr, which the image's
-        // answer then takes or refuses.
+        // A refresh still asks for --continue-pr, which the image's answer
+        // then takes or refuses.
         assert_eq!(
             run_flags(60, true, true, Driver::Lean),
             ["--timeout", "1", "--json", "--continue-pr"]

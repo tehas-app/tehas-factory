@@ -132,8 +132,8 @@ Rules, in order:
      slice's room hold a refresh; the cap of rule 3 does not: its pull request
      is open already, and the start takes tehas:awaiting-merge off, and
      tehas:question off too. A refresh of a handed-off issue is a restart:
-     tehas cycle passes --restart, which takes needs-human-attention off, and
-     the refresh's own end labels the issue.
+     the cycle takes needs-human-attention off before its runner, and the
+     refresh's own end labels the issue.
   5. A reply on a planning question runs the next turn of that session: the
      number of an option names it, other words are the answer as they are.
      The millwright's marked reply counts only when no
@@ -162,8 +162,8 @@ Rules, in order:
      while GitHub says the number is an open issue: a closed issue and a pull
      request start nothing, whatever label they carry. Nothing else the issue
      carries holds it back: tehas's labels of an earlier outcome go with
-     the start. needs-human-attention stays: the cycle passes --restart,
-     and pi-rukas takes it off. Every start takes tehas:ready off, so a label that is there was
+     the start. needs-human-attention is no bar either: the start that
+     answers it takes it off, the cycle before its runner. Every start takes tehas:ready off, so a label that is there was
      applied after the last start. An issue that an open pull request
      closes is work already done: the poll takes
      tehas:ready off and says so once on the issue, and the wait line names

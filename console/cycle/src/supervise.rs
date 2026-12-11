@@ -96,8 +96,7 @@ pub fn number(read: &Got<Blueprint>, item: impl FnOnce() -> Got<Item>) -> Number
 const ATTENTION: &str = "needs-human-attention";
 
 /// An issue a handoff left with needs-human-attention starts again only on a
-/// person's answer: --restart tells the runner so, and the cycle takes the
-/// label off before the runner starts.
+/// person's answer: the cycle takes the label off before the runner starts.
 fn wants_restart(marks: &[Mark]) -> bool {
     marks.contains(&Mark::State(State::NeedsPerson))
 }

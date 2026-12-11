@@ -1,6 +1,8 @@
 //! The driver a cycle runs. One type for `tehas work --driver`, `TEHAS_DRIVER`,
-//! the `driver` of an approval record, the labels that choose a driver for one
-//! issue and the runner's verb, so these cannot drift apart.
+//! the `driver` of an approval record, the label that chooses a driver for one
+//! issue and the runner's verb, so these cannot drift apart. Lean has been
+//! the only driver since 2.2; the old driver keeps its name in the rules file,
+//! the contract and the labels as an inert word, refused wherever it is read.
 
 use serde_json::Value;
 
@@ -8,24 +10,33 @@ use serde_json::Value;
 /// person's label. A label's choice writes no `driver_by`.
 pub const BY_DEFAULT: &str = "default";
 
+/// The word of the driver that was, kept through 2.x as an inert name in the
+/// rules file and the usage. A `TEHAS_DRIVER` line, a `--driver` flag or a
+/// record that names it is refused with the 2.2 line: it names no driver.
+pub const CLASSIC_WORD: &str = "classic";
+
+/// The label that carried that word, kept as an inert name through 2.x: the
+/// poll reads it only to refuse it, so that `tehas labels` leaves it alone and
+/// a live issue carrying it says why nothing starts.
+pub const CLASSIC_LABEL: &str = "tehas:classic";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
-    Classic,
     Lean,
 }
 
 impl Driver {
-    pub const ALL: [Driver; 2] = [Driver::Classic, Driver::Lean];
+    pub const ALL: [Driver; 1] = [Driver::Lean];
 
     /// The word of `--driver`, `TEHAS_DRIVER` and a record's `driver`.
     pub const fn word(self) -> &'static str {
         match self {
-            Driver::Classic => "classic",
             Driver::Lean => "lean",
         }
     }
 
-    /// The driver a word names, exactly as [`Driver::word`] spells it.
+    /// The driver a word names, exactly as [`Driver::word`] spells it. The
+    /// inert [`CLASSIC_WORD`] names none.
     pub fn named(word: &str) -> Option<Driver> {
         Driver::ALL.into_iter().find(|d| d.word() == word)
     }
@@ -33,7 +44,6 @@ impl Driver {
     /// The runner's verb.
     pub const fn verb(self) -> &'static str {
         match self {
-            Driver::Classic => "work-classic",
             Driver::Lean => "work-lean",
         }
     }
@@ -41,7 +51,6 @@ impl Driver {
     /// The label that chooses this driver for one issue.
     pub const fn label(self) -> &'static str {
         match self {
-            Driver::Classic => "tehas:classic",
             Driver::Lean => "tehas:lean",
         }
     }
@@ -50,7 +59,6 @@ impl Driver {
     /// of the runner. Tehas passing one is a fault of tehas, not of the image.
     pub const fn never_takes(self) -> &'static [&'static str] {
         match self {
-            Driver::Classic => &[],
             Driver::Lean => &["--restart"],
         }
     }
@@ -68,9 +76,9 @@ impl Driver {
     /// lean, and so is a record that is no object. Lean is the only driver,
     /// and every 2.2 start writes its driver: a record that names none is an
     /// old one, and old records run lean now. None for one this tehas does
-    /// not know, which never runs as classic. `classic` names Classic
-    /// through 2.x as an inert word, kept for the classic start a person can
-    /// still ask for.
+    /// not know, and for the inert [`CLASSIC_WORD`] too: a record that names
+    /// the old driver runs nothing, and the reader of the record refuses it
+    /// with the 2.2 line.
     pub fn of_record(record: &Value) -> Option<Driver> {
         match record.get("driver") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => Some(Driver::Lean),
@@ -92,7 +100,9 @@ mod tests {
             assert_eq!(Driver::named(d.word()), Some(d));
         }
         assert_eq!(Driver::named("lean"), Some(Driver::Lean));
-        assert_eq!(Driver::named("classic"), Some(Driver::Classic));
+        // The old driver's word is inert: it names nothing, and a reader of
+        // a setting or a record refuses the line that carries it.
+        assert_eq!(Driver::named(CLASSIC_WORD), None);
         for bad in ["Lean", "", " lean", "work-lean", "both"] {
             assert_eq!(Driver::named(bad), None, "{bad}");
         }
@@ -100,16 +110,13 @@ mod tests {
 
     #[test]
     fn a_driver_is_a_verb_of_the_runner_and_a_label() {
-        assert_eq!(Driver::Classic.verb(), "work-classic");
         assert_eq!(Driver::Lean.verb(), "work-lean");
-        assert_eq!(Driver::Classic.label(), "tehas:classic");
         assert_eq!(Driver::Lean.label(), "tehas:lean");
     }
 
     #[test]
-    fn lean_never_takes_a_restart_and_classic_takes_every_flag() {
+    fn the_driver_never_takes_a_restart() {
         assert_eq!(Driver::Lean.never_takes(), &["--restart"]);
-        assert!(Driver::Classic.never_takes().is_empty());
     }
 
     #[test]
@@ -122,15 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn a_record_with_no_driver_is_lean_and_an_unknown_one_is_none() {
+    fn a_record_with_no_driver_is_lean_and_an_old_or_unknown_one_is_none() {
         assert_eq!(
             Driver::of_record(&json!({"driver": "lean"})),
             Some(Driver::Lean)
         );
-        assert_eq!(
-            Driver::of_record(&json!({"driver": "classic"})),
-            Some(Driver::Classic)
-        );
+        // The old driver's word is inert: a record that names it runs
+        // nothing, and the reader of the record refuses it with the 2.2 line.
+        assert_eq!(Driver::of_record(&json!({"driver": CLASSIC_WORD})), None);
         // A record that names none is one from before 2.2 wrote drivers:
         // it runs lean now, the owner's ruling for 2.2.
         for no in [

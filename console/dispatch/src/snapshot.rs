@@ -941,6 +941,10 @@ pub struct Approval {
     pub used_by: Option<u64>,
     /// [`Driver::of_record`] of it.
     pub driver: Option<Driver>,
+    /// Its `driver` word is the old driver's, which `of_record` reads as no
+    /// driver: the reader of the record refuses such a start with the 2.2
+    /// line rather than call it unknown.
+    pub names_classic: bool,
     /// The host's default chose its driver, not a label.
     pub driver_by_default: bool,
     pub rests_on: RestsOn,
@@ -997,6 +1001,8 @@ impl Approval {
             proof: s(v, "proof"),
             used_by: v.get("used_by").and_then(Value::as_u64),
             driver: Driver::of_record(v),
+            names_classic: v.get("driver").and_then(Value::as_str)
+                == Some(tehas_core::driver::CLASSIC_WORD),
             driver_by_default: v["driver_by"] == BY_DEFAULT,
             rests_on: match v.get("rests_on") {
                 None => RestsOn::Absent,

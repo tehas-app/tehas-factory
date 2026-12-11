@@ -66,7 +66,7 @@ pub struct Settings {
     /// The `lean` feature is on: since 2.2 it is, unless the settings say
     /// `TEHAS_LEAN=off`, which [`Settings::refused`] stops before the poll
     /// reads GitHub. A start that would run lean with it off starts nothing;
-    /// classic never runs in its place.
+    /// no other driver runs in its place.
     pub lean: bool,
 }
 
@@ -153,17 +153,19 @@ impl Settings {
             );
         }
         let driver = v.get("TEHAS_DRIVER").and_then(Value::as_str).unwrap_or("");
-        if !driver.is_empty() && Driver::named(driver).is_none() {
-            return Some("TEHAS_DRIVER is not valid: expected classic or lean".into());
-        }
-        // Classic keeps its name in the rules file as an inert word, and a
-        // line that asks for it is refused the way the core load refuses it,
-        // so a host cannot reach classic through the poll's own settings.
-        if driver == Driver::Classic.word() {
+        // The old driver keeps its name in the rules file as an inert word,
+        // and a line that asks for it is refused the way the core load
+        // refuses it, so a host cannot reach it through the poll's own
+        // settings. The check comes before the word list: the name is valid
+        // in the rules, and refused as an ask.
+        if driver == tehas_core::driver::CLASSIC_WORD {
             return Some(
                 "TEHAS_DRIVER is classic and lean has been the only driver since 2.2: take the line out or set it to lean"
                     .into(),
             );
+        }
+        if !driver.is_empty() && Driver::named(driver).is_none() {
+            return Some("TEHAS_DRIVER is not valid: expected classic or lean".into());
         }
         // Lean is the only driver since 2.2: the switch has no off state, and
         // the load refuses a line of `off`; a run with no load before it must

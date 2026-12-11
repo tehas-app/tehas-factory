@@ -423,7 +423,8 @@ impl Facts {
     /// driver, so both are read. The `view` shape is that of `approval-view`,
     /// `{at, how, driver}`, which a reader of the published approval holds
     /// instead. A row that is there and names no driver is lean; one that
-    /// names `classic` is classic. An answer that holds no such row, or the
+    /// names the old driver, or a word this tehas does not know, is no lean
+    /// start. An answer that holds no such row, or the
     /// word of the store's failure, is no record: the cycle keeps none rather
     /// than guessing at one.
     pub(crate) fn approved_lean(&self) -> bool {

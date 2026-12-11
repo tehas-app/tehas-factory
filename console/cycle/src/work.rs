@@ -2,8 +2,8 @@
 //! sandbox image, to its end.
 //!
 //! The container's command is pi-rukas's one-shot runner, `pi-rukas-headless
-//! work-classic <issue> --timeout <minutes> --json`, or `work-lean` in place of
-//! `work-classic` when the start's driver is lean: the approval's, or --driver by hand. It writes one JSON result to its
+//! work-lean <issue> --timeout <minutes> --json`, the verb of the one driver.
+//! It writes one JSON result to its
 //! standard output and NDJSON progress to its error stream, and exits with a
 //! status of its own. Nothing is read from the cycle's tree: the outcome is the
 //! result, which this command writes to state/cycles/<issue>.result.json.
@@ -13,13 +13,11 @@
 //! speaks the contract versions read here (exit codes 1, result schema 5, stable
 //! NDJSON 1), takes the flags passed, lists every PI_ENSEMBLE_* variable the
 //! container is given as an input a host may set, and has the features this
-//! command relies on: the host handoff channel, the cycle deadline when one is
-//! given and, with --restart, a restart that clears needs-human-attention. On
-//! lean the flags are the work-lean verb's, the features leanHandoffHost and
-//! leanDeadline, workLeanResultSchema is 5 and pi-rukas is at
-//! rukas::LEAN_FLOOR or later; an image without them leaves
-//! state/cycles/<issue>.lean-refused and never runs classic in lean's place.
-//! A lean restart passes no --restart: work-lean takes none, and every cycle is
+//! command relies on: the flags are the work-lean verb's, the features
+//! leanHandoffHost and leanDeadline, workLeanResultSchema is 5 and pi-rukas is
+//! at rukas::LEAN_FLOOR or later; an image without them leaves
+//! state/cycles/<issue>.lean-refused, as there is no other driver.
+//! A restart passes no --restart: work-lean takes none, and every cycle is
 //! a fresh clone with no lean state to discard.
 //! A refresh, a start whose approval record has how "refresh", passes
 //! --continue-pr (pi-rukas#1468): the cycle checks out the issue's open pull
@@ -102,7 +100,8 @@
 //!                lean nor classic; no cycle was started.
 //!             78 the instance settings are invalid, the state store is not
 //!                installed, tehas.slice is not usable on this host, the
-//!                approval names a driver this tehas does not know, the driver
+//!                approval names the old driver or a driver this tehas does
+//!                not know, the driver
 //!                is lean (by hand or by the approval) and the lean feature is
 //!                not on, the image
 //!                does not support what the cycle is given (on driver lean

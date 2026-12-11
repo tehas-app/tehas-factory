@@ -72,7 +72,8 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 /// approval. Each list is a JSON array and `refresh_of` an object or null;
 /// the readers check the entries. `driver` names the word of a start's
 /// driver: since 2.2 every start writes one, and a row that names none is
-/// from before it existed, which readers take as lean. `driver_by` is written
+/// from before it existed, which readers take as lean. The old driver's word
+/// is still accepted here and refused by the reader of starts. `driver_by` is written
 /// only when it is `BY_DEFAULT`: the host's default chose lean, and no label
 /// did.
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
@@ -343,9 +344,13 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
         } else if key == "refresh_of" {
             value.is_object() || value.is_null()
         } else if key == "driver" {
-            value
-                .as_str()
-                .is_some_and(|s| tehas_core::driver::Driver::named(s).is_some())
+            // The old driver's word stays accepted as an inert name: the
+            // store keeps the rows an upgrade brings, and the reader of
+            // starts is what refuses a record that names it.
+            value.as_str().is_some_and(|s| {
+                tehas_core::driver::Driver::named(s).is_some()
+                    || s == tehas_core::driver::CLASSIC_WORD
+            })
         } else if key == ATTENTION {
             value == &Value::Bool(true)
         } else if key == "driver_by" {

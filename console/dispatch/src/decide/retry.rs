@@ -6,7 +6,7 @@ use super::clean::{iso, RUNNING};
 use super::known::Known;
 use super::{
     has, or_unknown, Action, Choice, End, LabelChange, Poll, RefreshOf, RetryTick, Room, Spend,
-    Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN,
+    Start, StartExtra, Step, ATTENTION, CLASSIC,
 };
 use crate::answer::{self, Overlay};
 use crate::questions::{self, Answer, Asked};
@@ -18,7 +18,6 @@ use crate::text;
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
-use tehas_core::driver::Driver;
 
 pub(super) const ISSUE_MAX: u64 = 9_999_999_999;
 pub(super) const TIME_MAX: u64 = 99_999_999_999;
@@ -493,12 +492,8 @@ impl Poll<'_> {
             // of the label, which starts nothing; with it off the tick just
             // stays.
             let lean_refused = q.reason.as_deref() == Some(tehas_core::question::LEAN_REFUSED);
-            if lean_refused && (self.c.driver_default == Driver::Lean) && !has(&have, CLASSIC) {
+            if lean_refused && !has(&have, CLASSIC) {
                 self.log(format!("wait #{n}: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"));
-                continue;
-            }
-            if lean_refused && !(self.c.driver_default == Driver::Lean) && has(&have, LEAN) {
-                self.log(format!("wait #{n}: a retry was answered on the park of a lean start this tehas cannot run; take {LEAN} off first, and the answer then starts it on classic"));
                 continue;
             }
             if !self.work_ok(n)? || !self.epic_ok(n, "tehas:ready", &have) {
@@ -545,7 +540,7 @@ impl Poll<'_> {
                     tehas_core::credit::Credit::Credited(_)
                 )
             };
-            let follows = !held && !(lean_refused && (self.c.driver_default == Driver::Lean));
+            let follows = !held && !lean_refused;
             let driver = match self.driver(n, &have, follows)? {
                 Choice::Wait => continue,
                 Choice::Stranger(s) => {

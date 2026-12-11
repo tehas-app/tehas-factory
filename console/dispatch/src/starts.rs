@@ -69,6 +69,8 @@ pub fn code_of(text: &str) -> &'static str {
         ("block for the lean driver to read", code::SPEC),
         ("the lean driver", code::DRIVER),
         ("asks for the classic driver", code::DRIVER),
+        ("the approval on record names driver", code::DRIVER),
+        ("names a driver this tehas does not know", code::DRIVER),
         ("tehas does not guess the driver", code::DRIVER),
         ("TEHAS_DRIVER=lean", code::DRIVER),
         ("attachment", code::ATTACHMENT),
@@ -114,14 +116,25 @@ mod tests {
                 code::SPEC,
             ),
             (
-                "skip #8: it carries both tehas:lean and tehas:classic; tehas does not guess the driver, so nothing starts until one comes off",
+                "skip #8: it carries both tehas:lean and tehas:classic; tehas:classic has been refused since 2.2, so nothing starts until it comes off",
                 code::DRIVER,
             ),
             (
                 &format!(
                     "skip #8: {} asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off",
-                    tehas_core::driver::Driver::Classic.label()
+                    tehas_core::driver::CLASSIC_LABEL
                 ),
+                code::DRIVER,
+            ),
+            (
+                &format!(
+                    "skip #8: the approval on record names driver {classic}, which has been refused since 2.2; nothing starts until the approval is raised again",
+                    classic = tehas_core::driver::CLASSIC_WORD
+                ),
+                code::DRIVER,
+            ),
+            (
+                "skip #8: the approval on record names a driver this tehas does not know; nothing starts until the approval is raised again",
                 code::DRIVER,
             ),
             ("skip #8: something a later rule says", code::OTHER),

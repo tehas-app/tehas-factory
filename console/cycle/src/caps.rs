@@ -596,8 +596,10 @@ mod tests {
             unsupported(&old, "work-lean", "--timeout 360 --json", "", "leanDeadline").unwrap(),
             "the feature workLeanResultSchema 5\nthe flag --timeout\nthe flag --json\nthe feature leanDeadline\n"
         );
+        // The reader keeps the floor for the lean verb alone: an answer's
+        // other verbs are read as they are listed.
         assert_eq!(
-            unsupported(&old, Driver::Classic.verb(), "--timeout 360 --json", "", "").unwrap(),
+            unsupported(&old, "work-classic", "--timeout 360 --json", "", "").unwrap(),
             ""
         );
     }

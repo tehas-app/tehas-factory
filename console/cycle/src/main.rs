@@ -754,7 +754,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
                 let word = it.next().unwrap_or_else(|| wrong(args));
                 // The word stays in the usage as an inert name, and asking
                 // for it at the flag is what the operator sees.
-                if *word == Driver::Classic.word() {
+                if *word == tehas_core::driver::CLASSIC_WORD {
                     eprintln!(
                         "tehas work: --driver is classic and lean has been the only driver since 2.2: take --driver out or pass --driver lean"
                     );

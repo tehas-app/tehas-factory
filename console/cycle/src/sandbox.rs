@@ -347,7 +347,7 @@ pub fn table() -> String {
             env: &none,
             hosts: &none,
             image,
-            verb: Driver::Classic.verb(),
+            verb: Driver::Lean.verb(),
             issue: 1,
             flags: &none,
         }),

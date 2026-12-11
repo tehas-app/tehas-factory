@@ -251,8 +251,8 @@ pub fn retry_of(label: &str) -> Option<bool> {
     }
 }
 /// The reason on record of a park over a lean start tehas work refused: a
-/// retry of it waits while the issue carries `tehas:lean`, or under
-/// `TEHAS_DRIVER=lean` until it carries `tehas:classic`.
+/// retry of it starts nothing, as the same start would be refused again and
+/// lean has been the only driver since 2.2.
 pub const LEAN_REFUSED: &str = "lean-refused";
 
 /// The `sig` of a park marker: the hash of the park's fields as the state

@@ -45,7 +45,10 @@ mod tests {
             "a record: the millwright left it to a person",
         ),
         ("tehas:lean", "a choice of driver, not a state of work"),
-        ("tehas:classic", "a choice of driver, not a state of work"),
+        (
+            "tehas:classic",
+            "an inert name since 2.2: it starts nothing, and the poll reads it only to refuse it",
+        ),
         ("tehas:blocked", "the label this list decides the force of"),
         ("epic", "a kind of issue, not a state of work"),
         (

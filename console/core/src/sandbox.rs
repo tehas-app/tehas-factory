@@ -629,7 +629,7 @@ pub struct CycleRun<'a> {
     pub env: &'a [String],
     pub hosts: &'a [String],
     pub image: &'a str,
-    /// The runner's verb: `work-classic`, or `work-lean` for driver lean.
+    /// The runner's verb: `work-lean`, the verb of the one driver.
     pub verb: &'a str,
     pub issue: u64,
     pub flags: &'a [String],
