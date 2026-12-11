@@ -23,7 +23,9 @@ use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbou
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
-use tehas_adapter_api::http::wire::{Cause, Fault, Incoming, Keys, Outgoing, Stamp, Wire};
+use tehas_adapter_api::http::wire::{
+    dns_name, Cause, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
+};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
@@ -829,8 +831,9 @@ fn a_timeout_end_names_no_cause_of_its_own() {
 
 /// The names core resolves an address under keep the labels of a host
 /// name: none empty, none past 63 bytes, none beginning or ending with a
-/// hyphen, 253 bytes at most, and a last label that is not all digits,
-/// so an address is no name. A single label is a name.
+/// hyphen, 253 bytes at most, and a last label that is not all digits
+/// nor `0x` and hex digits only, so an address is no name. A single
+/// label is a name.
 #[test]
 fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
     let rig = Rig::start();
@@ -853,6 +856,10 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
         long_name.as_str(),
         "1.2.3.4",
         "192.0.2.1",
+        "0x7f000001",
+        "1.2.3.0x4",
+        "192.0.2.0xfe",
+        "0x",
     ] {
         let mut conn = rig.connect(Socket::Dispatch);
         let got = try_open(
@@ -875,5 +882,19 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
             vec![("resolved", names(&[(name, &["192.0.2.1"])]))],
         );
         assert!(opened(&end), "{name}: {end:?}");
+    }
+}
+
+/// A last label the URL host parser reads as a number of four is no
+/// name: all digits, or `0x` and hex digits only, none included, as
+/// `0x7f000001` is 127.0.0.1 and `0x` alone is 0.0.0.0. A label that
+/// only starts so, or only looks so, stays a name.
+#[test]
+fn a_last_label_of_hex_after_0x_is_no_name() {
+    for name in ["0x7f000001", "1.2.3.0x4", "192.0.2.0xfe", "0x", "a.0xff"] {
+        assert!(!dns_name(name), "{name} is no name");
+    }
+    for name in ["0xg", "x0", "a.0xz", "ox7f", "0x7f.example"] {
+        assert!(dns_name(name), "{name} is a name");
     }
 }
