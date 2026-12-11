@@ -2570,7 +2570,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | --- | --- |
 | 0 | Done |
 | 1 | A check or a step failed, a product check among them |
-| 64 | An unknown option, or app or upstream options that do not go together |
+| 64 | An unknown option, or app or upstream options that do not go together, or an upstream option given twice or with an empty value |
 | 78 | A setting is missing, malformed or differs without `--force`, a step stopped on its settings (78 from `install.sh`), or there is no console and no checkout to build one |
 
 ### tehas update

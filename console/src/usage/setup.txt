@@ -32,13 +32,14 @@ Asks for what it is not given, when there is a terminal to ask on:
                              double quoted to TEHAS_ADAPTER_UPSTREAM_SPKI
   --upstream-cert <path>     the absolute path of the client certificate,
   --upstream-cert-key <path>  and of its key, as root keeps them for the
-                             adapter host's unit. The two files are
-                             checked as paths only and never opened.
-                             Written to TEHAS_ADAPTER_UPSTREAM_CERT and
-                             TEHAS_ADAPTER_UPSTREAM_CERT_KEY. An address
-                             takes all three and direct takes none; an
-                             option without --upstream or given twice is
-                             exit 64, a value out of its form exit 78
+                              adapter host's unit. The two files are
+                              checked as paths only and never opened.
+                              Written to TEHAS_ADAPTER_UPSTREAM_CERT and
+                              TEHAS_ADAPTER_UPSTREAM_CERT_KEY. An address
+                              takes all three and direct takes none; an
+                              option without --upstream, given twice, or
+                              given with an empty value is exit 64, a value
+                              out of its form exit 78
   --control-issue <n>        ignored: setup makes no control issue; the flag
                              goes in 3.0
   --no-build                 leave out the sandbox image and the gates
@@ -93,8 +94,9 @@ Usage:
 Exit: 0 done; 1 a check or a step failed (78 when the step stopped on its
 settings); 64 an unknown option, --app-id or --app-key-file alone or with
 --new-app, --app-client-id or --app-secret-file alone or with --new-app, or
---app-owner or --app-name without it, or an upstream option without the
-others (--upstream direct with any); 78 a setting is missing,
+--app-owner or --app-name without it, an upstream option without the others,
+any of the other three with --upstream direct, or one given twice or with an
+empty value (--upstream direct alone is allowed); 78 a setting is missing,
 malformed, or differs from the one there without --force, a pasted address
 without this run's state, a key with no app ID (or an app ID with no key) for
 --new-app, a git config file git could not open, or there is
