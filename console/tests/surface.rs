@@ -369,6 +369,65 @@ fn every_public_name_is_in_the_baseline() {
     assert!(new.is_empty(), "{}", append_message(&new));
 }
 
+/// The api files say what the registry says of each feature's stage: a
+/// shipped feature's word is in api/features.txt, its key is required in
+/// `flags`, and its flag and settings are lines of the baselines; a
+/// building feature has none of those, and its rows are marked building.
+#[test]
+fn the_api_files_agree_with_the_registry_on_each_features_stage() {
+    let words: Vec<String> = rows(&read("api/features.txt"))
+        .map(str::to_string)
+        .collect();
+    let schema: Value = serde_json::from_str(&read("api/api.schema.json")).expect("api.schema");
+    let required: Vec<&str> = schema["properties"]["flags"]["required"]
+        .as_array()
+        .expect("flags.required")
+        .iter()
+        .map(|n| n.as_str().expect("required"))
+        .collect();
+    let listed: BTreeSet<String> = baseline().into_iter().collect();
+    let rules: Value =
+        serde_json::from_str(&read("api/settings-rules.json")).expect("settings-rules");
+    let marked = |name: &str| {
+        ["settings", "host"]
+            .iter()
+            .flat_map(|k| rules[k].as_array().expect(k))
+            .any(|row| row["name"] == name && row["building"] == Value::Bool(true))
+    };
+    let mut wrong = Vec::new();
+    for f in FEATURES {
+        let shipped = f.stage == Stage::Shipped;
+        let names = std::iter::once(f.setting).chain(f.settings.iter().copied());
+        let mut says = vec![
+            (
+                "api/features.txt".to_string(),
+                words.iter().any(|w| w == f.name),
+            ),
+            ("flags.required".to_string(), required.contains(&f.name)),
+            (
+                "the field in a baseline".to_string(),
+                listed.contains(&format!("field api.flags.{}", f.name)),
+            ),
+        ];
+        for name in names {
+            says.push((
+                format!("setting {name} in a baseline"),
+                listed.contains(&format!("setting {name}")),
+            ));
+            if !shipped {
+                says.push((format!("{name} marked building"), !marked(name)));
+            }
+        }
+        for (what, has) in says {
+            if has != shipped {
+                let stage = if shipped { "shipped" } else { "building" };
+                wrong.push(format!("{} ({stage}): {what} says otherwise", f.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// What the gate says of public names no baseline lists.
 fn append_message(new: &[String]) -> String {
     format!(
