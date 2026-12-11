@@ -755,6 +755,106 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - `tehas plugin check`, `tehas plugin review` and `tehas update` refuse an adapter whose route of kind `graphql` names an operation its `dist/operations.json` does not hold, or holds as another type, a query when the route leaves its type out (#4569).
 - They also refuse an adapter whose `dist/operations.json` names an operation twice, or whose `dist/routes.json` gives a port method or an intent field twice, or declares a variable twice in one route. Before, a repeated name was read one way or the other without a word (#4569).
 - The mask of the console and the other programs now hides every secret value of its settings, however large or many. A value is matched as the mask reads the text, without invisible format characters. When it cannot, it hides the whole text, and the MCP server refuses to start rather than leave a value out.
+- The vetted list of our own plugins has its shape, still being built: `api/vetted-list.schema.json` and the signers file's `api/plugins-signers.schema.json` ship from 2.1.0-beta.3, both frozen at 2.1 and only added to after it. A vetted entry names its `version` beside its `commit`. The list's reader holds the release rules of tehas-app/tehas-factory#4145: it remembers every release it has seen vetted, refused ones too, and refuses a tag moved to another commit, a plugin from another repository, a release asking more than it did and a new grant without a minor bump, and it approves a pin only when the entry's version is the manifest's at the pin. The signers file names a repository by its numeric repository id only, and the blessed list `api/plugins-blessed` does too, digits with no leading zero; a node id is refused. Nothing fetches, stores or applies a vetted list yet (tehas-app/tehas-factory#3302).
+- `<tehas-plugin-view>` answers a view's `ready` with the host's context first: the factory it shows (or none), the view's id, the theme, the locale, the channel's version and the version the frame was loaded from. It carries nothing of the person. The page gives the first four in the attributes `part`, `view`, `theme` and `locale`. A `part` outside its grammar loads no view (#4620).
+- `<tehas-plugin-view>` relays a view's `request` and `subscribe` through the relay the page sets on it, and returns `response`, `event` and `end` to the view. It makes no network call of its own. A request is answered with `response`, or with `end` when there is none to give: `no-relay` when the page set no relay, `failed` when the relay failed, or the relay's own word, such as `reload`; a call the element refuses gets `error`. A well formed call may be up to 16 MiB, counts toward the view's rate but not its load limit, and a stream's events count toward neither. The element holds at most 8 calls in flight for each relay across its loads, and 4 open streams a load. It and the request and subscribe schemas refuse a path that holds, before the query, `//`; `%2E`, `%2F`, `%5C` or `%25`; `%3B` or `%3F` right after a dot or dot dot segment; `%C0` or `%C1`; or U+FF0E, U+FF0F, U+FF3C, U+2215, U+2024, U+2025, U+FE52, U+FE68 or U+FEFF, raw or percent-encoded (#4621).
+- When a relayed call ends `reload`, the element shows "A newer version is ready" with a Reload button outside the view's frame, and the button, which takes only a person's click after a quiet half second, loads the frame again. The first `src` the page sets after the press, on the same origin, keeps the view's relay; a page that sets it after an await calls `preventDefault()` on the `tehas-plugin-view:reload` event. A change of `part`, from none to a factory too, drops the relay (#4621).
+- The view's error texts for `too-large` and `busy` now name the relay: "The message is over 65536 bytes, or a call over 16777216." and "A press is in flight, or 8 calls or 4 streams are open." (#4621).
+- `sudo ./bootstrap.sh plugins <user>` gives the dispatcher, the cycle supervisor, the MCP server and the plugins' gate of `<user>` the adapter host's socket directory: for each of `tehas-dispatch.service`, `tehas-cycle@.service`, `tehas-mcp.service` and `tehas-plugin-gate.service` it writes the drop in `~/.config/systemd/user/<unit>.d/tehas-adapter.conf` with `Environment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`, the directory the adapter host's unit binds in. Root reads and writes the drop ins as `<user>`, never as root, so a link `<user>` planted reaches nothing `<user>` could not write. A drop in there that bootstrap did not write, or one `<user>` cannot write, stops the run before any change. When the instance moves to another login user, every former member leaves the group first; bootstrap then removes, as each of them, the drop ins it wrote for that instance, leaves one it wrote for another instance without a word, and names each other one it leaves. When that removal fails or does not end within 10 seconds, it names that user's drop ins for removal by hand and goes on with the move. Without the plugin part no unit names the directory (tehas-app/tehas-factory#4669).
+- `sudo ./bootstrap.sh plugins <user>` and `root` take the adapter host's upstream, the values of the instance's `TEHAS_ADAPTER_UPSTREAM`, `_SPKI`, `_CERT` and `_CERT_KEY`: `--upstream <https url> --upstream-spki "<pin>[ <pin>]" --upstream-cert <path> --upstream-cert-key <path>`, or `--upstream direct` for none. The unit `tehas-ad-<id>.service` then carries the upstream and its pins and loads the certificate and its key as systemd credentials; a run without the options keeps what the unit has. Keep the two files root's in `/etc/tehas/upstream/<user>/`: a source root cannot read, one another account could change, or a key its group or others may use, stops the run with 78, and a value out of its form with 64, before any change. The release installer takes the four options and hands them to bootstrap (tehas-app/tehas-factory#4677).
+- `install.sh` stops with 78, before it changes anything, when the adapter host's unit and the instance's settings differ on the upstream, and names the `plugins` run that writes the instance's values (tehas-app/tehas-factory#4677).
+- The adapter host's unit is not restarted after systemd stops it with 243, its exit when it cannot load a credential the unit names (tehas-app/tehas-factory#4677).
+- The plugin engine is pinned in `api/engine/pin`: the release of tehas
+  that carries it, from v2.1.0-beta.2 on, the commit it was built from,
+  the sha256 of its component and of its `.wit`. A law holds the pin's form and that
+  the `.wit` the engine check is tested on is the pinned engine's. Nothing
+  runs the engine yet (tehas-app/tehas-factory#3301).
+- `tehas plugin` and its `--json` form now answer while a release holds
+  plugins: each plugin is shown off, with the reason, and the adapter is
+  shown in its own row with its tag, commit and digests (#3307).
+- `sudo ./bootstrap.sh plugins <user>` refuses a recorded instance whose view under `/var/lib/tehas/<id>` is gone when its sudo rule does not name that user, even when the user has made the instance directory again: such a directory is no proof the instance is theirs. It says so, and names what to clear when that instance is gone for good, in the order `host/docs/bootstrap.md` gives: its rule first, its units, `/var/lib/tehas/<id>`, every member of its group `tehas-<id>` (`gpasswd -M ''`), its users `tehas-ad-<id>` and `tehas-op-<id>`, every program that still holds the group (`loginctl terminate-user <user>` and the cron and at jobs of each user that was in it, or a reboot) and each set group ID file of the group, keeping the group itself with no members, since a freed group id is handed to the next group made, and last its record `/etc/tehas/instances/<id>`; with the group kept, bootstrap refuses a new instance at the same path: to use that path again, root renames the group (`groupmod -n tehas-<id>-gone tehas-<id>`), which keeps its id taken, then runs bootstrap, or the instance is made at another path; with the instance directory gone as well, it points there. The group `tehas-<id>` holds the login user alone: bootstrap takes every other member out of it, such as the user the instance was made for before it moved. That user leaves the group at once in `/etc/group`, and bootstrap says so: its programs that run now keep the group `tehas-<id>` until they end, and until then they still reach the instance's `fetch` and `staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them. `loginctl terminate-user <user>` ends its user manager and its sessions, not its cron or at jobs, which a reboot ends. A set group ID file of the group `tehas-<id>` that it made while it was a member keeps the group past both: root finds those with `find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print` and removes them. They do not reach the adapter host's sockets once the run has restarted the units, since the units carry the login user's uid, are restarted if they run, and the adapter host closes a connection from any other uid. An empty member, as of a doubled comma, is skipped. Bootstrap asks the system manager about, enables and restarts only the instance's own units, and refuses any other unit, or an id not shaped as an instance id, before `systemctl` runs (tehas-app/tehas-factory#4214).
+- `sudo ./bootstrap.sh plugins <user> --repo <owner/name>` gives the adapter host its repository: the unit `tehas-ad-<id>.service` carries `Environment=TEHAS_REPO=<owner/name>`, so a host with a route table installed no longer holds the adapter for want of one. Root does not read the login user's settings, so the value comes as the argument, and is held to `owner/name` before anything is written: one slash, and each side one or more ASCII letters, digits, dots, dashes and underscores, the rule the adapter host and the settings hold `TEHAS_REPO` to. Any other value, such as one with a space, a newline, a quote, `$`, `%`, `;`, a backslash or a second slash, stops the run and changes nothing. Without `--repo`, a run keeps the repository the instance's installed `tehas-ad-<id>.service` carries, read only from a regular file owned by root that its group and others cannot write, only from its one `Environment=TEHAS_REPO=` line, and held to the same rule; where there is none, it stops before any change, names the command with `--repo` and says why. `sudo ./bootstrap.sh root <user>` takes `--repo` too, and a `--repo` given wins over the unit. `install.sh` prints the plugins command with the instance's `TEHAS_REPO` filled in (tehas-app/tehas-factory#4286).
+- Where the operator's adapter host serves a cycle's ports, more of the cycle's GitHub calls go through it instead of gh: the comment that says why no cycle started, the comment on an issue whose images or files refused its start, the issue writes the cycle's relay makes for the container, and the removal of `needs-human-attention` before a restart. There the start asks the app for the cycle's narrowed token only and holds no `GH_TOKEN` of the app's, and the relay asks `tehasbot github-token` for no token. The cycle's container is given its token as before. There a start whose issue links an image in GitHub's user attachments of a private repository is refused with the attachment comment, until the attachment check moves to the ports. `tehas-cycle finish` still needs gh on PATH: it finds gh before it runs, and the push keeps the host's git credential as before. Without the adapter host, nothing changes (tehas-app/tehas-factory#4373).
+- Where the poll takes its site from the adapter host, it reads the repository's name through the code host and runs no gh: it does not ask for the GitHub App's token, and a name the code host cannot give stops the poll with the line of an unreadable name. On that path the reads still owed to gh (the poll's refresh reads, auto finish's issue read, the settle of a 1.x write, the label events and the push probe) fail closed, and the poll holds or waits. On that path the poll record's call count counts the port calls the poll made. Where the poll reads GitHub directly, nothing changes (tehas-app/tehas-factory#4373).
+- The adapter host's unit `tehas-ad-<id>.service` is not restarted after the host stops with 78, its exit for a setting or a record it cannot use: `RestartPreventExitStatus=78`. Before, systemd started it again until its start limit, each time meeting the same fault. Fix the cause the journal names, then start the unit (tehas-app/tehas-factory#4421).
+- The settings of the adapter's upstream now have their shapes:
+  `TEHAS_ADAPTER_UPSTREAM` an https address or `direct` for none, and
+  `TEHAS_ADAPTER_UPSTREAM_SPKI` one or two sha256 pins of the upstream's
+  server key, which an upstream needs. The lines are checked by their
+  rules and do nothing else yet (#4421).
+- The feature `adapter-upstream` has shipped. Its four settings,
+  `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+  `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
+  are public, and each is checked by its rule. In this release no part
+  of tehas speaks to an upstream yet: `sudo ./bootstrap.sh plugins
+  <user>` writes the four on the adapter host's unit
+  (tehas-app/tehas-factory#4677), and the host loads them when it
+  starts and stops with 78 when one is missing or malformed. An
+  upstream named without its pins stops every command with 78, naming
+  both settings. An upstream named without
+  its client certificate or that certificate's key stops every command
+  with 78, naming the upstream and the missing setting, and a
+  certificate without its key, or a key without its certificate, stops
+  every command with 78 naming both. In `tehas api --json`,
+  `flags.adapter-upstream` is now `true` while `TEHAS_ADAPTER_UPSTREAM`
+  is unset, empty, `direct` or a well formed upstream, and
+  `adapter-upstream` ends `features`.
+- `TEHAS_ADAPTER_EGRESS_DENY` and `TEHAS_PLUGIN_ORIGINS_<NAME>` move to
+  the building feature `adapter-egress`. A line of either still stops
+  every command with 78, and now names `adapter-egress`. `flags` in
+  `tehas api --json` gains `"adapter-egress": false`, and the new
+  setting `TEHAS_ADAPTER_EGRESS`, off by default, stops every command
+  with 78 when on or 1, as `adapter-egress` is still being built
+  (tehas-app/tehas-factory#4421).
+- The pins step of a tag run gives a slow page of releases more time: it stopped on `cannot read cli/cli: timed out` while GitHub answered. It reads each tool's releases without a credential, a page of a hundred releases at a time, and a page of cli/cli's is about 4 MB; each such read of GitHub's API was held to 30 seconds, so a slower link to GitHub timed out. An anonymous read of the API now has 120 seconds a page. That cause is inferred from the code and a fake GitHub, not measured on the runner that failed; a connect that stalls past its 10 seconds also ends as `timed out`, and this change does not touch that case. `tehas update` and the platform read hold their anonymous reads to their own 60 seconds in all. Each file of an anonymous update download has its own bound: the tarball's first read, of the release, may take up to its 120 seconds before its fetch, both inside 600 seconds, and its .sha256 and .minisig each have 60 seconds of their own, so a slow tarball leaves them their time. When GitHub limits the runner's address, the step now says so with the time it is asked again after: `cannot read cli/cli: GitHub limits reads from this address with no credential; try again after <time>`, where it said `the budget is spent until later`. The time is GitHub's reset for a spent budget, a secondary limit's wait, or a minute where GitHub named none (tehas-app/tehas-factory#4427).
+- A release ships the adapter component of the github plugin's
+  `v1.0.0-rc.6` in place of `v1.0.0-rc.5`.
+- From v2.1.0-beta.3 a release publishes one signed tarball per architecture with its `.sha256` and its `.minisig`, and nothing else beside it. The installer, the front, the plugin lists and the plugin engine are inside the tarball, under its one signature. Nothing installs or loads the engine yet.
+- The adapter host now knows the factory's own account from the
+  instance's records: the dispatcher, the cycle supervisor and the
+  plugins' gate name the bot's user id from `state/account-ids` with each
+  handle they open, and only a bot with that id is the factory's own.
+  Before, the factory did not see its own comments and pull requests on
+  an instance served by a plugin. A plugin that names an account the
+  factory's own itself is refused, and a comment is edited only where
+  the plugin reads it as the factory's own (#3327).
+- A tree's version now names the newest version tag (`v` and a digit), not the newest tag of any kind. This is the version an install from a checkout stamps, the version `tehas update` reads of a tree, and the describe line the wiki shows for a commit.
+- The adapter host now sends the body of a REST write (POST, PATCH, PUT
+  or DELETE) up to 512 KiB, room for the longest GitHub comment. Before,
+  it refused every REST write that carried a body. A GET or HEAD still
+  takes no body (#3327).
+- A ticket write now names its issue to the adapter host, beside its key, as a blueprint or a change write does. A route shared by tickets, blueprints and changes that binds the issue now holds a plugin's write to the issue the call names: a write the plugin sends to any other issue is refused with nothing sent. A ticket of a tracker of its own names no issue number, so its write is refused on such a route (#3327).
+- A refusal of a plugin manifest, a skill's frontmatter, the vetted list
+  or its default entries, an annex package, an entry of an annex folder,
+  dist vetting, or a plugin's commit or folder as `tehas update` and
+  `tehas plugin` read it now quotes a text it copies unless the text
+  passed a grammar check, as a
+  well formed key, name, word, id, ask or dist path, and is at most 48
+  characters. A parser's message that can hold the file's own characters
+  is always quoted, the HTML tokenizer's among them; one of fixed words,
+  why a manifest is not JSON or an address does not parse, shows as it
+  is. It escapes every
+  character that does not print or prints blank, and cuts the text to 48
+  printed characters, with `…` where it was cut. A path of a package
+  index or of a plugin's commit or folder is always quoted and keeps its
+  start. A schema path and an entry of an annex folder keep their end. A
+  malformed index line shows whole when it fits, else its first fault
+  with at most 16 printed characters before it.
+- The pinned Node moves from 26.13.1 to 26.15.0.
+- The pinned gh moves from 2.105.0 to 2.106.1.
+- The pinned shellcheck moves from 0.11.0 to 0.12.0.
+- The pinned Pi moves from 1.5.2 to 1.9.0.
+- The pinned ctx7 moves from 0.12.2 to 0.13.3.
+- The pinned parallel-cli moves from 0.9.4 to 0.11.4.
+- The pinned Playwright moves from 1.65.1 to 1.66.0.
+- The pinned Rust moves from 1.100.0 to 1.100.1.
+- The pinned codebase-memory-mcp moves from 0.12.1 to 0.13.0.
+- The pinned solid-js moves from 2.0.3 to 2.0.5.
+- The pinned @solidjs/signals moves from 2.0.3 to 2.0.5.
+- The pinned @solidjs/web moves from 2.0.3 to 2.0.5.
+- The pinned @solidjs/html moves from 2.0.1 to 2.0.3.
+- The pinned parallel-cli stays on 0.11.x: 1.1.0 is a new major
+  version, and that move is a person's call.
 
 ### Adopter action
 
@@ -845,6 +945,29 @@ load in a view's opaque frame, in the dock or in a tab of its own, so a
 view uses relative URLs.
 
 If you write an adapter, check its route table before you release it. A route of kind `graphql` must name an operation of `dist/operations.json`, of the route's type. No operation name, port method or intent field may be given twice, and no route may declare a variable twice. Fix the table and the list until `tehas plugin check` accepts them: `tehas plugin review` and `tehas update` refuse them otherwise.
+
+Run `sudo ./bootstrap.sh plugins <user>` again. The callers reach the adapter host once the user manager of `<user>` has the group `tehas-<id>`, after a reboot or with no program of `<user>` left running and a new login, and after `systemctl --user daemon-reload` and a restart of `tehas-dispatch.service`, `tehas-mcp.service`, `tehas-plugin-gate.service` and each running `tehas-cycle@` instance as `<user>`.
+
+Run `sudo ./bootstrap.sh plugins <user>` again, so the adapter host unit stops for good on 243 instead of restarting.
+
+None, unless bootstrap refuses an instance whose view is gone: if that instance is gone for good, clear its rule, units, `/var/lib/tehas/<id>`, group members, users, the programs and set group ID files that hold the group and last the record, keeping the emptied group, in the order `host/docs/bootstrap.md` gives, then run bootstrap again. A member of `tehas-<id>` added by hand, other than the login user, is taken out on the next run; to end its access then, end its user manager and sessions with `loginctl terminate-user <user>` and its cron and at jobs, or reboot, and remove any set group ID file of the group it made.
+
+Run `sudo ./bootstrap.sh plugins <user> --repo <owner/name>`, with the instance's `TEHAS_REPO`, from root's own copy of the platform at the version the host runs. Only this first run needs `--repo`: a later run of `plugins` or `root` without it keeps the repository the unit carries, and one for a user whose instance has no such unit stops.
+
+Run `sudo ./bootstrap.sh plugins <user>` again to write the new unit.
+
+An instance that names an upstream needs its pins in
+`TEHAS_ADAPTER_UPSTREAM_SPKI`, its client certificate in
+`TEHAS_ADAPTER_UPSTREAM_CERT` and that certificate's key in
+`TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, and still `TEHAS_GITHUB_APP_ID`.
+
+`tehas update` and the installer need nothing. A script or tool that downloaded `install`, `tehas-front-<tag>-linux-x86_64`, `plugins-default`, `plugins-blessed` or the plugin engine as release assets takes them, from v2.1.0-beta.3, from the signed tarball instead, after checking its signature: `host/release/install`, `libexec/front/tehas-front`, `api/plugins-default`, `api/plugins-blessed` and `libexec/engine/engine.wasm` with `engine.wasm.wit`, each under `tehas-<tag>/`. A check of `install.minisig` or of the front's `.minisig` becomes the minisign check of the tarball, whose trusted comment is `tehas <tag> tehas-<tag>-linux-x86_64.tar.gz`.
+
+- After updating, run `bootstrap.sh user` as the tehas user: the pinned
+  Node, gh, Rust and codebase-memory-mcp moved, and so did the pi, ctx7
+  and parallel-cli trees. Until it runs, `tehas update --check` says
+  Dependencies: NOT OK. The update rebuilds the sandbox image, since its
+  shellcheck and Playwright pins moved too.
 
 ## v2.0.1 (2026-12-03)
 
