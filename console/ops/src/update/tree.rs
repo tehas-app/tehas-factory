@@ -144,6 +144,25 @@ mod tests {
     }
 
     #[test]
+    fn the_version_names_the_newest_version_tag_and_no_other_tag() {
+        let d = dir("tree-other-tag");
+        let root = d.0.join("t");
+        fs::create_dir_all(&root).unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        run(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        run(&root, &["tag", "v1.2.0"]);
+        run(&root, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        run(&root, &["tag", "engine-x-0.1.0"]);
+        let short = run(&root, &["rev-parse", "--short=7", "HEAD"]);
+        assert_eq!(
+            Tree::of(&root).version,
+            format!("v1.2.0+{short}").as_bytes()
+        );
+        run(&root, &["tag", "-d", "v1.2.0"]);
+        assert_eq!(Tree::of(&root).version, short.as_bytes());
+    }
+
+    #[test]
     fn a_tag_is_shown_with_only_the_characters_a_footer_takes() {
         let d = dir("tree-chars");
         let root = d.0.join("t");
