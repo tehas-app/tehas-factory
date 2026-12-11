@@ -152,6 +152,9 @@ fn adapter_ports(
         lookup,
         tehas_adapter_api::sockets::Socket::PluginGate,
         tehas_github::project_pin(home),
+        // The bot id on record, as the in tree site reads it: the host
+        // reads the factory's own account by it.
+        tehas_core::accounts::bot(home).1,
         // The adapter's reads, minted by ops with their own narrowing;
         // none where the settings name no app, so nothing needs one.
         tehas_ops::github::lender(tehas_ops::github::Caller::AdapterRead),

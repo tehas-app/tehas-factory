@@ -597,8 +597,15 @@ impl Laws {
                     log: log.clone(),
                 };
                 let store = Store::new(&engine, pass);
-                Adapter::new(store, &component, &linker, Arc::new(SameItem), None)
-                    .map_err(|why| why.to_string())
+                Adapter::new(
+                    store,
+                    &component,
+                    &linker,
+                    Arc::new(SameItem),
+                    None,
+                    Arc::new(None),
+                )
+                .map_err(|why| why.to_string())
             });
             match made {
                 Ok(adapter) => Arc::new(adapter) as Arc<dyn Site>,

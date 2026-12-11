@@ -1738,6 +1738,54 @@ fn default_entries_parse_under_the_same_entry_rule() {
     assert!(parse_defaults(bad.as_bytes()).is_err());
 }
 
+/// A key the list or the defaults do not know and a state none of the
+/// list's words are copied into the reason: quoted, every character that
+/// does not print escaped, and cut.
+#[test]
+fn a_parse_error_shows_the_file_s_text_escaped_and_cut() {
+    let k = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+    let key = serde_json::to_string(&k).unwrap();
+    let list = String::from_utf8(fixture_list(7)).unwrap();
+    let entry = entry_json(COMMIT, &["view"], &plugin_world());
+    let defaults = format!(
+        "{{\"api\":1,\"entries\":[{{\"plugin\":\"review\",\"list_serial\":3,\"entry\":{entry}}}]}}"
+    );
+    let mut got = Vec::new();
+    for (what, why) in [
+        (
+            "the list, an unknown key",
+            parse(
+                list.replacen("\"api\":1", &format!("\"api\":1,{key}:1"), 1)
+                    .as_bytes(),
+            )
+            .err(),
+        ),
+        (
+            "the list, an unknown state",
+            parse(
+                list.replacen("\"state\":\"vetted\"", &format!("\"state\":{key}"), 1)
+                    .as_bytes(),
+            )
+            .err(),
+        ),
+        (
+            "the defaults, an unknown key",
+            parse_defaults(
+                defaults
+                    .replacen("\"api\":1", &format!("\"api\":1,{key}:1"), 1)
+                    .as_bytes(),
+            )
+            .err(),
+        ),
+    ] {
+        match why {
+            None => got.push(format!("{what}: read")),
+            Some(why) => got.extend(super::super::unruly(&why).map(|e| format!("{what}: {e}"))),
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}
+
 #[test]
 fn policy_words_parse_and_the_world_minor_answers() {
     let p = Policy::parse(&plugin_world()).expect("a world and version");

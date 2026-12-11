@@ -148,7 +148,17 @@ From then on the record counts, not the hash. For each instance it makes:
 - `/etc/sudoers.d/tehas-<id>`: `<user>` may start, stop and restart the
   adapter host and the operator, and start the fetch-only run, as one full
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
-  them through it.
+  them through it;
+- for each of `<user>`'s callers of the adapter host, `tehas-dispatch.service`,
+  `tehas-cycle@.service`, `tehas-mcp.service` and
+  `tehas-plugin-gate.service`, the drop in
+  `~/.config/systemd/user/<unit>.d/tehas-adapter.conf` with
+  `Environment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`, read and
+  written as `<user>`, never as root; one that bootstrap did not write, one
+  `<user>` cannot write, or a `tehas-adapter.conf.new` beside it that is not
+  a regular file, stops the run before any change. The write looks again:
+  one that bootstrap did not write and that came after that check is left
+  as it is, and the run stops there.
 
 `--repo` names the instance's repository, the `TEHAS_REPO` of its
 settings, which root does not read. The adapter host's unit carries it as
@@ -177,6 +187,9 @@ if it runs.
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
 trim it, only from a regular file, at most 4096 bytes, within 10 seconds.
+A pointer file there that `<user>` can see but cannot read stops the run
+before any change. If `<user>` cannot search `~/.config/tehas`, the pointer
+reads as absent.
 
 It stops, before any change and naming what failed, when: the instance path
 is not a plain absolute path (letters, digits, `.`, `-`, `_` and `/` only);
@@ -202,10 +215,19 @@ record names a path that is gone, stops the run. Record the move with
 or clear the instance as below when it is gone for good. The move is the
 instance of `<user>`'s, and its record is written only once every other check
 holds. When the instance moves to another login user, the user it was made
-for before leaves the group `tehas-<id>` at once in `/etc/group`, and
-bootstrap says so. Its programs that run now keep the group `tehas-<id>`
-until they end, and until then they still reach the instance's `fetch` and
-`staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them.
+for before, and every other member but `<user>`, leave the group
+`tehas-<id>` at once in `/etc/group`, and bootstrap says so. Once all of
+them have left, bootstrap removes, as each of them, its drop ins
+`tehas-adapter.conf` that bootstrap wrote for the instance. It leaves one
+that bootstrap wrote for another instance without a word, and names each
+other one it leaves there. Root's time limit of 10 seconds holds each
+removal, and bootstrap reads what it did from a file of root's once it has
+ended. When a removal fails or does not end within that limit, bootstrap
+names that user's drop ins to remove by hand and goes on with the move. A
+daemon-reload of that user's user manager is then that user's to do. Its
+programs that run now keep the group `tehas-<id>` until they end, and until
+then they still reach the instance's `fetch` and `staged` directories under
+`/var/lib/tehas/<id>`; bootstrap ends none of them.
 `loginctl terminate-user <user>` ends its user manager and every session it
 has open. The programs of its login sessions (ssh, console, tmux or screen,
 nohup) run in session scopes, not under its user manager, so stopping
@@ -227,6 +249,11 @@ from any other uid.
 To clear an instance that is gone for good, as root, with `<id>` its id and
 `<gid>` the number of its group (`getent group tehas-<id>`): first remove the
 rule `/etc/sudoers.d/tehas-<id>`, so no user can start a unit again;
+remove `tehas-adapter.conf` from `tehas-dispatch.service.d`,
+`tehas-cycle@.service.d`, `tehas-mcp.service.d` and
+`tehas-plugin-gate.service.d` under `~/.config/systemd/user` of the user it
+was made for, as that user, then a daemon-reload of that user's user manager
+(`systemctl --user daemon-reload`, as that user);
 `systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
 tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
 `/etc/systemd/system` and run `systemctl daemon-reload`;

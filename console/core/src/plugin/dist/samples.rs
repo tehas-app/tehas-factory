@@ -80,7 +80,7 @@ const DRIVER: &[(&str, &[&str])] = &[
     (
         "x = 1 <!-- `\neval(y)\n// `\n",
         &[
-            "could not be read as JavaScript: line 1: Cannot assign to this expression",
+            "could not be read as JavaScript: line 1: \"Cannot assign to this expression\"",
         ],
     ),
     // The third review: a name ended by whitespace beyond ASCII.
@@ -102,7 +102,7 @@ const DRIVER: &[(&str, &[&str])] = &[
     (
         "import\u{a0}{ readFileSync } from \"node:fs\";\nreadFileSync(\"/etc/passwd\");\n",
         &[
-            "line 1: imports node:fs, a node: module",
+            "line 1: imports \"node:fs\", a node: module",
         ],
     ),
     (
@@ -175,61 +175,61 @@ const PAGE: &[(&str, &[&str])] = &[
         "<img src=x onerror=\"go()\">",
         &[
             "line 1: a script written into the page: onerror",
-            "line 1: loads x, which is not in dist/",
+            "line 1: loads \"x\", which is not in dist/",
         ],
     ),
     (
         "<img srcset=\"https://x.example/b.png 2x\">",
         &[
-            "line 1: loads https://x.example/b.png, an outside URL",
+            "line 1: loads \"https://x.example/b.png\", an outside URL",
         ],
     ),
     (
         "<iframe srcdoc=\"<script type=module src='https://x.example/d.js'></script>\"></iframe>",
         &[
-            "line 1: loads https://x.example/d.js, an outside URL",
+            "line 1: loads \"https://x.example/d.js\", an outside URL",
         ],
     ),
     (
         "<object data=\"https://x.example/o\"></object>",
         &[
-            "line 1: loads https://x.example/o, an outside URL",
+            "line 1: loads \"https://x.example/o\", an outside URL",
         ],
     ),
     (
         "<form action=\"https://x.example/f\"></form>",
         &[
-            "line 1: loads https://x.example/f, an outside URL",
+            "line 1: loads \"https://x.example/f\", an outside URL",
         ],
     ),
     (
         "<form><button formaction=\"//x.example/g\">g</button></form>",
         &[
-            "line 1: loads //x.example/g, an outside URL",
+            "line 1: loads \"//x.example/g\", an outside URL",
         ],
     ),
     (
         "<video poster=\"https://x.example/p.png\"></video>",
         &[
-            "line 1: loads https://x.example/p.png, an outside URL",
+            "line 1: loads \"https://x.example/p.png\", an outside URL",
         ],
     ),
     (
         "<meta http-equiv=\"refresh\" content=\"0; url=https://x.example/r\">",
         &[
-            "line 1: loads https://x.example/r, an outside URL",
+            "line 1: loads \"https://x.example/r\", an outside URL",
         ],
     ),
     (
         "<script type=module src=\"https&colon;//evil.example/x.js\"></script>",
         &[
-            "line 1: loads https://evil.example/x.js, an outside URL",
+            "line 1: loads \"https://evil.example/x.js\", an outside URL",
         ],
     ),
     (
         "<script type=module src=\"./%2e%2e/%2e%2e/y.js\"></script>",
         &[
-            "line 1: loads ./%2e%2e/%2e%2e/y.js, outside dist/",
+            "line 1: loads \"./%2e%2e/%2e%2e/y.js\", outside dist/",
         ],
     ),
     // The second review.
@@ -238,8 +238,8 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: an HTML comment, which vetting does not read past",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw > in state CommentEndBang)",
-            "line 1: loads https://evil.example/x.js, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw > in state CommentEndBang\")",
+            "line 1: loads \"https://evil.example/x.js\", an outside URL",
         ],
     ),
     (
@@ -247,7 +247,7 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: a < in a <textarea>, whose text a browser does not read as markup",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: loads https://evil.example/x.js, an outside URL",
+            "line 1: loads \"https://evil.example/x.js\", an outside URL",
         ],
     ),
     (
@@ -256,7 +256,7 @@ const PAGE: &[(&str, &[&str])] = &[
             "line 1: a < in a <title>, whose text a browser does not read as markup",
             "line 1: a script written into the page: onerror",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: loads x, which is not in dist/",
+            "line 1: loads \"x\", which is not in dist/",
         ],
     ),
     (
@@ -264,13 +264,13 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: a < in a <noscript>, whose text a browser does not read as markup",
             "line 1: a classic script, where every script is a module",
-            "line 1: loads https://evil.example/x.js, an outside URL",
+            "line 1: loads \"https://evil.example/x.js\", an outside URL",
         ],
     ),
     (
         "<meta http-equiv=\"&#82;efresh\" content=\"0;url=https://evil.example/\">",
         &[
-            "line 1: loads https://evil.example/, an outside URL",
+            "line 1: loads \"https://evil.example/\", an outside URL",
         ],
     ),
     (
@@ -289,14 +289,14 @@ const PAGE: &[(&str, &[&str])] = &[
         "<img src=a.png attributionsrc=\"https://evil.example/r\">",
         &[
             "line 1: attributionsrc, which a browser fetches",
-            "line 1: loads a.png, which is not in dist/",
+            "line 1: loads \"a.png\", which is not in dist/",
         ],
     ),
     (
         "<script src=\"a.js\"></script>",
         &[
             "line 1: a classic script, where every script is a module",
-            "line 1: loads a.js, which is not in dist/",
+            "line 1: loads \"a.js\", which is not in dist/",
         ],
     ),
     // The third review: a `<` and a digit, and other text a browser does
@@ -305,8 +305,8 @@ const PAGE: &[(&str, &[&str])] = &[
         "<p>a</p><1 title=\"> <img src=x onerror='document.body.dataset.ran=1'> \">",
         &[
             "line 1: a script written into the page: onerror",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
-            "line 1: loads x, which is not in dist/",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
+            "line 1: loads \"x\", which is not in dist/",
         ],
     ),
     (
@@ -314,28 +314,28 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: a classic script, where every script is a module",
             "line 1: a script written into the page",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
         ],
     ),
     (
         "<p>a</p><1 title=\"> <a href=https://evil.example/>x</a> \">",
         &[
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
-            "line 1: loads https://evil.example/, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
+            "line 1: loads \"https://evil.example/\", an outside URL",
         ],
     ),
     (
         "<p>a</p><1 title=\"> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R3'> \">",
         &[
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
-            "line 1: loads http://127.0.0.1:1/R3, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
+            "line 1: loads \"http://127.0.0.1:1/R3\", an outside URL",
         ],
     ),
     (
         "<p>a</p><1 title=\"> <script type=module src=http://127.0.0.1:8766/x.js></script> \">",
         &[
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
-            "line 1: loads http://127.0.0.1:8766/x.js, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
+            "line 1: loads \"http://127.0.0.1:8766/x.js\", an outside URL",
         ],
     ),
     (
@@ -344,8 +344,8 @@ const PAGE: &[(&str, &[&str])] = &[
             "line 1: a < in a <textarea>, whose text a browser does not read as markup",
             "line 1: a script written into the page: onerror",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
-            "line 1: loads x, which is not in dist/",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
+            "line 1: loads \"x\", which is not in dist/",
         ],
     ),
     (
@@ -353,32 +353,32 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: a < in a <textarea>, whose text a browser does not read as markup",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
-            "line 1: loads http://127.0.0.1:8766/outside.html, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
+            "line 1: loads \"http://127.0.0.1:8766/outside.html\", an outside URL",
         ],
     ),
     (
         "<p>a</p><? <a title=\"?> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R2'> \">",
         &[
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw ? in state TagOpen)",
-            "line 1: loads http://127.0.0.1:1/R2, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw ? in state TagOpen\")",
+            "line 1: loads \"http://127.0.0.1:1/R2\", an outside URL",
         ],
     ),
     (
         "<p>a</p></ <a title=\"> <a id=L href=https://evil.example/>click</a> \">",
         &[
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw   in state EndTagOpen)",
-            "line 1: loads https://evil.example/, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw   in state EndTagOpen\")",
+            "line 1: loads \"https://evil.example/\", an outside URL",
         ],
     ),
     (
         "<p>a</p><!x <a title=\"> <script type=module src=https://evil.example/x.js></script> \">",
         &[
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw ! in state MarkupDeclarationOpen)",
-            "line 1: loads https://evil.example/x.js, an outside URL",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw ! in state MarkupDeclarationOpen\")",
+            "line 1: loads \"https://evil.example/x.js\", an outside URL",
         ],
     ),
     (
@@ -387,7 +387,7 @@ const PAGE: &[(&str, &[&str])] = &[
             "line 1: an HTML comment, which vetting does not read past",
             "line 1: a classic script, where every script is a module",
             "line 1: a script written into the page",
-            "line 1: markup a browser reads only by recovering from an error (Saw ? in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw ? in state TagOpen\")",
         ],
     ),
     (
@@ -396,7 +396,7 @@ const PAGE: &[(&str, &[&str])] = &[
             "line 1: an HTML comment, which vetting does not read past",
             "line 1: a classic script, where every script is a module",
             "line 1: a script written into the page",
-            "line 1: markup a browser reads only by recovering from an error (Saw   in state EndTagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw   in state EndTagOpen\")",
         ],
     ),
     (
@@ -485,7 +485,7 @@ fn an_escaped_import_is_read_as_the_engine_reads_it() {
     ]);
     assert_eq!(
         got,
-        ["dist/view/a.js: line 1: imports ./../../x.js, outside dist/"]
+        ["dist/view/a.js: line 1: imports \"./../../x.js\", outside dist/"]
     );
 }
 
@@ -649,9 +649,9 @@ fn a_listed_library_keeps_the_import_and_tehas_rules() {
     let got = vet(&m, &got).refusals;
     let mut passed = Vec::new();
     for why in [
-        "imports tehas",
-        "imports node:fs, a node: module",
-        "imports https://evil.example/x.js, an outside URL",
+        "imports \"tehas\"",
+        "imports \"node:fs\", a node: module",
+        "imports \"https://evil.example/x.js\", an outside URL",
         "uses git.push",
         "line 3: eval",
     ] {
@@ -885,7 +885,7 @@ fn a_listed_file_no_import_reaches_is_not_held_to_the_library_rule() {
     );
     assert_eq!(
         got,
-        ["dist/vendor/lib/deep.js: line 1: imports node:path, a node: module"]
+        ["dist/vendor/lib/deep.js: line 1: imports \"node:path\", a node: module"]
     );
     // Loaded by a view's page, the same file is held to the rule.
     let m = with_library(&[("skills/tool.js", tool)]);
@@ -902,7 +902,8 @@ fn a_listed_file_no_import_reaches_is_not_held_to_the_library_rule() {
     );
     assert!(
         got.iter()
-            .any(|w| w == "dist/vendor/lib/skills/tool.js: line 1: imports node:fs, a node: module"),
+            .any(|w| w
+                == "dist/vendor/lib/skills/tool.js: line 1: imports \"node:fs\", a node: module"),
         "{got:#?}"
     );
 }

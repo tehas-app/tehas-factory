@@ -21,12 +21,10 @@ t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; 
 echo "$1:x:$n:$n:$c:/nonexistent:/usr/sbin/nologin" >>"$T/db/passwd"; echo "$1:x:$n:" >>"$T/db/group"'
 t_stub gpasswd '[ -n "$2" ] && awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
 t_stub usermod 'sed -i -e "/^$2:/{s/:\$/:$3/;t" -e "s/\$/,$3/}" "$T/db/group"'
-# runuser runs the command as the user it names: test -O below answers for that
-# user, and timeout runs what it is given.
-t_stub runuser 'u=""; while [ "$1" != -- ]; do [ "$1" != -u ] || u=$2; shift; done; shift; T_AS=$u exec "$@"'
+t_stub runuser 'u=""; while [ "$1" != -- ]; do [ "$1" != -u ] || u=$2; shift; done; shift; case ${T_HOW:-} in "fail-$u") exit 0 ;; "hang-$u") sed -n "s/^tehas-[0-9a-f]*:x:[0-9]*:/members:/p" "$T/db/group" >"$T/at-hang"; exec setsid sh -c "sleep 45 & exec sleep 20" ;; esac; case "$*" in *tehas-adapter.conf*) [ "$(readlink /proc/$$/fd/0)" = /dev/null ] || touch "$T/stdin-$u" ;; esac; T_AS=$u exec "$@"' # runuser runs as the user it names, ends at once with no output or hangs in a new session as T_HOW says, and notes a drop in call without /dev/null; timeout cuts off at 3s.
 t_stub test '[ "$1" = -O ] || exit 2; f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755")
 [ "${o%% *}" = "$(getent passwd "$T_AS" | cut -d: -f3)" ]'
-t_stub timeout 'shift; exec "$@"'
+t_stub timeout '[ "$1" != -k ] || shift 2; shift; exec "$(PATH=/usr/bin:/bin command -v timeout)" -k 1 3 "$@"'
 t_stub stat 'f=$T/db/own/$(printf %s "${!#}" | tr / %); if [ -f "$f" ]; then cat "$f"; else echo "0 0 755"; fi'
 t_stub chown 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755")
 u=$(getent passwd "${1%%:*}" | cut -d: -f3); g=$(getent group "${1#*:}" | cut -d: -f3)
@@ -41,13 +39,14 @@ t_stub visudo "$visudo"
 t_stub systemctl 'case $1 in
   is-enabled) grep -qx "$3" "$T/db/enabled" 2>/dev/null ;;
   show) grep -qx "$2" "$T/db/stale" 2>/dev/null && echo NeedDaemonReload=yes || echo NeedDaemonReload=no ;;
-  daemon-reload) rm -f "$T/db/stale" ;;
+  daemon-reload) rm -f "$T/db/stale"
+    [ "${T_HOW:-}" != plant ] || { mkdir -p "$T/bob/.config/systemd/user/tehas-mcp.service.d" && echo usersown >"$T/bob/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf"; } ;;
   enable) [ ! -e "$T/enable-fails" ] || exit 1; shift 2; printf "%s\n" "$@" >>"$T/db/enabled" ;;
 esac'
 
 # A host with alice and bob, no records and nothing of the plugin part.
 fresh() {
-  rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails"
+  chmod -R u+w "$T/lk" 2>/dev/null; rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails" "$T/lk" "$T"/stdin-* "$T/at-hang"
   mkdir -p "$db/own" "$etc" "$var" "$T/srv/a" "$T/srv/a-3p" "$T/alice/.config/tehas" "$T/bob/.config/tehas"
   echo 0 >"$db/uid"
   printf '%s\n' "root:x:0:0:root:/root:/bin/bash" "alice:x:1001:1001::$T/alice:/bin/bash" "bob:x:1002:1002::$T/bob:/bin/bash" >"$db/passwd"
@@ -64,8 +63,7 @@ owner() { cat "$db/own/$(printf %s "$1" | tr / %)" 2>/dev/null; }
 uid() { getent_db passwd "$1" 3; }
 gid() { getent_db group "$1" 3; }
 getent_db() { grep "^$2:" "$db/$1" | cut -d: -f"$3"; }
-# What the host holds: every account, group, owner and file of the part.
-state() { cat "$db/passwd" "$db/group"; grep -r . "$db/own" "$etc" | sort; }
+state() { cat "$db/passwd" "$db/group"; { grep -r . "$db/own" "$etc" "$T"/*/.config/systemd "$T/lk"; find "$T"/*/.config/systemd "$T/lk" -printf '%p %i %T@\n'; } 2>/dev/null | sort || :; } # What the host holds: every account, group, owner and file of the part, the drop ins' inodes and times too.
 # What a run changed; asking about a unit changes nothing.
 changes() { for c in useradd groupadd usermod gpasswd chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
 # A run that stops, and says <words>: refused stops before any change.
@@ -78,7 +76,7 @@ b=$(id_of "$T/srv/a-3p")
 t_case "plugins makes the users, the group, the directories, the units and the rule of an instance"
 fresh
 t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(cat "$etc/tehas/instances/$a")" "0:$T/srv/a"
+t_eq "$t_rc:$(cat "$etc/tehas/instances/$a"):$(ls -A "$T/bob/.config")" "0:$T/srv/a:tehas"
 t_eq "$(getent_db passwd "tehas-ad-$a" 5)" "tehas ad $a"
 t_eq "$(getent_db passwd "tehas-op-$a" 7)" /usr/sbin/nologin
 t_eq "$(getent_db group "tehas-$a" 4)" alice
@@ -104,6 +102,7 @@ t_eq "$(grep -h ^InaccessiblePaths= "$etc"/systemd/system/*.service | tr ' =' '\
 t_eq "$(grep -c '^LimitCORE=0$\|^MemorySwapMax=0$' "$unit")" 2
 t_contains "$(cat "$etc/systemd/system/tehas-op-$a.service")" "PrivateNetwork=yes"
 t_contains "$(cat "$etc/systemd/system/tehas-af-$a.service")" "ReadOnlyPaths=$var/tehas/$a/fetch"
+for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done; t_contains "$t_out" "alice's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
 # The adapter host's units carry the login uid: their ProtectHome and
 # InaccessiblePaths hide the instance directory the host could otherwise
 # take it from, so the render is where the host learns its callers.
@@ -122,10 +121,7 @@ alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service"
 t_eq "$(t_calls systemctl | grep -v '^show ')" "daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 t_contains "$t_out" "plugin part done for the instance $a"
-# Root reads the pointer and asks who owns the instance directory as alice.
-t_eq "$(t_calls runuser | cut -d' ' -f1-5)" "-u alice -- timeout 10
--u alice -- test -O"
-t_contains "$(t_calls runuser)" "test -O $T/srv/a"
+t_eq "$(t_calls runuser | grep "^-u " | cut -d' ' -f1-6 | paste -sd,)" "-u alice -- sh -c if,-u alice -- test -O $T/srv/a,-u alice -- sh -c for,-u alice -- sh -c umask" # the pointer, the owner of the instance directory, the drop ins' check and write: as alice
 
 t_case "plugins run again changes nothing"
 before=$(state) && rm -f "$T"/calls/*
@@ -223,11 +219,11 @@ t_eq "$t_rc:$(changes)" "1:"
 t_contains "$t_out" "the group tehas-$a is there"
 t_eq "$([ -e "$etc/tehas/instances/$a" ] && echo there)" ""
 
-t_case "a role group with no account, an account, a unit or a directory not of the instance each stop the run"
+t_case "a role group with no account, an account, a unit or a directory not of the instance, or a pointer alice cannot read, each stop the run"
 for planted in "group:the group tehas-ad-$a is there without its account" \
   "comment:the account tehas-op-$a is there and is not the op user" \
-  "unit:tehas-af-$a.timer is there and was not written for the instance $a" \
-  "dir:view is there and is not alice:tehas-op-$a"; do
+  "unit:tehas-af-$a.timer is there and was not written for the instance $a" "new:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new is there and is not a regular file" \
+  "dir:view is there and is not alice:tehas-op-$a" "dropin:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "L.config:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user/tehas-cycle@.service.d:alice cannot write $T/alice/.config/systemd/user/tehas-cycle@" "L.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf:tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "pointer:could not read $T/alice/.config/tehas/instance-dir as alice; nothing was changed"; do
   fresh
   t_run "$bootstrap plugins alice --repo acme/widget"
   case ${planted%%:*} in
@@ -235,6 +231,10 @@ for planted in "group:the group tehas-ad-$a is there without its account" \
     comment) sed -i "s/^\(tehas-op-$a:x:[0-9]*:[0-9]*:\)[^:]*/\1someone/" "$db/passwd" ;;
     unit) sed -i 1d "$etc/systemd/system/tehas-af-$a.timer" ;;
     dir) echo "1002 1002 750" >"$db/own/$(printf %s "$var/tehas/$a/view" | tr / %)" ;;
+    dropin) sed -i 1d "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf" ;;
+    new) mkdir "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new" ;;
+    pointer) chmod 000 "$T/alice/.config/tehas/instance-dir" ;;
+    L*) p=$T/alice/${planted:1} && p=${p%%:*} && cp -R "$p" "$T/lk" && rm -r "$p" && ln -s "$T/lk" "$p" && chmod -R a-w "$T/lk" ;; # a link at each level to a copy alice cannot write: written as alice, nothing goes through it
   esac
   refused "$bootstrap plugins alice --repo acme/widget" "${planted#*:}"
 done
@@ -319,15 +319,18 @@ for gone in "" "$etc/sudoers.d/tehas-$a" "$var/tehas/$a/view"; do
   rm -f "$etc/sudoers.d/tehas-$a"
 done
 
-t_case "an instance whose directory and view are gone is not taken by a user who makes the directory again"
-fresh
-t_run "$bootstrap plugins alice --repo acme/widget"
-rm -rf "$T/srv/a" "$var/tehas/$a/view" && mkdir "$T/srv/a" && own "$T/srv/a" "1002 1002 755" && instance bob "$T/srv/a"
-refused "$bootstrap plugins bob --repo acme/widget" "remove the rule $etc/sudoers.d/tehas-$a; stop and remove the units tehas-ad-$a.service, tehas-af-$a.service, tehas-af-$a.timer and tehas-op-$a.service; remove $var/tehas/$a; take every member out of the group tehas-$a (gpasswd -M '' tehas-$a); remove the users tehas-ad-$a and tehas-op-$a; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$a, with no members, since a freed group id is handed to the next group made; then remove the record $etc/tehas/instances/$a. With the group kept, $T/srv/a is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$a-gone tehas-$a, which keeps its id taken, then run this again; or make the instance at another path"
-# Root gives bob the directory and a view: the instance moves to bob, and alice, an empty member and a member named * leave its group.
-mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,,*/" "$db/group"
-t_run "cd $T && $bootstrap plugins bob --repo acme/widget"
-t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its programs that run now keep the group tehas-$a until they end, and with it $var/tehas/$a/fetch and $var/tehas/$a/staged; loginctl terminate-user alice ends its user manager, user@1001.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$a that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$a -perm -2000 -user alice -print); bootstrap ends none of them" <<<"$t_out")" "0:bob:bob:1"
+t_case "an instance whose directory and view are gone is not taken by a user who makes the directory again; a user who leaves it cannot stop the move"
+for how in "fail-alice:0:bob:bob:1:tehas-cycle@,tehas-dispatch,tehas-mcp,tehas-plugin-gate:0:1:4:0::" "hang-alice:0:bob:bob:1:tehas-cycle@,tehas-dispatch,tehas-mcp,tehas-plugin-gate:0:1:4:0::members:" "plant:1:bob:bob:1:tehas-cycle@,tehas-mcp:1:2:3:1::" ":0:bob:bob:1:tehas-cycle@,tehas-mcp:1:2:4:0::"; do
+  fresh
+  t_run "$bootstrap plugins alice --repo acme/widget"
+  rm -rf "$T/srv/a" "$var/tehas/$a/view" && mkdir "$T/srv/a" && own "$T/srv/a" "1002 1002 755" && instance bob "$T/srv/a"
+  refused "$bootstrap plugins bob --repo acme/widget" "remove the rule $etc/sudoers.d/tehas-$a; remove tehas-adapter.conf from tehas-dispatch.service.d tehas-cycle@.service.d tehas-mcp.service.d tehas-plugin-gate.service.d under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$a.service, tehas-af-$a.service, tehas-af-$a.timer and tehas-op-$a.service; remove $var/tehas/$a; take every member out of the group tehas-$a (gpasswd -M '' tehas-$a); remove the users tehas-ad-$a and tehas-op-$a; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$a, with no members, since a freed group id is handed to the next group made; then remove the record $etc/tehas/instances/$a. With the group kept, $T/srv/a is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$a-gone tehas-$a, which keeps its id taken, then run this again; or make the instance at another path"
+  mkdir "$var/tehas/$a/view" && own "$var/tehas/$a/view" "1002 $(gid "tehas-op-$a") 750" && sed -i "/^tehas-$a:/s/\$/,,*/" "$db/group" && sed -i 1d "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf" && sed -i "1s/instance $a /instance $b /" "$T/alice/.config/systemd/user/tehas-cycle@.service.d/tehas-adapter.conf" # Root gives bob the directory and a view: alice, an empty member and a member named * leave the group; alice's runuser fails or hangs, its new session holding stdout and stderr, and the run with its capture still ends within 25s, or a drop in of bob's comes between plan and write.
+  t_start
+  t_run "cd $T && T_HOW=${how%%:*} \$(PATH=/usr/bin:/bin command -v timeout) 25 $bootstrap plugins bob --repo acme/widget </dev/zero"
+  t_fast 25000
+  t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its programs that run now keep the group tehas-$a until they end, and with it $var/tehas/$a/fetch and $var/tehas/$a/staged; loginctl terminate-user alice ends its user manager, user@1001.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$a that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$a -perm -2000 -user alice -print); bootstrap ends none of them" <<<"$t_out"):$(cd "$T/alice/.config/systemd/user" && printf '%s\n' */* | cut -d. -f1 | paste -sd,):$(grep -c "^bootstrap: left " <<<"$t_out"):$(grep -cF -e "bootstrap: removed the drop ins tehas-adapter.conf of the instance $a from ~/.config/systemd/user of alice; a daemon-reload of alice's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are alice's to do" -e "bootstrap: left $T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf of alice: bootstrap.sh did not write it for the instance $a, or alice cannot remove it" -e "bootstrap: could not clear the drop ins of alice as alice; remove by hand, as alice, each tehas-adapter.conf in tehas-dispatch.service.d tehas-cycle@.service.d tehas-mcp.service.d tehas-plugin-gate.service.d under ~/.config/systemd/user of alice that names $var/tehas/$a/sock, then a daemon-reload of alice's user manager" <<<"$t_out"):$(find "$T/bob/.config/systemd/user" -name tehas-adapter.conf | wc -l):$(grep -l usersown "$T"/bob/.config/systemd/user/*/tehas-adapter.conf | wc -l):$(ls "$T"/stdin-* 2>/dev/null):$(cat "$T/at-hang" 2>/dev/null)" "${how#*:}"
+done
 
 t_case "the pointer is read as the user, trimmed as the settings trim it, and only from a regular file"
 fresh
@@ -348,7 +351,7 @@ t_stub timeout 'exit 124'
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc:$(changes)$(ls "$etc")" "1:"
 t_contains "$t_out" "could not read $T/alice/.config/tehas/instance-dir as alice"
-t_stub timeout 'shift; exec "$@"'
+t_stub timeout '[ "$1" != -k ] || shift 2; shift; exec "$(PATH=/usr/bin:/bin command -v timeout)" -k 1 3 "$@"'
 
 t_case "--move refuses an id with no record, a directory still there, and a path recorded already"
 fresh
@@ -449,7 +452,7 @@ rm -rf "$T/srv/a"
 t_run "$bootstrap plugins alice"
 t_eq "$t_rc" 0
 t_contains "$t_out" "alice has no instance at $T/srv/a yet"
-t_eq "$(changes)$(ls "$etc")" ""
+t_eq "$(changes)$(ls "$etc"):$(ls -A "$T/alice/.config")" ":tehas"
 
 t_case "the adapter host's unit carries TEHAS_REPO only for an owner/name; any other value changes nothing"
 fresh

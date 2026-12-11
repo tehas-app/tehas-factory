@@ -312,6 +312,8 @@ fn adapter_site(
         lookup,
         tehas_adapter_api::sockets::Socket::Mcp,
         pin,
+        // The in tree site of the MCP server names no bot either.
+        None,
         None,
     )
     .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
