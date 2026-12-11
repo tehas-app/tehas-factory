@@ -428,6 +428,32 @@ fn the_api_files_agree_with_the_registry_on_each_features_stage() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// 2.1 freezes the flag and the four settings of adapter-upstream, and
+/// nothing of adapter-egress, which is still being built.
+#[test]
+fn surface_2_1_lists_the_adapter_upstream_and_nothing_of_adapter_egress() {
+    let text = read("api/surface-2.1.txt");
+    let lines: Vec<&str> = rows(&text).collect();
+    for want in [
+        "field api.flags.adapter-upstream",
+        "setting TEHAS_ADAPTER_UPSTREAM",
+        "setting TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "setting TEHAS_ADAPTER_UPSTREAM_CERT",
+        "setting TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+    ] {
+        assert!(lines.contains(&want), "api/surface-2.1.txt has no {want:?}");
+    }
+    for line in lines {
+        for word in [
+            "adapter-egress",
+            "TEHAS_ADAPTER_EGRESS",
+            "TEHAS_PLUGIN_ORIGINS",
+        ] {
+            assert!(!line.contains(word), "api/surface-2.1.txt: {line}");
+        }
+    }
+}
+
 /// What the gate says of public names no baseline lists.
 fn append_message(new: &[String]) -> String {
     format!(
