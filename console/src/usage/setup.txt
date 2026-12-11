@@ -22,6 +22,23 @@ Asks for what it is not given, when there is a terminal to ask on:
                              offers more than one and there is no terminal
   --model-key-file <file>|-  the endpoint's key, if it takes one
   --provider <name>          the provider's name in models.json (main)
+  --upstream <url>           the upstream the adapter host speaks to:
+                             https://<host> or https://<host>:<port>, or
+                             direct for none. Written to
+                             TEHAS_ADAPTER_UPSTREAM
+  --upstream-spki "<pins>"   one or two different sha256 pins of the
+                             upstream's server key, 64 lower case hex
+                             characters each, one space apart. Written
+                             double quoted to TEHAS_ADAPTER_UPSTREAM_SPKI
+  --upstream-cert <path>     the absolute path of the client certificate,
+  --upstream-cert-key <path>  and of its key, as root keeps them for the
+                             adapter host's unit. The two files are
+                             checked as paths only and never opened.
+                             Written to TEHAS_ADAPTER_UPSTREAM_CERT and
+                             TEHAS_ADAPTER_UPSTREAM_CERT_KEY. An address
+                             takes all three and direct takes none; an
+                             option without --upstream or given twice is
+                             exit 64, a value out of its form exit 78
   --control-issue <n>        ignored: setup makes no control issue; the flag
                              goes in 3.0
   --no-build                 leave out the sandbox image and the gates
@@ -43,12 +60,15 @@ Then, in this order, stopping at the first step that fails:
      names any other repository the instance names that the app does not
      reach.
   2. writes ~/.config/tehas (or the directory instance-dir names):
-     instance.env with the required settings and TEHAS_GITHUB_APP_ID,
-     models.json, the app's key in ~/.config/tehas/github-app.pem, the
+     instance.env with the required settings, TEHAS_GITHUB_APP_ID and the
+     upstream's lines when one is given or kept, models.json, the app's
+     key in ~/.config/tehas/github-app.pem, the
      client of --app-client-id and --app-secret-file beside it and the
      model key in env, mode 600, and the app's login in
      ~/tehas/state/github/login. The later steps run gh through
-     ~/tehas/shim/gh
+     ~/tehas/shim/gh. With an upstream given or kept it prints, before
+     the steps, the run of bootstrap.sh plugins that takes the four
+     values onto the adapter host's unit
   3. gives git the bot's name and noreply address, unless it has one; git's
      helper for github.com is the app's gh
   4. clones the product to ~/tehas/repos/<name>; a first run installs
@@ -73,7 +93,8 @@ Usage:
 Exit: 0 done; 1 a check or a step failed (78 when the step stopped on its
 settings); 64 an unknown option, --app-id or --app-key-file alone or with
 --new-app, --app-client-id or --app-secret-file alone or with --new-app, or
---app-owner or --app-name without it; 78 a setting is missing,
+--app-owner or --app-name without it, or an upstream option without the
+others (--upstream direct with any); 78 a setting is missing,
 malformed, or differs from the one there without --force, a pasted address
 without this run's state, a key with no app ID (or an app ID with no key) for
 --new-app, a git config file git could not open, or there is

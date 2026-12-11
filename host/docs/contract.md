@@ -2085,7 +2085,9 @@ client certificate the adapter host presents to it, reserved under
 `adapter-upstream`, the field `flags.adapter-upstream` and the settings
 `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
 `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, whose
-rows in `api/settings-rules.json` carry no `building` mark.
+rows in `api/settings-rules.json` carry no `building` mark. It also freezes
+the flags `--upstream`, `--upstream-spki`, `--upstream-cert` and
+`--upstream-cert-key` of `tehas setup`.
 `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset, empty or `direct`
 names none.
 
@@ -2568,7 +2570,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | --- | --- |
 | 0 | Done |
 | 1 | A check or a step failed, a product check among them |
-| 64 | An unknown option, or app options that do not go together |
+| 64 | An unknown option, or app or upstream options that do not go together |
 | 78 | A setting is missing, malformed or differs without `--force`, a step stopped on its settings (78 from `install.sh`), or there is no console and no checkout to build one |
 
 ### tehas update
