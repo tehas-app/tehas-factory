@@ -548,7 +548,7 @@ t_contains "$t_out" "there is no adapter host unit $unit"
 # The upstream: its sources are root's in the stat stub's table unless a case says otherwise.
 c=$T/up/alice/cert.pem k=$T/up/alice/key.pem P1=$(printf 'a%.0s' {1..64}) P2=$(printf 'b%.0s' {1..64})
 up="--upstream https://adapter.example.org:8443 --upstream-spki '$P1 $P2' --upstream-cert $c --upstream-cert-key $k"
-upfresh() { chmod -R u+rwx "$T/up" 2>/dev/null; rm -rf "$T/up"; fresh; mkdir -p "$T/up/alice" && echo c >"$c" && echo k >"$k"; }
+upfresh() { chmod -R u+rwx "$T/up" 2>/dev/null; rm -rf "$T/up"; fresh; mkdir -p "$T/up/alice" && echo c >"$c" && echo k >"$k" && own "$c" "0 0 644" && own "$k" "0 0 600"; }
 upl() { grep '^RestartPrevent\|UPSTREAM\|^LoadCredential' "$unit"; }
 rc_refused() { before=$(state) && rm -f "$T"/calls/* && t_run "$2"; t_eq "$t_rc:$(changes):$(state)" "$1::$before"; t_contains "$t_out" "$3"; } # <rc> <command> <words>
 t_case "the upstream options render the upstream, its quoted pins and both credentials on the adapter host's unit alone, beside 243"
@@ -592,12 +592,13 @@ for o in --upstream-cert --upstream-cert-key; do
   done
   rc_refused 78 "$bootstrap plugins alice --repo acme/widget $(upargs "$o" /srv/tehas/client.pem)" "/srv/tehas/client.pem"
 done
-t_case "a cert or key source root cannot load, or one another account could change, gives 78 and changes nothing"
-for bad in "missing:is not there" "dir:is not a regular file" "unread:root cannot read it" "user:$k is not root's" "parent:$T/up/alice is writable by its group or others" "other:$c is writable by its group or others" "link:$T/lk is not root's"; do
+t_case "a cert or key source root cannot load, one another account could change, or a key its group or others may use, gives 78 and changes nothing"
+for bad in "missing:is not there" "dir:is not a regular file" "unread:root cannot read it" "user:$k is not root's" "parent:$T/up/alice is writable by its group or others" "other:$c is writable by its group or others" "group:$k has mode 640" "others:$k has mode 604" "link:$T/lk is not root's"; do
   upfresh
   case ${bad%%:*} in
     missing) rm "$k" ;; dir) rm "$k" && mkdir "$k" ;; unread) chmod 000 "$k" ;; user) own "$k" "1001 1001 600" ;;
-    parent) own "$T/up/alice" "0 0 770" ;; other) own "$c" "0 0 646" ;; link) mkdir -p "$T/lk" && mv "$k" "$T/lk/k" && ln -s "$T/lk/k" "$k" && own "$T/lk" "1001 1001 700" ;;
+    parent) own "$T/up/alice" "0 0 770" ;; other) own "$c" "0 0 646" ;; link) mkdir -p "$T/lk" && mv "$k" "$T/lk/k" && ln -s "$T/lk/k" "$k" && own "$T/lk" "1001 1001 700" && own "$T/lk/k" "0 0 600" ;;
+    group) own "$k" "0 0 640" ;; others) own "$k" "0 0 604" ;;
   esac
   rc_refused 78 "$bootstrap plugins alice --repo acme/widget $up" "${bad#*:}"
 done

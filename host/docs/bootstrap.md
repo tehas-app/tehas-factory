@@ -228,9 +228,10 @@ Before any change, `root` and `plugins` look at each path as root, following
 its links as systemd does, and stop with 78, naming the path and what failed,
 when it does not end at a regular file root can read, or when the path, the
 file it ends at or any directory above either is not root's, or is a
-directory or file its group or others can write. A link must be root's; it
-may point elsewhere, and what it ends at is held to the same rule. Neither
-reads the files: only the paths.
+directory or file its group or others can write, or when the key's file
+has any bit for its group or others (0600 or stricter). A link must be
+root's; it may point elsewhere, and what it ends at is held to the same
+rule. Neither reads the files: only the paths.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings

@@ -72,7 +72,8 @@
 # a tool missing or at another version; 64 usage, an upstream option out of
 # its form or set, or slice not run as root; 78 user or check, and the
 # instance's settings do not load, or root or plugins, and a source of an
-# upstream credential is not a file of root's that root can read.
+# upstream credential is not a file of root's that root can read, or the
+# key's file has a bit for its group or others.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -613,7 +614,8 @@ upstream_given() {
 # The sources of the credentials, as root and systemd's LoadCredential= read
 # them, links followed: each must end at a regular file root can read, and the
 # path, the file it ends at and every directory above either must be root's,
-# a directory or file written by no one else. Only the path is looked at;
+# a directory or file written by no one else, and the key's file has no bit
+# for its group or others. Only the path is looked at;
 # nothing reads the files. Exits 78 naming the path and what failed.
 upstream_sources() {
   local o p f t ou om
@@ -628,6 +630,9 @@ upstream_sources() {
       [ "$ou" = 0 ] || up_stop 78 "$o $f: $p is not root's"
       [ -L "$p" ] || (((8#$om & 8#022) == 0)) || up_stop 78 "$o $f: $p is writable by its group or others"
     done < <(up_to_root "$f"; up_to_root "$t")
+    read -r _ _ om <<<"$(owner_of "$t")"
+    [ "$o" = --upstream-cert ] || (((8#$om & 8#077) == 0)) ||
+      up_stop 78 "$o $f: $t has mode $om; the key must be 0600 or stricter, for root alone"
   done
 }
 
