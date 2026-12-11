@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{git, has, lacks, Run, World};
+use common::{has, lacks, Run, World};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
@@ -46,7 +46,11 @@ fn poll_after(
     w.env(tehas_core::features::GH_STUB_VAR, "");
     // The checkout is a clone of the setting, whatever the site names.
     let origin = format!("https://example.test/{repo}.git");
-    git(&["remote", "set-url", "origin", &origin], &w.checkout());
+    let config = w.checkout().join(".git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let upstream = w.upstream().display().to_string();
+    assert!(text.contains(&upstream), "{text}");
+    std::fs::write(&config, text.replace(&upstream, &origin)).unwrap();
     w.slots(
         1,
         &[

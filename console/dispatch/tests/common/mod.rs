@@ -2908,8 +2908,7 @@ command -p rm -f "$t_got" "$t_got.j" "$t_got.e"
 exit "$t_rc"
 "####;
 
-/// git with `args` in `dir`, which must succeed.
-pub fn git(args: &[&str], dir: &Path) {
+fn git(args: &[&str], dir: &Path) {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
