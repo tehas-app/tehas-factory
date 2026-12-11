@@ -34,7 +34,7 @@ use tehas_ports as p;
 use crate::caller::{end_of, CALL_WAIT};
 use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
-use crate::http::wire::{Cause, Stamp};
+use crate::http::wire::{self, Cause, Stamp};
 use crate::lend::{handle_of, links_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
@@ -65,9 +65,6 @@ const BOUND_ENTRIES: usize = 16;
 /// addresses of one name.
 const RESOLVED_NAMES: usize = 8;
 const NAME_ADDRESSES: usize = 16;
-
-/// The longest name a call's addresses are given for.
-const NAME_LEN: usize = 253;
 
 /// What core sent with a call beside its token, read from its frame: the
 /// call's request id, 16 bytes; the calling socket's permission bound, a
@@ -138,12 +135,8 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
     }
     let mut out: Vec<(String, Vec<IpAddr>)> = Vec::new();
     for (name, list) in entries {
-        let named = (1..=NAME_LEN).contains(&name.len())
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
         let list = list.list()?;
-        if !named
+        if !wire::dns_name(name)
             || out.iter().any(|(n, _)| n == name)
             || list.is_empty()
             || list.len() > NAME_ADDRESSES
@@ -152,7 +145,9 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
         }
         let mut addresses = Vec::new();
         for a in list {
-            let a: IpAddr = a.text()?.parse().ok()?;
+            // Judged and kept in its canonical form: an address of four
+            // written in six is the address of four.
+            let a: IpAddr = a.text()?.parse::<IpAddr>().ok()?.to_canonical();
             let broadcast = matches!(a, IpAddr::V4(v4) if v4.is_broadcast());
             if a.is_unspecified() || a.is_multicast() || broadcast {
                 return None;
@@ -1030,7 +1025,10 @@ impl Peer<'_> {
                 }),
                 Err(outcome) => {
                     // The upstream path's cause, in the host's own words,
-                    // rides an unavailable end alone (10.7).
+                    // rides an unavailable end alone (10.7). A timeout
+                    // ends unavailable too: it carries the call's last
+                    // upstream cause, if any, and none where no request
+                    // of the call failed on the upstream path.
                     let cause = cause
                         .filter(|_| matches!(outcome, p::Outcome::Unavailable { .. }))
                         .map(|c| c.to_string());

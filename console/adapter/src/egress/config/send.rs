@@ -1,0 +1,651 @@
+//! One request out through the upstream, and its answer back (plugin
+//! spec 5.2, 10.4): its own connection to an address core resolved for
+//! the upstream's name, a handshake the pinned verifier takes, one
+//! HTTP/1.1 exchange, and the connection dropped. Each send runs on a
+//! runtime of its own, which drops with it: no task, socket or timer
+//! outlives the call, and nothing is shared between passes.
+//!
+//! Every check of the request comes before a socket opens, so a refusal
+//! is `Sent::No`. After the first byte of the request reached the
+//! connection every fault is `Sent::Maybe`. The wire reads no status for
+//! meaning and follows nothing: the gate folds the upstream's error
+//! header and decides redirects.
+//!
+//! Headers keep their order by name, as the header map holds them: each
+//! name where it first came, and the values of a name that came more than
+//! once together, in the order they came. An answer's headers come back
+//! so, and a request's go out so: a name the adapter repeats around
+//! another goes out grouped.
+
+use std::error::Error as StdError;
+use std::io::{self, Read as _};
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use flate2::read::MultiGzDecoder;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::header::{HeaderName, HeaderValue};
+use hyper::{Method, Request, Uri, Version};
+use hyper_util::rt::TokioIo;
+use rustls::AlertDescription;
+use tehas_adapter_api::http::grant::Credential;
+use tehas_adapter_api::http::wire::{dns_name, Cause, Fault, Incoming, Outgoing, Wire};
+use tehas_ports::Sent;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_MAX};
+
+/// The `User-Agent` of a request whose adapter named none: the upstream
+/// forwards the one it is given and adds none, and a supplier may refuse
+/// a request without one.
+const AGENT: &str = "tehas-adapter";
+
+/// The longest port method the upstream is told of.
+const CALL_MAX: usize = 128;
+
+/// The longest permission name of a bound.
+const PERMISSION_MAX: usize = 40;
+
+/// The adapter header names the wire never sends: the request's framing,
+/// its upgrade, the upstream's own words, a credential and what names a
+/// hop. The prefixes below are refused too.
+const REFUSED: &[&str] = &[
+    "host",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "http2-settings",
+    "expect",
+    "content-length",
+    "accept-encoding",
+    "authorization",
+    "cookie",
+    "idempotency-key",
+    "forwarded",
+];
+
+/// The adapter header name prefixes the wire never sends.
+const REFUSED_PREFIXES: &[&str] = &["proxy-", "tehas-", "x-forwarded-"];
+
+/// What the answer said before its body was read: its status and
+/// headers, whether it is gzip, and the address it came from.
+struct Answered {
+    status: u16,
+    headers: Vec<(String, String)>,
+    gzip: bool,
+    body: Vec<u8>,
+    peer: IpAddr,
+}
+
+impl Wire for Upstream {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let inner = &*self.0;
+        if !inner.in_dates() {
+            return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
+        }
+        let request = head(inner, out, (inner.clock)())?;
+        let addresses = addresses(inner, out)?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
+        let wrote = Arc::new(AtomicBool::new(false));
+        let until = tokio::time::Instant::from_std(out.deadline);
+        // The timer is the runtime's: it is made inside it.
+        let got = rt.block_on(async {
+            tokio::time::timeout_at(
+                until,
+                exchange(inner, &addresses, request, out.answer, wrote.clone()),
+            )
+            .await
+        });
+        drop(rt);
+        let answered = match got {
+            Ok(answered) => answered?,
+            Err(_) => return Err(Fault::Timeout(sent(&wrote))),
+        };
+        let cap = out.answer as usize;
+        let mut headers = answered.headers;
+        // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
+        // has nothing to inflate: it returns as it came.
+        let body = if answered.gzip && !answered.body.is_empty() {
+            let mut inflated = Vec::new();
+            MultiGzDecoder::new(answered.body.as_slice())
+                .take(cap as u64 + 1)
+                .read_to_end(&mut inflated)
+                .map_err(|_| Fault::Upstream(Sent::Maybe, Cause::Other))?;
+            if inflated.len() > cap {
+                return Err(Fault::TooLarge);
+            }
+            // The framing named the bytes that came, not the ones the
+            // gate is given.
+            headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
+            inflated
+        } else {
+            answered.body
+        };
+        Ok(Incoming {
+            status: answered.status,
+            headers,
+            body,
+            peer: Some(answered.peer),
+        })
+    }
+
+    fn upstream(&self) -> bool {
+        true
+    }
+}
+
+/// Whether the request's first byte reached the connection.
+fn sent(wrote: &AtomicBool) -> Sent {
+    if wrote.load(Ordering::SeqCst) {
+        Sent::Maybe
+    } else {
+        Sent::No
+    }
+}
+
+/// The addresses core resolved for the upstream's own name, in core's
+/// order, each in its canonical form and none that names no one host.
+/// The URL's host is never looked up and never dialled.
+fn addresses(inner: &Inner, out: &Outgoing<'_>) -> Result<Vec<IpAddr>, Fault> {
+    let list: Vec<IpAddr> = out
+        .resolved
+        .iter()
+        .find(|(name, _)| name == &inner.host)
+        .map(|(_, list)| {
+            list.iter()
+                .map(IpAddr::to_canonical)
+                .filter(|a| !a.is_unspecified() && !a.is_multicast())
+                .filter(|a| !matches!(a, IpAddr::V4(v4) if v4.is_broadcast()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if list.is_empty() {
+        return Err(Fault::Upstream(Sent::No, Cause::NoAddress));
+    }
+    Ok(list)
+}
+
+/// The request's connection, its handshake and its one exchange, read to
+/// the answer's cap.
+async fn exchange(
+    inner: &Inner,
+    addresses: &[IpAddr],
+    request: Request<Full<Bytes>>,
+    cap: u32,
+    wrote: Arc<AtomicBool>,
+) -> Result<Answered, Fault> {
+    let (tcp, peer) = dial(inner.port, addresses).await?;
+    let tls = TlsConnector::from(inner.tls.clone())
+        .connect(inner.name.clone(), tcp)
+        .await
+        .map_err(|e| shaken(&e))?;
+    // rustls takes a server that picks no protocol: the upstream must.
+    if tls.get_ref().1.alpn_protocol() != Some(ALPN) {
+        return Err(Fault::Upstream(Sent::No, Cause::Down));
+    }
+    let both = Arc::new(AtomicBool::new(false));
+    let io = TokioIo::new(Counted {
+        io: tls,
+        wrote: wrote.clone(),
+        framing: Framing::default(),
+        both: both.clone(),
+    });
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_buf_size(HEAD_MAX)
+        .max_header_size(HEAD_MAX)
+        .max_headers(HEADERS_MAX)
+        .title_case_headers(false)
+        .handshake::<_, Full<Bytes>>(io)
+        .await
+        .map_err(|e| broke(&wrote, &e))?;
+    // The connection's errors come back through the answer's.
+    tokio::spawn(conn);
+    let answer = sender
+        .send_request(request)
+        .await
+        .map_err(|e| broke(&wrote, &e))?;
+    let (parts, mut body) = answer.into_parts();
+    let other = Fault::Upstream(Sent::Maybe, Cause::Other);
+    if parts.status.is_informational()
+        || parts.version != Version::HTTP_11
+        || parts.headers.contains_key(hyper::header::UPGRADE)
+        || both.load(Ordering::SeqCst)
+    {
+        return Err(other);
+    }
+    let coding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::TRANSFER_ENCODING)
+        .iter()
+        .collect();
+    // A coding's name is read in any case (RFC 9112 7), as the HTTP
+    // library reads it.
+    let chunked = |v: &HeaderValue| v.as_bytes().eq_ignore_ascii_case(b"chunked");
+    if !(coding.is_empty() || coding.len() == 1 && chunked(coding[0])) {
+        return Err(other);
+    }
+    let encoding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::CONTENT_ENCODING)
+        .iter()
+        .collect();
+    let gzip = match encoding.as_slice() {
+        [] => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+        _ => return Err(other),
+    };
+    let headers = parts
+        .headers
+        .iter()
+        .map(|(k, v)| {
+            let value = v.to_str().map_or_else(
+                |_| String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                str::to_string,
+            );
+            (k.as_str().to_string(), value)
+        })
+        .collect();
+    let cap = cap as usize;
+    let mut got: Vec<u8> = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| broke(&wrote, &e))?;
+        if let Ok(data) = frame.into_data() {
+            if got.len().saturating_add(data.len()) > cap {
+                return Err(Fault::TooLarge);
+            }
+            got.extend_from_slice(&data);
+        }
+    }
+    Ok(Answered {
+        status: parts.status.as_u16(),
+        headers,
+        gzip,
+        body: got,
+        peer,
+    })
+}
+
+/// A connection to the first of `addresses` to take one on `port`, each
+/// given at most `CONNECT_MAX`; the call's deadline bounds them all.
+async fn dial(port: u16, addresses: &[IpAddr]) -> Result<(TcpStream, IpAddr), Fault> {
+    for &ip in addresses {
+        let tried =
+            tokio::time::timeout(CONNECT_MAX, TcpStream::connect(SocketAddr::new(ip, port)));
+        if let Ok(Ok(tcp)) = tried.await {
+            let _ = tcp.set_nodelay(true);
+            return Ok((tcp, ip));
+        }
+    }
+    Err(Fault::Upstream(Sent::No, Cause::Down))
+}
+
+/// The alerts an upstream refuses the client's certificate by.
+fn refused_the_client(alert: &AlertDescription) -> bool {
+    matches!(
+        alert,
+        AlertDescription::BadCertificate
+            | AlertDescription::CertificateRequired
+            | AlertDescription::CertificateUnknown
+            | AlertDescription::UnknownCA
+            | AlertDescription::CertificateExpired
+            | AlertDescription::CertificateRevoked
+            | AlertDescription::UnsupportedCertificate
+            | AlertDescription::AccessDenied
+    )
+}
+
+/// The TLS error found in an error or anything it came of.
+fn tls_error<'a>(mut at: Option<&'a (dyn StdError + 'static)>) -> Option<&'a rustls::Error> {
+    while let Some(e) = at {
+        if let Some(tls) = e.downcast_ref::<rustls::Error>() {
+            return Some(tls);
+        }
+        if let Some(tls) = e
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        {
+            return Some(tls);
+        }
+        at = e.source();
+    }
+    None
+}
+
+/// The fault of a handshake that failed: nothing of the request left.
+/// Only the pinned verifier raises a certificate error on this side: the
+/// upstream's key, name or dates.
+fn shaken(e: &io::Error) -> Fault {
+    let cause = match tls_error(Some(e)) {
+        Some(rustls::Error::InvalidCertificate(_)) => Cause::KeyMismatch,
+        Some(rustls::Error::AlertReceived(alert)) if refused_the_client(alert) => {
+            Cause::CertificateRefused
+        }
+        _ => Cause::Down,
+    };
+    Fault::Upstream(Sent::No, cause)
+}
+
+/// The fault of an exchange that broke: `Sent::Maybe` once a byte of the
+/// request left.
+fn broke(wrote: &AtomicBool, e: &hyper::Error) -> Fault {
+    let sent = sent(wrote);
+    let cause = match tls_error(Some(e)) {
+        Some(rustls::Error::AlertReceived(alert)) if refused_the_client(alert) => {
+            Cause::CertificateRefused
+        }
+        // A head past its caps or one that does not read.
+        _ if e.is_parse() => Cause::Other,
+        _ => Cause::Down,
+    };
+    Fault::Upstream(sent, cause)
+}
+
+/// The request as the upstream takes it, every part checked before a
+/// socket opens: a refusal is the request unformed, and a deadline
+/// already gone is a timeout, both `Sent::No`.
+fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Full<Bytes>>, Fault> {
+    let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
+    let method = match out.method {
+        "GET" => Method::GET,
+        "HEAD" => Method::HEAD,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "PATCH" => Method::PATCH,
+        "DELETE" => Method::DELETE,
+        _ => return Err(unformed()),
+    };
+    let url = out.url;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.port().is_some()
+    {
+        return Err(unformed());
+    }
+    let host = url
+        .host_str()
+        .filter(|h| dns_name(h) && h.split('.').count() >= 2 && h.parse::<IpAddr>().is_err())
+        .ok_or_else(unformed)?;
+    let path = url.path();
+    if !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(unformed());
+    }
+    let class = match out.class {
+        Credential::Factory => "adapter",
+        Credential::Person => "person",
+        Credential::None => "none",
+    };
+    let mut target = format!("/v1/{class}/{host}{path}");
+    if let Some(query) = url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let uri: Uri = target.parse().map_err(|_| unformed())?;
+    if out.credential.is_some() != (out.class == Credential::Person) {
+        return Err(unformed());
+    }
+    let id = out.request.ok_or_else(unformed)?;
+    let body = out.body.unwrap_or_default();
+    if body.len() > REQUEST_MAX {
+        return Err(unformed());
+    }
+    let secs = out
+        .until
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| unformed())?
+        .as_secs();
+    if UNIX_EPOCH + std::time::Duration::from_secs(secs) <= now {
+        return Err(Fault::Timeout(Sent::No));
+    }
+    let call = out.call;
+    if call.is_empty() || call.len() > CALL_MAX || !call.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(unformed());
+    }
+    let mut request = Request::builder()
+        .method(method.clone())
+        .uri(uri)
+        .version(Version::HTTP_11)
+        .body(Full::new(Bytes::copy_from_slice(body)))
+        .map_err(|_| unformed())?;
+    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
+    let mut own: Vec<(&'static str, HeaderValue)> = vec![
+        ("host", value(&inner.authority)?),
+        ("tehas-request-id", value(&super::hex(id))?),
+        (
+            "tehas-deadline",
+            value(&tehas_core::time::iso(secs as i64))?,
+        ),
+        ("tehas-port-method", value(call)?),
+    ];
+    if out.class == Credential::Factory {
+        let bound = permissions(out.bound).ok_or_else(unformed)?;
+        own.push(("tehas-permissions", value(&bound)?));
+    }
+    if let Some(token) = out.credential {
+        let token = token.secret.expose();
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(unformed());
+        }
+        let mut bearer = value(&format!("Bearer {token}"))?;
+        bearer.set_sensitive(true);
+        own.push(("authorization", bearer));
+    }
+    let headers = request.headers_mut();
+    for (name, v) in own {
+        headers.append(HeaderName::from_static(name), v);
+    }
+    let mut agent = false;
+    for (name, text) in out.headers {
+        let name = adapter_header(name).ok_or_else(unformed)?;
+        if text.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0 | 0x7f)) {
+            return Err(unformed());
+        }
+        agent |= name == hyper::header::USER_AGENT;
+        let text = HeaderValue::from_str(text).map_err(|_| unformed())?;
+        headers.append(name, text);
+    }
+    if !agent {
+        headers.append(hyper::header::USER_AGENT, HeaderValue::from_static(AGENT));
+    }
+    headers.append(
+        hyper::header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip"),
+    );
+    headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+    let length = match out.body {
+        Some(body) => Some(body.len()),
+        None if matches!(method, Method::POST | Method::PUT | Method::PATCH) => Some(0),
+        None => None,
+    };
+    if let Some(n) = length {
+        headers.append(hyper::header::CONTENT_LENGTH, HeaderValue::from(n));
+    }
+    Ok(request)
+}
+
+/// The `Tehas-Permissions` of an adapter's request: the bound core sent,
+/// `name:level` pairs split by one space in core's order, each name of
+/// lower case letters and underscores once, each level read or write.
+fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
+    let bound = bound.filter(|b| !b.is_empty())?;
+    let mut pairs: Vec<String> = Vec::with_capacity(bound.len());
+    for (at, (name, level)) in bound.iter().enumerate() {
+        let named = (1..=PERMISSION_MAX).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let twice = bound[..at].iter().any(|(n, _)| n == name);
+        if !named || twice || !matches!(level.as_str(), "read" | "write") {
+            return None;
+        }
+        pairs.push(format!("{name}:{level}"));
+    }
+    Some(pairs.join(" "))
+}
+
+/// An adapter header's name, as the wire sends it: an RFC 9110 token,
+/// and none of the names the wire keeps for itself.
+fn adapter_header(name: &str) -> Option<HeaderName> {
+    let token = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    if !token {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if REFUSED.contains(&lower.as_str()) || REFUSED_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return None;
+    }
+    HeaderName::from_bytes(lower.as_bytes()).ok()
+}
+
+/// The TLS stream of a request, marking the first byte of the request
+/// that reached it. The handshake came before it, so no handshake byte
+/// counts. rustls may hold a byte it took, so the mark errs toward
+/// `Sent::Maybe`, never toward `Sent::No`. It reads the answer's heads as
+/// they come, and marks a final head that names both framings.
+struct Counted<S> {
+    io: S,
+    wrote: Arc<AtomicBool>,
+    framing: Framing,
+    both: Arc<AtomicBool>,
+}
+
+/// What the heads of an answer say of its framing, read as their bytes
+/// come: the HTTP library drops a `Content-Length` that came beside a
+/// `Transfer-Encoding` before the wire sees the head, and RFC 9112 6.3
+/// makes an answer with both one the host cannot read. An interim head
+/// is read and let go; the final head is the answer's. Empty lines before
+/// each status line are let go, as the HTTP library lets them go, so the
+/// two read the same heads.
+#[derive(Default)]
+struct Framing {
+    /// The line being read, cut at `HEAD_MAX`.
+    line: Vec<u8>,
+    /// Whether the head being read had its status line.
+    status: bool,
+    /// Whether the head being read is an interim answer's.
+    interim: bool,
+    /// Whether the head being read named a length.
+    length: bool,
+    /// Whether the head being read named a transfer coding.
+    coding: bool,
+    /// Whether the final head ended: what follows is the body.
+    done: bool,
+}
+
+impl Framing {
+    /// Reads `bytes`: true where they end a final head that named both a
+    /// length and a transfer coding.
+    fn read(&mut self, bytes: &[u8]) -> bool {
+        for &b in bytes {
+            if self.done {
+                break;
+            }
+            if b != b'\n' {
+                if self.line.len() < HEAD_MAX {
+                    self.line.push(b);
+                }
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            let line = line.strip_suffix(b"\r").unwrap_or(&line);
+            if !self.status {
+                // Empty lines before a status line are let go, as the
+                // HTTP library lets them go before each head.
+                if line.is_empty() {
+                    continue;
+                }
+                // `HTTP/1.1 1xx`: an interim answer, another head after it.
+                self.status = true;
+                self.interim = line
+                    .split(|c| *c == b' ')
+                    .nth(1)
+                    .is_some_and(|code| code.first() == Some(&b'1'));
+            } else if line.is_empty() && self.interim {
+                *self = Framing::default();
+            } else if line.is_empty() {
+                self.done = true;
+                return self.length && self.coding;
+            } else {
+                let name = line.split(|c| *c == b':').next().unwrap_or_default();
+                self.length |= name.eq_ignore_ascii_case(b"content-length");
+                self.coding |= name.eq_ignore_ascii_case(b"transfer-encoding");
+            }
+        }
+        false
+    }
+}
+
+impl<S> Counted<S> {
+    fn mark(&self, polled: &Poll<io::Result<usize>>) {
+        if matches!(polled, Poll::Ready(Ok(n)) if *n > 0) {
+            self.wrote.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.io).poll_read(cx, buf);
+        if matches!(polled, Poll::Ready(Ok(()))) && self.framing.read(&buf.filled()[before..]) {
+            self.both.store(true, Ordering::SeqCst);
+        }
+        polled
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.io).poll_write(cx, buf);
+        self.mark(&polled);
+        polled
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
+        self.mark(&polled);
+        polled
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
