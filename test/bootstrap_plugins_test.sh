@@ -21,10 +21,10 @@ t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; 
 echo "$1:x:$n:$n:$c:/nonexistent:/usr/sbin/nologin" >>"$T/db/passwd"; echo "$1:x:$n:" >>"$T/db/group"'
 t_stub gpasswd '[ -n "$2" ] && awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
 t_stub usermod 'sed -i -e "/^$2:/{s/:\$/:$3/;t" -e "s/\$/,$3/}" "$T/db/group"'
-t_stub runuser 'u=""; while [ "$1" != -- ]; do [ "$1" != -u ] || u=$2; shift; done; shift; case ${T_HOW:-} in "fail-$u") exit 0 ;; "hang-$u") sed -n "s/^tehas-[0-9a-f]*:x:[0-9]*:/members:/p" "$T/db/group" >"$T/at-hang"; exec setsid sh -c "sleep 45 & exec sleep 20" ;; esac; case "$*" in *tehas-adapter.conf*) [ "$(readlink /proc/$$/fd/0)" = /dev/null ] || touch "$T/stdin-$u" ;; esac; T_AS=$u exec "$@"' # runuser runs as the user it names, ends at once with no output or hangs in a new session as T_HOW says, and notes a drop in call without /dev/null; timeout cuts off at 3s.
+t_stub runuser 'u=""; while [ "$1" != -- ]; do [ "$1" != -u ] || u=$2; shift; done; shift; case ${T_HOW:-} in "fail-$u") exit 0 ;; "hang-$u") exec setsid sh -c "sleep 45 & exec sleep 20" ;; esac; case "$*" in *tehas-adapter.conf*) [ "$(readlink /proc/$$/fd/0)" = /dev/null ] || touch "$T/stdin-$u" ;; esac; T_AS=$u exec "$@"' # runuser runs as the user it names, ends at once with no output or hangs in a new session as T_HOW says, and notes a drop in call without /dev/null; timeout keeps bootstrap's own bound and cuts only the hanging user's runuser off at 3s, noting the group's members before that call starts, so a slow host is not taken for a hang.
 t_stub test '[ "$1" = -O ] || exit 2; f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755")
 [ "${o%% *}" = "$(getent passwd "$T_AS" | cut -d: -f3)" ]'
-t_stub timeout '[ "$1" != -k ] || shift 2; shift; exec "$(PATH=/usr/bin:/bin command -v timeout)" -k 1 3 "$@"'
+t_stub timeout 'k=""; [ "$1" != -k ] || { k=$2; shift 2; }; d=$1; shift; case ${T_HOW:-} in "hang-$3") [ "$1 $2" != "runuser -u" ] || { k=1; d=3; sed -n "s/^tehas-[0-9a-f]*:x:[0-9]*:/members:/p" "$T/db/group" >"$T/at-hang"; } ;; esac; exec "$(PATH=/usr/bin:/bin command -v timeout)" ${k:+-k "$k"} "$d" "$@"'
 t_stub stat 'f=$T/db/own/$(printf %s "${!#}" | tr / %); if [ -f "$f" ]; then cat "$f"; else echo "0 0 755"; fi'
 t_stub chown 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755")
 u=$(getent passwd "${1%%:*}" | cut -d: -f3); g=$(getent group "${1#*:}" | cut -d: -f3)
@@ -351,7 +351,7 @@ t_stub timeout 'exit 124'
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc:$(changes)$(ls "$etc")" "1:"
 t_contains "$t_out" "could not read $T/alice/.config/tehas/instance-dir as alice"
-t_stub timeout '[ "$1" != -k ] || shift 2; shift; exec "$(PATH=/usr/bin:/bin command -v timeout)" -k 1 3 "$@"'
+t_stub timeout 'k=""; [ "$1" != -k ] || { k=$2; shift 2; }; d=$1; shift; case ${T_HOW:-} in "hang-$3") [ "$1 $2" != "runuser -u" ] || { k=1; d=3; sed -n "s/^tehas-[0-9a-f]*:x:[0-9]*:/members:/p" "$T/db/group" >"$T/at-hang"; } ;; esac; exec "$(PATH=/usr/bin:/bin command -v timeout)" ${k:+-k "$k"} "$d" "$@"'
 
 t_case "--move refuses an id with no record, a directory still there, and a path recorded already"
 fresh
