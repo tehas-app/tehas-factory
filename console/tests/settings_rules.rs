@@ -105,8 +105,17 @@ fn the_schema_refuses_a_row_whose_building_is_false() {
             row["building"] = json!(false);
             marked = true;
         }
-        // Plugins and the adapter have shipped: their rows are not marked.
-        for name in ["TEHAS_PLUGIN", "TEHAS_PLUGINS", "TEHAS_ADAPTER"] {
+        // Plugins, the adapter and its upstream have shipped: their rows are
+        // not marked.
+        for name in [
+            "TEHAS_PLUGIN",
+            "TEHAS_PLUGINS",
+            "TEHAS_ADAPTER",
+            "TEHAS_ADAPTER_UPSTREAM",
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ] {
             if row["name"] == json!(name) {
                 assert!(row.get("building").is_none(), "{name} is marked building");
             }
@@ -241,10 +250,20 @@ fn the_contract_names_the_adapter_upstream_settings_as_its_own_feature() {
         "TEHAS_ADAPTER_UPSTREAM_SPKI",
         "TEHAS_ADAPTER_UPSTREAM_CERT",
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
-        "TEHAS_PLUGIN_ORIGINS_<NAME>",
-        "TEHAS_ADAPTER_EGRESS_DENY",
     ] {
         has(&section, &format!("`{name}`"));
     }
-    has(&section, "names `adapter-upstream`");
+}
+
+#[test]
+fn the_contract_names_the_egress_settings_as_adapter_egress() {
+    let section = contract_section("adapter-egress");
+    for name in [
+        "TEHAS_ADAPTER_EGRESS",
+        "TEHAS_ADAPTER_EGRESS_DENY",
+        "TEHAS_PLUGIN_ORIGINS_<NAME>",
+    ] {
+        has(&section, &format!("`{name}`"));
+    }
+    has(&section, "names `adapter-egress`");
 }

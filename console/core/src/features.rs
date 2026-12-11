@@ -1,10 +1,10 @@
 //! The feature registry: every optional feature, whether this release ships it
 //! or is still building it, and the setting that turns it on: a switch, or a
-//! selector, which is on unset or empty and takes no other value yet. A
-//! building feature cannot be on: the settings load refuses its switch set to
-//! on, or its selector given a value, with 78, and `tehas api --json` lists it
-//! in `flags` as false and not in `features`. Promoting one to shipped only
-//! adds.
+//! selector, which is on unset or empty, and whose rule says what other
+//! values it takes. A building feature cannot be on: the settings load
+//! refuses its switch set to on, or its selector given a value, with 78, and
+//! `tehas api --json` lists it in `flags` as false and not in `features`.
+//! Promoting one to shipped only adds.
 //!
 //! A shipped feature may be held: its word is in `features` and its settings
 //! are public, but a release refuses its switch set to on, with 78 and a
@@ -172,25 +172,21 @@ pub const FEATURES: &[Feature] = &[
         programs: &["tehas-adapter"],
         units: &[],
     },
-    // The adapter's upstream, its pinning and its egress refusals, and each
-    // plugin's origin: still being built when the adapter ships, and
-    // reserved under `adapter` since 2.0 (hence its since). Its selector
-    // names the upstream: unset, empty or `direct`, the adapter speaks to
-    // GitHub directly. Nothing reads them yet: the feature only reserves the
-    // settings, so a line that names an upstream or sets one of the others
-    // stops every command with 78 before any call to GitHub, Docker or git.
-    // It has no program of its own: the adapter host is the adapter's.
+    // The adapter's upstream and its pinning, reserved under `adapter` since
+    // 2.0 (hence its since). Its selector names the upstream; unset, empty
+    // or `direct` names none, and the adapter speaks to GitHub directly. Its
+    // own settings are the upstream's pins and the client certificate, each
+    // checked by its rule (settings/rules.rs). It has no program of its
+    // own: the adapter host is the adapter's.
     Feature {
         name: "adapter-upstream",
-        stage: Stage::Building,
+        stage: Stage::Shipped,
         setting: "TEHAS_ADAPTER_UPSTREAM",
         shape: Shape::Selector,
         settings: &[
             "TEHAS_ADAPTER_UPSTREAM_SPKI",
             "TEHAS_ADAPTER_UPSTREAM_CERT",
             "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
-            "TEHAS_PLUGIN_ORIGINS_<NAME>",
-            "TEHAS_ADAPTER_EGRESS_DENY",
         ],
         since: "v2.0.0-beta.1",
         programs: &[],
@@ -226,6 +222,21 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_REMOTE_CHECKIN_S",
         ],
         since: "v2.1.0-alpha.3",
+        programs: &[],
+        units: &[],
+    },
+    // The hosts the adapter's egress refuses and each plugin's origin:
+    // reserved under `adapter` since 2.0 and part of `adapter-upstream`
+    // until it shipped. Still being built: a line of either, or the switch
+    // on, stops every command with 78. Last, so the keys of `flags` only
+    // grow at the end.
+    Feature {
+        name: "adapter-egress",
+        stage: Stage::Building,
+        setting: "TEHAS_ADAPTER_EGRESS",
+        shape: Shape::Switch,
+        settings: &["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"],
+        since: "v2.1.0-beta.3",
         programs: &[],
         units: &[],
     },
@@ -344,12 +355,17 @@ fn usable_in(feature: &Feature, get: &dyn Fn(&str) -> String, tested: bool) -> b
 }
 
 /// Whether the feature's setting, as `get` gives it, turns it on: a switch
-/// set to on, or a selector that names nothing.
+/// set to on, or a selector that names nothing or, once released, names a
+/// value its rule takes.
 fn turned_on(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
     let value = get(feature.setting);
     match feature.shape {
         Shape::Switch => switch(&value) == Some(true),
-        Shape::Selector => names_nothing(feature, &value),
+        Shape::Selector => {
+            names_nothing(feature, &value)
+                || (released(feature)
+                    && crate::settings::rules::check(feature.setting, &value).is_ok())
+        }
     }
 }
 
@@ -775,7 +791,13 @@ mod tests {
 
     #[test]
     fn a_building_setting_is_a_building_features_switch_or_own_setting() {
-        for name in ["TEHAS_LEAN", "TEHAS_WORK_ORDERS", "TEHAS_PLACEMENT"] {
+        for name in [
+            "TEHAS_LEAN",
+            "TEHAS_WORK_ORDERS",
+            "TEHAS_PLACEMENT",
+            "TEHAS_ADAPTER_EGRESS",
+            "TEHAS_ADAPTER_EGRESS_DENY",
+        ] {
             assert!(building_setting(name), "{name}");
         }
         for name in [
@@ -785,6 +807,10 @@ mod tests {
             "TEHAS_PLUGIN",
             "TEHAS_PLUGINS",
             "TEHAS_ADAPTER",
+            "TEHAS_ADAPTER_UPSTREAM",
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
         ] {
             assert!(!building_setting(name), "{name}");
         }
@@ -817,16 +843,18 @@ mod tests {
     }
 
     #[test]
-    fn plugins_and_adapter_are_shipped_in_the_registrys_order() {
-        for name in ["plugins", "adapter"] {
+    fn plugins_the_adapter_and_its_upstream_are_shipped_in_the_registrys_order() {
+        for name in ["plugins", "adapter", "adapter-upstream"] {
             assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped), "{name}");
             assert!(!building_setting(find(name).unwrap().setting), "{name}");
         }
-        assert_eq!(shipped(), ["plugins", "adapter"]);
+        assert_eq!(shipped(), ["plugins", "adapter", "adapter-upstream"]);
         assert_eq!(find("adapter").unwrap().programs, ["tehas-adapter"]);
         assert_eq!(find("adapter").unwrap().units, &[] as &[&str]);
-        for setting in find("plugins").unwrap().settings {
-            assert!(!building_setting(setting), "{setting}");
+        for f in ["plugins", "adapter-upstream"] {
+            for setting in find(f).unwrap().settings {
+                assert!(!building_setting(setting), "{setting}");
+            }
         }
     }
 
@@ -1093,54 +1121,55 @@ mod tests {
     }
 
     #[test]
-    fn adapter_upstream_is_building_and_refuses_every_name_it_reserves() {
+    fn adapter_upstream_has_shipped_and_refuses_none_of_its_names() {
         let name = "adapter-upstream";
+        let shipped = shipped();
+        let at = shipped.iter().position(|n| *n == name);
+        let adapter = shipped.iter().position(|n| *n == "adapter");
+        assert!(
+            matches!((adapter, at), (Some(a), Some(u)) if u == a + 1),
+            "{shipped:?}"
+        );
         let upstream = find(name).unwrap();
-        assert_eq!(upstream.stage, Stage::Building);
+        assert_eq!(upstream.stage, Stage::Shipped);
         assert_eq!(
-            (upstream.setting, upstream.shape),
-            ("TEHAS_ADAPTER_UPSTREAM", Shape::Selector)
+            (upstream.setting, upstream.shape, upstream.since),
+            ("TEHAS_ADAPTER_UPSTREAM", Shape::Selector, "v2.0.0-beta.1")
         );
-        assert!(!shipped().contains(&name));
-        assert!(flags().contains(&(name, false)));
-        // Naming the adapter alone leaves its upstream building.
-        let adapter = vars(&[(TEST_VAR, "adapter")]);
-        let tested = vars(&[(TEST_VAR, name)]);
-        // Its selector, given a value, is refused naming the feature.
-        let why = "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out";
-        let at = ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443");
-        assert!(building_setting(at.0));
-        assert_eq!(refuse_building(&vars(&[at])), Err(why.to_string()));
         assert_eq!(
-            refuse_building(&vars(&[at, (TEST_VAR, "adapter")])),
-            Err(why.to_string())
+            upstream.settings,
+            [
+                "TEHAS_ADAPTER_UPSTREAM_SPKI",
+                "TEHAS_ADAPTER_UPSTREAM_CERT",
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+            ]
         );
-        assert_eq!(refuse_building(&vars(&[at, (TEST_VAR, name)])), Ok(()));
-        let empty = vars(&[("TEHAS_ADAPTER_UPSTREAM", "")]);
-        assert_eq!(refuse_building(&empty), Ok(()));
-        for setting in [
-            "TEHAS_ADAPTER_UPSTREAM_SPKI",
-            "TEHAS_ADAPTER_UPSTREAM_CERT",
-            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
-            "TEHAS_PLUGIN_ORIGINS_<NAME>",
-            "TEHAS_ADAPTER_EGRESS_DENY",
-        ] {
-            assert!(building_setting(setting), "{setting}");
-            // A family's row is refused by the real line the instance has.
-            let real = if setting.ends_with(crate::settings::rules::FAMILY) {
-                "TEHAS_PLUGIN_ORIGINS_FLOORPLAN"
-            } else {
-                setting
-            };
-            let set = |n: &str| (n == setting).then(|| real.to_string());
-            let why = format!("{real} is set and adapter-upstream is still being built in this release: take the line out");
-            assert_eq!(refuse_building_settings(&set, &vars(&[])), Err(why.clone()));
-            assert_eq!(refuse_building_settings(&set, &adapter), Err(why));
-            // A test that can turn the feature on may set its settings.
-            assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
+        assert_eq!(upstream.programs, [] as [&str; 0]);
+        assert_eq!(upstream.units, [] as [&str; 0]);
+        let lines = [
+            ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443"),
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", "0123"),
+            ("TEHAS_ADAPTER_UPSTREAM_CERT", "/h/adapter.crt"),
+            ("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", "/h/adapter.key"),
+        ];
+        for (setting, _) in lines {
+            assert!(!building_setting(setting), "{setting}");
+            let set = |n: &str| (n == setting).then(|| n.to_string());
+            assert_eq!(
+                refuse_building_settings(&set, &vars(&[])),
+                Ok(()),
+                "{setting}"
+            );
         }
+        // The selector naming an upstream is its rule's to check.
+        assert_eq!(refuse_building(&vars(&lines[..1])), Ok(()));
+        assert_eq!(refuse_building(&vars(&lines)), Ok(()));
+        let all = |n: &str| lines.iter().any(|(k, _)| *k == n).then(|| n.to_string());
+        assert_eq!(refuse_building_settings(&all, &vars(&lines)), Ok(()));
+        let text = b"TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443\nTEHAS_ADAPTER_UPSTREAM_SPKI=0123\nTEHAS_ADAPTER_UPSTREAM_CERT=/h/adapter.crt\nTEHAS_ADAPTER_UPSTREAM_CERT_KEY=/h/adapter.key\n";
+        assert!(found_in_with(text, "f", &vars(&[])).is_empty());
         // It installs nothing beside what is installed without it.
-        assert_eq!(installs_in(&tested), installs_in(&vars(&[])));
+        assert_eq!(installs_in(&vars(&lines)), installs_in(&vars(&[])));
     }
 
     /// `direct` names no upstream, as unset and empty do: no reader of the
@@ -1148,10 +1177,7 @@ mod tests {
     #[test]
     fn direct_is_no_upstream_to_every_reader_of_the_registry() {
         let name = "adapter-upstream";
-        let tested = |value: &str| {
-            let pairs = [("TEHAS_ADAPTER_UPSTREAM", value), (TEST_VAR, name)];
-            on_in(name, &vars(&pairs))
-        };
+        let tested = |value: &str| on_in(name, &vars(&[("TEHAS_ADAPTER_UPSTREAM", value)]));
         for none in ["", "direct"] {
             let set = vars(&[("TEHAS_ADAPTER_UPSTREAM", none)]);
             assert_eq!(refuse_building(&set), Ok(()), "{none:?}");
@@ -1162,12 +1188,89 @@ mod tests {
                 "{none:?}"
             );
         }
-        assert!(tested("") && !tested("https://adapter.example.org"));
+        assert!(tested("") && tested("https://adapter.example.org"));
         let upstream = vars(&[("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")]);
-        assert!(refuse_building(&upstream).is_err());
+        assert_eq!(refuse_building(&upstream), Ok(()));
         // The adapter's own selector takes no word: `direct` is refused there.
         let adapter = vars(&[("TEHAS_ADAPTER", "direct")]);
         assert!(!on_in("adapter", &adapter));
+    }
+
+    /// A shipped selector is on with any value its rule takes: naming a
+    /// choice never turns the feature off.
+    #[test]
+    fn a_shipped_selector_is_on_with_every_value_its_rule_takes() {
+        let name = "adapter-upstream";
+        for value in ["", "direct", "https://adapter.example.org:8443"] {
+            let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", value)]);
+            assert!(on_with(name, &get, true), "test build {value:?}");
+            assert!(on_with(name, &get, false), "release {value:?}");
+        }
+        assert!(on_with(name, &vars(&[]), false));
+        // The adapter's rule takes no value: it is on only unset or empty.
+        for value in ["", "on", "direct", "builtin", "plugin:github@0123"] {
+            let get = vars(&[("TEHAS_ADAPTER", value)]);
+            assert_eq!(
+                on_with("adapter", &get, false),
+                value.is_empty(),
+                "{value:?}"
+            );
+        }
+        assert!(on_with("adapter", &vars(&[]), false));
+    }
+
+    #[test]
+    fn adapter_egress_is_building_and_refuses_its_switch_the_deny_and_the_origins() {
+        let name = "adapter-egress";
+        let on = ("TEHAS_ADAPTER_EGRESS", "on");
+        assert_eq!(
+            refuse_building(&vars(&[on])),
+            Err("TEHAS_ADAPTER_EGRESS is on and adapter-egress is still being built in this release: set it to off or take the line out".to_string())
+        );
+        assert_eq!(refuse_building(&vars(&[on, (TEST_VAR, name)])), Ok(()));
+        for value in ["off", "0", ""] {
+            let get = vars(&[("TEHAS_ADAPTER_EGRESS", value)]);
+            assert_eq!(refuse_building(&get), Ok(()), "{value}");
+        }
+        assert!(building_setting("TEHAS_ADAPTER_EGRESS"));
+        // Naming the adapter or its upstream leaves them refused.
+        let adapter = vars(&[(TEST_VAR, "adapter adapter-upstream")]);
+        let tested = vars(&[(TEST_VAR, name)]);
+        for (setting, real) in [
+            ("TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_ADAPTER_EGRESS_DENY"),
+            (
+                "TEHAS_PLUGIN_ORIGINS_<NAME>",
+                "TEHAS_PLUGIN_ORIGINS_FLOORPLAN",
+            ),
+        ] {
+            assert!(building_setting(setting), "{setting}");
+            let set = |n: &str| (n == setting).then(|| real.to_string());
+            let why = format!("{real} is set and adapter-egress is still being built in this release: take the line out");
+            assert_eq!(refuse_building_settings(&set, &vars(&[])), Err(why.clone()));
+            assert_eq!(refuse_building_settings(&set, &adapter), Err(why));
+            assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
+        }
+        assert!(!shipped().contains(&name));
+        assert!(flags().contains(&(name, false)));
+        let egress = find(name).unwrap();
+        assert_eq!(
+            (egress.stage, egress.setting, egress.shape, egress.since),
+            (
+                Stage::Building,
+                "TEHAS_ADAPTER_EGRESS",
+                Shape::Switch,
+                "v2.1.0-beta.3"
+            )
+        );
+        assert_eq!(
+            egress.settings,
+            ["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"]
+        );
+        // Registered last, so the keys of flags only grow at the end.
+        assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
+        // It installs nothing beside what is installed without it.
+        let switched = vars(&[on, (TEST_VAR, name)]);
+        assert_eq!(installs_in(&switched), installs_in(&vars(&[])));
     }
 
     #[test]
@@ -1235,20 +1338,23 @@ mod tests {
     #[test]
     fn every_line_of_a_reserved_adapter_setting_in_a_file_is_found() {
         let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='https://adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
-        let upstream = [
-            "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
-            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
-            "TEHAS_ADAPTER_EGRESS_DENY is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
+        // The upstream has shipped: its line is its rule's to check.
+        let egress = [
+            "TEHAS_ADAPTER_EGRESS_DENY is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)",
+            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)",
         ];
-        assert_eq!(found_in_with(text, "/i/instance.env", &vars(&[])), upstream);
-        assert_eq!(
-            found_in_with(text, "/i/instance.env", &vars(&[(TEST_VAR, "adapter")])),
-            upstream
-        );
+        for named in ["", "adapter", "adapter-upstream"] {
+            let get = vars(&[(TEST_VAR, named)]);
+            assert_eq!(
+                found_in_with(text, "/i/instance.env", &get),
+                egress,
+                "{named}"
+            );
+        }
         assert!(found_in_with(
             text,
             "/i/instance.env",
-            &vars(&[(TEST_VAR, "adapter-upstream")])
+            &vars(&[(TEST_VAR, "adapter-egress")])
         )
         .is_empty());
         // The adapter has shipped: its selector's line is its rule's to refuse.
@@ -1410,7 +1516,7 @@ mod tests {
         // Every ruled name under a feature's setting is the setting or one
         // of the settings of a feature. A family's row may belong to another
         // feature: TEHAS_PLUGIN_ORIGINS_<NAME> reads the plugins' names but
-        // belongs to the adapter's upstream, which 2.1 builds the read for.
+        // belongs to adapter-egress, which builds the read for it.
         for s in crate::settings::rules::TABLE {
             if FEATURES
                 .iter()
