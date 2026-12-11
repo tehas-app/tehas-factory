@@ -238,11 +238,14 @@ fn the_list_on_a_fresh_home_writes_nothing() {
     assert_eq!(h.tree(), before);
 }
 
-/// Under the hold no plugin has runs to show: the list calls no store,
-/// even in a home that has its program, so it opens, creates and migrates
-/// no database there.
+/// Under the hold the list leaves a home that has the store's program as
+/// it was: no database is opened, created or migrated there. The store runs
+/// in the console's own process, so this test cannot see a call; the unit
+/// law `under_the_hold_the_list_reads_nothing_of_the_home` of
+/// console/ops/src/plugin.rs pins that no store is called, with readers
+/// that panic if they are.
 #[test]
-fn the_list_under_the_hold_calls_no_store() {
+fn the_list_under_the_hold_leaves_a_home_with_a_store_unchanged() {
     let h = Fresh::new(
         "nostore",
         &[&format!(
