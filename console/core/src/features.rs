@@ -1051,31 +1051,21 @@ mod tests {
     }
 
     #[test]
-    fn adapter_upstream_is_building_and_refuses_every_name_it_reserves() {
+    fn adapter_upstream_has_shipped_and_refuses_none_of_its_names() {
         let name = "adapter-upstream";
+        let shipped = shipped();
+        let at = shipped.iter().position(|n| *n == name);
+        let adapter = shipped.iter().position(|n| *n == "adapter");
+        assert!(
+            matches!((adapter, at), (Some(a), Some(u)) if u == a + 1),
+            "{shipped:?}"
+        );
         let upstream = find(name).unwrap();
-        assert_eq!(upstream.stage, Stage::Building);
+        assert_eq!(upstream.stage, Stage::Shipped);
         assert_eq!(
-            (upstream.setting, upstream.shape),
-            ("TEHAS_ADAPTER_UPSTREAM", Shape::Selector)
+            (upstream.setting, upstream.shape, upstream.since),
+            ("TEHAS_ADAPTER_UPSTREAM", Shape::Selector, "v2.0.0-beta.1")
         );
-        assert!(!shipped().contains(&name));
-        assert!(flags().contains(&(name, false)));
-        // Naming the adapter alone leaves its upstream building.
-        let adapter = vars(&[(TEST_VAR, "adapter")]);
-        let tested = vars(&[(TEST_VAR, name)]);
-        // Its selector, given a value, is refused naming the feature.
-        let why = "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out";
-        let at = ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443");
-        assert!(building_setting(at.0));
-        assert_eq!(refuse_building(&vars(&[at])), Err(why.to_string()));
-        assert_eq!(
-            refuse_building(&vars(&[at, (TEST_VAR, "adapter")])),
-            Err(why.to_string())
-        );
-        assert_eq!(refuse_building(&vars(&[at, (TEST_VAR, name)])), Ok(()));
-        let empty = vars(&[("TEHAS_ADAPTER_UPSTREAM", "")]);
-        assert_eq!(refuse_building(&empty), Ok(()));
         assert_eq!(
             upstream.settings,
             [
@@ -1084,17 +1074,32 @@ mod tests {
                 "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
             ]
         );
-        for setting in upstream.settings {
-            assert!(building_setting(setting), "{setting}");
-            let set = |n: &str| (n == *setting).then(|| n.to_string());
-            let why = format!("{setting} is set and adapter-upstream is still being built in this release: take the line out");
-            assert_eq!(refuse_building_settings(&set, &vars(&[])), Err(why.clone()));
-            assert_eq!(refuse_building_settings(&set, &adapter), Err(why));
-            // A test that can turn the feature on may set its settings.
-            assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
+        assert_eq!(upstream.programs, [] as [&str; 0]);
+        assert_eq!(upstream.units, [] as [&str; 0]);
+        let lines = [
+            ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443"),
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", "0123"),
+            ("TEHAS_ADAPTER_UPSTREAM_CERT", "/h/adapter.crt"),
+            ("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", "/h/adapter.key"),
+        ];
+        for (setting, _) in lines {
+            assert!(!building_setting(setting), "{setting}");
+            let set = |n: &str| (n == setting).then(|| n.to_string());
+            assert_eq!(
+                refuse_building_settings(&set, &vars(&[])),
+                Ok(()),
+                "{setting}"
+            );
         }
+        // The selector naming an upstream is its rule's to check.
+        assert_eq!(refuse_building(&vars(&lines[..1])), Ok(()));
+        assert_eq!(refuse_building(&vars(&lines)), Ok(()));
+        let all = |n: &str| lines.iter().any(|(k, _)| *k == n).then(|| n.to_string());
+        assert_eq!(refuse_building_settings(&all, &vars(&lines)), Ok(()));
+        let text = b"TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443\nTEHAS_ADAPTER_UPSTREAM_SPKI=0123\nTEHAS_ADAPTER_UPSTREAM_CERT=/h/adapter.crt\nTEHAS_ADAPTER_UPSTREAM_CERT_KEY=/h/adapter.key\n";
+        assert!(found_in_with(text, "f", &vars(&[])).is_empty());
         // It installs nothing beside what is installed without it.
-        assert_eq!(installs_in(&tested), installs_in(&vars(&[])));
+        assert_eq!(installs_in(&vars(&lines)), installs_in(&vars(&[])));
     }
 
     /// `direct` names no upstream, as unset and empty do: no reader of the
