@@ -487,15 +487,20 @@ fn app_token(console: &str, words: &[&str]) -> Option<String> {
 }
 
 /// The host's token and the cycle's: GH_TOKEN is the app's and the cycle token
-/// is the app's narrowed one (#1814).
-fn github_token(console: &str) -> i32 {
+/// is the app's narrowed one (#1814). Where the operator's adapter serves the
+/// ports it makes the host's writes, so the start holds no GH_TOKEN.
+fn github_token(console: &str, served: bool) -> i32 {
     // Before any thread: the process is still single-threaded.
     std::env::remove_var(sandbox::CYCLE_TOKEN);
-    let Some(token) = app_token(console, &[]) else {
-        eprintln!("tehas work: no GitHub token for the app");
-        return 1;
-    };
-    std::env::set_var("GH_TOKEN", token);
+    if served {
+        std::env::remove_var("GH_TOKEN");
+    } else {
+        let Some(token) = app_token(console, &[]) else {
+            eprintln!("tehas work: no GitHub token for the app");
+            return 1;
+        };
+        std::env::set_var("GH_TOKEN", token);
+    }
     let Some(token) = app_token(console, &["--cycle"]) else {
         eprintln!("tehas work: no cycle token from the app, not starting a cycle");
         return 1;
@@ -992,7 +997,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     } else {
         Default::default()
     };
-    let rc = github_token(&console);
+    let rc = github_token(&console, g.served);
     if rc != 0 {
         return rc;
     }
@@ -1581,6 +1586,45 @@ mod tests {
                     .contains("issue comment 7"));
             }
         }
+    }
+
+    /// A served start asks the app for the cycle's narrowed token alone and
+    /// holds no GH_TOKEN of the app's, not even one it inherited; a start
+    /// on the built-in path holds both.
+    #[test]
+    fn a_served_start_holds_no_app_token_and_keeps_the_cycle_token() {
+        let d = tehas_core::testdir::TestDir::new("work-tokens");
+        let asked = d.join("asked");
+        let console = d.join("console");
+        tehas_core::testing::write_exe(
+            &console,
+            format!(
+                "#!/bin/sh\necho \"$*\" >>'{}'\ncase \"$*\" in *--cycle*) echo ghs_cycle ;; *) echo ghs_app ;; esac\n",
+                asked.display()
+            ),
+        )
+        .unwrap();
+        let console = console.to_string_lossy().into_owned();
+        let var = |k: &str| std::env::var(k).ok();
+        for served in [true, false] {
+            let _ = fs::remove_file(&asked);
+            std::env::set_var("GH_TOKEN", "ghs_inherited");
+            assert_eq!(github_token(&console, served), 0);
+            assert_eq!(var(sandbox::CYCLE_TOKEN).as_deref(), Some("ghs_cycle"));
+            let asks = fs::read_to_string(&asked).unwrap();
+            if served {
+                assert_eq!(var("GH_TOKEN"), None);
+                assert_eq!(asks, "tehasbot github-token --cycle\n");
+            } else {
+                assert_eq!(var("GH_TOKEN").as_deref(), Some("ghs_app"));
+                assert_eq!(
+                    asks,
+                    "tehasbot github-token\ntehasbot github-token --cycle\n"
+                );
+            }
+        }
+        std::env::remove_var("GH_TOKEN");
+        std::env::remove_var(sandbox::CYCLE_TOKEN);
     }
 
     #[test]
