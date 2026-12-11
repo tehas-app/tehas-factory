@@ -37,11 +37,11 @@ use tehas_ports::events::{Name, When};
 /// every reader, so a reason that copies a text twice still fits.
 const SHOWN_MAX: usize = 48;
 
-/// Text from a file or a caller as a refusal shows it: as it is when it
-/// has passed its field's own grammar (`plain`) and is at most
-/// [`SHOWN_MAX`] characters, else quoted as [`cut`] prints its start, so a
-/// broken or hostile value cannot shape the reason. The manifest reader,
-/// the vouched set and the annex package reader all show text with it.
+/// Text from a file or a caller as a refusal shows it: as it is only when
+/// it passed a grammar check (`plain`), as a well formed key, name, word,
+/// id or ask, and is at most [`SHOWN_MAX`] characters; else quoted as
+/// [`cut`] prints its start, so a broken or hostile value cannot shape the
+/// reason. Every reader of a plugin's files shows the text it copies so.
 fn shown(text: &str, plain: bool) -> String {
     if plain && text.chars().count() <= SHOWN_MAX {
         return text.to_string();
@@ -65,6 +65,7 @@ fn quoted(text: &str, keep: Keep) -> String {
 /// The part of a text a cut keeps.
 #[derive(Clone, Copy)]
 enum Keep {
+    /// The start, as [`shown`] keeps it: a path of a package index too.
     Head,
     /// The end, where the key or the entry at fault is in a path.
     Tail,
