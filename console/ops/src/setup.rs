@@ -23,8 +23,9 @@
 //! `<euid>` and `<bash>` are its shell's, as for `console settings load`.
 //!
 //! Exit: 0 done; 1 a check or a step failed (a step's own status when it has
-//! one); 64 usage: an unknown option, an upstream option given twice, or
-//! upstream options that do not go together; 78 a setting is missing,
+//! one); 64 usage: an unknown option, an upstream option given twice or
+//! with an empty value, or upstream options that do not go together; 78 a
+//! setting is missing,
 //! malformed or differs from the one there without --force, or git's
 //! config could not be read.
 
@@ -138,6 +139,12 @@ struct Given {
 /// holds it.
 const UPSTREAM_DIRECT: &str = "direct";
 
+/// The words of an upstream option given with an empty value, as
+/// bootstrap.sh refuses one: they name the option.
+fn empty_upstream_words(flag: &str) -> String {
+    format!("{flag} takes a value, not an empty one")
+}
+
 /// Why an option setup once took is now an unknown one.
 fn retired(option: &str) -> Option<&'static str> {
     match option {
@@ -186,12 +193,20 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
                     return Err(Fail::Usage);
                 }
                 upstream_given[n] = true;
-                match n {
-                    0 => &mut g.upstream,
-                    1 => &mut g.upstream_spki,
-                    2 => &mut g.upstream_cert,
-                    _ => &mut g.upstream_cert_key,
+                // An empty value is not "not given": bootstrap.sh refuses
+                // it as usage, naming the option, and so does setup.
+                let value = args.next().ok_or(Fail::Usage)?;
+                if value.is_empty() {
+                    say(&empty_upstream_words(flag));
+                    return Err(Fail::Usage);
                 }
+                match n {
+                    0 => g.upstream = value.clone(),
+                    1 => g.upstream_spki = value.clone(),
+                    2 => g.upstream_cert = value.clone(),
+                    _ => g.upstream_cert_key = value.clone(),
+                }
+                continue;
             }
             "--app-owner" => &mut g.app_owner,
             "--app-name" => &mut g.app_name,
@@ -2577,6 +2592,58 @@ mod tests {
                 "{alone} with no value is usage"
             );
         }
+    }
+
+    #[test]
+    fn an_upstream_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream", ""])), Err(Fail::Usage)),
+            "--upstream given an empty value is usage, not no upstream"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream"),
+            "--upstream takes a value, not an empty one"
+        );
+    }
+
+    #[test]
+    fn an_upstream_spki_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream-spki", ""])), Err(Fail::Usage)),
+            "--upstream-spki given an empty value is usage, not no pins"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream-spki"),
+            "--upstream-spki takes a value, not an empty one"
+        );
+    }
+
+    #[test]
+    fn an_upstream_cert_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream-cert", ""])), Err(Fail::Usage)),
+            "--upstream-cert given an empty value is usage, not no certificate"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream-cert"),
+            "--upstream-cert takes a value, not an empty one"
+        );
+    }
+
+    #[test]
+    fn an_upstream_cert_key_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream-cert-key", ""])), Err(Fail::Usage)),
+            "--upstream-cert-key given an empty value is usage, not no key"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream-cert-key"),
+            "--upstream-cert-key takes a value, not an empty one"
+        );
     }
 
     #[test]
