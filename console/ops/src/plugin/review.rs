@@ -801,7 +801,7 @@ mod tests {
         let r = review(&mut x, &g, &pin(C), D).unwrap();
         assert_eq!(
             r.refusals(),
-            ["dist/driver/main.js: line 1: imports https://x.example/a.js, an outside URL"]
+            ["dist/driver/main.js: line 1: imports \"https://x.example/a.js\", an outside URL"]
         );
         assert_eq!(
             r.changes.as_deref(),
@@ -969,7 +969,8 @@ mod tests {
         assert_eq!(
             r.refusals(),
             [format!(
-                "dist/vendor/pad/pad.js: upstream git:github.com/tehas-app/pad@{commit}: its bytes are not the ones the manifest's vendor lists"
+                "dist/vendor/pad/pad.js: upstream \"git:github.com/tehas-app/pad@{}…\": its bytes are not the ones the manifest's vendor lists",
+                &commit[..18]
             )]
         );
     }
