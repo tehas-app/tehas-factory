@@ -798,7 +798,9 @@ mod tests {
         assert!(off.is_err());
         let asked = fs::read_to_string(&log).unwrap();
         assert!(
-            asked.contains("api -X DELETE repos/acme/widget/issues/7/labels/needs-human-attention"),
+            asked.contains(&format!(
+                "api -X DELETE repos/acme/widget/issues/7/labels/{ATTENTION}"
+            )),
             "{asked}"
         );
     }
