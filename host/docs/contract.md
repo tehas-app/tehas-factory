@@ -79,7 +79,7 @@ Public:
 - [analytics.db at schema 8](#analyticsdb);
 - [the commands of other parts](#the-commands-of-other-parts): the rule by
   which `tehas <part>` runs `tehas-<part>`, the words kept for the parts,
-  and the front asset of a release.
+  and the front a release carries in its tarball.
 
 Internal:
 
@@ -487,15 +487,17 @@ save what [Amended for 2.1](#amended-for-21) changes for 2.1.
   part's contract, not tehas's;
 - a word that is no command and no part is exit 64; a part that is found but
   cannot be run is exit 1;
-- each release carries the front, `tehas-front-vX.Y.Z-linux-x86_64`, with
-  `.sha256` and `.minisig` beside it, signed with the release key. It exits
-  with a part's status, 0 for its usage, 64 for a word no part has, 1 for a
-  part that cannot be run and 141 when standard output closes;
-- each release carries `plugins-default` and `plugins-blessed`, its default
-  vetted entries (`api/plugins-default`) and its blessed list
-  (`api/plugins-blessed`), each with a `.minisig` signed with the release
-  key, so a chain run reads the adapter's default entry and the blessed
-  list from a release alone.
+- each release carries, inside its signed tarball, the front at
+  `libexec/front/tehas-front`. It exits with a part's status, 0 for its
+  usage, 64 for a word no part has, 1 for a part that cannot be run and 141
+  when standard output closes;
+- each release carries, inside its signed tarball, its default vetted
+  entries and its blessed list at `api/plugins-default` and
+  `api/plugins-blessed`, so a chain run reads the adapter's default entry
+  and the blessed list from a release alone;
+- a release publishes three files per architecture: the tarball, its
+  `.sha256` and its `.minisig`. Amended for 2.1: from v2.1.0-beta.3 the
+  front and the lists are no longer files of their own beside it.
 
 A command tehas adds in 2.x may take a word that is not kept for the parts,
 and then wins over a part of that word. A part that wants its word for good
