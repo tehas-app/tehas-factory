@@ -74,7 +74,8 @@ pub fn connect_with(
 }
 
 /// As [`connect_with`], sending with each board call the links `book`
-/// holds at that call ([`AdapterSite::connect_linked`]).
+/// holds at that call ([`AdapterSite::connect_linked`]). It names no bot
+/// id, so nothing it reads is the factory's own.
 pub fn connect_linked(
     lookup: &dyn Fn(&str) -> Option<String>,
     socket: Socket,

@@ -504,7 +504,8 @@ impl AdapterSite {
 
     /// As [`AdapterSite::connect`], lending a token from `keys` where it
     /// gives one, and sending with each board call the links `book`
-    /// holds at that call. A book that cannot be read sends nothing.
+    /// holds at that call. A book that cannot be read sends nothing. It
+    /// names no bot id, so nothing it reads is the factory's own.
     pub fn connect_linked(
         sock_dir: &Path,
         socket: Socket,
