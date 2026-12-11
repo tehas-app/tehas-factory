@@ -147,7 +147,8 @@
 # the console that reads the settings did not build (nothing can judge them
 # then) or another update is running, 78 the instance settings are invalid,
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
-# provably tehas's or --lab-build was given a release tree (nothing was
+# provably tehas's, --lab-build was given a release tree or the adapter
+# host's unit and instance.env differ on the upstream (nothing was
 # changed), 69 the pause of the old control issue could not be carried to
 # the host flag: a failed read wrote the host pause flag (fail closed), or
 # the flag or its marker could not be written (nothing was installed, no
@@ -553,6 +554,56 @@ tehas_tool_paths
 # --check and a run that built no console reach the proof here, and a load may
 # have named another home.
 refuse_home
+
+# --- 1b2. The adapter host's upstream ------------------------------------------
+# The instance's id in root's records of the plugin part, found by its path,
+# into rid.
+plugin_rid() {
+  local rec path
+  for rec in "${BOOTSTRAP_ETC:-/etc}"/tehas/instances/*; do
+    [ -f "$rec" ] || continue
+    IFS= read -r path <"$rec" || continue
+    [ "$path" != "${instance%/}" ] || rid=${rec##*/}
+  done
+}
+# The upstream options of bootstrap.sh with the instance's values, or nothing
+# when it names no upstream. The settings load held each to its form.
+upstream_opts() {
+  case ${TEHAS_ADAPTER_UPSTREAM:-direct} in
+    direct) ;;
+    *) printf ' --upstream %s --upstream-spki "%s" --upstream-cert %s --upstream-cert-key %s' "$TEHAS_ADAPTER_UPSTREAM" \
+      "${TEHAS_ADAPTER_UPSTREAM_SPKI:-}" "${TEHAS_ADAPTER_UPSTREAM_CERT:-}" "${TEHAS_ADAPTER_UPSTREAM_CERT_KEY:-}" ;;
+  esac
+}
+# The adapter host's unit, which root writes with bootstrap.sh, must carry the
+# upstream instance.env names, or none for none (`direct`), before anything is
+# changed: the four lines as bootstrap.sh writes them, compared as text. The
+# credential files are not read. No record or no unit: no check.
+upstream_check() {
+  local rid="" unit text line n mine fix
+  local -A have=()
+  plugin_rid
+  unit=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-ad-$rid.service
+  [ -n "$rid" ] && [ -f "$unit" ] || return 0
+  text=$(cat -- "$unit") || { echo "tehas: $unit cannot be read, so its upstream cannot be checked; nothing was installed" >&2; exit 78; }
+  while IFS= read -r line; do
+    case $line in
+      Environment=TEHAS_ADAPTER_UPSTREAM=*) have[TEHAS_ADAPTER_UPSTREAM]=${line#*=*=} ;;
+      'Environment="TEHAS_ADAPTER_UPSTREAM_SPKI='*\") line=${line#*=*=} && have[TEHAS_ADAPTER_UPSTREAM_SPKI]=${line%\"} ;;
+      LoadCredential=upstream-cert:*) have[TEHAS_ADAPTER_UPSTREAM_CERT]=${line#*:} ;;
+      LoadCredential=upstream-key:*) have[TEHAS_ADAPTER_UPSTREAM_CERT_KEY]=${line#*:} ;;
+    esac
+  done <<<"$text"
+  fix=$(upstream_opts)
+  for n in TEHAS_ADAPTER_UPSTREAM TEHAS_ADAPTER_UPSTREAM_SPKI TEHAS_ADAPTER_UPSTREAM_CERT TEHAS_ADAPTER_UPSTREAM_CERT_KEY; do
+    mine=""
+    [ -z "$fix" ] || mine=${!n:-}
+    [ "${have[$n]:-}" != "$mine" ] || continue
+    echo "tehas: $n is ${have[$n]:-none} on $unit and ${mine:-none} in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un)${fix:- --upstream direct}; nothing was installed" >&2
+    exit 78
+  done
+}
+upstream_check
 
 # The paths under the home's state/ that more than one line here names, each
 # written once, after the home is settled. Home (console/core/src/home.rs)
@@ -1297,16 +1348,13 @@ report_login() {
 # (plugin spec 10.5): once a program they run is installed, each is restarted
 # through the instance's sudo rule, never enabled as a user unit. An instance
 # without them goes on: nothing uses them while the built-in adapter is the one
-# in use. The instance's id is the one its record names, found by its path.
+# in use (plugin_rid finds its id). Its hint carries the instance's upstream;
+# upstream_check compared the adapter host's unit with it before any change.
 # The units run the programs in ~/tehas/libexec, the one place root binds into
 # them; a TEHAS_HOME elsewhere is named in a later line, and nothing restarts.
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog repo w lib=$HOME/tehas/libexec
-  for rec in "$etc"/tehas/instances/*; do
-    [ -f "$rec" ] || continue
-    IFS= read -r path <"$rec" || continue
-    [ "$path" != "${instance%/}" ] || rid=${rec##*/}
-  done
+  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog repo w lib=$HOME/tehas/libexec
+  plugin_rid
   for unit in ad:tehas-adapter op:tehas-operator; do
     prog=${unit#*:}
     unit=tehas-${unit%%:*}-$rid.service
@@ -1323,7 +1371,7 @@ plugin_units() {
       w='[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-]+'
       repo='<owner/name>'
       if [[ ${TEHAS_REPO:-} =~ ^$w/$w$ ]]; then repo=$TEHAS_REPO; fi
-      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo $repo   (this instance has no plugin units yet; the built-in adapter needs none)"
+      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo $repo$(upstream_opts)   (this instance has no plugin units yet; the built-in adapter needs none)"
       return 0
     fi
     sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1 ||

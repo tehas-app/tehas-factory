@@ -94,7 +94,7 @@ tehas-op-$a.service"
 unit=$etc/systemd/system/tehas-ad-$a.service
 t_contains "$(cat "$unit")" "User=tehas-ad-$a"
 t_eq "$(grep '^Restart' "$unit")" "Restart=on-failure
-RestartPreventExitStatus=78"
+RestartPreventExitStatus=78 243"
 t_contains "$(cat "$unit")" "ProtectHome=tmpfs"
 t_contains "$(cat "$unit")" "BindReadOnlyPaths=$T/alice/tehas/libexec"
 t_eq "$(grep ^InaccessiblePaths= "$unit")" "InaccessiblePaths=-$T/alice/.config/tehas -$T/alice/tehas/state -$T/srv/a"
@@ -544,5 +544,95 @@ t_eq "$t_rc:$(grep '^Environment=TEHAS_REPO=' "$unit")" "0:Environment=TEHAS_REP
 rm -f "$unit" "$T"/calls/* && t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$(t_calls apt-get)" "1:"
 t_contains "$t_out" "there is no adapter host unit $unit"
+
+# The upstream: its sources are root's in the stat stub's table unless a case says otherwise.
+c=$T/up/alice/cert.pem k=$T/up/alice/key.pem P1=$(printf 'a%.0s' {1..64}) P2=$(printf 'b%.0s' {1..64})
+up="--upstream https://adapter.example.org:8443 --upstream-spki '$P1 $P2' --upstream-cert $c --upstream-cert-key $k"
+upfresh() { chmod -R u+rwx "$T/up" 2>/dev/null; rm -rf "$T/up" "$T/ud" "$T/uh" "$T/uf"; fresh; mkdir -p "$T/up/alice" && echo c >"$c" && echo k >"$k" && own "$c" "0 0 644" && own "$k" "0 0 600"; }
+upl() { grep '^RestartPrevent\|UPSTREAM\|^LoadCredential' "$unit"; }
+rc_refused() { before=$(state) && rm -f "$T"/calls/* && t_run "$2"; t_eq "$t_rc:$(changes):$(state)" "$1::$before"; t_contains "$t_out" "$3"; } # <rc> <command> <words>
+t_case "the upstream options render the upstream, its quoted pins and both credentials on the adapter host's unit alone, beside 243"
+upfresh
+t_run "$bootstrap plugins alice --repo acme/widget $up"
+t_eq "$t_rc:$(upl):$(grep -l 'UPSTREAM\|LoadCredential' "$etc"/systemd/system/*)" "0:RestartPreventExitStatus=78 243
+Environment=TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443
+Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$P1 $P2\"
+LoadCredential=upstream-cert:$c
+LoadCredential=upstream-key:$k:$unit"
+t_lacks "$t_out" "$k"
+t_case "a run with no upstream option keeps the four lines byte for byte; --upstream direct takes them out"
+before=$(cat "$unit")
+own "$unit" "0 0 644" && rm -f "$T"/calls/*
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc:$(cat "$unit"):$(changes)" "0:$before:"
+t_run "$bootstrap plugins alice"
+t_eq "$t_rc:$(cat "$unit")" "0:$before"
+t_run "$bootstrap plugins alice --upstream direct"
+t_eq "$t_rc:$(upl):$(t_calls systemctl | grep try-restart)" "0:RestartPreventExitStatus=78 243:try-restart tehas-ad-$a.service"
+upfresh
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc:$(upl)" "0:RestartPreventExitStatus=78 243"
+t_case "an upstream option twice, direct with another, an address without the other three, or one of them without --upstream is usage"
+upfresh
+n="needs --upstream-spki, --upstream-cert and --upstream-cert-key" g="go with --upstream <https address>"
+for args in "--upstream direct --upstream direct|usage:" "--upstream direct --upstream-cert $c|takes no other upstream option" "$up --upstream-cert-key $k|usage:" "--upstream-spki $P1|$g" "--upstream-cert $c|$g" "--upstream-cert-key $k|$g" "${up% --upstream-cert-key*}|$n" "${up/--upstream-cert $c /}|$n" "--upstream https://a.org --upstream-cert $c --upstream-cert-key $k|$n"; do
+  rc_refused 64 "$bootstrap plugins alice --repo acme/widget ${args%|*}" "${args#*|}"
+done
+t_case "a value out of its form is usage, with the rule's reason; a path with a newline or %h too"
+upargs() { local u=https://a.org s=$P1 cc=$c kk=$k; case $1 in --upstream) u=$2 ;; --upstream-spki) s=$2 ;; --upstream-cert) cc=$2 ;; *) kk=$2 ;; esac; printf -- '--upstream %q --upstream-spki %q --upstream-cert %q --upstream-cert-key %q' "$u" "$s" "$cc" "$kk"; } # <option> <value>: the four, that one replaced
+for bad in "--upstream:http://a.org:expected direct" "--upstream:https://A.org" "--upstream:https://192.0.2.1" "--upstream:https://a.0x1f" "--upstream:https://a.org/" "--upstream:https://a.org:0" "--upstream:https://a.org:65536" "--upstream:https://-a.org" "--upstream-spki:${P1^^}:expected one or two different sha256 pins" "--upstream-spki:$P1 $P1" "--upstream-spki:$P1  $P2" "--upstream-spki:$P1 $P2 $P1"; do
+  o=${bad%%:*} v=${bad#*:} && v=${v%:expected*} && o=${o#--}
+  rc_refused 64 "$bootstrap plugins alice --repo acme/widget $(upargs "--$o" "$v")" "--$o takes "
+done
+t_contains "$t_out" "expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space"
+rc_refused 64 "$bootstrap plugins alice --repo acme/widget $(upargs --upstream http://a.org)" "expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address"
+for o in --upstream-cert --upstream-cert-key; do
+  for p in / //a /a/ "/a b" /a/../b /a..b srv/a $'/a\nb' /srv/%h/c.pem '/srv/$x' ""; do
+    rc_refused 64 "$bootstrap plugins alice --repo acme/widget $(upargs "$o" "$p")" "$o takes an absolute path of ASCII letters, digits, dots, dashes and underscores, with no .. and no empty part: expected an absolute path"
+  done
+  rc_refused 78 "$bootstrap plugins alice --repo acme/widget $(upargs "$o" /srv/tehas/client.pem)" "/srv/tehas/client.pem"
+done
+t_case "a cert or key source root cannot load, one another account could change, or a key its group or others may use, gives 78 and changes nothing"
+for bad in "missing:is not there" "dir:is not a regular file" "unread:root cannot read it" "user:$k is not root's" "parent:$T/up/alice is writable by its group or others" "other:$c is writable by its group or others" "group:$k has mode 640" "others:$k has mode 604" "link:$T/lk is not root's"; do
+  upfresh
+  case ${bad%%:*} in
+    missing) rm "$k" ;; dir) rm "$k" && mkdir "$k" ;; unread) chmod 000 "$k" ;; user) own "$k" "1001 1001 600" ;;
+    parent) own "$T/up/alice" "0 0 770" ;; other) own "$c" "0 0 646" ;; link) mkdir -p "$T/lk" && mv "$k" "$T/lk/k" && ln -s "$T/lk/k" "$k" && own "$T/lk" "1001 1001 700" && own "$T/lk/k" "0 0 600" ;;
+    group) own "$k" "0 0 640" ;; others) own "$k" "0 0 604" ;;
+  esac
+  rc_refused 78 "$bootstrap plugins alice --repo acme/widget $up" "${bad#*:}"
+done
+own "$T/lk" "0 0 700"
+t_run "$bootstrap plugins alice --repo acme/widget $up"
+t_eq "$t_rc:$(grep '^LoadCredential=upstream-key:' "$unit")" "0:LoadCredential=upstream-key:$k"
+t_case "a source through a link or a directory another account owns or may write, at any hop, gives 78; a chain of root's alone passes"
+hops() { mkdir -p "$T/uh" "$T/uf" && mv "$1" "$T/uf/${1##*/}" && own "$T/uf/${1##*/}" "$(owner "$1")" && ln -s "../uf/${1##*/}" "$T/uh/${1##*/}" && ln -s "$T/uh/${1##*/}" "$1"; } # <source>: a link to a relative link in $T/uh to the file in $T/uf
+for s in "$c" "$k"; do
+  for bad in "mid:$T/uh/${s##*/} is not root's" "dir:$T/uh is not root's" "open:$T/uh is writable by its group or others" "through:$T/ud/${s##*/} is not root's"; do
+    upfresh
+    hops "$s"
+    case ${bad%%:*} in
+      mid) own "$T/uh/${s##*/}" "1001 1001 777" ;; dir) own "$T/uh" "1001 1001 755" ;; open) own "$T/uh" "0 0 777" ;;
+      through) mv "$T/up/alice" "$T/ud" && ln -s "$T/ud" "$T/up/alice" && own "$T/ud/${k##*/}" "0 0 600" && own "$T/ud/${s##*/}" "1001 1001 777" ;;
+    esac
+    rc_refused 78 "$bootstrap plugins alice --repo acme/widget $up" "${bad#*:}"
+  done
+done
+upfresh
+hops "$c"
+hops "$k"
+t_run "$bootstrap plugins alice --repo acme/widget $up"
+t_eq "$t_rc:$(upl | tail -n 2)" "0:LoadCredential=upstream-cert:$c
+LoadCredential=upstream-key:$k"
+t_case "root takes the upstream options to its plugin part, and refuses a bad source before it installs anything"
+upfresh
+own "$c" "1001 1001 644"
+rc_refused 78 "$bootstrap root alice --root-only --repo acme/widget $up" "$c is not root's"
+t_eq "$(t_calls apt-get)" ""
+own "$c" "0 0 644"
+t_run "$bootstrap root alice --root-only --repo acme/widget $up"
+t_eq "$t_rc:$(upl | tail -n 1)" "0:LoadCredential=upstream-key:$k"
+rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only --upstream-spki $P1"
+t_eq "$t_rc:$(t_calls apt-get)" "64:"
 
 t_done

@@ -41,7 +41,7 @@ sudo git clone <the platform repository> /opt/tehas   # root's own copy: see bel
 cd /opt/tehas
 sudo ./bootstrap.sh root boss     # 1. as root, naming the tehas user; runs step 2 as boss too
 sudo ./bootstrap.sh slice         # only if step 1 could not install the slice, or it changed
-sudo ./bootstrap.sh plugins boss --repo <owner/name>  # after the first install.sh: the plugin users and units of boss's instance
+sudo ./bootstrap.sh plugins boss --repo <owner/name>  # after the first install.sh: the plugin users and units of boss's instance (and its upstream: see plugins)
 sudo ./bootstrap.sh dev boss alice   # optional: let the account alice type "tehas dev"
 sudo ./bootstrap.sh clock         # optional, for a host that is a VM: see below
 ```
@@ -109,10 +109,12 @@ umask, is. `--root-only` stops before step 2, for running it by hand later.
 Before step 2 it runs the `plugins` part below for the user's instance, and
 it checks that part whole before it installs the first package, so a part
 that would stop stops the run before anything is changed. It checks it again
-just before it makes it, after the slice. `--repo <owner/name>` and
-`--move <id> <path>` are the `plugins` part's: without `--repo`, `root`
-keeps the repository the installed unit carries, and stops where there is
-none, as `plugins` does.
+just before it makes it, after the slice. `--repo <owner/name>`,
+`--move <id> <path>` and the upstream options below are the `plugins`
+part's: without `--repo`, `root` keeps the repository the installed unit
+carries, and stops where there is none, as `plugins` does. A source of an
+upstream credential that `plugins` would refuse stops `root` before the
+first package too.
 
 ### `plugins <user> [--repo <owner/name>] [--move <id> <path>]`
 
@@ -183,6 +185,62 @@ After the first install, `install.sh` prints the command with the
 instance's `TEHAS_REPO` filled in. A renamed repository means running
 `plugins` again with the new name; the unit is written again and restarted
 if it runs.
+
+The upstream of the adapter host is given the same way, as the instance's
+`TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+`TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, each
+option at most once:
+
+```
+sudo ./bootstrap.sh plugins boss --upstream https://adapter.example.org:8443 \
+  --upstream-spki "<pin>[ <pin>]" \
+  --upstream-cert /etc/tehas/upstream/boss/adapter.crt \
+  --upstream-cert-key /etc/tehas/upstream/boss/adapter.key
+sudo ./bootstrap.sh plugins boss --upstream direct   # no upstream
+```
+
+`--upstream` takes `direct` or an https address of a lower case host name
+and an optional port, with nothing after them and no IP address; an address
+needs the other three in the same run, and none of the three goes without
+it. `--upstream-spki` is one argument: one or two different sha256 pins of
+the upstream's server key, 64 lower case hex characters each, one space
+apart. `--upstream-cert` and `--upstream-cert-key` are absolute paths whose
+parts are ASCII letters, digits, dots, dashes and underscores, with no `..`
+and no empty part. These are the rules the settings hold the four to, so no
+value can carry a newline, a quote, a backslash, a `$` or a `%` into the
+unit. A value out of its form, an option given twice or a set that is not
+whole stops the run with 64 and changes nothing.
+
+The unit then carries `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
+`Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
+`LoadCredential=upstream-cert:<cert path>` and
+`LoadCredential=upstream-key:<key path>`: systemd reads the two files as
+root when the unit starts and hands the adapter host copies it alone can
+read. `--upstream direct` takes the four lines out. Without an upstream
+option, a run keeps the four lines of the installed unit, read as the
+repository is read; a unit with some of them, or a value out of its form,
+stops the run. Every adapter host unit stops for good, with no restart, on
+78 and on 243, systemd's exit when it cannot load a credential.
+
+Keep the two files in `/etc/tehas/upstream/<user>/`: the directory root's
+and 0700, the key root's and 0600, the certificate root's and 0644 or 0600.
+Before any change, `root` and `plugins` walk each path as root, one part at
+a time from `/` as the kernel does, following every link where they meet it,
+a relative one from the directory that holds it, up to 40 links. They stop
+with 78, naming the path and what failed, when it does not end at a regular
+file root can read, when a link met on the way, a directory the walk passes
+through or the file it ends at is not root's, when such a directory or the
+file is one its group or others can write, or when the key's file has any
+bit for its group or others (0600 or stricter). So a link may point
+elsewhere, through more links, but each of them and each directory on the
+way is root's. Neither reads the files: only the paths.
+
+`install.sh` reads the four lines of the installed `tehas-ad-<id>.service`
+before it changes anything and stops with 78 when they differ from the
+instance's settings, `direct` and no line counting as no upstream. Its
+message names the line that differs and the `plugins` run with the
+instance's values. It reads the unit text, never the files; an instance
+with no record or no adapter host unit is not checked.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
