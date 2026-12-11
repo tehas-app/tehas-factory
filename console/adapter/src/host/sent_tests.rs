@@ -317,6 +317,34 @@ fn a_rest_delete_with_no_body_is_still_sent() {
     );
 }
 
+/// A rest DELETE that carries a small JSON body sends it, through the
+/// real gate, byte equal.
+#[test]
+fn a_rest_delete_with_a_body_sends_it() {
+    use super::loaded_tests::{data, Seen};
+    use super::table_tests::{port, writes_table, COMMENT};
+    let seen = Seen::default();
+    let mut d = data(Some(writes_table()), &seen);
+    let none = |_: &str| None;
+    d.enter(
+        Some((&port("comments.delete"), &none)),
+        At::new(now_secs() + 30),
+    );
+    let body = b"{\"reason\":\"spam\"}".to_vec();
+    let ask = rest_ask("DELETE", COMMENT, &[], Some(body.clone()));
+    let answer = wh::Host::request(&mut d, ask);
+    assert!(answer.is_ok(), "{answer:?}");
+    let sent = seen.all();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        (
+            "https://api.example.com/repos/acme/widgets/issues/comments/9".to_string(),
+            body
+        )
+    );
+}
+
 /// A rest read finds a pull request by its head branch before a write:
 /// the adapter gives the `head` value, the gate holds it to the type the
 /// route's `head` query key took at load (`Gate::check`'s query loop,
