@@ -1110,6 +1110,60 @@ mod tests {
     }
 
     #[test]
+    fn adapter_egress_is_building_and_refuses_its_switch_the_deny_and_the_origins() {
+        let name = "adapter-egress";
+        let on = ("TEHAS_ADAPTER_EGRESS", "on");
+        assert_eq!(
+            refuse_building(&vars(&[on])),
+            Err("TEHAS_ADAPTER_EGRESS is on and adapter-egress is still being built in this release: set it to off or take the line out".to_string())
+        );
+        assert_eq!(refuse_building(&vars(&[on, (TEST_VAR, name)])), Ok(()));
+        for value in ["off", "0", ""] {
+            let get = vars(&[("TEHAS_ADAPTER_EGRESS", value)]);
+            assert_eq!(refuse_building(&get), Ok(()), "{value}");
+        }
+        assert!(building_setting("TEHAS_ADAPTER_EGRESS"));
+        // Naming the adapter or its upstream leaves them refused.
+        let adapter = vars(&[(TEST_VAR, "adapter adapter-upstream")]);
+        let tested = vars(&[(TEST_VAR, name)]);
+        for (setting, real) in [
+            ("TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_ADAPTER_EGRESS_DENY"),
+            (
+                "TEHAS_PLUGIN_ORIGINS_<NAME>",
+                "TEHAS_PLUGIN_ORIGINS_FLOORPLAN",
+            ),
+        ] {
+            assert!(building_setting(setting), "{setting}");
+            let set = |n: &str| (n == setting).then(|| real.to_string());
+            let why = format!("{real} is set and adapter-egress is still being built in this release: take the line out");
+            assert_eq!(refuse_building_settings(&set, &vars(&[])), Err(why.clone()));
+            assert_eq!(refuse_building_settings(&set, &adapter), Err(why));
+            assert_eq!(refuse_building_settings(&set, &tested), Ok(()));
+        }
+        assert!(!shipped().contains(&name));
+        assert!(flags().contains(&(name, false)));
+        let egress = find(name).unwrap();
+        assert_eq!(
+            (egress.stage, egress.setting, egress.shape, egress.since),
+            (
+                Stage::Building,
+                "TEHAS_ADAPTER_EGRESS",
+                Shape::Switch,
+                "v2.1.0-beta.2"
+            )
+        );
+        assert_eq!(
+            egress.settings,
+            ["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"]
+        );
+        // Registered last, so the keys of flags only grow at the end.
+        assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
+        // It installs nothing beside what is installed without it.
+        let switched = vars(&[on, (TEST_VAR, name)]);
+        assert_eq!(installs_in(&switched), installs_in(&vars(&[])));
+    }
+
+    #[test]
     fn work_orders_is_building_and_follows_its_switch_only_in_a_test() {
         let name = "work-orders";
         assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
