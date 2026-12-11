@@ -224,8 +224,10 @@
 //! operator's adapter only where the adapter host is installed and the
 //! host's own units give the verb its socket directory: the adapter is on
 //! and the verb's home holds `tehas-adapter` in its libexec directory,
-//! where install.sh puts it. This release's units give none, so the verbs
-//! read GitHub directly, as in 2.0. Where they do, the ports come over the
+//! where install.sh puts it. The units give it where the plugin part is
+//! installed (`bootstrap.sh plugins <user>` writes the drop in); elsewhere
+//! they give none and the verbs read GitHub directly, as in 2.0. Where they
+//! do, the ports come over the
 //! cycle caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
