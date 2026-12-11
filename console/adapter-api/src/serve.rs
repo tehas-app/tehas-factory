@@ -163,8 +163,7 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
             // Judged and kept in its canonical form: an address of four
             // written in six is the address of four.
             let a: IpAddr = a.text()?.parse::<IpAddr>().ok()?.to_canonical();
-            let broadcast = matches!(a, IpAddr::V4(v4) if v4.is_broadcast());
-            if a.is_unspecified() || a.is_multicast() || broadcast {
+            if wire::unservable(a) {
                 return None;
             }
             addresses.push(a);

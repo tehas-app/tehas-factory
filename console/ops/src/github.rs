@@ -590,76 +590,12 @@ fn wait_for(mut lock: File, wait: Duration) -> Option<Held> {
     }
 }
 
-/// Who asks for a token, and so the permissions it is minted with (#3338).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    /// The dispatcher, the cycle supervisor and the console: the host's own
-    /// token, the one the gh shim hands on. TEHAS_REPO with the app manifest's
-    /// permissions (`setup::manifest`), written and read.
-    Writer,
-    /// A cycle's container, a planning turn's and a dev session's: TEHAS_REPO
-    /// with what a cycle writes. It reads issues and never writes them or
-    /// their labels. On a read-only instance it writes nothing: the
-    /// container's gh and git configuration stop the writes a cycle means to
-    /// make, and the token stops any other request made with it.
-    Cycle,
-    /// The plugin gate's access questions, identity and access only (spec
-    /// 10.5): whether the repository is public and a collaborator's
-    /// permission, which GitHub answers under Metadata read.
-    Access,
-    /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
-    /// contents read and nothing written.
-    Release,
-    /// The adapter's reads for the plugin gate alone, lent to the adapter
-    /// host with each port call (spec 10.4): TEHAS_REPO's contents, issues
-    /// and pull requests read, nothing written. The MCP server and the
-    /// other callers lend none.
-    AdapterRead,
-}
-
-/// The host's own token's permissions, and so the app's: its manifest asks
-/// for these (`setup::manifest`), and the token for no more.
-const WRITER: &[(&str, &str)] = &[
-    ("contents", "write"),
-    ("issues", "write"),
-    ("pull_requests", "write"),
-    ("metadata", "read"),
-    ("actions", "read"),
-    ("checks", "read"),
-    ("statuses", "write"),
-];
-const CYCLE: &[(&str, &str)] = &[
-    ("contents", "write"),
-    ("pull_requests", "write"),
-    ("issues", "read"),
-];
-const CYCLE_READ_ONLY: &[(&str, &str)] = &[
-    ("contents", "read"),
-    ("pull_requests", "read"),
-    ("issues", "read"),
-];
-const ACCESS: &[(&str, &str)] = &[("metadata", "read")];
-const RELEASE: &[(&str, &str)] = &[("contents", "read")];
-const ADAPTER_READ: &[(&str, &str)] = &[
-    ("contents", "read"),
-    ("issues", "read"),
-    ("pull_requests", "read"),
-];
-
-impl Caller {
-    /// The caller's permissions; `read_only` is the instance's setting, which
-    /// only the cycle's token follows.
-    pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Caller::Writer => WRITER,
-            Caller::Cycle if read_only => CYCLE_READ_ONLY,
-            Caller::Cycle => CYCLE,
-            Caller::Access => ACCESS,
-            Caller::Release => RELEASE,
-            Caller::AdapterRead => ADAPTER_READ,
-        }
-    }
-}
+/// Who asks for a token, and so the permissions it is minted with
+/// (#3338), and the permission bound its socket stamps on every port
+/// call (10.4). The table stands beside the stamp, in the adapter API:
+/// the MCP server and the plugin gate may take that crate and may not
+/// take this one, and a bound and a mint must not read two tables.
+pub use tehas_adapter_api::stamp::Caller;
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
 /// and the permissions of one caller. Made only by `Narrowing::of`, and
@@ -2120,6 +2056,54 @@ mod tests {
         assert_eq!(got, None);
         assert_eq!(f.count("GET /repos/acme/widget/installation"), 1);
         assert_eq!(f.count("POST /app/installations/77/access_tokens"), 1);
+    }
+
+    // G1: with an upstream named the stamping lender stands where the
+    // app's would: it lends no token and asks no mint, even with the
+    // App's id and key in place. The mint goes through the App until a
+    // later change takes it upstream; on the upstream path GitHub is
+    // asked nothing, and there is no fallback to the mint.
+    #[test]
+    fn an_upstream_named_asks_no_app_mint_even_with_the_app_present() {
+        let d = dir("stamp-no-mint");
+        let key = d.join("app.pem");
+        fs::write(&key, "a key\n").unwrap();
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("https://adapter.example.org".to_string()),
+            _ => None,
+        };
+        // The app's lender would be made: the upstream path must not
+        // reach it.
+        assert!(super::lender_with(&lookup, Caller::AdapterRead).is_some());
+        let stamping = tehas_adapter_api::stamp::lender(
+            tehas_adapter_api::sockets::Socket::PluginGate,
+            &lookup,
+        )
+        .expect("an upstream named makes the stamping lender");
+        let bound = stamping.bound().expect("the gate stamps its read bound");
+        assert!(
+            bound.iter().all(|(_, level)| level == "read"),
+            "the gate is a reader: {bound:?}"
+        );
+        // The gate's composition: the stamping lender, the app's only
+        // where no upstream is named.
+        let keys = Some(stamping)
+            .or_else(|| super::lender_with(&lookup, Caller::AdapterRead))
+            .expect("a lender");
+        let f = fake(&[SLUG, MINTED]);
+        let got = against(&f, || keys.lend());
+        assert!(got.is_none(), "the upstream path lends no token");
+        assert_eq!(
+            f.count(MINTED.0),
+            0,
+            "no App mint is asked with an upstream named"
+        );
     }
 
     #[test]

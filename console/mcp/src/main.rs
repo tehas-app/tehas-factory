@@ -308,15 +308,17 @@ fn adapter_site(
         Some(home) => tehas_github::project_pin(home),
         None => Ok(None),
     };
-    // The MCP server mints nothing: core lends for its socket, and until
-    // then it lends nothing.
+    // The MCP server mints nothing: on the upstream path the site
+    // stamps its socket's read bound and the addresses the factory
+    // resolved for the upstream's host, and lends no token; on the
+    // direct path it lends nothing.
     tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::Mcp,
         pin,
         // The in tree site of the MCP server names no bot either.
         None,
-        None,
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Mcp, lookup),
     )
     .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)

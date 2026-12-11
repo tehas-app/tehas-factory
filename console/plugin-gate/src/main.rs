@@ -157,9 +157,13 @@ fn adapter_ports(
         // The bot id on record, as the in tree site reads it: the host
         // reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
-        // The adapter's reads, minted by ops with their own narrowing;
+        // On the upstream path the stamping lender: it stamps the
+        // gate's read bound and the upstream's addresses, and lends no
+        // token, and no App mint is asked. On the direct path, the
+        // adapter's reads, minted by ops with their own narrowing;
         // none where the settings name no app, so nothing needs one.
-        tehas_ops::github::lender(tehas_ops::github::Caller::AdapterRead),
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
+            .or_else(|| tehas_ops::github::lender(tehas_ops::github::Caller::AdapterRead)),
     )
     .map(|site| Ports::new(Arc::new(site)))
     .map_err(|down| down.why)

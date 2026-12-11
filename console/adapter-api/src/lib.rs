@@ -52,6 +52,7 @@ pub mod serve;
 pub mod shim;
 pub mod site;
 pub mod sockets;
+pub mod stamp;
 pub mod typed;
 
 pub use shim::Adapter;

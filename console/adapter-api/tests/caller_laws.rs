@@ -18,6 +18,7 @@ use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame
 use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::site::{AdapterSite, Lender, LinkBook};
 use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_adapter_api::stamp::{self, Stamped};
 use tehas_adapter_api::typed::encode;
 use tehas_ports::Site as _;
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Secret, Sent, Token, Unread};
@@ -1409,18 +1410,33 @@ impl Lender for Stamps {
 /// a site question, each answered, after its preflight: the preflight's
 /// frame first.
 fn stamped_frames(keys: Option<Arc<dyn Lender>>) -> Vec<Frame> {
-    let (dir, listener) = listening("stamp", Socket::Dispatch);
+    stamped_frames_on(Socket::Dispatch, keys)
+}
+
+/// [`stamped_frames`] on `socket`, so a law can watch what each caller
+/// really sends on its own.
+fn stamped_frames_on(socket: Socket, keys: Option<Arc<dyn Lender>>) -> Vec<Frame> {
+    let (dir, listener) = listening("stamp", socket);
     let site_dir = dir.clone();
     let site = std::thread::spawn(move || {
         let site = match keys {
-            Some(keys) => AdapterSite::connect_lending(&site_dir, Socket::Dispatch, Ok(None), keys),
-            None => AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)),
+            Some(keys) => AdapterSite::connect_lending(&site_dir, socket, Ok(None), keys),
+            None => AdapterSite::connect(&site_dir, socket, Ok(None)),
         }
         .expect("the site connects");
         let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
         let c = tehas_ports::Caller::new("test.stamp");
-        let _ = site.tickets(&by, c).map(|_| ());
-        let _ = site.tickets(&by, c).map(|_| ());
+        // The gate's table serves identity and the site alone: the law
+        // asks its socket a port the table gives it.
+        let open = |s: &AdapterSite| {
+            if socket == Socket::PluginGate {
+                s.identity(&by, c).map(|_| ())
+            } else {
+                s.tickets(&by, c).map(|_| ())
+            }
+        };
+        let _ = open(&site);
+        let _ = open(&site);
         let _ = site.meter();
     });
     let mut host = Host::accept(&listener);
@@ -1566,4 +1582,351 @@ fn an_empty_bound_or_address_list_is_not_sent() {
     for f in stamped_frames(Some(keys)) {
         assert_eq!(f.body.get("resolved"), None, "no name of no address");
     }
+}
+
+/// The five sockets, in the order the host binds them.
+const EVERY_SOCKET: [Socket; 5] = [
+    Socket::Dispatch,
+    Socket::Cycle,
+    Socket::Console,
+    Socket::Mcp,
+    Socket::PluginGate,
+];
+
+/// The bound the writer sockets stamp: the host's own token's
+/// permissions.
+const WRITER_BOUND: [(&str, &str); 7] = [
+    ("contents", "write"),
+    ("issues", "write"),
+    ("pull_requests", "write"),
+    ("metadata", "read"),
+    ("actions", "read"),
+    ("checks", "read"),
+    ("statuses", "write"),
+];
+
+/// The bound the read sockets stamp: the adapter's reads, nothing
+/// written.
+const READ_BOUND: [(&str, &str); 3] = [
+    ("contents", "read"),
+    ("issues", "read"),
+    ("pull_requests", "read"),
+];
+
+fn levels(pairs: &[(&str, &str)]) -> Item {
+    Item::Map(
+        pairs
+            .iter()
+            .map(|(name, level)| (name.to_string(), Item::Text(level.to_string())))
+            .collect(),
+    )
+}
+
+/// The addresses one law's resolver gives, under the upstream's name.
+fn addresses_item(name: &str, texts: &[&str]) -> Item {
+    Item::Map(vec![(
+        name.to_string(),
+        Item::List(texts.iter().map(|a| Item::Text(a.to_string())).collect()),
+    )])
+}
+
+fn ip(text: &str) -> std::net::IpAddr {
+    text.parse().expect("an address")
+}
+
+/// The body's item with the call's fresh request id taken out: what the
+/// frames of two runs of the same calls can be compared by.
+fn unrequested(frame: &Frame) -> Item {
+    let mut item = frame.body.item_of();
+    if let Item::Map(entries) = &mut item {
+        entries.retain(|(key, _)| key != "request");
+    }
+    item
+}
+
+/// A lookup naming an upstream, one naming none, and one naming
+/// nothing.
+fn upstream_lookup(name: &str) -> Option<String> {
+    (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://up.example:8443".to_string())
+}
+
+fn direct_lookup(word: &str) -> impl Fn(&str) -> Option<String> {
+    let word = word.to_string();
+    move |name: &str| {
+        if name == "TEHAS_ADAPTER_UPSTREAM" {
+            Some(word.clone())
+        } else {
+            None
+        }
+    }
+}
+
+/// G1 (a): with an upstream named, every socket's port call carries
+/// that socket's bound and the addresses the factory resolved for the
+/// upstream's name, and lends no token. The site's own questions carry
+/// the addresses and no bound, and the preflight neither.
+#[test]
+fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
+    let v4 = ip("192.0.2.7");
+    let six = ip("2001:db8::7");
+    let want = addresses_item("up.example", &["192.0.2.7", "2001:db8::7"]);
+    for socket in EVERY_SOCKET {
+        let (name, bound) = match socket {
+            Socket::Mcp | Socket::PluginGate => ("the read socket", &READ_BOUND[..]),
+            _ => ("the writer socket", &WRITER_BOUND[..]),
+        };
+        let keys = Arc::new(Stamped::upstream(socket, "up.example", move |host| {
+            assert_eq!(host, "up.example", "{socket:?}: the upstream's own name");
+            vec![v4, six]
+        }));
+        let frames = stamped_frames_on(socket, Some(keys));
+        assert_eq!(frames[0].body.text("method"), Some("realms"));
+        assert_eq!(
+            frames[0].body.get("permissions"),
+            None,
+            "{name}: the preflight stamps nothing"
+        );
+        assert_eq!(frames[0].body.get("resolved"), None, "{name}");
+        for open in &frames[1..3] {
+            assert_eq!(open.body.text("method"), Some("open"), "{name}");
+            assert_eq!(
+                open.body.get("permissions"),
+                Some(levels(bound)),
+                "{name}: the bound is the caller's own"
+            );
+            assert_eq!(
+                open.body.get("resolved"),
+                Some(want.clone()),
+                "{name}: the upstream's addresses"
+            );
+            assert_eq!(
+                open.body.get("token"),
+                None,
+                "{name}: the upstream path lends no token"
+            );
+        }
+        let site = &frames[3];
+        assert_eq!(site.body.text("port"), Some("site"), "{name}");
+        assert_eq!(
+            site.body.get("permissions"),
+            None,
+            "{name}: a site question carries no bound"
+        );
+        assert_eq!(site.body.get("resolved"), Some(want.clone()), "{name}");
+    }
+}
+
+/// G1 (b): the direct path stays byte for byte what it is without the
+/// stamping lender: a setting that names no upstream gives no lender at
+/// all, and the frames it sends are the frames of no lender, entry for
+/// entry, the fresh request id apart.
+#[test]
+fn the_direct_path_moves_no_byte_of_a_frame() {
+    for word in ["direct", ""] {
+        assert!(
+            stamp::lender(Socket::Dispatch, &direct_lookup(word)).is_none(),
+            "{word:?} names no upstream"
+        );
+    }
+    assert!(
+        stamp::lender(Socket::Mcp, &|_| None).is_none(),
+        "unset names no upstream"
+    );
+    let bare = stamped_frames(None);
+    let via = stamped_frames(stamp::lender(Socket::Dispatch, &direct_lookup("direct")));
+    assert_eq!(bare.len(), via.len(), "the same calls, the same frames");
+    for (a, b) in bare.iter().zip(&via) {
+        assert_eq!(a.kind, b.kind);
+        assert_eq!(
+            unrequested(a),
+            unrequested(b),
+            "the direct path moves no byte"
+        );
+    }
+    // The lender the settings do name is not the direct one: it stamps.
+    assert!(stamp::lender(Socket::Cycle, &upstream_lookup).is_some());
+}
+
+/// G1 (c): the resolver's answer is kept to the reader's own caps
+/// before it leaves: every address in its canonical form, none
+/// unspecified, multicast or broadcast in either form, at most sixteen
+/// of one name in the resolver's order. An answer of nothing sends no
+/// entry.
+#[test]
+fn the_resolver_answer_is_kept_to_the_readers_own_caps() {
+    let many: Vec<std::net::IpAddr> = (0..17).map(|n| ip(&format!("192.0.2.{n}"))).collect();
+    let first_16 = many[..16].to_vec();
+    let cases: Vec<(Vec<std::net::IpAddr>, Vec<std::net::IpAddr>)> = vec![
+        (vec![], vec![]),
+        (vec![ip("0.0.0.0")], vec![]),
+        (vec![ip("::")], vec![]),
+        (vec![ip("224.0.0.1")], vec![]),
+        (vec![ip("ff02::1")], vec![]),
+        (vec![ip("255.255.255.255")], vec![]),
+        (vec![ip("::ffff:0.0.0.0")], vec![]),
+        (vec![ip("::ffff:224.0.0.1")], vec![]),
+        (vec![ip("::ffff:255.255.255.255")], vec![]),
+        (vec![ip("::ffff:127.0.0.1")], vec![ip("127.0.0.1")]),
+        (vec![ip("127.0.0.1")], vec![ip("127.0.0.1")]),
+        (vec![ip("169.254.169.254")], vec![ip("169.254.169.254")]),
+        (
+            vec![ip("192.0.2.1"), ip("0.0.0.0"), ip("192.0.2.2")],
+            vec![ip("192.0.2.1"), ip("192.0.2.2")],
+        ),
+        (
+            vec![ip("192.0.2.1"), ip("2001:db8::1"), ip("255.255.255.255")],
+            vec![ip("192.0.2.1"), ip("2001:db8::1")],
+        ),
+        (many.clone(), first_16.clone()),
+        // The resolver's order is kept: the first sixteen that read,
+        // in the order the resolver gave them.
+        (
+            {
+                let mut given = vec![ip("0.0.0.0"), ip("224.0.0.1")];
+                given.extend(many.iter().take(16).copied());
+                given
+            },
+            first_16.clone(),
+        ),
+    ];
+    for (at, given) in cases.into_iter().enumerate() {
+        let (given, want) = given;
+        let keys = Stamped::upstream(Socket::Cycle, "up.example", move |_| given.clone());
+        let got = keys.resolved();
+        if want.is_empty() {
+            assert!(got.is_empty(), "case {at}: an answer of none sends no name");
+        } else {
+            assert_eq!(got, vec![("up.example".to_string(), want)], "case {at}");
+        }
+    }
+}
+
+/// A resolver that answers later than the lender waits leaves the call
+/// no address, and does not hold it: the held cause is the host's
+/// `upstream address missing`, not a hung call.
+#[test]
+fn a_resolver_that_ignores_the_clock_leaves_the_call_no_address() {
+    let keys = Stamped::upstream(Socket::Cycle, "up.example", |_| {
+        std::thread::sleep(Duration::from_secs(60));
+        vec![ip("192.0.2.1")]
+    });
+    let at = std::time::Instant::now();
+    assert!(keys.resolved().is_empty(), "a slow resolver is no answer");
+    assert!(
+        at.elapsed() < Duration::from_secs(30),
+        "the call kept its own clock: {:?}",
+        at.elapsed()
+    );
+}
+
+/// The bound the stamping lender gives is one the host's own reader
+/// takes: one to sixteen permissions, each of one or forty lower case
+/// letters and underscores, no name with a comma, a space or a colon,
+/// and a level of `read` or `write` alone. Nothing a caller sends can
+/// widen it: it comes from the lender, never from the frame.
+#[test]
+fn a_stamped_bound_is_a_bound_the_host_reads() {
+    for socket in EVERY_SOCKET {
+        let keys = Stamped::upstream(socket, "up.example", |_| Vec::new());
+        let bound = keys.bound().expect("every stamped socket has a bound");
+        assert!(
+            !bound.is_empty() && bound.len() <= 16,
+            "{socket:?}: {bound:?}"
+        );
+        for (name, level) in &bound {
+            assert!(
+                (1..=40).contains(&name.len())
+                    && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{socket:?}: {name:?} is no permission name"
+            );
+            assert!(
+                matches!(level.as_str(), "read" | "write"),
+                "{socket:?}: {level:?} is no level"
+            );
+            assert!(
+                !name.contains([',', ' ', ':']),
+                "{socket:?}: {name:?} could break out of its header"
+            );
+        }
+        let mut names: Vec<&String> = bound.iter().map(|(n, _)| n).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), bound.len(), "{socket:?}: a permission twice");
+    }
+}
+
+/// G1 (f): the MCP server and the plugin gate stamp read levels alone;
+/// a write level is no word either of them ever puts on the frame, and
+/// the host's own reader holds one it is sent as Forbidden.
+#[test]
+fn the_read_sockets_stamp_read_levels_alone() {
+    for socket in [Socket::Mcp, Socket::PluginGate] {
+        let bound = Stamped::upstream(socket, "up.example", |_| Vec::new())
+            .bound()
+            .expect("a bound");
+        assert!(
+            bound.iter().all(|(_, level)| level == "read"),
+            "{socket:?} is a reader: {bound:?}"
+        );
+    }
+    for socket in [Socket::Dispatch, Socket::Cycle, Socket::Console] {
+        let bound = Stamped::upstream(socket, "up.example", |_| Vec::new())
+            .bound()
+            .expect("a bound");
+        assert!(
+            bound.iter().any(|(_, level)| level == "write"),
+            "{socket:?} is a writer: {bound:?}"
+        );
+    }
+}
+
+/// G1 (a, security): the stamping lender lends no token on any socket,
+/// and its own words name no token, no key and no bearer.
+#[test]
+fn the_stamping_lender_lends_no_token_and_says_no_token() {
+    for socket in EVERY_SOCKET {
+        let keys = Stamped::upstream(socket, "up.example", |_| Vec::new());
+        assert!(keys.lend().is_none(), "{socket:?} lends nothing");
+        let said = format!("{keys:?}");
+        assert!(said.contains("up.example"), "{said}");
+        for word in ["ghs", "Bearer", "token", "jwt", "key"] {
+            assert!(!said.contains(word), "{said} names {word}");
+        }
+    }
+}
+
+/// An upstream named whose name does not read is still the upstream
+/// path: the lender stamps the bound, gives no addresses, so the host
+/// holds the call, and lends nothing: there is no fallback to the
+/// direct path and no mint.
+#[test]
+fn a_named_upstream_that_does_not_read_stamps_no_address() {
+    for bad in [
+        "https://",
+        "https://UP.example",
+        "https://192.0.2.1",
+        "https://up.example:0",
+        "https://up.example:99999",
+        "http://up.example",
+        "up.example",
+    ] {
+        let lookup = |name: &str| {
+            if name == "TEHAS_ADAPTER_UPSTREAM" {
+                Some(bad.to_string())
+            } else {
+                None
+            }
+        };
+        let keys = Stamped::of(Socket::Mcp, &lookup).expect("{bad}: an upstream is named");
+        assert_eq!(keys.host(), None, "{bad}: no name reads");
+        assert!(keys.resolved().is_empty(), "{bad}: no addresses");
+        assert!(keys.lend().is_none(), "{bad}");
+        assert!(
+            keys.bound().is_some(),
+            "{bad}: the bound is the caller's own"
+        );
+    }
+    // The good form, read once at connect: the name and the port.
+    let keys = Stamped::of(Socket::Cycle, &upstream_lookup).expect("an upstream is named");
+    assert_eq!(keys.host(), Some("up.example"));
 }

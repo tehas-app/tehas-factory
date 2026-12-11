@@ -206,9 +206,11 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
         // The bot id on record, as the in tree site reads it: the host
         // reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
-        // The dispatcher cannot reach the app's mint, which is ops': it
-        // lends nothing yet.
-        None,
+        // On the upstream path the site stamps this socket's bound and
+        // the addresses the factory resolved for the upstream's host,
+        // and lends no token; on the direct path it lends nothing: the
+        // dispatcher cannot reach the app's mint, which is ops'.
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Dispatch, lookup),
     )
     .map(|site| std::sync::Arc::new(site) as std::sync::Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)?;

@@ -34,7 +34,7 @@ use hyper::{Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
 use rustls::AlertDescription;
 use tehas_adapter_api::http::grant::Credential;
-use tehas_adapter_api::http::wire::{dns_name, Cause, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{dns_name, unservable, Cause, Fault, Incoming, Outgoing, Wire};
 use tehas_ports::Sent;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -165,13 +165,7 @@ fn addresses(inner: &Inner, out: &Outgoing<'_>) -> Result<Vec<IpAddr>, Fault> {
         .resolved
         .iter()
         .find(|(name, _)| name == &inner.host)
-        .map(|(_, list)| {
-            list.iter()
-                .map(IpAddr::to_canonical)
-                .filter(|a| !a.is_unspecified() && !a.is_multicast())
-                .filter(|a| !matches!(a, IpAddr::V4(v4) if v4.is_broadcast()))
-                .collect()
-        })
+        .map(|(_, list)| list.iter().copied().filter(|a| !unservable(*a)).collect())
         .unwrap_or_default();
     if list.is_empty() {
         return Err(Fault::Upstream(Sent::No, Cause::NoAddress));
