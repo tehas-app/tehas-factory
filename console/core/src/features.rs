@@ -177,7 +177,7 @@ pub const FEATURES: &[Feature] = &[
         setting: "TEHAS_ADAPTER_EGRESS",
         shape: Shape::Switch,
         settings: &["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"],
-        since: "v2.1.0-beta.2",
+        since: "v2.1.0-beta.3",
         programs: &[],
         units: &[],
     },
@@ -1198,7 +1198,7 @@ mod tests {
                 Stage::Building,
                 "TEHAS_ADAPTER_EGRESS",
                 Shape::Switch,
-                "v2.1.0-beta.2"
+                "v2.1.0-beta.3"
             )
         );
         assert_eq!(
