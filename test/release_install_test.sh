@@ -94,7 +94,7 @@ t_eq "$t_rc:$(t_calls bootstrap)" "0:bootstrap root bob --upstream direct"
 t_case "an upstream option out of its form or set, twice, or with --no-bootstrap is usage, before any download"
 ok="--upstream https://a.org --upstream-spki $P1 --upstream-cert /e/c.pem --upstream-cert-key /e/k.pem"
 upargs() { local u=https://a.org p=$P1 c=/e/c.pem k=/e/k.pem; case $1 in --upstream) u=$2 ;; --upstream-spki) p=$2 ;; --upstream-cert) c=$2 ;; *) k=$2 ;; esac; printf -- '--upstream %q --upstream-spki %q --upstream-cert %q --upstream-cert-key %q' "$u" "$p" "$c" "$k"; } # <option> <value>: the four, that one replaced
-for bad in "--upstream:http://a.org" "--upstream:https://A.org" "--upstream:https://10.0.0.1" "--upstream:https://a.0x1f" "--upstream:https://0x1f" "--upstream:https://a.org:" "--upstream:https://a.org:65536" "--upstream:https://a.org/" "--upstream-spki:${P1^^}" "--upstream-spki:$P1 $P1" "--upstream-cert:/e/../c" "--upstream-cert:/e//c" "--upstream-cert-key:/e/%h" "--upstream-cert-key:/e/a
+for bad in "--upstream:http://a.org" "--upstream:https://A.org" "--upstream:https://192.0.2.1" "--upstream:https://a.0x1f" "--upstream:https://0x1f" "--upstream:https://a.org:" "--upstream:https://a.org:65536" "--upstream:https://a.org/" "--upstream-spki:${P1^^}" "--upstream-spki:$P1 $P1" "--upstream-cert:/e/../c" "--upstream-cert:/e//c" "--upstream-cert-key:/e/%h" "--upstream-cert-key:/e/a
 b" "--upstream-cert-key:e/k"; do
   stubs
   t_run "sh '$installer' --from '$rel' --version v1.0.0 $(upargs "${bad%%:*}" "${bad#*:}") bob"

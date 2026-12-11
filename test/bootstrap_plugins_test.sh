@@ -580,7 +580,7 @@ for args in "--upstream direct --upstream direct|usage:" "--upstream direct --up
 done
 t_case "a value out of its form is usage, with the rule's reason; a path with a newline or %h too"
 upargs() { local u=https://a.org s=$P1 cc=$c kk=$k; case $1 in --upstream) u=$2 ;; --upstream-spki) s=$2 ;; --upstream-cert) cc=$2 ;; *) kk=$2 ;; esac; printf -- '--upstream %q --upstream-spki %q --upstream-cert %q --upstream-cert-key %q' "$u" "$s" "$cc" "$kk"; } # <option> <value>: the four, that one replaced
-for bad in "--upstream:http://a.org:expected direct" "--upstream:https://A.org" "--upstream:https://10.0.0.1" "--upstream:https://a.0x1f" "--upstream:https://a.org/" "--upstream:https://a.org:0" "--upstream:https://a.org:65536" "--upstream:https://-a.org" "--upstream-spki:${P1^^}:expected one or two different sha256 pins" "--upstream-spki:$P1 $P1" "--upstream-spki:$P1  $P2" "--upstream-spki:$P1 $P2 $P1"; do
+for bad in "--upstream:http://a.org:expected direct" "--upstream:https://A.org" "--upstream:https://192.0.2.1" "--upstream:https://a.0x1f" "--upstream:https://a.org/" "--upstream:https://a.org:0" "--upstream:https://a.org:65536" "--upstream:https://-a.org" "--upstream-spki:${P1^^}:expected one or two different sha256 pins" "--upstream-spki:$P1 $P1" "--upstream-spki:$P1  $P2" "--upstream-spki:$P1 $P2 $P1"; do
   o=${bad%%:*} v=${bad#*:} && v=${v%:expected*} && o=${o#--}
   rc_refused 64 "$bootstrap plugins alice --repo acme/widget $(upargs "--$o" "$v")" "--$o takes "
 done
