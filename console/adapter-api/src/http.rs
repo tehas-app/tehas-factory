@@ -82,7 +82,10 @@ struct InFlight {
     person: Option<Token>,
     made: u32,
     writes: u32,
-    /// The routes, by index, whose last write came back `Sent::Maybe`.
+    /// The routes, by index, of every write that is not idempotent whose
+    /// request ended after a hop of it left, or may have, by anything but
+    /// its answer: a `Sent::Maybe`, a refusal after the send, a fault or
+    /// a cap (5.4).
     maybe: BTreeSet<usize>,
     /// What core sent with the call beside its token, as the keys gave
     /// it when the call began.
@@ -588,7 +591,31 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// a redirect never changes that class. Once a hop went out, no exit
     /// says that nothing was sent. The answer is refused where it carries
     /// the factory's token of any hop of the request.
+    ///
+    /// A write that is not idempotent may have been made once a hop of it
+    /// left, or may have: every end of it but its answer, a refusal after
+    /// the send or a fault, holds the routes of each such hop, so the same
+    /// write is never made again in the call (5.4).
     fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
+        let mut gone = Vec::new();
+        let got = self.hops(req, b, started, &mut gone);
+        if got.is_err() {
+            if let Some(f) = self.call.as_mut() {
+                f.maybe.extend(gone);
+            }
+        }
+        got
+    }
+
+    /// The hops of `send`, each route of a write that is not idempotent
+    /// and left, or may have, put in `gone` as its hop is sent.
+    fn hops(
+        &mut self,
+        req: &Outbound,
+        b: Built,
+        started: Instant,
+        gone: &mut Vec<usize>,
+    ) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
         let mut method = req.method.clone();
@@ -621,9 +648,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             // The first hop was held to the call's writes before it left;
             // each redirect hop onto a write route is held to them again,
-            // and to the last maybe of every route its path names, and one
-            // past them is not sent.
-            if hops > 0 && hit.held(f) {
+            // to the maybe of the call's earlier requests on every route
+            // its path names, and, a write that is not idempotent, to each
+            // route an earlier hop of this request left on: one so held is
+            // refused and not sent.
+            let repeat = write && !hit.idempotent && hit.routes.iter().any(|r| gone.contains(r));
+            if hops > 0 && (hit.held(f) || repeat) {
                 return Err(self.refusal(req, &path, hops, Rule::Writes, started));
             }
             let now = Instant::now();
@@ -690,10 +720,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 None
             };
             if let Some(c) = missing {
-                self.keys.failed(c);
                 let e = Error::Unavailable(after(Sent::No, hops));
                 let decision = Decision::Failed(Fault::Upstream(Sent::No, c));
-                return Err(self.held(req, &path, hops, started, decision, e));
+                let e = self.held(req, &path, hops, started, decision, e);
+                // Core is told the cause only where the record says it:
+                // past the unsent count the request is cut and held.
+                if !matches!(e, Error::Cut) {
+                    self.keys.failed(c);
+                }
+                return Err(e);
             }
             let out = Outgoing {
                 origin: &origin_id,
@@ -725,6 +760,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 }
                 got => got,
             };
+            // The hop left, or may have, unless the wire says it did not:
+            // an answer past its cap came after it left.
+            let left = !matches!(
+                got,
+                Err(Fault::Timeout(Sent::No)
+                    | Fault::Unavailable(Sent::No)
+                    | Fault::Upstream(Sent::No, _))
+            );
+            if left && write && !hit.idempotent {
+                gone.extend(hit.routes.iter().copied());
+            }
             f.made += 1;
             if write {
                 f.writes += 1;
@@ -733,15 +779,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             let incoming = match got {
                 Err(fault) => {
-                    let maybe = match fault {
-                        Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => {
-                            s == Sent::Maybe
-                        }
-                        Fault::TooLarge => false,
-                    };
-                    if maybe && write && !hit.idempotent {
-                        f.maybe.extend(hit.routes.iter().copied());
-                    }
                     if let Fault::Upstream(_, c) = fault {
                         self.keys.failed(c);
                     }
@@ -762,9 +799,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let told = upstream
                 .then(|| upstream_fault(&incoming.headers))
                 .flatten();
-            if told.is_some() && write && !hit.idempotent {
-                f.maybe.extend(hit.routes.iter().copied());
-            }
             let decision = told.map_or(Decision::Answered, Decision::Failed);
             self.note(req, &path, decision, started);
             if let Some(r) = self.records.last_mut() {

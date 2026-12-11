@@ -172,12 +172,18 @@ impl SiteView {
             args.push(("request".to_string(), Wire::Bytes(id.to_vec())));
         }
         let keys = self.inner.keys.as_ref();
-        let bound = keys.filter(|_| port != Port::Site).and_then(|k| k.bound());
+        // A bound of no permission and a name of no address say nothing:
+        // neither is sent.
+        let bound = keys
+            .filter(|_| port != Port::Site)
+            .and_then(|k| k.bound())
+            .filter(|b| !b.is_empty());
         if let Some(bound) = bound {
             let levels = bound.into_iter().map(|(k, v)| (k, Wire::Text(v)));
             args.push(("permissions".to_string(), Wire::Map(levels.collect())));
         }
-        let resolved = keys.map(|k| k.resolved()).unwrap_or_default();
+        let mut resolved = keys.map(|k| k.resolved()).unwrap_or_default();
+        resolved.retain(|(_, addresses)| !addresses.is_empty());
         if !resolved.is_empty() {
             let names = resolved.into_iter().map(|(name, addresses)| {
                 let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));

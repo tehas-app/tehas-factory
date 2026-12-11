@@ -1534,3 +1534,35 @@ fn a_lenders_bound_rides_port_calls_alone_and_addresses_every_call() {
         }
     }
 }
+
+/// A bound of no permission, and a name of no address, say nothing core
+/// could send: the call carries no bound then, and no entry of that
+/// name, so the host never refuses a call for what its own lender left
+/// empty.
+#[test]
+fn an_empty_bound_or_address_list_is_not_sent() {
+    let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
+    let keys = Arc::new(Stamps {
+        bound: Some(Vec::new()),
+        resolved: vec![
+            ("empty.example".to_string(), Vec::new()),
+            ("up.example".to_string(), vec![at]),
+        ],
+    });
+    let frames = stamped_frames(Some(keys));
+    let resolved = Item::Map(vec![(
+        "up.example".to_string(),
+        Item::List(vec![Item::Text("192.0.2.7".to_string())]),
+    )]);
+    for f in &frames[1..] {
+        assert_eq!(f.body.get("permissions"), None, "no empty bound");
+        assert_eq!(f.body.get("resolved"), Some(resolved.clone()));
+    }
+    let keys = Arc::new(Stamps {
+        bound: None,
+        resolved: vec![("empty.example".to_string(), Vec::new())],
+    });
+    for f in stamped_frames(Some(keys)) {
+        assert_eq!(f.body.get("resolved"), None, "no name of no address");
+    }
+}
