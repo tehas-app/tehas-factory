@@ -187,7 +187,9 @@ if it runs.
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
 trim it, only from a regular file, at most 4096 bytes, within 10 seconds.
-A pointer there that `<user>` cannot read stops the run before any change.
+A pointer file there that `<user>` can see but cannot read stops the run
+before any change. If `<user>` cannot search `~/.config/tehas`, the pointer
+reads as absent.
 
 It stops, before any change and naming what failed, when: the instance path
 is not a plain absolute path (letters, digits, `.`, `-`, `_` and `/` only);
