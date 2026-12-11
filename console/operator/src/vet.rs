@@ -42,8 +42,8 @@ enum Parsed {
 }
 
 /// Why the operator holds no engine: the component of part 1 is built by
-/// the release workflow and pinned by digest, which is a gate file still
-/// to be built.
+/// the release workflow and pinned by digest in `api/engine/pin`, which
+/// the operator does not read yet.
 const ABSENT: &str =
     "the operator holds no engine yet: the engine component of part 1 is not built into it";
 

@@ -63,6 +63,65 @@ pub struct Feature {
 /// program: a release packs it there and install.sh puts it there.
 pub const ADAPTER_COMPONENT: &str = "adapter/adapter.wasm";
 
+/// What api/adapter/component.pin names of the adapter's plugin release:
+/// its tag, its commit, and the sha256 of its release asset and of the
+/// component inside it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AdapterPin {
+    pub tag: String,
+    pub commit: String,
+    pub asset: String,
+    pub component: String,
+}
+
+impl AdapterPin {
+    /// The pin's text: `tag=`, `commit=`, `asset-sha256=` and
+    /// `component-sha256=`, one line each in that order and nothing else,
+    /// the commit 40 lowercase hex and each hash 64.
+    pub fn parse(text: &str) -> Result<AdapterPin, String> {
+        const KEYS: [&str; 4] = ["tag", "commit", "asset-sha256", "component-sha256"];
+        let Some(body) = text.strip_suffix('\n') else {
+            return Err("the last line has no newline".into());
+        };
+        let lines: Vec<&str> = body.split('\n').collect();
+        if lines.len() != KEYS.len() {
+            return Err(format!(
+                "{} lines, and a pin is four: {}",
+                lines.len(),
+                KEYS.join(", ")
+            ));
+        }
+        let mut values: [String; 4] = Default::default();
+        for ((line, key), slot) in lines.iter().zip(KEYS).zip(&mut values) {
+            let Some(value) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) else {
+                return Err(format!("{line:?} is not the {key}= line"));
+            };
+            let (ok, want) = match key {
+                "tag" => (
+                    crate::version::is_tag(value),
+                    "a tag of the plugin, vX.Y.Z or a prerelease of one",
+                ),
+                "commit" => (crate::grammar::commit_id(value), "40 lowercase hex digits"),
+                _ => (
+                    crate::grammar::is_hex(value, 64, 64),
+                    "64 lowercase hex digits",
+                ),
+            };
+            if !ok {
+                return Err(format!("{key} is {value:?}, not {want}"));
+            }
+            *slot = value.to_string();
+        }
+        let [tag, commit, asset, component] = values;
+        Ok(AdapterPin {
+            tag,
+            commit,
+            asset,
+            component,
+        })
+    }
+}
+
 /// Why an install from a checkout leaves the adapter out while it is on, as
 /// install, status and health say it.
 pub const ADAPTER_LEFT_OUT: &str = "tehas-adapter is not installed: the adapter is on, but this tree carries no adapter component, which only a release carries";

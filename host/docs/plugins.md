@@ -24,7 +24,12 @@ every command with 78, and a good one does nothing.
 `TEHAS_PLUGIN_ORIGINS_<NAME>` is not one of them: it belongs to
 `adapter-egress`, which is still being built, and a line of it stops
 every command with 78.
-`tehas plugin` exits 78 too, except `tehas plugin check`. No release
+`tehas plugin` and `tehas plugin --json` still answer: each plugin is
+listed `off`, with the reason that the release does not turn plugins on,
+and the adapter the release pins has a row of its own with its tag, commit
+and digests, `ready` when its host and the pinned component are installed.
+`tehas plugin review`, `skills` and `test` exit 78; `tehas plugin check`
+works. No release
 installs the gate or its unit, and no plugin is fetched on a host. There is
 no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
 what has been seen working.
