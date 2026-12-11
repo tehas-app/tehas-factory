@@ -187,21 +187,36 @@ fn hung_lender(
     }))
 }
 
-/// Wait until the wall clock sits in the last half of a second and
-/// name that second: a deadline at the next whole second is then well
-/// under a second away, so the law's call waits on a real fraction of
-/// one, not a whole second.
+/// Wait until the wall clock sits in the last tenth of a second and
+/// name that second: a deadline at the next whole second is then 0.2
+/// to 0.3 s away, so the law's call waits on a real fraction of one.
+/// A lookup that waited the whole second past the floor of now would
+/// sleep past that by more than the timing laws' margin allows.
 fn aim_under_a_second() -> i64 {
     loop {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("a wall clock");
-        if (500..800).contains(&now.subsec_millis()) {
+        if (700..800).contains(&now.subsec_millis()) {
             return now.as_secs() as i64;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// The time the wall clock leaves before `secs + 1`, read just before
+/// the call whose timing the law holds.
+fn left_until(secs: i64) -> Duration {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a wall clock");
+    Duration::from_secs(secs as u64 + 1).saturating_sub(now)
+}
+
+/// Slack the timing laws give the runner over the deadline's own
+/// fraction: enough for a loaded machine, small beside the whole
+/// second a truncated wait would sleep.
+const TIMING_MARGIN: Duration = Duration::from_millis(300);
 
 /// No held call carries an answer it never got: a method frame of a
 /// hung lookup carries no resolved entry and no token.
@@ -226,8 +241,12 @@ fn held_frames_carry_nothing(seen: &Arc<Mutex<Vec<Frame>>>) {
 
 /// The deadline law at the site level: a view made by `Site::until`
 /// whose resolver hangs far past the deadline ends its wait at the
-/// deadline, not past it. The call is held for want of an address,
-/// never sent as a call that fell through to the direct path.
+/// deadline, not past it: the call takes no longer than the deadline
+/// leaves, plus the margin. And a port call of the same site with
+/// time to spare after the wait reaches the host: its frame carries
+/// the socket's bound with no resolved entry and no token, so the
+/// held call crossed as a stamped port call, never as a call that
+/// fell through to a direct path that stamps nothing.
 #[test]
 fn a_view_deadline_ends_the_lookup_wait_at_its_time() {
     let (dir, listener) = listening("view-until", Socket::Cycle);
@@ -250,6 +269,7 @@ fn a_view_deadline_ends_the_lookup_wait_at_its_time() {
     let secs = aim_under_a_second();
     let view = site.until(At::new(secs + 1));
     let began = std::time::Instant::now();
+    let left = left_until(secs);
     let _ = view.meter();
     let took = began.elapsed();
     assert_eq!(
@@ -258,13 +278,67 @@ fn a_view_deadline_ends_the_lookup_wait_at_its_time() {
         "the call asked its resolver"
     );
     assert!(
-        took < Duration::from_secs(2),
-        "the call waited on the hung lookup past its deadline: {took:?}"
+        took <= left + TIMING_MARGIN,
+        "the call waited on the hung lookup past its deadline: {took:?} against {left:?} left"
     );
-    held_frames_carry_nothing(&seen);
+    // The held call that reaches the wire: a port call whose deadline
+    // lies past the five-second cap on the lookup wait, so the wait
+    // ends with time to spare and the frame crosses while the lookup
+    // of the first call still hangs. The hung lookup is a single
+    // flight: this call joins it, and so asks the resolver no second
+    // time.
+    let held_view = site.until(At::new(secs + 7));
+    held_view
+        .tickets(&by, tehas_ports::Caller::new("test.held"))
+        .expect("the host opens the held handle");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "one hung lookup stands behind both calls"
+    );
+    // Both opens are on the wire: the one before the hang, which got
+    // its address, and the held one, which did not.
+    let opened = {
+        let waited = std::time::Instant::now();
+        loop {
+            let opens = seen
+                .lock()
+                .expect("one lock")
+                .iter()
+                .filter(|f| f.body.text("method") == Some("open"))
+                .count();
+            if opens == 2 || waited.elapsed() > Duration::from_secs(2) {
+                break opens;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(opened, 2, "the open before the hang and the held one");
+    let frames = seen.lock().expect("one lock");
+    let opens: Vec<&Frame> = frames
+        .iter()
+        .filter(|f| f.body.text("method") == Some("open"))
+        .collect();
+    assert!(
+        opens[0].body.get("resolved").is_some(),
+        "the open before the hang got its address"
+    );
+    let held = opens[1];
+    assert_eq!(held.body.text("port"), Some("tickets"));
+    assert_eq!(
+        held.body.get("permissions"),
+        Some(levels(&WRITER_BOUND)),
+        "the held call carries the writer socket's own bound"
+    );
+    assert_eq!(
+        held.body.get("resolved"),
+        None,
+        "a hung lookup is no addresses"
+    );
+    assert_eq!(held.body.get("token"), None, "the stamp lends no token");
     // The view keeps the connection open as much as the site does:
     // give both up before waiting for the host to see the close.
-    drop((view, site));
+    drop((view, held_view, site));
     host.join().expect("the host ends");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -331,13 +405,20 @@ fn a_hung_lookup_holds_no_later_call_behind_the_link() {
         raw < Duration::from_secs(2),
         "a fresh call waited behind the link for the hung lookup: {raw:?}"
     );
-    let near_two = site.until(At::new(secs + 1));
+    // The exchange half gets its own fresh aim, as the raw half has:
+    // its deadline is live when the call starts, so the call really
+    // meets the hung lookup with time left, and ends within that time
+    // plus the margin rather than behind the link for the first
+    // call's whole wait.
+    let near_two_secs = aim_under_a_second();
+    let near_two = site.until(At::new(near_two_secs + 1));
     let began = std::time::Instant::now();
+    let left = left_until(near_two_secs);
     let _ = near_two.meter();
     let exchanged = began.elapsed();
     assert!(
-        exchanged < Duration::from_secs(2),
-        "a fresh site question waited behind the link for the hung lookup: {exchanged:?}"
+        exchanged <= left + TIMING_MARGIN,
+        "a fresh site question waited behind the link for the hung lookup: {exchanged:?} against {left:?} left"
     );
     first_raw.join().expect("the first call returns").ok();
     first_exchange
