@@ -90,10 +90,16 @@ pub fn check(word: &str) -> Result<(), String> {
         );
     }
     if value.is_empty() {
-        return Err(format!("{front}: wants a value after the colon"));
+        return Err(format!(
+            "{}: wants a value after the colon",
+            super::shown(front, is_value(front))
+        ));
     }
     if value.len() > VALUE_MAX && front != "clock" {
-        return Err(format!("{front}: its value is over {VALUE_MAX} characters"));
+        return Err(format!(
+            "{}: its value is over {VALUE_MAX} characters",
+            super::shown(front, is_value(front))
+        ));
     }
     match front {
         // :220. A token budget for one run.
@@ -106,7 +112,11 @@ pub fn check(word: &str) -> Result<(), String> {
         "feed" if is_value(value) => Ok(()),
         // Floating 5.5: a closed list; a later minor may add a name.
         "live" if LIVE.contains(&value) => Ok(()),
-        "live" => Err(format!("live: {value} is not one of {}", LIVE.join(", "))),
+        "live" => Err(format!(
+            "live: {} is not one of {}",
+            super::shown(value, is_value(value)),
+            LIVE.join(", ")
+        )),
         // :219.
         "industry" if is_value(value) => Ok(()),
         // Floating 1.6. The laws over all of a plugin's asks, one kind, four
@@ -181,12 +191,18 @@ fn every(v: &str) -> Result<u32, String> {
         return Err("every: expected <n>m or <n>h, such as every:5m".to_string());
     }
     if unit.is_empty() {
-        return Err(format!("every: {v} has no unit, and means every:{v}h"));
+        let n = super::shown(v, true);
+        return Err(format!("every: {n} has no unit, and means every:{n}h"));
     }
     let per = match unit {
         "m" => 1,
         "h" => 60,
-        _ => return Err(format!("every: the unit is m or h, not {unit}")),
+        _ => {
+            return Err(format!(
+                "every: the unit is m or h, not {}",
+                super::shown(unit, false)
+            ))
+        }
     };
     let minutes = n.parse::<u64>().ok().and_then(|n| n.checked_mul(per));
     let minutes = match minutes {
@@ -200,7 +216,10 @@ fn every(v: &str) -> Result<u32, String> {
         format!("{minutes}m")
     };
     if one != v {
-        return Err(format!("every: {v} is written every:{one}"));
+        return Err(format!(
+            "every: {} is written every:{one}",
+            super::shown(v, true)
+        ));
     }
     Ok(minutes as u32)
 }
@@ -221,11 +240,15 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
             };
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(format!(
-                    "clock: {item} is not daily, a day of mon to sun or a range of them"
+                    "clock: {} is not daily, a day of mon to sun or a range of them",
+                    super::shown(item, false)
                 ));
             };
             if item.contains('-') && a >= b {
-                return Err(format!("clock: the range {item} does not run forward"));
+                return Err(format!(
+                    "clock: the range {} does not run forward",
+                    super::shown(item, true)
+                ));
             }
             for (d, name) in DAYS.iter().enumerate().take(b + 1).skip(a) {
                 if set & (1 << d) != 0 {
@@ -242,9 +265,14 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
         ));
     }
     for t in times.split(',') {
-        let m = time(t).ok_or_else(|| format!("clock: {t} is not a time of 00:00 to 23:59"))?;
+        let m = time(t).ok_or_else(|| {
+            format!(
+                "clock: {} is not a time of 00:00 to 23:59",
+                super::shown(t, is_hh_mm(t))
+            )
+        })?;
         if minutes.contains(&m) {
-            return Err(format!("clock: {t} is named twice"));
+            return Err(format!("clock: {} is named twice", super::shown(t, true)));
         }
         minutes.push(m);
     }
@@ -253,6 +281,12 @@ fn clock(v: &str) -> Result<(u8, Vec<u16>), String> {
 
 fn day(s: &str) -> Option<usize> {
     DAYS.iter().position(|d| *d == s)
+}
+
+/// Two digits, a colon and two digits: a time's shape, in range or not.
+fn is_hh_mm(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() == 5 && b[2] == b':' && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
 }
 
 /// `HH:MM`, 24-hour, as minutes of the day.
@@ -290,7 +324,10 @@ pub fn frame_pages(words: &[&str], domain: &str) -> Result<Vec<FramePage>, Strin
     for word in words.iter().filter(|w| w.starts_with("frame:")) {
         let page = frame_page(word, domain)?;
         if out.iter().any(|p| p.id == page.id) {
-            return Err(format!("frame:{} is granted twice", page.id));
+            return Err(format!(
+                "frame:{} is granted twice",
+                super::shown(&page.id, true)
+            ));
         }
         out.push(page);
     }
@@ -311,12 +348,19 @@ pub fn frame_page(word: &str, domain: &str) -> Result<FramePage, String> {
         .strip_prefix("frame:")
         .and_then(|rest| rest.split_once('='))
     else {
-        return Err(format!("{word}: expected frame:<id>=<url>"));
+        return Err(format!(
+            "{}: expected frame:<id>=<url>",
+            super::shown(word, false)
+        ));
     };
     if !super::is_action_id(id) {
-        return Err(format!("{word}: the id is 1 to 16 characters of a-z and -"));
+        return Err(format!(
+            "{}: the id is 1 to 16 characters of a-z and -",
+            super::shown(word, false)
+        ));
     }
-    let origin = frame_origin(url, domain).map_err(|why| format!("frame:{id}: {why}"))?;
+    let origin = frame_origin(url, domain)
+        .map_err(|why| format!("frame:{}: {why}", super::shown(id, true)))?;
     Ok(FramePage {
         id: id.to_string(),
         url: url.to_string(),
@@ -943,5 +987,64 @@ mod tests {
         );
         assert!(frame_pages(&["menu", "view"], DOMAIN).unwrap().is_empty());
         assert!(frame_pages(&["frame:a=http://a.example/"], DOMAIN).is_err());
+    }
+
+    /// A word of 100000 characters, or one holding ESC and U+202E, gives a
+    /// reason under 200 characters with neither raw.
+    #[test]
+    fn a_long_or_hostile_word_is_shown_cut_and_quoted() {
+        let long = "a".repeat(100_000);
+        let hostile = "a\u{1b}[2J\u{202e}b";
+        let mut bad = Vec::new();
+        for t in [long.as_str(), hostile] {
+            let mut words = vec![
+                format!("{t}:"),
+                format!("{t}:{}", "a".repeat(70)),
+                format!("clock:{t}@06:00"),
+                format!("clock:daily@{t}"),
+            ];
+            // Over 64 characters these two are refused without the value.
+            if t == hostile {
+                words.extend([format!("every:5{t}"), format!("live:{t}")]);
+            }
+            for word in words {
+                let why = refused(&word);
+                let n = why.chars().count();
+                if n >= 200 || why.contains(['\u{1b}', '\u{202e}']) || !why.contains('"') {
+                    bad.push(format!(
+                        "{n}: {}",
+                        why.chars().take(80).collect::<String>().escape_debug()
+                    ));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    /// `every:` copies a value with no unit twice, and both copies print
+    /// the same way, cut alike when long; a control character in the
+    /// value is shown escaped.
+    #[test]
+    fn every_copies_its_value_the_same_way_twice() {
+        let mut got = Vec::new();
+        for n in [6, 48, 64] {
+            let v = "9".repeat(n);
+            let why = check(&format!("every:{v}")).unwrap_err();
+            let copies: Vec<&str> = why
+                .strip_prefix("every: ")
+                .and_then(|r| r.split_once(" has no unit, and means every:"))
+                .map(|(a, b)| vec![a, b.strip_suffix('h').unwrap_or(b)])
+                .unwrap_or_default();
+            if copies.len() != 2 || copies[0] != copies[1] || copies[0].chars().count() > 50 {
+                got.push(format!("{n}: {why}"));
+            }
+        }
+        for word in ["every:9\u{1b}", "every:9\u{1b}h", "every:\u{1b}9"] {
+            let why = check(word).unwrap_err();
+            if why.contains('\u{1b}') {
+                got.push(why.escape_debug().to_string());
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }
