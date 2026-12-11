@@ -403,6 +403,14 @@ the operator trusts the engine through the sha256 it pins, which a reviewed
 change sets, and the person who sets the pin checks the engine with this
 command first.
 
+`api/engine/pin` names the engine the operator trusts: the release's tag,
+the commit it was built from, the sha256 of its component and the sha256
+of its `.wit`. Whoever moves the pin runs the command above with that tag
+and commit first. A change to the engine's WIT moves `wit_sha256` in its
+own change and leaves the pin naming an older engine until the pin moves.
+The operator, once it loads the engine, checks it by its sha256 and its
+imports, never by `wit_sha256` alone.
+
 The workflow runs as the tagged commit has it, so its checks of the tag hold
 only because the tags are restricted: a tag ruleset limits the creation,
 update and deletion of `refs/tags/engine-componentize-js-*`, only the admin
