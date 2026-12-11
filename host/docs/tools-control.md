@@ -379,6 +379,15 @@ pin's commit. It builds no image and runs no container. A plugin that
 breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
 
+After the plugins comes the adapter this release pins, in a row of its own
+of the kind `adapter`: the tag and commit of the github plugin's release,
+and the sha256 of its release asset and of the component inside it, as
+`api/adapter/component.pin` of the release names them. `adapter` at the top
+level of `--json` names it. It is `ready` when `~/tehas/libexec` holds the
+adapter host and a component of the pinned sha256, and `refused` with the
+reason otherwise: an install from a checkout carries no adapter, so it is
+refused, not installed.
+
 `review` fetches a commit, the pin by default, and prints what it asks, what
 each ask lets it do and whether it is granted, where the model runs (the provider of
 `PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), the hash of
@@ -547,8 +556,11 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-Plugins are still being built in this release, so every subcommand but
-`check` exits 78. [Plugins](/plugins) says how to set one up. See the
+A release holds plugins, so `review`, `skills` and `test` exit 78. The
+list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
+`off`, with the reason that the release does not turn plugins on, and the
+adapter's row. It reads no state, no enablement record and no runs for
+the plugins, and runs no plugin. `check` works too. [Plugins](/plugins) says how to set one up. See the
 `TEHAS_PLUGIN` rows of
 [the settings table](/tools#instance-settings) and [what the feature leaves
 visible](/contract#plugins).
