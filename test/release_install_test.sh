@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Tests for host/release/install, the installer a release publishes: the key it
-# checks with is the repository's, a download that fails a check puts nothing
-# in the user's home, and a good one is placed as versions/<version> with
-# current pointing at it after bootstrap.sh root ran. id, getent and chown are
-# stubs, so nothing runs as root; minisign is a stub that accepts a signature
-# file saying "signed".
+# Tests for host/release/install, the installer a release carries: the key it
+# checks with is the repository's, a failed check puts nothing in the user's
+# home, and a good tarball, engine and front included, is placed as
+# versions/<version> with current at it after bootstrap.sh root ran. id, getent
+# and chown are stubs; minisign accepts a signature file saying "signed".
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -34,11 +33,11 @@ make_release() { # [machine]
   local src=$T/src/tehas-$v name
   name=$(asset_for "${1:-$(uname -m)}") || return 1
   rm -rf "$T/src" "$rel"
-  mkdir -p "$src/bin" "$rel"
+  mkdir -p "$src/bin" "$src/libexec/engine" "$src/libexec/front" "$rel"
   echo "$v" >"$src/VERSION"
   printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nexit "${BOOT_RC:-0}"\n' "$T" >"$src/bootstrap.sh"
   chmod +x "$src/bootstrap.sh"
-  echo tehas >"$src/bin/tehas"
+  for f in bin/tehas libexec/engine/engine.wasm libexec/front/tehas-front; do echo tehas >"$src/$f"; done
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
   (cd "$rel" && sha256sum "$name" >"$name.sha256")
   echo signed >"$rel/$name.minisig"
@@ -68,6 +67,7 @@ t_eq "$t_rc" 0
 t_eq "$(t_calls bootstrap)" "bootstrap root bob"
 t_eq "$(readlink "$bob/tehas/current")" versions/v1.0.0
 t_eq "$(cat "$bob/tehas/versions/v1.0.0/VERSION")" v1.0.0
+t_eq "$(cat "$bob/tehas/versions/v1.0.0/libexec/"{engine/engine.wasm,front/tehas-front} | tr '\n' ' ')" "tehas tehas "
 t_eq "$(cat "$bob/tehas/state/release-history")" v1.0.0
 t_contains "$(t_calls chown)" "-h bob:staff $bob/tehas/current"
 t_contains "$(t_calls minisign)" "-m "

@@ -428,69 +428,22 @@ fn the_command_prints_the_name_and_refuses_with_1() {
 
 /// The engine the operator trusts, by its component's sha256, and the
 /// release of tehas that carries it.
-const PIN: &str = include_str!("../../../../api/engine/pin");
-
-/// The pin's keys, each once, in this order.
-const PIN_KEYS: [&str; 4] = ["tag", "commit", "sha256", "wit_sha256"];
-
-/// The pin's values in the order of PIN_KEYS, or why the text is no pin.
-/// Comment lines (`#`) and empty lines may come anywhere.
-fn pin(text: &str) -> Result<Vec<&str>, String> {
-    // lines() hides a CR before an LF, so a CR has to be refused whole:
-    // the pin on disk holds LF endings and no CR anywhere.
-    if text.contains('\r') {
-        return Err("a carriage return in the pin".to_string());
-    }
-    let mut values = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (key, value) = line
-            .split_once('=')
-            .ok_or(format!("not a key line: {line:?}"))?;
-        let want = PIN_KEYS
-            .get(values.len())
-            .ok_or(format!("a line after the keys: {line:?}"))?;
-        if key != *want {
-            return Err(format!("{key:?} where {want:?} goes"));
-        }
-        let hex = |len: usize| {
-            value.len() == len
-                && value
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        };
-        let good = match key {
-            "tag" => tehas_core::version::is_tag(value),
-            "commit" => hex(40),
-            _ => hex(64),
-        };
-        if !good {
-            return Err(format!("{key} is malformed: {value:?}"));
-        }
-        values.push(value);
-    }
-    if values.len() < PIN_KEYS.len() {
-        return Err(format!("{} is missing", PIN_KEYS[values.len()]));
-    }
-    Ok(values)
-}
+const PIN_TEXT: &str = include_str!("../../../../api/engine/pin");
 
 #[test]
 fn the_pin_names_a_tag_a_commit_and_two_sha256s() {
-    let values = pin(PIN).unwrap();
-    assert_eq!(values.len(), 4);
+    let p = crate::pack::engine_pin(PIN_TEXT).unwrap();
+    assert!(tehas_core::version::is_tag(p.tag), "{}", p.tag);
 }
 
 #[test]
 fn the_engine_check_is_tested_on_the_pinned_engines_wit() {
-    let values = pin(PIN).unwrap();
+    let p = crate::pack::engine_pin(PIN_TEXT).unwrap();
     let sum: String = sha2::Sha256::digest(BUILT.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    assert_eq!(sum, values[3]);
+    assert_eq!(sum, p.wit_sha256);
 }
 
 #[test]
@@ -502,14 +455,17 @@ fn a_pin_out_of_form_is_refused() {
         + "\nwit_sha256="
         + &"c".repeat(64)
         + "\n";
-    assert!(pin(&good).is_ok());
+    assert!(crate::pack::engine_pin(&good).is_ok());
     for tag in [
         "v2.1.0",
         "v2.1.0-alpha.1",
         "v2.1.0-rc.1",
         "v10.20.30-beta.12",
     ] {
-        assert!(pin(&good.replace("v2.1.0-beta.2", tag)).is_ok(), "{tag}");
+        assert!(
+            crate::pack::engine_pin(&good.replace("v2.1.0-beta.2", tag)).is_ok(),
+            "{tag}"
+        );
     }
     let line = |key: &str| {
         good.lines()
@@ -566,6 +522,6 @@ fn a_pin_out_of_form_is_refused() {
     ];
     for (case, text) in cases {
         assert_ne!(text, good, "{case} does not change the pin");
-        assert!(pin(&text).is_err(), "{case} passed");
+        assert!(crate::pack::engine_pin(&text).is_err(), "{case} passed");
     }
 }
