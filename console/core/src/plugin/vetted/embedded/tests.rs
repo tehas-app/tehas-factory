@@ -516,7 +516,7 @@ fn no_standing_without_the_set() {
     let package = read(&panel(b"app", b"# Guide\n"));
     for b in [
         Blessing::none(),
-        Blessing::from_list(REPO_ID).expect("a named id"),
+        Blessing::from_list("1468331042").expect("a named id"),
         vouched("{}"),
     ] {
         assert!(standing(&b, &package, "panel").is_err());
@@ -651,6 +651,7 @@ fn a_digest_collision_outside_the_package_path_gets_nothing() {
     let blessing = vouched(&answer_for!(&package).to_string());
     let entry = super::super::Entry {
         repo: "tehas-app/tehas-annex-obeya".into(),
+        version: "1.0.0".into(),
         commit: COMMIT.into(),
         dist_sha256: digest_of(&package, "panel"),
         manifest_sha256: digest_of(&package, "panel"),
