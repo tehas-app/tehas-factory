@@ -463,7 +463,11 @@ that release's `bootstrap.sh root <user>` (not with `--no-bootstrap`), then
 puts the release in `~<user>/tehas/versions/<version>`, points
 `~<user>/tehas/current` at it, gives both to the user and says to run
 `tehas setup` as that user. A failed check or a failed `bootstrap.sh` puts
-nothing in the user's home. The script cannot check itself: to check it before
+nothing in the user's home. The adapter host's upstream options, `--upstream`,
+`--upstream-spki`, `--upstream-cert` and `--upstream-cert-key`, go to that
+`bootstrap.sh root <user>` unchanged; the script holds them to the forms
+[the bootstrap page](/bootstrap) gives before it downloads anything, and
+refuses them with `--no-bootstrap` (64). The script cannot check itself: to check it before
 running it, download `install` and `install.minisig` and run
 `minisign -Vm install -p host/release/minisign.pub` with the key from the
 repository. While the repository is private the download needs
