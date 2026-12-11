@@ -1226,11 +1226,11 @@ pub mod from {
 
     /// The bot id `account` reads, set on this thread until the scope
     /// drops; the one before comes back then.
-    pub struct BotScope(Option<NonZeroU64>);
+    pub(crate) struct BotScope(Option<NonZeroU64>);
 
     /// Read the answers of this thread with `id` as the factory's own
     /// account until the scope drops. None makes no account ours.
-    pub fn bot(id: Option<NonZeroU64>) -> BotScope {
+    pub(crate) fn bot(id: Option<NonZeroU64>) -> BotScope {
         BotScope(BOT.with(|b| b.replace(id)))
     }
 
@@ -1249,7 +1249,7 @@ pub mod from {
     /// The answers of a batch, each key as `read` gives it, unless one
     /// names an account `ours`: that fails the whole answer, every key
     /// `MALFORMED`, as it fails a list.
-    pub fn batch<K, R>(read: impl FnOnce() -> Vec<(K, p::Got<R>)>) -> Vec<(K, p::Got<R>)> {
+    pub(crate) fn batch<K, R>(read: impl FnOnce() -> Vec<(K, p::Got<R>)>) -> Vec<(K, p::Got<R>)> {
         let before = NAMED_OURS.with(|n| n.replace(false));
         let read = read();
         if !NAMED_OURS.with(|n| n.replace(before)) {
