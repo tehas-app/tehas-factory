@@ -14,9 +14,57 @@
 //!
 //! The accepted state is one record, replaced in one transaction (4.1):
 //! the accepted list's digest, serial and expiry, every revocation the host
-//! has ever accepted, and for each plugin its active commit with the hashes
-//! and the serial it was approved under. A candidate that fails any check
-//! is discarded: the accepted state is unchanged.
+//! has ever accepted, every binding it has seen (the release memory), and
+//! for each plugin its active commit with the hashes and the serial it was
+//! approved under. A candidate that fails any check is discarded: the
+//! accepted state is unchanged.
+//!
+//! The release memory keeps these rules (tehas-app/tehas-factory#4145):
+//!
+//! - R1 Seen. Every vetted entry of every list the host accepts is seen,
+//!   whatever its row's state: vetted, revoked, or refused by the release
+//!   rules. Seeing records the binding: plugin, repository (ASCII case
+//!   folded), version, commit, and the grants it asked.
+//! - R2 One commit per version. The first commit seen for a (repository,
+//!   version) is that version's commit for good. Any later entry of that
+//!   repository and version at another commit is refused (`MovedTag`),
+//!   whatever state the first one had. Within one list, a version bound to
+//!   two commits binds neither: both are refused and both are remembered
+//!   as seen.
+//! - R3 One repository per plugin. The first repository seen for a plugin
+//!   name, in any state, is that plugin's repository for good. A later
+//!   entry of that plugin from another repository is refused
+//!   (`RepoDiffers`). A rename is a new plugin name, never a continuation.
+//! - R4 Taken. A binding is taken once an accepted list has it vetted, not
+//!   revoked (its row's state, or a revocation the host knows after that
+//!   list), and passing the release rules at that list. Taken never goes
+//!   back. The grants recorded as taken are those it asked when it was
+//!   first taken: a binding first seen refused and taken later is taken
+//!   with the grants of the later list.
+//! - R5 Same binding, no more grants. An entry whose plugin, repository,
+//!   version and commit equal a taken binding may not ask a grant beyond
+//!   that binding's taken grants (`BindingGrew`).
+//! - R6 Minor bump. An entry may not ask a grant that the highest taken
+//!   release of the same plugin below it on the same `<major>.<minor>`
+//!   did not ask. With no taken release below it on that line, there is
+//!   no limit. `GrantNeedsMinor` names that highest release. A grant
+//!   dropped in a patch comes back only with a minor bump. Refused and
+//!   only seen rows never count here.
+//! - R7 Order. The memory after a list, and every answer after it, is the
+//!   same for any order of that list's rows.
+//! - R8 Approval. [`check_auto_approval`] knows which plugin the pin is
+//!   for, and approves only when that plugin's entry at the pin passes
+//!   against the memory as it will be after the list is merged, and
+//!   [`which_entry`] would then run exactly that commit. Rows of other
+//!   plugins at the same commit never decide it.
+//! - R9 Revocation. Revocations match the repository ASCII case folded,
+//!   the same as the memory.
+//! - R10 Hold reasons. [`which_entry`] names the refusal: `AllRevoked`
+//!   when every candidate is revoked, `Release(..)` when a candidate is
+//!   refused by the rules, `NoEntry` only when there is no candidate: the
+//!   list names no entry for the plugin, or for a blessed plugin neither
+//!   the pin nor the release defaults do. The blessed pin path names the
+//!   release refusal the same way.
 
 use crate::time;
 use serde::{Deserialize, Serialize};
@@ -79,8 +127,8 @@ pub struct AllowedIdentity {
     pub issuer: String,
     /// The producer repository, owner and name.
     pub repository: String,
-    /// The repository's immutable code host id. A renamed or recreated
-    /// repository gains nothing.
+    /// The numeric repository id. A renamed or recreated repository
+    /// gains nothing.
     pub repository_id: String,
     /// The workflow ref, the Build Signer URI: `owner/repo/.github/
     /// workflows/vet.yml@refs/heads/main`.
@@ -324,6 +372,11 @@ pub struct Entry {
     pub repo: String,
     /// The vetted commit: 40 hexadecimal characters.
     pub commit: String,
+    /// The release the commit is: its tag without the `v`,
+    /// `<major>.<minor>.<patch>`, and the manifest's own `version` at the
+    /// commit. Named beside the commit, so a tag moved to another commit
+    /// is refused (tehas-app/tehas-factory#4145).
+    pub version: String,
     /// The sha256 of `dist/`, the hash an approval ties to.
     pub dist_sha256: String,
     /// The sha256 of the manifest.
@@ -346,7 +399,7 @@ pub struct Entry {
     /// The tests' word: the entry only stands when they passed.
     pub tests: String,
     /// The blessed mark, which the host takes only for a repository
-    /// `api/plugins-blessed` names by its immutable id.
+    /// `api/plugins-blessed` names by its numeric repository id.
     pub blessed: bool,
     /// The state, equal to the row's own state.
     pub state: Word,
@@ -489,6 +542,30 @@ fn is_commit(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+/// The most digits of one number of a version: nine, as the manifest's
+/// `version` holds it, so every number fits 32 bits.
+const VERSION_DIGITS_MAX: usize = 9;
+
+/// A release's version, `<major>.<minor>.<patch>`, as the manifest's
+/// `version` and the tag without its `v` write it: whole numbers with no
+/// leading zero beyond a single 0, no `v` and no pre-release, so a version
+/// is written one way only. The one reader of a version here: the entry's
+/// check, the release memory and the tag against the manifest all ask it.
+fn version_parts(s: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = s.split('.').collect();
+    let [major, minor, patch] = parts.as_slice() else {
+        return None;
+    };
+    let whole = |p: &str| -> Option<u32> {
+        let ok = !p.is_empty()
+            && p.len() <= VERSION_DIGITS_MAX
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0'));
+        ok.then(|| p.parse().ok()).flatten()
+    };
+    Some((whole(major)?, whole(minor)?, whole(patch)?))
+}
+
 /// A plugin name: a lower-case word, and the core's own limit.
 fn is_plugin_name(s: &str) -> bool {
     let mut bytes = s.bytes();
@@ -545,7 +622,7 @@ fn validate_list(list: &VettedList) -> Result<(), String> {
             super::shown(&list.expires, false)
         ));
     }
-    let mut names: Vec<&str> = Vec::with_capacity(list.plugins.len());
+    let mut names: BTreeSet<&str> = BTreeSet::new();
     for p in &list.plugins {
         if !is_plugin_name(&p.name) {
             return Err(format!(
@@ -554,10 +631,9 @@ fn validate_list(list: &VettedList) -> Result<(), String> {
             ));
         }
         let name = super::shown(&p.name, true);
-        if names.contains(&p.name.as_str()) {
+        if !names.insert(&p.name) {
             return Err(format!("the plugin {name} is listed twice"));
         }
-        names.push(&p.name);
         match (p.state, &p.vetted) {
             (Word::Building | Word::Refused, None) => {}
             (Word::Vetted | Word::Revoked, Some(e)) => {
@@ -610,6 +686,12 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
     }
     if !is_commit(&e.commit) {
         return Err(named("commit", &e.commit));
+    }
+    if version_parts(&e.version).is_none() {
+        return Err(format!(
+            "the plugin {plugin}'s entry's version is not <major>.<minor>.<patch>: {}",
+            super::shown(&e.version, false)
+        ));
     }
     for (what, v) in [
         ("dist hash", &e.dist_sha256),
@@ -756,6 +838,329 @@ pub struct Revocation {
     pub reason: Option<String>,
 }
 
+/// One binding the host has seen (R1): the plugin and repository that
+/// named it, the version its tag names, the commit the tag was bound to,
+/// the grants it asked, whether this commit is the version's commit for
+/// good (R2), and whether the host took it (R4). A taken binding's grants
+/// are those it was first taken with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Release {
+    pub plugin: String,
+    pub repo: String,
+    pub version: String,
+    pub commit: String,
+    pub grants: Vec<String>,
+    pub binds: bool,
+    pub taken: bool,
+}
+
+/// Why an entry is no release the host takes, each named so the status
+/// can say it (tehas-app/tehas-factory#4145).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseRefusal {
+    /// The repository's version was seen at another commit: the tag
+    /// moved (R2). `was` is the version's commit, or for a version one
+    /// list bound to two commits the lowest other commit seen.
+    MovedTag {
+        repo: String,
+        version: String,
+        was: String,
+        now: String,
+    },
+    /// The entry asks grants that the highest release the host took of
+    /// the plugin before it on the same `<major>.<minor>` did not ask: a
+    /// new grant, or one a patch dropped, needs a minor bump (R6).
+    /// `prior` is that highest release.
+    GrantNeedsMinor {
+        repo: String,
+        version: String,
+        prior: String,
+        grants: Vec<String>,
+    },
+    /// The plugin was first seen from another repository: a respelled or
+    /// renamed repository is no new history (R3).
+    RepoDiffers {
+        plugin: String,
+        was: String,
+        now: String,
+    },
+    /// The same plugin, repository, version and commit asks grants the
+    /// binding was not taken with (R5).
+    BindingGrew {
+        repo: String,
+        version: String,
+        commit: String,
+        grants: Vec<String>,
+    },
+}
+
+/// Whether `plugin`'s `entry` is a release the host takes, against every
+/// binding the record remembers (tehas-app/tehas-factory#4145). In this
+/// order: a moved tag (R2), another repository (R3), a grown binding
+/// (R5), a new grant without a minor bump (R6). Pure: the record and the
+/// entry in, the answer out. An entry whose version does not read has no
+/// place among the releases and is refused, naming every grant it asks.
+pub fn release_check(
+    record: &AcceptedRecord,
+    plugin: &str,
+    entry: &Entry,
+) -> Result<(), ReleaseRefusal> {
+    match release_refusal(&Memory::of(&record.releases), plugin, entry) {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
+}
+
+fn same_repo(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// What was seen of one repository's version (R1, R2).
+#[derive(Default)]
+struct Tag<'a> {
+    /// The version's commit for good; none when the first list that saw
+    /// the version bound it to two commits.
+    binds: Option<&'a str>,
+    seen: BTreeSet<&'a str>,
+}
+
+impl<'a> Tag<'a> {
+    /// The commit a tag at `commit` moved from, if it moved.
+    fn moved(&self, commit: &str) -> Option<&'a str> {
+        match self.binds {
+            Some(c) => (c != commit).then_some(c),
+            None => self.seen.iter().find(|c| **c != commit).copied(),
+        }
+    }
+}
+
+/// The release memory indexed for the rules, so one check costs a
+/// logarithm of the memory and a row's grants once each.
+#[derive(Default)]
+struct Memory<'a> {
+    /// By repository, folded, and version.
+    tags: BTreeMap<(String, &'a str), Tag<'a>>,
+    /// Each plugin's repository as first seen (R3).
+    homes: BTreeMap<&'a str, &'a str>,
+    /// Each taken binding's grants, by plugin, folded repository, version
+    /// and commit (R4, R5).
+    taken: BTreeMap<(&'a str, String, &'a str, &'a str), BTreeSet<&'a str>>,
+    /// Each plugin's taken releases by line (R6).
+    lines: BTreeMap<(&'a str, u32, u32), Line<'a>>,
+}
+
+/// One line's taken releases: patch to version and the grants taken.
+type Line<'a> = BTreeMap<u32, (&'a str, BTreeSet<&'a str>)>;
+
+impl<'a> Memory<'a> {
+    fn of(releases: &'a [Release]) -> Memory<'a> {
+        let mut m = Memory::default();
+        for r in releases {
+            m.homes.entry(&r.plugin).or_insert(&r.repo);
+            let tag = m
+                .tags
+                .entry((r.repo.to_ascii_lowercase(), &r.version))
+                .or_default();
+            tag.seen.insert(&r.commit);
+            if r.binds {
+                tag.binds = Some(&r.commit);
+            }
+            if !r.taken {
+                continue;
+            }
+            m.taken
+                .entry((
+                    &r.plugin,
+                    r.repo.to_ascii_lowercase(),
+                    &r.version,
+                    &r.commit,
+                ))
+                .or_insert_with(|| r.grants.iter().map(String::as_str).collect());
+            if let Some((major, minor, patch)) = version_parts(&r.version) {
+                m.lines
+                    .entry((&r.plugin, major, minor))
+                    .or_default()
+                    .entry(patch)
+                    .or_insert_with(|| (&r.version, BTreeSet::new()))
+                    .1
+                    .extend(r.grants.iter().map(String::as_str));
+            }
+        }
+        m
+    }
+}
+
+fn release_refusal<'a>(
+    memory: &Memory<'a>,
+    plugin: &'a str,
+    entry: &'a Entry,
+) -> Option<ReleaseRefusal> {
+    let folded = entry.repo.to_ascii_lowercase();
+    let tag = memory.tags.get(&(folded.clone(), entry.version.as_str()));
+    if let Some(was) = tag.and_then(|t| t.moved(&entry.commit)) {
+        return Some(ReleaseRefusal::MovedTag {
+            repo: entry.repo.clone(),
+            version: entry.version.clone(),
+            was: was.to_string(),
+            now: entry.commit.clone(),
+        });
+    }
+    if let Some(home) = memory
+        .homes
+        .get(plugin)
+        .filter(|h| !same_repo(h, &entry.repo))
+    {
+        return Some(ReleaseRefusal::RepoDiffers {
+            plugin: plugin.to_string(),
+            was: home.to_string(),
+            now: entry.repo.clone(),
+        });
+    }
+    let key = (
+        plugin,
+        folded,
+        entry.version.as_str(),
+        entry.commit.as_str(),
+    );
+    if let Some(bound) = memory.taken.get(&key) {
+        let more: Vec<String> = entry
+            .grants
+            .iter()
+            .filter(|g| !bound.contains(g.as_str()))
+            .cloned()
+            .collect();
+        if !more.is_empty() {
+            return Some(ReleaseRefusal::BindingGrew {
+                repo: entry.repo.clone(),
+                version: entry.version.clone(),
+                commit: entry.commit.clone(),
+                grants: more,
+            });
+        }
+    }
+    let Some((major, minor, patch)) = version_parts(&entry.version) else {
+        return Some(ReleaseRefusal::GrantNeedsMinor {
+            repo: entry.repo.clone(),
+            version: entry.version.clone(),
+            prior: String::new(),
+            grants: entry.grants.clone(),
+        });
+    };
+    let (_, (prior, asked)) = memory
+        .lines
+        .get(&(plugin, major, minor))?
+        .range(..patch)
+        .next_back()?;
+    let more: Vec<String> = entry
+        .grants
+        .iter()
+        .filter(|g| !asked.contains(g.as_str()))
+        .cloned()
+        .collect();
+    (!more.is_empty()).then(|| ReleaseRefusal::GrantNeedsMinor {
+        repo: entry.repo.clone(),
+        version: entry.version.clone(),
+        prior: prior.to_string(),
+        grants: more,
+    })
+}
+
+/// The releases `kept` becomes when `list` is merged, `revoked` answering
+/// for the revocations after the merge. Every entry of the list is seen
+/// (R1); each is judged against `kept` alone, but for the versions the
+/// list is the first to see, which bind the one commit the list names or,
+/// if it names two, neither (R2). Each plugin has one row in a list, so
+/// no row's answer depends on another's but by R2, and the order of the
+/// rows changes nothing (R7). A binding seen before joins nothing; one
+/// taken now for the first time is marked taken with its grants (R4).
+fn merged_releases(
+    kept: &[Release],
+    list: &VettedList,
+    revoked: &dyn Fn(&str, &str) -> bool,
+) -> Vec<Release> {
+    let memory = Memory::of(kept);
+    let rows: Vec<(&str, &Entry)> = list
+        .plugins
+        .iter()
+        .filter_map(|p| p.vetted.as_ref().map(|e| (p.name.as_str(), e)))
+        .collect();
+    let mut fresh: BTreeMap<(String, &str), BTreeSet<&str>> = BTreeMap::new();
+    for (_, e) in &rows {
+        let key = (e.repo.to_ascii_lowercase(), e.version.as_str());
+        if !memory.tags.contains_key(&key) {
+            fresh.entry(key).or_default().insert(&e.commit);
+        }
+    }
+    let mut judged: Vec<(&str, &Entry, String, bool, bool)> = rows
+        .iter()
+        .map(|&(plugin, e)| {
+            let folded = e.repo.to_ascii_lowercase();
+            let (passes, binds) = match fresh.get(&(folded.clone(), e.version.as_str())) {
+                Some(commits) if commits.len() > 1 => (false, false),
+                Some(_) => (release_refusal(&memory, plugin, e).is_none(), true),
+                None => (
+                    release_refusal(&memory, plugin, e).is_none(),
+                    memory
+                        .tags
+                        .get(&(folded.clone(), e.version.as_str()))
+                        .is_some_and(|t| t.binds == Some(e.commit.as_str())),
+                ),
+            };
+            let taken = passes && e.state == Word::Vetted && !revoked(&e.repo, &e.commit);
+            (plugin, e, folded, binds, taken)
+        })
+        .collect();
+    judged.sort_by_cached_key(|(plugin, e, folded, _, _)| {
+        (
+            folded.clone(),
+            version_parts(&e.version),
+            e.commit.clone(),
+            plugin.to_string(),
+        )
+    });
+    let mut releases = kept.to_vec();
+    let mut index: BTreeMap<(String, String, String, String), usize> = BTreeMap::new();
+    for (i, r) in kept.iter().enumerate() {
+        index
+            .entry((
+                r.plugin.clone(),
+                r.repo.to_ascii_lowercase(),
+                r.version.clone(),
+                r.commit.clone(),
+            ))
+            .or_insert(i);
+    }
+    for (plugin, e, folded, binds, taken) in judged {
+        let key = (
+            plugin.to_string(),
+            folded,
+            e.version.clone(),
+            e.commit.clone(),
+        );
+        match index.get(&key) {
+            Some(&i) => {
+                if taken && !releases[i].taken {
+                    releases[i].taken = true;
+                    releases[i].grants = e.grants.clone();
+                }
+            }
+            None => {
+                index.insert(key, releases.len());
+                releases.push(Release {
+                    plugin: plugin.to_string(),
+                    repo: e.repo.clone(),
+                    version: e.version.clone(),
+                    commit: e.commit.clone(),
+                    grants: e.grants.clone(),
+                    binds,
+                    taken,
+                });
+            }
+        }
+    }
+    releases
+}
+
 /// What runs of one plugin, as the accepted record keeps it: the active
 /// commit with its hashes and the serial it was approved under. The
 /// approved bytes stay on disk beside it, so an offline restart needs no
@@ -775,7 +1180,7 @@ pub struct Active {
 /// Only the accept rule of [`accept_candidate`] merges a verified list
 /// into the record, through `merged`. The two public constructors start
 /// a record with no list accepted, the rebuilt one keeping the
-/// revocations its caller passes. A stored record is read back only
+/// revocations and releases its caller passes. A stored record is read back only
 /// inside this module, and its reader refuses an unknown or a missing
 /// key. The fields are private, read through the accessors here by this
 /// module's rules alone. None of these compile, written from another
@@ -823,6 +1228,7 @@ pub struct Active {
 ///     expires: 0,
 ///     last_fetch: 0,
 ///     revocations: Vec::new(),
+///     releases: Vec::new(),
 ///     actives: Vec::new(),
 /// };
 /// ```
@@ -831,6 +1237,18 @@ pub struct Active {
 /// use tehas_core::plugin::vetted::AcceptedRecord;
 /// let record = AcceptedRecord::initial();
 /// assert!(record.to_json().is_ok());
+/// ```
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let mut record = AcceptedRecord::initial();
+/// record.releases.clear();
+/// ```
+///
+/// ```
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let mut record = AcceptedRecord::initial();
+/// record = record.clone();
 /// ```
 ///
 /// A stored record is read inside this module alone: neither the reader
@@ -867,6 +1285,12 @@ pub struct AcceptedRecord {
     /// Every revocation the host has ever accepted, by repository and
     /// commit, merged from every list it has ever accepted.
     revocations: Vec<Revocation>,
+    /// Every release the host has seen vetted, by plugin, repository,
+    /// version and commit, taken or refused, merged from every list it has
+    /// ever accepted and never dropped, as revocations are not: the memory
+    /// the moved tag and the minor bump rules read
+    /// (tehas-app/tehas-factory#4145).
+    releases: Vec<Release>,
     /// Each plugin the host runs: its active commit, hashes and the
     /// serial it was approved under.
     actives: Vec<Active>,
@@ -876,19 +1300,22 @@ impl AcceptedRecord {
     /// The record a host rebuilds when its own is missing or corrupt
     /// (4.1): from the release's defaults, with no revocations of its
     /// own, until a list is fetched and verified. Nothing of a lost record
-    /// is invented: with no revocations accepted since the rebuild, a
-    /// commit known as revoked only by the lost record can run again, so
-    /// the rebuild keeps the revocations the caller still holds and the
-    /// edge passes what the store's copy answered before it failed its
-    /// checksum, if anything. The serial starts at none: no new commit is
-    /// auto-approved before a first verified list.
-    pub fn rebuilt(revocations: Vec<Revocation>) -> AcceptedRecord {
+    /// is invented, but what the caller still holds is kept: a commit
+    /// known as revoked only by the lost record could run again, and a
+    /// version known only by the lost record could come back at another
+    /// commit, so the rebuild keeps the revocations and the releases the
+    /// caller passes. No store keeps a record yet: the edge that will
+    /// keep one is to pass what it can still read of it. The serial starts
+    /// at none: no new commit is auto-approved before a first verified
+    /// list.
+    pub fn rebuilt(revocations: Vec<Revocation>, releases: Vec<Release>) -> AcceptedRecord {
         AcceptedRecord {
             digest: String::new(),
             serial: 0,
             expires: 0,
             last_fetch: 0,
             revocations,
+            releases,
             actives: Vec::new(),
         }
     }
@@ -896,53 +1323,69 @@ impl AcceptedRecord {
     /// A record with no list accepted: the state before the host's first
     /// fetch, running only the release's defaults.
     pub fn initial() -> AcceptedRecord {
-        AcceptedRecord::rebuilt(Vec::new())
+        AcceptedRecord::rebuilt(Vec::new(), Vec::new())
     }
 
     /// The record a candidate becomes: the list's digest, serial, expiry
     /// and fetch moment replace the old ones, the revocations merge (the
     /// host merges the revocations of every list it accepts, never drops
-    /// one), and what runs is untouched: an accept never moves a running
-    /// plugin by itself. Private to the accept rule: `accept_candidate`
-    /// is its only caller, so the merge is how a list is accepted and
-    /// nothing else is.
+    /// one), the releases merge the same way (`merged_releases`), and what
+    /// runs is untouched: an accept never moves a running plugin by itself.
+    /// Private to the accept rule: `accept_candidate` is its only caller,
+    /// so the merge is how a list is accepted and nothing else is.
     fn merged(&self, list: &VettedList, digest: &str, now: Now) -> AcceptedRecord {
+        // Revocations fold the repository's case (R9), and join in one
+        // order whatever the order of the rows (R7).
         let mut revocations = self.revocations.clone();
-        for p in list
+        let mut known: BTreeSet<(String, &str)> = self
+            .revocations
+            .iter()
+            .map(|r| (r.repo.to_ascii_lowercase(), r.commit.as_str()))
+            .collect();
+        let mut fresh: Vec<&Entry> = list
             .plugins
             .iter()
             .filter(|p| p.state == Word::Revoked)
             .filter_map(|p| p.vetted.as_ref())
-        {
-            let (repo, commit) = (p.repo.clone(), p.commit.clone());
-            let reason = p.refusal.clone();
-            if !revocations
-                .iter()
-                .any(|r| r.repo == repo && r.commit == commit)
-            {
+            .collect();
+        fresh.sort_by_cached_key(|e| {
+            (
+                e.repo.to_ascii_lowercase(),
+                e.commit.clone(),
+                e.repo.clone(),
+                e.refusal.clone(),
+            )
+        });
+        for e in fresh {
+            if known.insert((e.repo.to_ascii_lowercase(), &e.commit)) {
                 revocations.push(Revocation {
-                    repo,
-                    commit,
-                    reason,
+                    repo: e.repo.clone(),
+                    commit: e.commit.clone(),
+                    reason: e.refusal.clone(),
                 });
             }
         }
+        let releases = merged_releases(&self.releases, list, &|repo, commit| {
+            known.contains(&(repo.to_ascii_lowercase(), commit))
+        });
         AcceptedRecord {
             digest: digest.to_string(),
             serial: list.serial,
             expires: time::from_iso(&list.expires).unwrap_or(0),
             last_fetch: now.0,
             revocations,
+            releases,
             actives: self.actives.clone(),
         }
     }
 
-    /// Whether the host knows this commit of this repository as revoked.
-    /// Only a validly signed list ever put it here (4.1).
+    /// Whether the host knows this commit of this repository as revoked,
+    /// the repository ASCII case folded as the release memory reads it
+    /// (R9). Only a validly signed list ever put it here (4.1).
     pub fn is_revoked(&self, repo: &str, commit: &str) -> bool {
         self.revocations()
             .iter()
-            .any(|r| r.repo == repo && r.commit == commit)
+            .any(|r| same_repo(&r.repo, repo) && r.commit == commit)
     }
 
     /// Whether new commits may be auto-approved: an expired list turns
@@ -1004,7 +1447,7 @@ impl AcceptedRecord {
         &self.actives
     }
 
-    /// The record's own JSON, the one text the store keeps for the
+    /// The record's own JSON, the one text a store will keep for the
     /// transaction and the checksum. The text is read back before it is
     /// handed over: a text the reader would refuse is never written.
     pub fn to_json(&self) -> Result<String, String> {
@@ -1031,7 +1474,7 @@ impl AcceptedRecord {
 
 /// The stored record as its text holds it, read by
 /// [`AcceptedRecord::from_json`] alone. The record and its rows derive no
-/// Deserialize of their own: this type and its two row types are private
+/// Deserialize of their own: this type and its three row types are private
 /// to the module, so serde builds a record nowhere else. The keys are
 /// those the record writes, every one required: an unknown key is
 /// refused, and so is a missing one, the optional ones included. The
@@ -1045,6 +1488,7 @@ struct RecordWire {
     expires: i64,
     last_fetch: i64,
     revocations: Vec<RevocationWire>,
+    releases: Vec<ReleaseWire>,
     actives: Vec<ActiveWire>,
 }
 
@@ -1056,6 +1500,19 @@ struct RevocationWire {
     commit: String,
     #[serde(deserialize_with = "Option::deserialize")]
     reason: Option<String>,
+}
+
+/// One releases row of the stored record.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseWire {
+    plugin: String,
+    repo: String,
+    version: String,
+    commit: String,
+    grants: Vec<String>,
+    binds: bool,
+    taken: bool,
 }
 
 /// One actives row of the stored record.
@@ -1085,6 +1542,19 @@ impl RecordWire {
                     repo: r.repo,
                     commit: r.commit,
                     reason: r.reason,
+                })
+                .collect(),
+            releases: self
+                .releases
+                .into_iter()
+                .map(|r| Release {
+                    plugin: r.plugin,
+                    repo: r.repo,
+                    version: r.version,
+                    commit: r.commit,
+                    grants: r.grants,
+                    binds: r.binds,
+                    taken: r.taken,
                 })
                 .collect(),
             actives: self
@@ -1144,17 +1614,29 @@ pub enum HoldReason {
     GrantsBeyond(Vec<String>),
     /// The newest entry's world is one the host does not support.
     UnsupportedWorld(String),
+    /// No entry is left to run because the newest one that is not revoked
+    /// is no release the host takes: its tag moved, its plugin's
+    /// repository differs, or it asks a grant it may not.
+    Release(ReleaseRefusal),
 }
 
-/// An immutable repository id, as `api/plugins-blessed` lists them: the
-/// token a code host issues for a repository and never reissues. A
-/// renamed or recreated repository keeps its id, which is why the file
+/// An immutable repository id, as industry's vouched set names them:
+/// the token a code host issues for a repository and never reissues. A
+/// renamed or recreated repository keeps its id, which is why the set
 /// names ids and no owner and name.
 fn is_repository_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// The numeric repository id, as `api/plugins-signers` and
+/// `api/plugins-blessed` name a repository: 1 to 20 ASCII digits with no
+/// leading zero, the id the code host answers for the repository and the
+/// signing certificate carries.
+fn is_numeric_repository_id(s: &str) -> bool {
+    (1..=20).contains(&s.len()) && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The most bytes of industry's vouched set answer read.
@@ -1354,10 +1836,10 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
 
 /// The one answer to "is this plugin blessed" (part 4: the host takes a
 /// vetted entry's blessed mark only for a repository the release names
-/// in `api/plugins-blessed`, by its immutable id; 2.2: an embedded annex
+/// in `api/plugins-blessed`, by its numeric repository id; 2.2: an embedded annex
 /// plugin is blessed with its annex). Two feeders fill it, each into its
 /// own part, so neither widens what the other answers. The reader of
-/// `api/plugins-blessed` fills the immutable ids, which [`Blessing::names`]
+/// `api/plugins-blessed` fills the numeric ids, which [`Blessing::names`]
 /// answers. Industry's vouched set fills the vouched annex releases
 /// ([`Blessing::with_vouched`]), which only the embedded standing reads
 /// (`embedded`): a vouched repository id is never a named one, so a
@@ -1383,7 +1865,7 @@ impl Blessing {
         }
     }
 
-    /// The reader of `api/plugins-blessed`: one immutable repository id
+    /// The reader of `api/plugins-blessed`: one numeric repository id
     /// per line, `#` comments and blank lines allowed. A line is trimmed
     /// of ASCII whitespace and must then be an id whole: any other
     /// whitespace is content, and content that is no id refuses the file
@@ -1402,9 +1884,9 @@ impl Blessing {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if !is_repository_id(line) {
+            if !is_numeric_repository_id(line) {
                 return Err(format!(
-                    "the blessed list's line {} is no repository id: {}",
+                    "the blessed list's line {} is no numeric repository id: {}",
                     n + 1,
                     super::shown(line, false)
                 ));
@@ -1434,7 +1916,7 @@ impl Blessing {
         })
     }
 
-    /// Whether the source names this immutable repository id.
+    /// Whether the source names this numeric repository id.
     pub fn names(&self, repository_id: &str) -> bool {
         self.ids.contains(repository_id)
     }
@@ -1481,17 +1963,24 @@ pub struct VouchedAnnex<'a> {
 /// for others the newest vetted entry of the list that is not revoked,
 /// fits the grants the factory gave and whose world the host supports.
 /// `blessed` is what a [`Blessing`] answers for the plugin's repository,
-/// by its immutable id; [`WhichCase::with_blessing`] is the type's only
+/// by its numeric id; [`WhichCase::with_blessing`] is the type's only
 /// constructor outside this module. `revoked` is the accepted record's
-/// revocation answer. A revoked adapter falls back to the newest
-/// non-revoked entry the host has, the release's default included, and
-/// holds only when there is none.
+/// revocation answer. `accepted` is the accepted record: an entry that
+/// fails [`release_check`] against it is no entry at all, so a moved tag
+/// or a grant without a minor bump never runs. A revoked adapter falls
+/// back to the newest non-revoked entry the host has, the release's
+/// default included, and holds only when there is none. A hold names its
+/// cause (R10): `AllRevoked` when every candidate entry is revoked,
+/// `Release` when the newest candidate not revoked is refused by the
+/// release rules, and `NoEntry` only when there is no candidate: the
+/// list names no entry of the plugin, or for a blessed plugin neither the
+/// pin nor the release defaults name one.
 pub struct WhichCase<'a> {
     pub list: &'a VettedList,
     pub defaults: &'a Defaults,
     pub plugin: &'a str,
     /// What a [`Blessing`] answers for the plugin's repository, by its
-    /// immutable id. Private on purpose: [`WhichCase::with_blessing`]
+    /// numeric id. Private on purpose: [`WhichCase::with_blessing`]
     /// is the only thing that sets it, so the gate path's blessed
     /// answer has one source.
     blessed: bool,
@@ -1504,8 +1993,8 @@ impl<'a> WhichCase<'a> {
     /// The case the plugin gate path builds: the fields as given, and
     /// `blessed` answered by the source instead of set by hand. The
     /// mark is taken only for a repository the source names by its
-    /// immutable id: an entry marked blessed whose repository the file
-    /// does not name is not blessed, and with no repository id known
+    /// numeric repository id: an entry marked blessed whose repository
+    /// the file does not name is not blessed, and with no repository id known
     /// the plugin is not blessed, so a host that cannot ask the code
     /// host fails closed. A plugin is blessed only when every entry the
     /// host holds of it, its vetted entry of the list and its release
@@ -1549,106 +2038,126 @@ pub fn which_entry(
     case: &WhichCase,
     revoked: &dyn Fn(&str, &str) -> bool,
     supports: &dyn Fn(&Policy) -> bool,
+    accepted: &AcceptedRecord,
 ) -> Result<Running, HoldReason> {
+    // Read only once an entry is judged: a plugin with none needs no
+    // memory.
+    let memory = std::cell::OnceCell::new();
     let list = case.list;
     let defaults = case.defaults;
     let plugin = case.plugin;
-    let blessed = case.blessed;
     let grants_given = case.grants_given;
-    let pin = case.pins.get(plugin).cloned().flatten();
+    // An entry that is no release the host takes is no entry here: it
+    // never runs, from the list, a pin or a default.
+    let refusal = |e: &Entry| {
+        release_refusal(
+            memory.get_or_init(|| Memory::of(&accepted.releases)),
+            plugin,
+            e,
+        )
+    };
+    let gone = |e: &Entry| e.state == Word::Revoked || revoked(&e.repo, &e.commit);
     let newest = |entries: Vec<(&Entry, EntrySource)>| -> Option<(Entry, EntrySource)> {
         entries
             .into_iter()
-            .filter(|(e, _)| !revoked(&e.repo, &e.commit))
+            .filter(|(e, _)| !gone(e) && refusal(e).is_none())
             .max_by(|(a, _), (b, _)| a.at.cmp(&b.at))
             .map(|(e, s)| ((*e).clone(), s))
     };
-
-    if blessed {
-        // The pin if set and not revoked, and of the vetted repository;
-        // the pinned commit is run by its vetted entry, never by a free
-        // hand: an entry that names the pin's commit and repository.
-        if let Some(p) = &pin {
-            if !revoked(&p.repo, &p.commit) {
-                let cands: Vec<(&Entry, EntrySource)> = list
-                    .plugins
-                    .iter()
-                    .filter(|pl| pl.name == plugin)
-                    .filter_map(|pl| pl.vetted.as_ref())
-                    .filter(|e| e.state == Word::Vetted && e.repo == p.repo && e.commit == p.commit)
-                    .map(|e| (e, EntrySource::AdminPin))
-                    .chain(
-                        defaults
-                            .entries
-                            .iter()
-                            .filter(|d| d.plugin == plugin)
-                            .map(|d| (&d.entry, EntrySource::AdminPin)),
-                    )
-                    .filter(|(e, _)| e.repo == p.repo && e.commit == p.commit)
-                    .collect();
-                if let Some((e, source)) = newest(cands) {
-                    return Ok(running(&e, source));
-                }
-            }
-            // The pin is revoked, or no entry of the vetted repository
-            // names it: a blessed plugin still runs a default, and 4.1
-            // says the default is never replaced by the pin's absence;
-            // an entry naming a commit the host knows as revoked is
-            // never run, so only non-revoked defaults answer.
+    // Why nothing of `candidates` runs, when none was found to run.
+    let hold = |candidates: &[&Entry]| -> Option<HoldReason> {
+        if candidates.is_empty() {
+            return Some(HoldReason::NoEntry);
         }
-        let cands: Vec<(&Entry, EntrySource)> = defaults
+        let live: Vec<&Entry> = candidates.iter().copied().filter(|e| !gone(e)).collect();
+        if live.is_empty() {
+            return Some(HoldReason::AllRevoked);
+        }
+        if live.iter().all(|e| refusal(e).is_some()) {
+            let newest = live
+                .into_iter()
+                .max_by(|a, b| a.at.cmp(&b.at))
+                .expect("live is not empty");
+            return refusal(newest).map(HoldReason::Release);
+        }
+        None
+    };
+    let pin = case.pins.get(plugin).cloned().flatten();
+
+    if case.blessed {
+        // The pin if set, the pinned commit run by its vetted entry,
+        // never by a free hand: an entry that names the pin's commit and
+        // repository.
+        let pinned: Vec<&Entry> = match &pin {
+            Some(p) => list
+                .plugins
+                .iter()
+                .filter(|pl| pl.name == plugin)
+                .filter_map(|pl| pl.vetted.as_ref())
+                .chain(
+                    defaults
+                        .entries
+                        .iter()
+                        .filter(|d| d.plugin == plugin)
+                        .map(|d| &d.entry),
+                )
+                .filter(|e| e.repo == p.repo && e.commit == p.commit)
+                .collect(),
+            None => Vec::new(),
+        };
+        let pin_live = pin.as_ref().is_some_and(|p| !revoked(&p.repo, &p.commit));
+        let from_pin = pinned.iter().filter(|_| pin_live);
+        if let Some((e, source)) = newest(from_pin.map(|e| (*e, EntrySource::AdminPin)).collect()) {
+            return Ok(running(&e, source));
+        }
+        // The pin is revoked, refused or names no entry: a blessed plugin
+        // still runs a default, and 4.1 says the default is never
+        // replaced by the pin's absence.
+        let own: Vec<&Entry> = defaults
             .entries
             .iter()
             .filter(|d| d.plugin == plugin)
-            .filter(|d| Policy::parse(&d.entry.policy).is_some_and(|p| supports(&p)))
-            .map(|d| (&d.entry, EntrySource::ReleaseDefault))
-            .collect();
-        let any_default = defaults.entries.iter().any(|d| d.plugin == plugin);
-        let unrevoked: Vec<&Entry> = defaults
-            .entries
-            .iter()
-            .filter(|d| d.plugin == plugin)
-            .filter(|d| !revoked(&d.entry.repo, &d.entry.commit))
             .map(|d| &d.entry)
             .collect();
-        return match newest(cands) {
-            Some((e, source)) => Ok(running(&e, source)),
-            None if !any_default => Err(HoldReason::NoEntry),
-            None if unrevoked.is_empty() => Err(HoldReason::AllRevoked),
-            None => Err(HoldReason::UnsupportedWorld(unrevoked[0].policy.clone())),
-        };
+        let cands: Vec<(&Entry, EntrySource)> = own
+            .iter()
+            .filter(|e| Policy::parse(&e.policy).is_some_and(|p| supports(&p)))
+            .map(|e| (*e, EntrySource::ReleaseDefault))
+            .collect();
+        if let Some((e, source)) = newest(cands) {
+            return Ok(running(&e, source));
+        }
+        let all: Vec<&Entry> = pinned.iter().chain(own.iter()).copied().collect();
+        if let Some(reason) = hold(&all) {
+            return Err(reason);
+        }
+        let unsupported = own
+            .iter()
+            .find(|e| !gone(e) && refusal(e).is_none())
+            .map_or_else(String::new, |e| e.policy.clone());
+        return Err(HoldReason::UnsupportedWorld(unsupported));
     }
 
     // An ordinary plugin: the newest vetted entry of the list that is not
     // revoked, fits the grants the factory gave and whose world the host
     // supports, falling to older non-revoked entries when the newest is
     // revoked or asks more.
-    let rows: Vec<&Entry> = list
+    let entries: Vec<&Entry> = list
         .plugins
         .iter()
         .filter(|pl| pl.name == plugin)
         .filter_map(|pl| pl.vetted.as_ref())
-        .filter(|e| e.state == Word::Vetted)
-        .filter(|e| !revoked(&e.repo, &e.commit))
         .collect();
-    if rows.is_empty() {
-        return Err(
-            if list
-                .plugins
-                .iter()
-                .filter(|pl| pl.name == plugin)
-                .filter_map(|pl| pl.vetted.as_ref())
-                .any(|e| e.state == Word::Vetted)
-            {
-                HoldReason::AllRevoked
-            } else {
-                HoldReason::NoEntry
-            },
-        );
+    if let Some(reason) = hold(&entries) {
+        return Err(reason);
     }
+    let rows: Vec<&Entry> = entries
+        .into_iter()
+        .filter(|e| !gone(e) && refusal(e).is_none())
+        .collect();
     let fitting: Vec<&Entry> = rows
         .iter()
-        .cloned()
+        .copied()
         .filter(|e| {
             Policy::parse(&e.policy).is_some_and(|p| supports(&p))
                 && e.grants.iter().all(|g| grants_given.contains(g))
@@ -1661,7 +2170,7 @@ pub fn which_entry(
     let newest = rows
         .into_iter()
         .max_by(|a, b| a.at.cmp(&b.at))
-        .expect("rows is not empty");
+        .expect("a candidate is neither revoked nor refused");
     if let Some(p) = Policy::parse(&newest.policy) {
         if !supports(&p) {
             return Err(HoldReason::UnsupportedWorld(newest.policy.clone()));
@@ -1813,6 +2322,15 @@ pub enum AutoApprovalRefusal {
     /// No vetted entry of the list names the pin: the entry must be the
     /// pin's repository, commit and `dist/` hash, all three.
     NoMatchingEntry { repo: String, commit: String },
+    /// The matching entry is no release the host takes: its tag moved,
+    /// or it asks a new grant without a minor bump.
+    Release(ReleaseRefusal),
+    /// The matching entry's version is not the manifest's at the pin:
+    /// both are named, the manifest's None when it names none.
+    VersionDiffers {
+        entry: String,
+        manifest: Option<super::manifest::Version>,
+    },
 }
 
 /// The auto-approval rule of part 4, pure as the port: the candidate's
@@ -1822,7 +2340,15 @@ pub enum AutoApprovalRefusal {
 /// the law runs on fixture verifiers; the digests are the sha256 of the
 /// bytes, which the edge computed: core keeps digests, never computes
 /// them. A candidate whose bytes are the accepted list's (same digest)
-/// may re-verify at the accepted serial: the same list, again.
+/// may re-verify at the accepted serial: the same list, again. The pin
+/// is the pinned plugin's, and only that plugin's row decides it (R8):
+/// rows of other plugins at the same commit never do. It is judged
+/// against the record as it will be once the list is merged, so nothing
+/// is approved that `which_entry` will not then run. The pin is refused,
+/// in this order, when the host will know its commit as revoked, when
+/// the list has expired, when the plugin's row does not name the pin,
+/// when its entry is no release the host takes ([`release_check`]) and
+/// when the entry's version is not the manifest's at the pin.
 pub struct ApprovalCase<'a> {
     pub list: &'a [u8],
     pub bundle: &'a [u8],
@@ -1834,6 +2360,13 @@ pub struct ApprovalCase<'a> {
     /// The sha256 of the candidate bytes, which the edge computed.
     pub candidate_digest: &'a str,
     pub now: Now,
+    /// The manifest's `version` at the pinned commit, as the edge reads it
+    /// with the manifest reader: the tag the entry names must equal it
+    /// (tehas-app/tehas-factory#4145). None when the manifest names no
+    /// version, which no entry equals.
+    pub manifest_version: Option<super::manifest::Version>,
+    /// The plugin the pin is for: its row of the list alone is judged.
+    pub plugin: &'a str,
 }
 
 pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCase) -> AutoApproval {
@@ -1859,31 +2392,162 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
             want: accepted.serial(),
         });
     }
+    let after = accepted.merged(list, candidate_digest, now);
+    if after.is_revoked(&pin.repo, &pin.commit) {
+        return AutoApproval::Refused(AutoApprovalRefusal::Revoked);
+    }
     let expired = time::from_iso(&list.expires).is_none_or(|until| until <= now.0);
     if expired {
         return AutoApproval::Refused(AutoApprovalRefusal::Expired);
     }
-    if accepted.is_revoked(&pin.repo, &pin.commit) {
-        return AutoApproval::Refused(AutoApprovalRefusal::Revoked);
-    }
-    for p in &list.plugins {
-        if let Some(e) = &p.vetted {
-            if e.state == Word::Vetted
+    let Some(e) = list
+        .plugins
+        .iter()
+        .filter(|p| p.name == case.plugin)
+        .filter_map(|p| p.vetted.as_ref())
+        .find(|e| {
+            e.state == Word::Vetted
                 && e.repo == pin.repo
                 && e.commit == pin.commit
                 && e.dist_sha256 == pin.dist_sha256
-            {
-                return AutoApproval::Approved {
-                    serial,
-                    commit: e.commit.clone(),
-                    dist_sha256: e.dist_sha256.clone(),
-                };
-            }
-        }
+        })
+    else {
+        return AutoApproval::Refused(AutoApprovalRefusal::NoMatchingEntry {
+            repo: pin.repo.clone(),
+            commit: pin.commit.clone(),
+        });
+    };
+    if let Some(refusal) = release_refusal(&Memory::of(&after.releases), case.plugin, e) {
+        return AutoApproval::Refused(AutoApprovalRefusal::Release(refusal));
     }
-    AutoApproval::Refused(AutoApprovalRefusal::NoMatchingEntry {
-        repo: pin.repo.clone(),
-        commit: pin.commit.clone(),
+    let manifest = case.manifest_version;
+    let equal = version_parts(&e.version).is_some_and(|(major, minor, patch)| {
+        manifest.is_some_and(|m| (m.major, m.minor, m.patch) == (major, minor, patch))
+    });
+    if !equal {
+        return AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
+            entry: e.version.clone(),
+            manifest,
+        });
+    }
+    AutoApproval::Approved {
+        serial,
+        commit: e.commit.clone(),
+        dist_sha256: e.dist_sha256.clone(),
+    }
+}
+
+/// The one issuer and source ref `api/plugins-signers` may name (part 4):
+/// the schema holds each as a const, and the reader holds them too.
+const SIGNER_ISSUER: &str = "https://token.actions.githubusercontent.com";
+const SIGNER_SOURCE_REF: &str = "refs/heads/main";
+
+/// `api/plugins-signers` as its bytes say it, closed at every level. The
+/// types are this reader's own: what crosses the module is
+/// [`AllowedIdentity`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignersFile {
+    api: u8,
+    signers: Vec<SignerRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerRow {
+    issuer: String,
+    repository: SignerRepository,
+    workflow: String,
+    source_ref: String,
+    triggers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerRepository {
+    name: String,
+    id: String,
+}
+
+/// Read `api/plugins-signers`, the signing identities the release allows
+/// (part 4), into the allowed list [`match_identity`] checks a
+/// certificate against. Every object is closed, and the file is refused
+/// whole, the refusal naming why, for a byte order mark, an api other
+/// than 1, an unknown key, an empty field, an issuer or source ref other
+/// than the one part 4 names, a repository that is not owner and name, a
+/// repository id that is not the numeric repository id, a workflow that
+/// is not the repository's own `vet.yml` on `refs/heads/main`, the
+/// spec's signing identity, and a trigger that is not `push` or
+/// `workflow_dispatch`, the pull request ones among them, or one named
+/// twice. An empty `signers` reads as an empty allowed list, which
+/// accepts no list. At the edge an absent file reads as that empty list:
+/// with no signer allowed, no list is ever accepted. The bytes come from
+/// the edge; nothing here opens a file.
+pub fn parse_signers(bytes: &[u8]) -> Result<Vec<AllowedIdentity>, String> {
+    if bytes.starts_with("\u{feff}".as_bytes()) {
+        return Err("the signers file begins with a byte order mark".to_string());
+    }
+    let file: SignersFile = serde_json::from_slice(bytes)
+        .map_err(|e| format!("the signers file does not parse: {e}"))?;
+    if file.api != 1 {
+        return Err(format!("the signers file's api is {}, not 1", file.api));
+    }
+    file.signers
+        .into_iter()
+        .enumerate()
+        .map(|(n, row)| signer_of(row).map_err(|e| format!("signer {}: {e}", n + 1)))
+        .collect()
+}
+
+fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
+    if row.issuer != SIGNER_ISSUER {
+        return Err(format!("the issuer is not {SIGNER_ISSUER}: {}", row.issuer));
+    }
+    let SignerRepository { name, id } = row.repository;
+    if !is_repo(&name) {
+        return Err(format!("the repository is not owner and name: {name}"));
+    }
+    if !is_numeric_repository_id(&id) {
+        return Err(format!(
+            "the repository id is no numeric repository id: {id}"
+        ));
+    }
+    let on_main = row
+        .workflow
+        .strip_prefix(&name)
+        .and_then(|w| w.strip_prefix("/.github/workflows/vet.yml@"))
+        == Some(SIGNER_SOURCE_REF);
+    if !on_main {
+        return Err(format!(
+            "the workflow is not {name}'s vet.yml at {SIGNER_SOURCE_REF}: {}",
+            row.workflow
+        ));
+    }
+    if row.source_ref != SIGNER_SOURCE_REF {
+        return Err(format!(
+            "the source ref is not {SIGNER_SOURCE_REF}: {}",
+            row.source_ref
+        ));
+    }
+    if row.triggers.is_empty() {
+        return Err("no trigger may sign".to_string());
+    }
+    let mut triggers: Vec<Trigger> = Vec::with_capacity(row.triggers.len());
+    for word in &row.triggers {
+        let trigger = Trigger::of(word)
+            .ok_or_else(|| format!("the trigger {word:?} may never sign a list"))?;
+        if triggers.contains(&trigger) {
+            return Err(format!("the trigger {word} is named twice"));
+        }
+        triggers.push(trigger);
+    }
+    Ok(AllowedIdentity {
+        issuer: row.issuer,
+        repository: name,
+        repository_id: id,
+        workflow: row.workflow,
+        source_ref: row.source_ref,
+        triggers,
     })
 }
 

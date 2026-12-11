@@ -980,6 +980,7 @@ mod tests {
     fn vetted_entry(grants: &[&str]) -> vetted::Entry {
         vetted::Entry {
             repo: "tehas-app/tehas-plugin-floorplan".to_string(),
+            version: "1.0.0".to_string(),
             commit: C.to_string(),
             dist_sha256: "0".repeat(64),
             manifest_sha256: "0".repeat(64),
