@@ -67,6 +67,13 @@ fn denied(w: &World) -> String {
     std::fs::read_to_string(w.t().join("denied")).unwrap_or_default()
 }
 
+/// No line of the denied programs is a run of gh.
+fn no_gh_ran(w: &World) {
+    let runs = denied(w);
+    let ran = runs.lines().any(|l| l.starts_with("gh "));
+    assert!(!ran, "gh ran: {runs}");
+}
+
 /// (a) and (b): a whole poll runs no gh and asks for no App token.
 #[test]
 fn a_poll_on_the_adapter_branch_runs_no_gh_and_asks_no_token() {
@@ -192,4 +199,29 @@ fn the_record_counts_the_port_calls_of_the_poll() {
     assert!(n > 0, "{rows:?}");
     let shown: serde_json::Value = serde_json::from_str(&w.store(&["poll-show"]).out).unwrap();
     assert_eq!(shown["last"]["gh"].as_u64(), Some(n), "{shown}");
+}
+
+/// A cycle's end fault due for the poll's own finish: its issue is read with
+/// gh, which the adapter branch has not, so the record waits as it is and
+/// nothing is finished or started.
+#[test]
+fn a_due_end_fault_waits_with_no_gh() {
+    let rec = serde_json::json!({"issue": 7, "attempt": 1, "step": "push", "github": true,
+        "host": true, "why": "HTTP 502", "at": tehas_core::time::now() - 60, "tries": [],
+        "stopped": "", "said": false});
+    let file = |w: &World| w.cycles_dir().join("7.end-failed.json");
+    let (w, r) = poll_after(fake(), PROJECT, |w| {
+        w.stub("fake-finish", "echo https://example.test/pull/90");
+        w.env("TEHAS_FINISH_CMD", "fake-finish");
+        w.t_ended(7, "alice", "approved", &[]);
+        std::fs::create_dir_all(w.cycles_dir()).unwrap();
+        std::fs::write(file(w), format!("{rec}\n")).unwrap();
+    });
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "auto-finish #7: waits: the issue could not be read");
+    assert_eq!(w.calls("fake-finish"), "");
+    assert_eq!(w.started(), "");
+    let kept = std::fs::read_to_string(file(&w)).unwrap();
+    assert_eq!(kept, format!("{rec}\n"));
+    no_gh_ran(&w);
 }
