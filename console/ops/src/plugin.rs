@@ -917,6 +917,120 @@ pub fn update_step(home: &Path) -> update::Said {
     update::step(&mut exec::Host, home, Path::new(&instance), &get)
 }
 
+/// The most characters a text a reason copies prints as between its
+/// quotes, its escapes and the mark of a cut counted: the bound of
+/// tehas-core's readers, whose rule this module holds a copy of.
+const SHOWN_MAX: usize = 48;
+
+/// A text a reason copies, as tehas-core's readers show it: quoted, every
+/// character that does not print escaped, the zero width space and joiners
+/// `hidden` lets through among them, and cut so that at most
+/// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut.
+fn quoted(text: &str) -> String {
+    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
+    format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
+}
+
+/// Text from a plugin, a git command or a folder as a reason shows it:
+/// bare only when it passed a grammar check (`plain`) and fits the cut,
+/// else as [`quoted`] shows it.
+fn shown(text: &str, plain: bool) -> String {
+    if plain && text.chars().count() <= SHOWN_MAX {
+        text.to_string()
+    } else {
+        quoted(text)
+    }
+}
+
+/// `path` read from an annex folder, under the fixed `prefix` of the reader's
+/// own words, as a reason shows it: quoted whole, the prefix as it is and
+/// the path by the rule of [`quoted`], but cut to keep its end, where the
+/// entry at fault is, with the `…` at its start. A path is up to 16
+/// folders deep.
+fn under(prefix: &str, path: &str) -> String {
+    let (mut pieces, over) = fit(path.chars().rev(), SHOWN_MAX);
+    pieces.reverse();
+    format!(
+        "\"{prefix}/{}{}\"",
+        if over { "…" } else { "" },
+        pieces.concat()
+    )
+}
+
+/// The printed form of each of `chars` while they fit in `room`, and
+/// whether any is left out; when one is, they fit in `room - 1`, which
+/// leaves a place for the mark.
+fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
+    let mut pieces = Vec::new();
+    let mut n = 0;
+    for c in chars {
+        let p = printed(c);
+        n += p.chars().count();
+        pieces.push(p);
+        if n > room {
+            while n >= room {
+                n -= pieces.pop().map_or(0, |p| p.chars().count());
+            }
+            return (pieces, true);
+        }
+    }
+    (pieces, false)
+}
+
+/// One character as a reason prints it: escaped when it does not print,
+/// else as it is.
+fn printed(c: char) -> String {
+    if !c.is_ascii() && (tehas_core::text::hidden(c) || blank(c)) {
+        c.escape_unicode().to_string()
+    } else {
+        c.escape_debug().to_string()
+    }
+}
+
+/// A character std may take for printable that prints blank: a space
+/// other than U+0020, the zero width space and joiners, the Hangul
+/// fillers, the Mongolian vowel separator and the braille blank.
+fn blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{200b}'
+                ..='\u{200d}'
+                    | '\u{115f}'
+                    | '\u{1160}'
+                    | '\u{3164}'
+                    | '\u{ffa0}'
+                    | '\u{180e}'
+                    | '\u{2800}'
+        )
+}
+
+/// Why `reason` breaks the rule of a copied text, or None when it keeps
+/// it: no character that does not print shows raw, no run of letters and
+/// digits is longer than the cut, and a cut shows its mark.
+#[cfg(test)]
+fn unruly(reason: &str) -> Option<String> {
+    let raw = |c: char| {
+        c != ' '
+            && (c.is_control()
+                || c.is_whitespace()
+                || tehas_core::text::hidden(c)
+                || ('\u{200b}'..='\u{200d}').contains(&c))
+    };
+    if let Some(c) = reason.chars().find(|&c| raw(c)) {
+        return Some(format!("{c:?} prints raw: {reason:?}"));
+    }
+    let run = reason
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    if run > 48 || !reason.contains('…') {
+        return Some(format!("not cut: {reason:?}"));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

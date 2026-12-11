@@ -28,6 +28,7 @@
 //! is said and never read. A folder caught half pushed fails its digests
 //! and stands none until an update finds it whole.
 
+use super::{quoted, under};
 use rustix::fs::{fstat, open, openat, Dir, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use std::collections::BTreeSet;
@@ -110,10 +111,11 @@ pub(super) fn read(
         Ok(Some((_, names))) => names.iter().map(String::as_str).collect(),
         _ => BTreeSet::new(),
     };
-    let named: BTreeSet<&str> = vouched.iter().map(|v| v.annex).collect();
-    for name in present.difference(&named) {
+    let listed: BTreeSet<&str> = vouched.iter().map(|v| v.annex).collect();
+    for name in present.difference(&listed) {
         out.lines.push(format!(
-            "plugins: {FOLDER}/{name} has no vouched entry, and is not read"
+            "plugins: {} has no vouched entry, and is not read",
+            under(FOLDER, name)
         ));
     }
     for v in &vouched {
@@ -122,7 +124,10 @@ pub(super) fn read(
             Ok(Some((dir, _))) if present.contains(v.annex) => annex(dir, v, who),
             // An annex package with no plugins may come with no folder.
             _ if v.plugins.is_empty() => continue,
-            _ => Err(format!("it has no folder {FOLDER}/{}", v.annex)),
+            _ => Err(format!(
+                "it has no folder {FOLDER}/{}",
+                super::shown(v.annex, true)
+            )),
         };
         match read {
             Ok((package, files)) => stand(&mut out, blessing, v, &package, &files),
@@ -130,7 +135,7 @@ pub(super) fn read(
                 out.lines.push(format!(
                     "plugins: the annex {} is refused, so none of its plugins stands \
                      embedded: {why}",
-                    v.annex
+                    super::shown(v.annex, true)
                 ));
                 for (name, commit) in &v.plugins {
                     out.plugins
@@ -170,9 +175,10 @@ fn stand(
                 package_sha256: of(INDEX),
             }
         });
+        let annex = super::shown(v.annex, true);
         out.lines.push(match &standing {
-            Ok(_) => format!("plugin {name} of the annex {}: stands embedded", v.annex),
-            Err(why) => format!("plugin {name} of the annex {}: stands none: {why}", v.annex),
+            Ok(_) => format!("plugin {name} of the annex {annex}: stands embedded"),
+            Err(why) => format!("plugin {name} of the annex {annex}: stands none: {why}"),
         });
         out.plugins.push(delivery(v, name, commit, standing));
     }
@@ -387,8 +393,8 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
         let Ok(name) = std::str::from_utf8(raw) else {
             return Err(format!("{shown} holds a name that is not UTF-8"));
         };
-        // Never copied into a reason: every name a reason shows prints
-        // as it is.
+        // Not copied into this reason. Every other reason that names an
+        // entry shows it quoted, escaped and cut.
         if name.chars().any(|c| c.is_control() || hidden(c)) {
             return Err(format!("{shown} holds a name that is not printable"));
         }
@@ -408,7 +414,7 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
 /// release, and the files it was read from; Err the first reason it is
 /// refused.
 fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, Files), String> {
-    let shown = format!("{FOLDER}/{}", v.annex);
+    let shown = format!("{FOLDER}/{}", super::shown(v.annex, true));
     let dir = match folder(top, v.annex, &shown, who) {
         Ok(d) => d,
         Err(Fault::Absent) => return Err(format!("it has no folder {shown}")),
@@ -417,7 +423,8 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, File
     for name in entries(&dir, &shown)? {
         if name != KEY && name != PLUGINS {
             return Err(format!(
-                "{shown} holds {name}, and an annex folder holds only {KEY} and {PLUGINS}/"
+                "{shown} holds {}, and an annex folder holds only {KEY} and {PLUGINS}/",
+                quoted(&name)
             ));
         }
     }
@@ -432,6 +439,11 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, File
     let mut walk = Walk {
         who,
         shown: format!("{shown}/{PLUGINS}"),
+        // Inside the quotes of a path the name needs none of its own.
+        inside: format!(
+            "{FOLDER}/{}/{PLUGINS}",
+            super::shown(v.annex, true).trim_matches('"')
+        ),
         files: 0,
         folders: 0,
         bytes: 0,
@@ -461,6 +473,8 @@ struct Walk {
     who: Account,
     /// `annexes/<annex>/plugin`, as the reasons show it.
     shown: String,
+    /// The same as the start of a path [`under`] quotes.
+    inside: String,
     files: usize,
     folders: usize,
     bytes: u64,
@@ -472,7 +486,7 @@ impl Walk {
     /// entry has a record of.
     fn plugins(&mut self, dir: &OwnedFd, records: &BTreeSet<&str>) -> Result<(), String> {
         for name in entries(dir, &self.shown)? {
-            let at = format!("{}/{name}", self.shown);
+            let at = under(&self.inside, &name);
             match judge(dir, &name, &at, self.who) {
                 Ok((Kind::Folder, _)) => {}
                 Ok((Kind::File, _)) => {
@@ -494,7 +508,7 @@ impl Walk {
     /// One plugin root: only its manifest, its index, `dist/` and
     /// `skills/`, the two folders walked whole.
     fn root(&mut self, dir: &OwnedFd, name: &str) -> Result<(), String> {
-        let shown = format!("{}/{name}", self.shown);
+        let shown = under(&self.inside, name);
         for entry in entries(dir, &shown)? {
             let path = format!("{name}/{entry}");
             match entry.as_str() {
@@ -502,8 +516,9 @@ impl Walk {
                 DIST | SKILLS => self.folder(dir, &entry, &path, 1)?,
                 _ => {
                     return Err(format!(
-                        "{shown} holds {entry}, and a plugin root holds only {MANIFEST}, \
-                         {INDEX}, {DIST}/ and {SKILLS}/"
+                        "{shown} holds {}, and a plugin root holds only {MANIFEST}, \
+                         {INDEX}, {DIST}/ and {SKILLS}/",
+                        quoted(&entry)
                     ))
                 }
             }
@@ -519,7 +534,7 @@ impl Walk {
         path: &str,
         depth: usize,
     ) -> Result<(), String> {
-        let shown = format!("{}/{path}", self.shown);
+        let shown = under(&self.inside, path);
         self.folders += 1;
         if self.folders > FOLDERS_MAX || depth > DEPTH_MAX {
             return Err(format!(
@@ -530,7 +545,7 @@ impl Walk {
         let fd = folder(dir, name, &shown, self.who).map_err(|f| f.why(&shown))?;
         for entry in entries(&fd, &shown)? {
             let inner = format!("{path}/{entry}");
-            let at = format!("{}/{inner}", self.shown);
+            let at = under(&self.inside, &inner);
             match judge(&fd, &entry, &at, self.who) {
                 Ok((Kind::Folder, _)) => self.folder(&fd, &entry, &inner, depth + 1)?,
                 Ok((Kind::File, _)) => self.file(&fd, &entry, &inner)?,
@@ -543,7 +558,7 @@ impl Walk {
     /// A file of a root, `path` in `plugin/`, counted against the caps
     /// before it is read.
     fn file(&mut self, dir: &OwnedFd, name: &str, path: &str) -> Result<(), String> {
-        let shown = format!("{}/{path}", self.shown);
+        let shown = under(&self.inside, path);
         self.files += 1;
         if self.files > FILES_MAX {
             return Err(format!("{} holds over {FILES_MAX} files", self.shown));
@@ -556,5 +571,71 @@ impl Walk {
         self.bytes += bytes.len() as u64;
         self.read.push((format!("{PLUGINS}/{path}"), bytes));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hostile texts and how a refusal prints each between its quotes:
+    /// the same table the package reader in tehas-core holds against its
+    /// copy of the rule, so the two copies cannot drift unseen.
+    fn printed_cases() -> Vec<(String, String)> {
+        let n = |s: &str, k: usize| s.repeat(k);
+        vec![
+            ("dist/a.js".into(), "dist/a.js".into()),
+            ("x;actions[y]:ok".into(), "x;actions[y]:ok".into()),
+            ("a\u{1b}[2J\u{202e}b".into(), r"a\u{1b}[2J\u{202e}b".into()),
+            ("a\"b\\c".into(), r#"a\"b\\c"#.into()),
+            (n("a", 48), n("a", 48)),
+            (n("a", 49), format!("{}…", n("a", 47))),
+            (n("\u{1b}", 10), format!("{}…", n(r"\u{1b}", 7))),
+            (n("\u{202e}", 60), format!("{}…", n(r"\u{202e}", 5))),
+            (n("\u{10ffff}", 200), format!("{}…", n(r"\u{10ffff}", 4))),
+            (n("\u{200b}", 64), format!("{}…", n(r"\u{200b}", 5))),
+            (
+                "a\u{2800}\u{3164}\u{a0}\u{2003}b".into(),
+                r"a\u{2800}\u{3164}\u{a0}\u{2003}b".into(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_copied_name_prints_as_the_package_reader_prints_it() {
+        let got: Vec<String> = printed_cases()
+            .into_iter()
+            .filter(|(t, want)| quoted(t) != format!("\"{want}\""))
+            .map(|(t, want)| format!("{} gives {}, not \"{want}\"", t.escape_debug(), quoted(&t)))
+            .collect();
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// Paths cut to keep their end, and how each prints between its
+    /// quotes: the same table the package reader holds against its copy.
+    fn tail_cases() -> Vec<(String, String)> {
+        let n = |s: &str, k: usize| s.repeat(k);
+        vec![
+            ("dist/a.js".into(), "dist/a.js".into()),
+            (
+                format!("{}/x.js", n("a", 60)),
+                format!("…{}/x.js", n("a", 42)),
+            ),
+            (
+                format!("{}x.js", n("\u{202e}", 60)),
+                format!("…{}x.js", n(r"\u{202e}", 5)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_copied_path_keeps_its_end_as_the_package_reader_keeps_it() {
+        let got: Vec<String> = tail_cases()
+            .into_iter()
+            .map(|(t, want)| (under("p", &t), format!("\"p/{want}\"")))
+            .filter(|(got, want)| got != want)
+            .map(|(got, want)| format!("{got}, not {want}"))
+            .collect();
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

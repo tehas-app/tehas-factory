@@ -93,7 +93,10 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
             .split_once(": ")
             .or_else(|| line.strip_suffix(':').map(|k| (k, "")))
         else {
-            return Err(format!("frontmatter: {line:?} is not a key: value line"));
+            return Err(format!(
+                "frontmatter: {} is not a key: value line",
+                super::shown(line, false)
+            ));
         };
         let value = value.trim_matches(' ');
         match key {
@@ -148,7 +151,8 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
             }
             _ => {
                 return Err(format!(
-                    "frontmatter.{key}: not read: a skill's frontmatter holds description and chats"
+                    "frontmatter.{}: not read: a skill's frontmatter holds description and chats",
+                    super::shown(key, super::is_key(key))
                 ))
             }
         }
@@ -167,12 +171,16 @@ fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
     for c in items {
         if !is_chat(c) {
             return Err(format!(
-                "frontmatter.chats: {c:?} is not a chat: one of {} or an annex name",
+                "frontmatter.chats: {} is not a chat: one of {} or an annex name",
+                super::shown(c, false),
                 CHATS.join(", ")
             ));
         }
         if got.iter().any(|g| g == c) {
-            return Err(format!("frontmatter.chats: {c} is there twice"));
+            return Err(format!(
+                "frontmatter.chats: {} is there twice",
+                super::shown(c, true)
+            ));
         }
         got.push(c.to_string());
     }
