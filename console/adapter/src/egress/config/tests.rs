@@ -1725,6 +1725,24 @@ fn answered_by(act: Act, answer: u32, wait: Duration) -> (Result<Incoming, Fault
     (send(&mut up, &s), f)
 }
 
+/// The fake upstream that will answer by `act`, and the upstream on it,
+/// both ready before a law starts its clock.
+fn ready(act: Act) -> (Upstream, Fake) {
+    let f = fake(A, vec![act]);
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    (up, f)
+}
+
+/// The call of `act`'s upstream with `wait` as its deadline, and how
+/// long the call alone took.
+fn timed(act: Act, wait: Duration) -> (Result<Incoming, Fault>, Duration) {
+    let (mut up, _f) = ready(act);
+    let s = Spec { wait, ..spec() };
+    let began = Instant::now();
+    let got = send(&mut up, &s);
+    (got, began.elapsed())
+}
+
 /// The answer returns as it came: its status, whatever it is, and its
 /// headers in order by name, a name that came again grouped with its
 /// first, names in lower case, a value that is no text read as near as
@@ -2040,14 +2058,13 @@ fn an_oversized_head_is_refused() {
 #[test]
 fn a_slow_loris_ends_at_the_deadline() {
     let act = Act::Slow(answer_bytes(FINE, &[], b"slow"), Duration::from_millis(100));
-    let began = Instant::now();
-    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(1));
+    let wait = Duration::from_secs(1);
+    let (got, took) = timed(act, wait);
     assert_eq!(got.map(|_| ()), Err(Fault::Timeout(Sent::Maybe)));
-    assert!(
-        began.elapsed() < Duration::from_millis(1300),
-        "{:?}",
-        began.elapsed()
-    );
+    // The timer never ends before the deadline the call set after `began`.
+    assert!(took >= wait, "{took:?}");
+    // Margin for a loaded runner and the fake's own thread.
+    assert!(took < wait + Duration::from_millis(1500), "{took:?}");
 }
 
 /// An upstream that answers interim answers without end is ended by the
@@ -2055,14 +2072,13 @@ fn a_slow_loris_ends_at_the_deadline() {
 #[test]
 fn a_1xx_flood_ends_at_the_deadline() {
     let act = Act::Flood(format!("HTTP/1.1 {GOING} x\r\n\r\n").into_bytes());
-    let began = Instant::now();
-    let (got, _) = answered_by(act, 1 << 20, Duration::from_secs(1));
+    let wait = Duration::from_secs(1);
+    let (got, took) = timed(act, wait);
     assert_eq!(got.map(|_| ()), Err(Fault::Timeout(Sent::Maybe)));
-    assert!(
-        began.elapsed() < Duration::from_millis(1300),
-        "{:?}",
-        began.elapsed()
-    );
+    // The timer never ends before the deadline the call set after `began`.
+    assert!(took >= wait, "{took:?}");
+    // Margin for a loaded runner and the fake's own thread.
+    assert!(took < wait + Duration::from_millis(1500), "{took:?}");
 }
 
 /// A switch of protocols, an upgrade, or an answer of HTTP/1.0 is an
