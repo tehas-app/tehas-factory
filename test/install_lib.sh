@@ -20,7 +20,7 @@ install_fixture() { # <checkout> <dir>
   rm -f "$kept" "$deleted"
   git -C "$from" rev-parse HEAD >"$to/COMMIT"
   hash=$(git -C "$from" rev-parse --short=7 HEAD)
-  tag=$(git -C "$from" describe --tags --abbrev=0 2>/dev/null) || tag=""
+  tag=$(git -C "$from" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null) || tag=""
   printf '%s\n' "${tag:+$tag+}$hash" >"$to/VERSION"
 }
 # The tree every install here runs, built once in $T so no case writes into the

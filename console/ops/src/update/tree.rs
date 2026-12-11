@@ -4,8 +4,8 @@
 //!
 //! Two lines: `commit <sha>`, the commit the store records, and `version <v>`,
 //! the version in the footer of every page and the store's. A checkout that is
-//! a git repository of its own answers from git: its HEAD, and the newest tag
-//! it holds with the short commit, `<tag>+<hash>`, or the hash alone. A tree
+//! a git repository of its own answers from git: its HEAD, and the newest
+//! version tag (`v` and a digit) it holds with the short commit, `<tag>+<hash>`, or the hash alone. A tree
 //! with no git of its own, as a release unpacks, answers from the first lines
 //! of its COMMIT and VERSION files, as their bytes are. Either may be empty:
 //! install.sh judges the commit and writes no footer version for an empty one.
@@ -54,7 +54,11 @@ impl Tree {
         let version = match hash {
             None => Vec::new(),
             Some(hash) => {
-                let tag = git(root, &["describe", "--tags", "--abbrev=0"]).unwrap_or_default();
+                let tag = git(
+                    root,
+                    &["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+                )
+                .unwrap_or_default();
                 let shown = match tag.is_empty() {
                     true => hash,
                     false => format!("{tag}+{hash}"),
@@ -141,6 +145,25 @@ mod tests {
         assert_eq!(tree.version, format!("v9.8.7+{short}").as_bytes());
         assert_eq!(tree.commit, run(&root, &["rev-parse", "HEAD"]).as_bytes());
         assert_eq!(tree.commit.len(), 40);
+    }
+
+    #[test]
+    fn the_version_names_the_newest_version_tag_and_no_other_tag() {
+        let d = dir("tree-other-tag");
+        let root = d.0.join("t");
+        fs::create_dir_all(&root).unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        run(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        run(&root, &["tag", "v1.2.0"]);
+        run(&root, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        run(&root, &["tag", "engine-x-0.1.0"]);
+        let short = run(&root, &["rev-parse", "--short=7", "HEAD"]);
+        assert_eq!(
+            Tree::of(&root).version,
+            format!("v1.2.0+{short}").as_bytes()
+        );
+        run(&root, &["tag", "-d", "v1.2.0"]);
+        assert_eq!(Tree::of(&root).version, short.as_bytes());
     }
 
     #[test]
