@@ -324,7 +324,6 @@ fn writer(
     before: i64,
     retry: &RetryPolicy,
     events: tehas_ports::events::Dispatcher,
-    gh_on_host: bool,
 ) -> Writer {
     // run_poll refused a bound that does not read before it built this.
     let plan = plan_bounds_of_env().unwrap_or(PLAN_DEFAULTS);
@@ -338,21 +337,16 @@ fn writer(
     let analytics = libexec.join("analytics");
     let analytics = (env("TEHAS_ANALYTICS") == "on" && analytics.is_file())
         .then(|| analytics.to_string_lossy().into_owned());
-    let calls = Calls::for_poll(
-        secs("tehas_store_bound", 20),
-        libexec.join("store").to_string_lossy().into_owned(),
-        retry,
-    );
     Writer {
         repo: settings.repo.clone(),
         home: home.to_path_buf(),
         gh: "gh".into(),
         docker: "docker".into(),
-        calls: if gh_on_host {
-            calls
-        } else {
-            calls.without_gh()
-        },
+        calls: Calls::for_poll(
+            secs("tehas_store_bound", 20),
+            libexec.join("store").to_string_lossy().into_owned(),
+            retry,
+        ),
         poll_at,
         // The poll asked for its row, and said nothing of it: both are the
         // state of one poll, made here and not by its parts.
@@ -579,7 +573,6 @@ impl End<'_> {
 /// poll's two sets of calls - its reads and its writes - are two `Calls` and
 /// both ask this for the token before they start one.
 /// None where the poll has no gh side: it then asks for no token at all.
-#[derive(Default)]
 struct PollToken(Option<Arc<Mutex<Option<String>>>>);
 
 /// How long the poll waits for its one run of the token program, as its other
@@ -759,8 +752,10 @@ pub fn run_poll(
         tehas_core::time::now(),
         &retry,
         events,
-        wiring.gh_on_host,
     );
+    if !wiring.gh_on_host {
+        w.calls = w.calls.without_gh();
+    }
     w.assignee = match wiring.assignee {
         Some(Ok(id)) => Some(id),
         Some(Err(why)) => {
