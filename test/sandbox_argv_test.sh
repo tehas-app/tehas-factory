@@ -41,8 +41,6 @@ t_front "$shim"
 t_cycle || t_bad "no tehas-cycle: $t_cycle_why"
 cp "$T_CYCLE" "$shim/libexec/tehas-cycle"
 
-# The goldens hold the classic cycle's call, pinned through a record.
-pin_classic
 # What an image answers that can do all a command here asks of it.
 jq '. + {contract: "0.14.0"}
   | .features.planTurns = true
@@ -80,7 +78,7 @@ for a in "$@"; do
 done
 case " $* " in
   *" --capabilities "*) cat "$T/caps.json" ;;
-  *"pi-rukas-headless work-classic "*) echo cycle >&2 ;;
+  *"pi-rukas-headless work-lean "*) echo cycle >&2 ;;
   *"pi-rukas-headless plan "*)
     mkdir -p "$T/home/tehas/work/widget-plan-7/.git/pi-plan-sessions/abc-123"
     echo "{}" >"$T/home/tehas/work/widget-plan-7/.git/pi-plan-sessions/abc-123/session.json"
@@ -108,7 +106,7 @@ clean() {
   rm -f "$T/docker.n"
   t_instance "${all[@]}"
   T_ENV=("${env_ok[@]}" TEHAS_INDEX_LOCK_WAIT=1 TEHAS_MODEL_KEY_MAIN=main-secret TEHAS_MODEL_KEY_FLEET=fleet-secret)
-  classic_record "$T/home/tehas" 7
+  lean_record "$T/home/tehas" 7
   slice_good
 }
 

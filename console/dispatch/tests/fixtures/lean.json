@@ -81,7 +81,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -242,7 +242,7 @@
     "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    }
   },
-        {
+  {
   "case": "a person's new tehas:ready with the label off is lean, whatever the last start ran",
   "queue": [
    "7"
@@ -340,7 +340,85 @@
     }
    }
   },
-        {
+  {
+   "case": "a retry tick of a record that names a word this tehas does not know starts nothing and says why",
+   "world": "parked",
+   "park_q": [
+    "x",
+    " ",
+    " ",
+    "alice"
+   ],
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: the approval on record names a driver this tehas does not know; nothing starts until the approval is raised again"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "say": "Retry was asked for and nothing was started: the approval on record for this issue names a driver this tehas does not know, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` raises the approval again, then answers retry again.",
+      "markers": [
+       {
+        "type": "Declined",
+        "value": {
+         "question": "4001"
+        }
+       }
+      ]
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   },
+   "after": {
+    "asking": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       },
+       {
+        "name": "tehas:lean"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:lean"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       }
+      ],
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
+       "links": [],
+       "driver": "other"
+      }
+     }
+    }
+   }
+  },
+  {
   "case": "a retry tick with the label off is lean",
   "world": "parked",
   "park_q": [
@@ -390,74 +468,6 @@
    }
   }
  },
-  {
-   "case": "a retry tick of a classic start stays classic: a label added since changes nothing",
-   "world": "parked",
-   "park_q": [
-    "x",
-    " ",
-    " ",
-    "alice"
-   ],
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "after": {
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
-        "name": "tehas:lean"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:lean"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:01:00Z"
-       }
-      ],
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": [],
-       "driver": "classic"
-      }
-     }
-    }
-   }
-  },
   {
    "case": "a retry tick with no start on record follows the label: a start that never ran left none",
    "world": "parked",
@@ -515,7 +525,7 @@
     }
    }
   },
-        {
+  {
   "case": "a retry tick on the park of a refused lean start waits while tehas:lean is on, and the tick stays",
   "world": "parked",
   "park_q": [
@@ -571,7 +581,7 @@
    }
   }
  },
-        {
+  {
   "case": "a retry tick on the park of a refused lean start waits once tehas:lean is off too, and the tick stays",
   "world": "parked",
   "park_q": [
@@ -712,7 +722,15 @@
     "actions": [
      {
       "issue": 7,
-      "say": "Retry was asked for and nothing was started: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
+      "say": "Retry was asked for and nothing was started: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, then answers retry again.",
+      "markers": [
+       {
+        "type": "Declined",
+        "value": {
+         "question": "4001"
+        }
+       }
+      ]
      }
     ],
     "no_actions": [
@@ -895,7 +913,7 @@
    }
   },
   {
-   "case": "a retry tick whose record cannot be read waits, and starts no classic",
+   "case": "a retry tick whose record cannot be read waits, and starts nothing",
    "world": "parked",
    "park_q": [
     "x",
@@ -1110,7 +1128,7 @@
     }
    }
   },
-        {
+  {
   "case": "an outage retry with the label off is lean",
   "world": "parked",
   "park_q": [
@@ -1250,7 +1268,7 @@
      },
      {
       "issue": 7,
-      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -1445,7 +1463,7 @@
     }
    }
   },
-        {
+  {
   "case": "a refresh with the label off is lean",
   "settings": {
    "TEHAS_MAX_CYCLES": 2
@@ -1821,11 +1839,7 @@
     ],
     "actions": [
      {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
+      "start": 7,
       "driver": "lean"
      }
     ]
@@ -1880,7 +1894,7 @@
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
        "links": [],
-       "driver": "classic"
+       "driver": "lean"
       }
      }
     }
@@ -1902,11 +1916,7 @@
     ],
     "actions": [
      {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
+      "start": 7,
       "driver": "lean"
      }
     ]
@@ -1961,7 +1971,7 @@
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
        "links": [],
-       "driver": "classic"
+       "driver": "lean"
       }
      }
     }
@@ -1990,7 +2000,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, and takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -2000,7 +2010,7 @@
     ]
    }
   },
-        {
+  {
   "case": "tehas:lean taken off by an allowed account is lean",
   "queue": [
    "7"
@@ -2026,7 +2036,7 @@
    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
   }
  },
-        {
+  {
   "case": "a stranger's tehas:lean a stranger took off was no choice: it is lean",
   "queue": [
    "7"
@@ -2080,7 +2090,7 @@
     "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    }
   },
-        {
+  {
   "case": "tehas:lean taken off since, while the labels still list it, is lean",
   "queue": [
    "7 tehas:lean"
@@ -2122,11 +2132,7 @@
     ],
     "actions": [
      {
-      "start": 7
-     }
-    ],
-    "no_actions": [
-     {
+      "start": 7,
       "driver": "lean"
      }
     ]
@@ -2191,7 +2197,7 @@
        "how": "approved",
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
        "links": [],
-       "driver": "classic"
+       "driver": "lean"
       }
      }
     }
@@ -2215,7 +2221,15 @@
     "actions": [
      {
       "issue": 7,
-      "say": "Retry was asked for and nothing was started: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, and takes it off for the driver its text would choose, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
+      "say": "Retry was asked for and nothing was started: `tehas:lean` was taken off by `mallory`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, then answers retry again.",
+      "markers": [
+       {
+        "type": "Declined",
+        "value": {
+         "question": "4001"
+        }
+       }
+      ]
      }
     ],
     "no_actions": [
@@ -2309,7 +2323,7 @@
        "tehas:ready",
        "tehas:blocked"
       ],
-      "say": "Tehas took `tehas:ready` and `tehas:blocked` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` and `tehas:blocked` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -2599,7 +2613,7 @@
    }
   },
   {
-   "case": "a lean start refused for its block does not run classic in its place",
+   "case": "a lean start refused for its block starts nothing in its place",
    "queue": [
     "7 tehas:lean"
    ],
@@ -2627,7 +2641,7 @@
     ]
    }
   },
-        {
+  {
   "case": "an issue with no block starts nothing when nobody chose lean: the block is asked for",
   "queue": [
    "7"
@@ -2933,7 +2947,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3000,7 +3014,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, and takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3099,7 +3113,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, and takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3137,7 +3151,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3216,7 +3230,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: tehas:lean from an allowed account with no pi-spec v1 block is lean: nothing starts, classic included, and the block is asked for",
+   "case": "TEHAS_DRIVER=lean: tehas:lean from an allowed account with no pi-spec v1 block is lean: nothing starts, and the block is asked for",
    "settings": {
     "TEHAS_DRIVER": "lean"
    },
@@ -3273,7 +3287,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: it carries both tehas:lean and tehas:classic; tehas does not guess the driver, so nothing starts until one comes off"
+     "skip #7: it carries both tehas:lean and tehas:classic; tehas:classic has been refused since 2.2, so nothing starts until it comes off"
     ],
     "actions": [
      {
@@ -3281,7 +3295,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: it carries both `tehas:lean` and `tehas:classic`, and tehas does not guess which driver to run. An account named in `TEHAS_ALLOWED_LABELERS` takes one of them off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: it carries both `tehas:lean` and `tehas:classic`; `tehas:classic` asks for the driver that was, which has been refused since 2.2, and there is no second driver to choose. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3318,41 +3332,41 @@
     ]
    }
   },
-        {
-  "case": "a stranger's tehas:classic starts nothing, and the ask comes off",
-  "queue": [
-   "7 tehas:classic"
-  ],
-  "label_events": {
-   "7": [
-    "tehas:classic=mallory"
-   ]
-  },
-  "spec": {
-   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
-  },
-  "expect": {
-   "exit": 0,
-   "picked": [],
-   "log": [
-    "skip #7: tehas:classic was applied by 'mallory', not an allowed account"
+  {
+   "case": "a stranger's tehas:classic starts nothing, and the ask comes off",
+   "queue": [
+    "7 tehas:classic"
    ],
-   "actions": [
-    {
-     "issue": 7,
-     "remove": [
-      "tehas:ready"
-     ],
-     "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
-    }
-   ],
-   "no_actions": [
-    {
-     "start": 7
-    }
-   ]
-  }
- },
+   "label_events": {
+    "7": [
+     "tehas:classic=mallory"
+    ]
+   },
+   "spec": {
+    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:classic was applied by 'mallory', not an allowed account"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
   {
    "case": "an empty TEHAS_DRIVER line is the lean default: no label gives a start on lean that names its driver",
    "settings": {
@@ -3412,7 +3426,6 @@
     ]
    }
   },
-      
   {
    "case": "a lean retry tick takes needs-human-attention off with tehas:question",
    "world": "parked",
@@ -3482,73 +3495,6 @@
     }
    }
   },
-            {
-  "case": "a classic retry tick leaves needs-human-attention on",
-  "world": "parked",
-  "park_q": [
-   "x",
-   " ",
-   " ",
-   "alice"
-  ],
-  "expect": {
-   "exit": 0,
-   "picked": [
-    7
-   ],
-   "actions": [
-    {
-     "start": 7,
-     "given": "reply",
-     "remove": [
-      "tehas:question"
-     ]
-    }
-   ]
-  },
-  "after": {
-   "asking": [
-    {
-     "number": 7,
-     "labels": [
-      {
-       "name": "needs-human-attention"
-      },
-      {
-       "name": "tehas:question"
-      },
-      {
-       "name": "tehas:lean"
-      }
-     ]
-    }
-   ],
-   "issues": {
-    "7": {
-     "events": [
-      {
-       "event": "labeled",
-       "label": {
-        "name": "tehas:lean"
-       },
-       "actor": {
-        "login": "alice"
-       },
-       "created_at": "2026-10-01T00:01:00Z"
-      }
-     ],
-     "approval": {
-      "at": "2026-10-01T00:00:00Z",
-      "by": "alice",
-      "how": "approved",
-      "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-      "links": [],
-      "driver": "classic"
-     }
-    }
-   }
-  }
- },
   {
    "case": "TEHAS_DRIVER=lean: a retry tick with no label and a pi-spec v1 block is lean, whatever the last start ran",
    "world": "parked",
@@ -3665,78 +3611,6 @@
        "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
        "links": [],
        "driver": "lean"
-      }
-     }
-    }
-   },
-   "settings": {
-    "TEHAS_DRIVER": "lean"
-   }
-  },
-  {
-   "case": "TEHAS_DRIVER=lean: a retry tick over tehas:classic of a classic start stays classic",
-   "world": "parked",
-   "park_q": [
-    "x",
-    " ",
-    " ",
-    "alice"
-   ],
-   "expect": {
-    "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "reply"
-     }
-    ],
-    "no_actions": [
-     {
-      "driver": "lean"
-     }
-    ]
-   },
-   "after": {
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
-        "name": "tehas:classic"
-       }
-      ]
-     }
-    ],
-    "issues": {
-     "7": {
-      "events": [
-       {
-        "event": "labeled",
-        "label": {
-         "name": "tehas:classic"
-        },
-        "actor": {
-         "login": "alice"
-        },
-        "created_at": "2026-10-01T00:01:00Z"
-       }
-      ],
-      "approval": {
-       "at": "2026-10-01T00:00:00Z",
-       "by": "alice",
-       "how": "approved",
-       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f",
-       "links": [],
-       "driver": "classic"
       }
      }
     }
@@ -4359,7 +4233,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` was applied by `mallory`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:lean` again, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -4399,7 +4273,6 @@
     ]
    }
   },
-      
   {
    "case": "TEHAS_DRIVER=lean: a retry tick with no label and no pi-spec v1 block follows the record and runs lean",
    "world": "parked",
@@ -4616,7 +4489,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and there is no other driver to run in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -4663,74 +4536,74 @@
    },
    "dry": true
   },
-        {
-  "case": "lean off: no label starts nothing, and the hold says TEHAS_LEAN is off",
-  "queue": [
-   "7"
-  ],
-  "expect": {
-   "exit": 0,
-   "picked": [],
-   "actions": [
-    {
-     "issue": 7,
-     "remove": [
-      "tehas:ready"
-     ],
-     "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
-    }
+  {
+   "case": "lean off: no label starts nothing, and the hold says TEHAS_LEAN is off",
+   "queue": [
+    "7"
    ],
-   "no_actions": [
-    {
-     "start": 7
-    }
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and there is no other driver to run in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ],
+    "log": [
+     "skip #7: tehas:lean asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"
+    ]
+   },
+   "settings": {
+    "TEHAS_LEAN": "off"
+   }
+  },
+  {
+   "case": "lean off: a stranger's tehas:classic starts nothing and the ask comes off",
+   "queue": [
+    "7 tehas:classic"
    ],
-   "log": [
-    "skip #7: tehas:lean asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"
-   ]
+   "label_events": {
+    "7": [
+     "tehas:classic=mallory"
+    ]
+   },
+   "spec": {
+    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:classic was applied by 'mallory', not an allowed account"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   },
+   "settings": {
+    "TEHAS_LEAN": "off"
+   }
   },
-  "settings": {
-   "TEHAS_LEAN": "off"
-  }
- },
-        {
-  "case": "lean off: a stranger's tehas:classic starts nothing and the ask comes off",
-  "queue": [
-   "7 tehas:classic"
-  ],
-  "label_events": {
-   "7": [
-    "tehas:classic=mallory"
-   ]
-  },
-  "spec": {
-   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
-  },
-  "expect": {
-   "exit": 0,
-   "picked": [],
-   "log": [
-    "skip #7: tehas:classic was applied by 'mallory', not an allowed account"
-   ],
-   "actions": [
-    {
-     "issue": 7,
-     "remove": [
-      "tehas:ready"
-     ],
-     "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and tehas does not run the driver its text would choose in its place. An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:classic` again, or takes it off for the driver its text would choose, then applies `tehas:ready`."
-    }
-   ],
-   "no_actions": [
-    {
-     "start": 7
-    }
-   ]
-  },
-  "settings": {
-   "TEHAS_LEAN": "off"
-  }
- },
   {
    "case": "lean off: a retry tick that follows a lean start starts nothing and unticks once",
    "world": "parked",
@@ -4749,7 +4622,15 @@
     "actions": [
      {
       "issue": 7,
-      "say": "Retry was asked for and nothing was started: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then answers retry again.", "markers": [{"type": "Declined", "value": {"question": "4001"}}]
+      "say": "Retry was asked for and nothing was started: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and there is no other driver to run in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then answers retry again.",
+      "markers": [
+       {
+        "type": "Declined",
+        "value": {
+         "question": "4001"
+        }
+       }
+      ]
      }
     ],
     "no_actions": [
@@ -4862,7 +4743,7 @@
      },
      {
       "issue": 7,
-      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and tehas does not run classic in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
+      "say": "Tehas did not start this issue again after the provider outage: `tehas:lean` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and there is no other driver to run in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:lean` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [

@@ -855,8 +855,6 @@ fn a_millwright_s_record_that_rests_on_no_allowed_account_takes_no_link() {
 fn a_refresh_s_task_reaches_comments_json_as_tehas_wrote_it_and_only_a_refresh_s() {
     let w = world("refresh-task");
     w.images_on(&[]);
-    // The case runs a refresh, which is the classic runner's.
-    w.classic();
     w.caps_continue();
     w.issue_is("Words.", "NONE", "");
     w.record_is("alice", "Words.", &[]);

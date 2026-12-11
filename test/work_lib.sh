@@ -181,7 +181,7 @@ for a in "$@"; do
   prev=$a
 done
 case " $* " in
-  *"pi-rukas-headless work-classic "*|*"pi-rukas-headless work-lean "*)
+  *"pi-rukas-headless work-lean "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
@@ -216,7 +216,7 @@ docker_hangs() {
   # shellcheck disable=SC2016  # the body is a program the stub runs, not this shell's
   t_stub docker "nap=\$(cat \"\$T/client-hangs\" 2>/dev/null)
 case \"\$*\" in
-  *\"pi-rukas-headless work-classic \"*|*\"pi-rukas-headless work-lean \"*)
+  *\"pi-rukas-headless work-lean \"*)
     [ -z \"\$nap\" ] || { echo \"\$\$\" >\"\$T/client-hangs.pid\"; trap '' TERM; exec \"\$nap\" 30; } ;;
 esac
 $DOCKER_STUB_BASE"
@@ -250,24 +250,15 @@ caps_table() {
     features: $features}' >"$T/caps.json"
 }
 # What a runner at pi-rukas 1.0.0 answers to --capabilities, cut to what the
-# tests use: the lean verb with the flags of the 1.0 answer, the classic one
-# kept for the cases that pin it, and the lean feature names.
+# tests use: the lean verb with the flags of the 1.0 answer, the old verb
+# still listed beside it for the reader, and the lean feature names.
 caps_good() {
   caps_table 1.0.0 \
     '{"work-lean": {"flags": ["--json", "--merge", "--spec-intake", "--verify-full", "--verify-test", "--verify-roster", "--test-dir", "--test-glob", "--timeout", "--unprepared"]},
       "work-classic": {"flags": ["--restart", "--continue-pr", "--json", "--timeout"]}}' \
     '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true, "workLeanResultSchema": 5, "leanDeadline": true, "leanHandoffHost": true}'
 }
-# The answer of the classic runner the cases pinned classic ask for.
-caps_classic() {
-  caps_table 0.12.80 '{"work-classic": {"flags": ["--restart", "--json", "--timeout"]}}' \
-    '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true}'
-}
 caps_good
-# The flag a runner that can continue a pull request adds to work.
-caps_continue() {
-  jq '.verbs["work-classic"].flags += ["--continue-pr"]' "$T/caps.json" >"$T/caps.new" && mv "$T/caps.new" "$T/caps.json"
-}
 # Pi's settings as install.sh leaves them on a host.
 mkdir -p "$T/home/.pi/agent"
 echo '{"retry":{"maxRetries":10,"baseDelayMs":5000,"maxAgentDelayMs":120000,"provider":{"timeoutMs":600000,"maxRetries":8,"maxRetryDelayMs":60000}}}' >"$T/home/.pi/agent/settings.json"
@@ -293,21 +284,19 @@ slice_good
 env_ok=("TEHAS_CGROUP_ROOT=$T_CGROUP" "TEHAS_DRIVER=lean")
 # The load gives TEHAS_DRIVER its default from the instance file: the file,
 # not the environment, says the driver of a run. The default instance names
-# lean, and a line of classic is refused. The way to classic since 2.2 is a
-# record that names the driver; a case whose point is the classic runner
-# calls pin_classic.
+# lean, and a line of classic is refused, as is every other ask for the old
+# driver: lean has been the only driver since 2.2.
 T_MINIMAL+=("TEHAS_DRIVER=lean")
-# classic_record <home> <issue>: an approval whose input names driver
-# classic, and the issue body its hash was taken of.
-classic_record() {
-  printf '{"links": [], "driver": "classic"}' >"$T/classic-input.json"
+# lean_record <home> <issue>: an approval whose input names driver lean,
+# as every 2.2 start writes it, and the issue body its hash was taken of.
+lean_record() {
+  printf '{"links": [], "driver": "lean"}' >"$T/lean-input.json"
   printf '{"number":7,"html_url":"https://github.com/acme/widget/issues/7","title":"Issue 7","state":"open","state_reason":null,"body":"Words.","user":{"login":"alice","id":101,"type":"User"},"author_association":"OWNER","labels":[],"assignees":[],"milestone":null,"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":null}\n' >"$T/issue.json"
-  t_approve "$1" "$2" alice approved 1760000000 --input-file "$T/classic-input.json"
+  t_approve "$1" "$2" alice approved 1760000000 --input-file "$T/lean-input.json"
   # A start follows an approval that has run: the row is claimed first, the
   # way the dispatcher claims it before the unit's start reads it.
   t_started "$1" "$2"
 }
-pin_classic() { caps_classic; classic_record "$T/home/tehas" 7; }
 
 runner=/opt/pi-rukas/bin/pi-rukas-headless
 # The arguments of the docker call that starts the cycle.

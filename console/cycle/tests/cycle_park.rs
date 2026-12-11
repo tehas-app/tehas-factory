@@ -1185,12 +1185,9 @@ fn and_in_the_comment_that_is_used_when_the_question_cannot_be_posted() {
 fn a_lean_start_tehas_work_refused_is_parked_with_what_to_do_and_its_approval_goes() {
     let (w, r, said) = twin("park-lean", lean_refused);
     assert_eq!(r.rc, 0);
-    has(&said, "Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit 78). It does not run classic in its place, and nothing of it ran. The log names what the image lacks. To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, apply `tehas:classic`, then retry;");
+    has(&said, "Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit 78), and nothing of it ran. The log names what the image lacks. Rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again;");
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    has(
-        &said,
-        "To run it on classic instead, apply `tehas:classic` to this issue, then reply with one of the choices.",
-    );
+    assert!(!said.contains("classic"), "{said}");
     // One line names the refusal, and no warning of a missing result.
     has(&r.out, "#7: tehas work refused the start before its runner ran (exit 78): the sandbox image cannot run lean as this start asks");
     lacks(
@@ -1219,17 +1216,6 @@ fn a_lean_start_tehas_work_refused_is_parked_with_what_to_do_and_its_approval_go
         json!([78, "approved", "alice"])
     );
     assert_eq!(w.park()["automatic"], false);
-}
-
-#[test]
-fn a_78_on_a_classic_start_stays_a_stopped_cycle_with_its_approval_on_record() {
-    let (w, _, said) = twin("park-78-classic", |w| {
-        w.fx("rc", "78\n");
-        from_unit(w, "approved", NEW_YEAR, &[]);
-    });
-    has(&said, "stopped without a pull request");
-    lacks(&said, "tehas:lean");
-    assert_eq!(approval(&w)["current"]["by"], "alice");
 }
 
 #[test]

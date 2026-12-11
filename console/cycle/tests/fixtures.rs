@@ -256,22 +256,18 @@ fn a_lean_start_refused_with_78_is_parked_as_one_that_never_ran() {
         said.contains("the sandbox image cannot run it as this start asks"),
         "{said}"
     );
-    assert!(said.contains("apply `tehas:classic`, then retry"), "{said}");
     assert!(
-        said.contains("To run it on classic instead, which changes its driver,"),
+        said.contains("Rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again"),
         "{said}"
     );
-    assert!(
-        said.contains("To keep it on lean, rebuild the sandbox image"),
-        "{said}"
-    );
+    assert!(!said.contains("classic"), "{said}");
 }
 
 /// The park of a refused lean start is on record as one, so the poll can hold
-/// its Retry boxes while `tehas:lean` is on, and its question says the label
-/// comes off before a box is ticked.
+/// its Retry boxes until the start is asked for again, and its question says
+/// no word of the driver that was.
 #[test]
-fn the_park_of_a_refused_lean_start_puts_the_label_above_its_boxes() {
+fn the_park_of_a_refused_lean_start_is_on_record_as_one() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/park.json");
     let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let parks = |rc: i64, note: bool| {
@@ -295,63 +291,24 @@ fn the_park_of_a_refused_lean_start_puts_the_label_above_its_boxes() {
             })
             .unwrap()
     };
-    let lead = "To run it on classic instead, apply `tehas:classic` to this issue, then reply with one of the choices.";
     let p = parks(78, true);
     let words = p.record_words();
     let reason = words.iter().position(|a| a == "--reason").unwrap();
-    let words = p.record_words();
     assert_eq!(words[reason + 1], "lean-refused", "{words:?}");
     let (_, body) = p.question(7, false);
-    let at = body.find(lead).unwrap_or_else(|| panic!("{body}"));
-    let boxes = body
-        .find("- retry-text: Retry with the issue text only")
-        .unwrap();
-    assert!(at < boxes, "{body}");
+    assert!(
+        body.contains("- retry-text: Retry with the issue text only"),
+        "{body}"
+    );
+    assert!(!body.contains("classic"), "{body}");
     for p in [parks(4, false), parks(78, false)] {
         assert!(
             !p.record_words().contains(&"lean-refused".to_string()),
             "{:?}",
             p.record_words()
         );
-        assert!(!p.question(7, false).1.contains(lead));
+        assert!(!p.question(7, false).1.contains("classic"));
     }
-}
-
-/// Under `TEHAS_DRIVER=lean` the label that runs classic is `tehas:classic`,
-/// so the park of a refused lean start asks for it rather than for
-/// `tehas:lean` to come off.
-#[test]
-fn under_a_lean_default_the_park_of_a_refused_lean_start_asks_for_tehas_classic() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/park.json");
-    let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    let mut c = cases.into_iter().find(|c| c["facts"]["rc"] == 4).unwrap();
-    c["facts"]["rc"] = 78.into();
-    c["facts"]["driver_default"] = "lean".into();
-    c["facts"]["approval"]["current"]["input"] = serde_json::json!({"driver": "lean"});
-    c["facts"]["files"]["lean-refused"] = "".into();
-    let facts = Facts::from_json(&c["facts"]).unwrap();
-    let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
-    let p = r
-        .actions
-        .into_iter()
-        .find_map(|a| match a {
-            Action::Park(p) => Some(*p),
-            _ => None,
-        })
-        .unwrap();
-    let said = format!("{p:?}");
-    assert!(
-        said.contains("To run it on classic instead, which changes its driver, apply `tehas:classic`, then retry"),
-        "{said}"
-    );
-    assert!(!said.contains("take `tehas:lean` off"), "{said}");
-    let (_, body) = p.question(7, false);
-    assert!(
-        body.contains(
-            "To run it on classic instead, apply `tehas:classic` to this issue, then reply with one of the choices."
-        ),
-        "{body}"
-    );
 }
 
 #[test]
@@ -466,7 +423,8 @@ fn check_refused(note: Option<&str>, lean: bool) -> (Vec<String>, String) {
 }
 
 /// A start the check refused says why in its park, which the run log on the
-/// host alone said before: each of its three causes, on classic and on lean.
+/// host alone said before: each of its three causes, on a run the old driver
+/// left behind and on lean.
 #[test]
 fn a_start_the_check_refused_names_its_cause_in_its_park() {
     let (args, none) = check_refused(None, false);
@@ -532,7 +490,7 @@ fn a_start_the_check_refused_names_its_cause_in_its_park() {
     let reason = args.iter().position(|a| a == "--reason").unwrap();
     assert_eq!(args[reason + 1], "lean-refused", "{args:?}");
     assert!(
-        lean.contains("does not support what this cycle is given: `the feature leanHandoffHost`. To keep it on lean"),
+        lean.contains("does not support what this cycle is given: `the feature leanHandoffHost`. Rebuild the sandbox image"),
         "{lean}"
     );
     assert!(!lean.contains("The log names"), "{lean}");
@@ -561,14 +519,13 @@ fn an_install_docker_refused_for_its_cpus_names_both_numbers_in_its_park() {
 }
 
 /// A flag tehas passed that `work-lean` never takes is said as a fault of
-/// tehas: no advice to take the label off, which would only run it on classic,
-/// and no hold of a Retry for the label.
+/// tehas: no advice about labels, and no hold of a Retry for one.
 #[test]
 fn a_lean_start_refused_for_a_flag_tehas_passed_names_tehas_at_fault() {
     let (args, body) = check_refused(Some("caps-lacking\nnever-taken the flag --restart\n"), true);
     assert!(!args.contains(&"lean-refused".to_string()), "{args:?}");
     assert!(
-        body.contains("tehas gave `work-lean` what it never takes (runner exit 78). This is a fault in tehas, not in the issue or the sandbox image."),
+        body.contains("tehas gave `work-lean` what it never takes (runner exit 78). This is a fault in tehas, not in the issue or the sandbox image"),
         "{body}"
     );
     assert!(

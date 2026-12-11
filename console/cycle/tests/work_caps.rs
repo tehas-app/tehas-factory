@@ -538,24 +538,6 @@ fn an_image_of_other_contract_versions_stops_the_cycle_del_contracts() {
     });
 }
 
-#[test]
-fn a_flag_the_runner_does_not_take_stops_the_cycle_and_only_when_it_is_passed() {
-    let w = world("flag");
-    caps_fresh(&w);
-    // The restart flag and its verb are the classic runner's: the case pins
-    // that driver.
-    w.classic();
-    w.caps_edit(|v| v["verbs"]["work-classic"]["flags"] = json!(["--json", "--timeout"]));
-    let r = w.work(&["7", "--restart"]);
-    caps_refused(&w, &r);
-    has(&r.out, "the flag --restart");
-    caps_fresh(&w);
-    // The wipe took the record with it: the case pins the door once more.
-    w.classic_record();
-    let r = w.work7();
-    assert_eq!(r.rc, 2, "{}", r.out);
-}
-
 // --- Refreshes ----------------------------------------------------------------
 
 fn record_input(w: &World, name: &str, v: &Value) -> String {
@@ -618,8 +600,6 @@ fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and
 ) {
     let w = world("refresh-continue");
     caps_fresh(&w);
-    // Refresh and its flag are the classic runner's: the case pins that driver.
-    w.classic();
     w.caps_continue();
     w.work7();
     let plain_v = sorted(w.after("-v"));
@@ -632,7 +612,7 @@ fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and
     assert_eq!(
         from_image(&w),
         format!(
-            "{} {RUNNER} work-classic 7 --timeout 360 --json --continue-pr ",
+            "{} {RUNNER} work-lean 7 --timeout 360 --json --continue-pr ",
             w.image
         )
     );
@@ -644,8 +624,6 @@ fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and
 fn a_refresh_on_an_image_that_does_not_take_continue_pr_starts_nothing() {
     let w = world("refresh-no-continue");
     caps_fresh(&w);
-    // Refresh and its flag are the classic runner's: the case pins that driver.
-    w.classic();
     refresh_record(&w, "refresh");
     let r = w.work7();
     caps_refused(&w, &r);
@@ -653,11 +631,10 @@ fn a_refresh_on_an_image_that_does_not_take_continue_pr_starts_nothing() {
 }
 
 #[test]
-fn a_lean_refresh_is_78_before_anything_moves_though_the_image_takes_continue_pr_for_work_classic()
+fn a_lean_refresh_is_78_before_anything_moves_though_the_table_lists_continue_pr_for_the_old_verb()
 {
     let w = world("lean-refresh");
     caps_fresh(&w);
-    w.caps_continue();
     w.caps_edit(|v| {
         v["version"] = json!("1.0.0");
         v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
@@ -756,8 +733,6 @@ fn a_refresh_that_conflicts_in_one_file_starts_no_container_on_an_image_that_can
 ) {
     let w = world("refresh-conflict");
     caps_fresh(&w);
-    // Refresh and its flag are the classic runner's: the case pins that driver.
-    w.classic();
     w.caps_continue();
     let head = pr_branch(
         &w,
@@ -796,8 +771,6 @@ fn a_refresh_that_conflicts_in_one_file_starts_no_container_on_an_image_that_can
 fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_merge() {
     let w = world("refresh-verify");
     caps_fresh(&w);
-    // Refresh and its flag are the classic runner's: the case pins that driver.
-    w.classic();
     w.caps_continue();
     let head = pr_branch(
         &w,
@@ -818,8 +791,6 @@ fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_mer
 fn a_refresh_that_merges_cleanly_runs_as_before() {
     let w = world("refresh-clean");
     caps_fresh(&w);
-    // Refresh and its flag are the classic runner's: the case pins that driver.
-    w.classic();
     w.caps_continue();
     let head = pr_branch(&w, "feature/two", "clean.txt", "a new file", false);
     refresh_at(&w, &head);
@@ -832,8 +803,6 @@ fn a_refresh_that_merges_cleanly_runs_as_before() {
 fn never_continues(how: &str) {
     let w = world(&format!("how-{how}"));
     caps_fresh(&w);
-    // The flag it never passes is the classic runner's: the cases pin it.
-    w.classic();
     w.caps_continue();
     refresh_record(&w, how);
     let r = w.work7();
@@ -869,28 +838,14 @@ fn a_start_of_how_host_never_passes_continue_pr_also_when_the_image_takes_it() {
 // --- Features and what the cycle is given -------------------------------------
 
 #[test]
-fn an_image_without_the_host_handoff_channel_stops_the_cycle_and_one_without_a_restart_that_clears_the_label_stops_a_restart(
-) {
+fn an_image_without_the_host_handoff_channel_stops_the_cycle() {
     let w = world("features");
     caps_fresh(&w);
-    // The features this case withholds are the classic runner's asks: the
-    // case pins that driver.
-    w.classic();
-    w.caps_edit(|v| v["features"]["handoffChannel"] = json!(false));
+    w.caps_edit(|v| v["features"]["leanHandoffHost"] = json!(false));
     let r = w.work7();
     caps_refused(&w, &r);
-    has(&r.out, "the feature handoffChannel");
+    has(&r.out, "the feature leanHandoffHost");
     w.caps_good();
-    caps_fresh(&w);
-    w.caps_edit(|v| {
-        v["features"]
-            .as_object_mut()
-            .unwrap()
-            .remove("restartClearsAttention");
-    });
-    let r = w.work(&["7", "--restart"]);
-    caps_refused(&w, &r);
-    has(&r.out, "the feature restartClearsAttention");
     caps_fresh(&w);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -966,15 +921,13 @@ fn no_deadline_feature(v: &mut Value) {
     v["features"]
         .as_object_mut()
         .unwrap()
-        .remove("cycleDeadline");
+        .remove("leanDeadline");
 }
 
 #[test]
 fn a_time_limit_with_no_room_for_a_deadline_gives_none_says_so_and_does_not_need_the_feature() {
     let w = world("no-room");
     caps_fresh(&w);
-    // The deadline feature is the classic runner's ask: the case pins it.
-    w.classic();
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "TEHAS_WORK_TIMEOUT=480",
@@ -995,20 +948,17 @@ fn a_time_limit_with_no_room_for_a_deadline_gives_none_says_so_and_does_not_need
     w.minimal(&["PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9"]);
     let r = w.work7();
     caps_refused(&w, &r);
-    has(&r.out, "the feature cycleDeadline");
+    has(&r.out, "the feature leanDeadline");
 }
 
 #[test]
 fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     let w = world("workaround");
     caps_fresh(&w);
-    // The workaround's releases are older than the lean floor: the case reads
-    // a classic image.
-    w.classic();
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@0.12.80",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@1.0.0",
     ]);
     let r = w.work7();
     caps_refused(&w, &r);
@@ -1016,13 +966,16 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
         &r.out,
         "TEHAS_RUKAS_WORKAROUNDS names a workaround this image no longer needs",
     );
-    has(&r.out, "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 0.12.80, and the image's pi-rukas is 0.12.80");
+    has(
+        &r.out,
+        "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 1.0.0, and the image's pi-rukas is 1.0.0",
+    );
     has(&r.out, "Remove the setting and its entry from");
     caps_fresh(&w);
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@0.12.81",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@1.0.1",
     ]);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -1031,7 +984,13 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     w.caps_edit(|v| v["version"] = json!("main"));
     let r = w.work7();
     caps_refused(&w, &r);
-    has(&r.out, "the image's pi-rukas version could not be read");
+    // The one driver has a floor: with a version that cannot be read it is
+    // not known to be there, and that stops the start before the workarounds
+    // of the answer are read.
+    has(
+        &r.out,
+        "a pi-rukas version that cannot be read, not known to be 1.0.0 or later",
+    );
 }
 
 #[test]

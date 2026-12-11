@@ -293,7 +293,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("TEHAS_CONSOLE_CMD", "fake-console"),
     ("TEHAS_CONTROL_ISSUE", "1"),
     ("TEHAS_CYCLE_RETRY_WAIT", "0"),
-    ("TEHAS_DRIVER", "classic"),
+    ("TEHAS_DRIVER", "lean"),
     ("TEHAS_GITHUB_APP_ID", "1"),
     ("TEHAS_LEAN", "1"),
     ("TEHAS_MAX_CYCLES", "127"),
@@ -1069,9 +1069,9 @@ impl World {
     }
 
     /// An approval on record, as the dispatcher records one: a person's row
-    /// carries the proof the claim gives it, and a retry row, and the classic
-    /// start a lean run lean declined, names the proven root it rests on, as
-    /// the claim reads it off the parked cycle's start.
+    /// carries the proof the claim gives it, and a retry row names the
+    /// proven root it rests on, as the claim reads it off the parked cycle's
+    /// start.
     pub fn approve(&self, by: &str, how: &str, at: u64, extra: &[&str]) {
         let root = at.saturating_sub(60).to_string();
         let at = at.to_string();

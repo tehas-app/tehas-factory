@@ -281,7 +281,7 @@ for a in "$@"; do
   prev=$a
 done
 case " $* " in
-  *"pi-rukas-headless work-classic "*|*"pi-rukas-headless work-lean "*)
+  *"pi-rukas-headless work-lean "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
@@ -305,7 +305,7 @@ esac"#;
 /// that ignores TERM and never ends while `$T/client-hangs` names a sleep.
 const DOCKER_HANGS: &str = r#"nap=$(cat "$T/client-hangs" 2>/dev/null)
 case "$*" in
-  *"pi-rukas-headless work-classic "*|*"pi-rukas-headless work-lean "*)
+  *"pi-rukas-headless work-lean "*)
     [ -z "$nap" ] || { echo "$$" >"$T/client-hangs.pid"; trap '' TERM; exec "$nap" 30; } ;;
 esac
 "#;
@@ -616,9 +616,9 @@ pub struct World {
     env: RefCell<Vec<(String, String)>>,
     always: RefCell<Vec<(String, String)>>,
     instance_on: Cell<bool>,
-    /// Set by the classic door: every approval the case puts on record then
-    /// names driver classic in its input, the way to classic since the
-    /// request words are refused.
+    /// Set by the closed door: every approval the case puts on record then
+    /// names driver classic in its input, so the case meets the refusal of
+    /// a record that names the old driver.
     classic_pin: Cell<bool>,
     /// Set when a case leaves the driver unnamed in the instance file: the
     /// load gives the setting its rule default, and a record that names no
@@ -997,9 +997,9 @@ impl World {
     }
 
     /// What a runner at pi-rukas 1.0.0 answers to --capabilities, cut to what
-    /// the tests use: the lean verb with the flags of the 1.0 answer, the
-    /// classic one kept for the cases that pin it, and the lean feature
-    /// names beside the classic ones.
+    /// the tests use: the lean verb with the flags of the 1.0 answer, the old
+    /// verb still listed beside it for the reader, and the lean feature
+    /// names beside the old ones.
     pub fn caps_good(&self) {
         self.caps_at(
             "1.0.0",
@@ -1015,8 +1015,8 @@ impl World {
         );
     }
 
-    /// The answer of the classic runner the cases pinned classic ask for: the
-    /// work-classic verb alone, on a version before the lean floor.
+    /// The answer of an image that knows nothing of lean: the old verb
+    /// alone, on a version before the lean floor.
     pub fn caps_classic(&self) {
         self.caps_at(
             "0.12.80",
@@ -1045,10 +1045,10 @@ impl World {
         self.set_caps(&v);
     }
 
-    /// The flag a runner that can continue a pull request adds to work-classic.
+    /// The flag a runner that can continue a pull request adds to the verb.
     pub fn caps_continue(&self) {
         self.caps_edit(|v| {
-            v["verbs"]["work-classic"]["flags"]
+            v["verbs"]["work-lean"]["flags"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!("--continue-pr"))
@@ -1249,22 +1249,12 @@ impl World {
         self.rewrite_driver();
     }
 
-    /// The whole classic arrangement for a case whose point is classic
-    /// behaviour: the caps table of the classic runner and an approval
-    /// whose record names driver classic. The instance keeps the harness's
-    /// lean default: a line of `TEHAS_DRIVER=classic` stops the load with
-    /// 78 since 2.2, and naming the driver in the record is the way left
-    /// to classic until its code goes.
-    pub fn classic(&self) {
-        self.caps_classic();
-        self.classic_record();
-    }
-
-    /// The record door alone, for a case that asks the image its own
-    /// question: an approval of #7 whose record names driver classic, and
-    /// every later approval of the case names it too. The stub answers the
-    /// issue with the body the approval holds the hash of, so the read of
-    /// the text holds its words to the record.
+    /// The record door, closed since 2.2: an approval of #7 whose record names
+    /// the driver that was, and every later approval of the case names it
+    /// too. The only start that reads such a record is the refusal, which
+    /// says the 2.2 line and starts nothing. The stub answers the issue
+    /// with the body the approval holds the hash of, so the read of the
+    /// text holds its words to the record.
     pub fn classic_record(&self) {
         self.classic_pin.set(true);
         if !Home::new(&self.home).state_dir().join("tehas.db").exists() {
@@ -1737,8 +1727,8 @@ impl World {
     /// body hash of "Words." unless `extra` gives one, tehas:ready for a
     /// label and a millwright (t_approve).
     pub fn approve(&self, n: u64, by: &str, how: &str, at: i64, extra: &[&str]) {
-        // The record door: while a case pins classic, the row names the
-        // driver in its input, the way every 2.2 start's row names one. An
+        // The closed door: while a case pins the old driver, the row names
+        // it in its input, the way every 2.2 start's row names one. An
         // input file given by the case is rewritten in place; without one
         // the row gets a file of its own.
         let pin_path = if self.classic_pin.get() && !extra.contains(&"--input-file") {

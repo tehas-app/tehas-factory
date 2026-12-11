@@ -74,13 +74,22 @@ fn a_retry_tick_reads_the_record_of_an_issue_that_is_no_candidate_and_keeps_its_
 }
 
 #[test]
-fn a_retry_tick_of_a_classic_start_stays_classic_through_the_same_read() {
+fn a_retry_tick_of_a_record_that_names_the_old_driver_starts_nothing_and_says_why() {
+    // The record door closed in 2.2 too: a tick follows the record, and the
+    // record that names the old driver is refused with the line.
     let w = World::new("lean");
     lean_parked(&w, r#"{"links":[],"driver":"classic"}"#, "failed");
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ");
-    assert_eq!(w.approval(".driver", 7), "classic");
+    assert_eq!(w.started(), "");
+    has(
+        &r.out,
+        "skip #7: the approval on record names driver classic, which has been refused since 2.2; nothing starts until the approval is raised again",
+    );
+    has(
+        &w.gh(),
+        "Retry was asked for and nothing was started: the approval on record for this issue names driver `classic`, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` raises the approval again, then answers retry again.",
+    );
 }
 
 #[test]
@@ -313,10 +322,7 @@ fn a_fresh_ready_under_a_lean_default_over_a_standing_tehas_classic_starts_nothi
         "{:?}",
         w.said(7)
     );
-    lacks(
-        &w.gh(),
-        &format!("remove-label {}", Driver::Classic.label()),
-    );
+    lacks(&w.gh(), &format!("remove-label {}", classic()));
 }
 
 /// lean_parked, but the start on record used up every label event of #7

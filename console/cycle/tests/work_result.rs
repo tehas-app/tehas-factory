@@ -610,19 +610,3 @@ fn the_runner_is_given_the_time_limit_in_whole_minutes_at_least_one() {
     w.work7();
     has(&cycle_line(&w), "work-lean 7 --timeout 1 --json");
 }
-
-#[test]
-fn a_restart_is_passed_to_the_runner_as_its_flag() {
-    let w = World::new("result-restart");
-    w.fresh();
-    // The restart flag is the classic runner's: the case pins that driver.
-    // The start is asked by the record's person, so its text is read.
-    w.stub_github();
-    w.classic();
-    let r = w.work(&["7", "--restart"]);
-    assert_eq!(r.rc, 2, "{}", r.out);
-    has(
-        &cycle_line(&w),
-        "work-classic 7 --timeout 360 --json --restart",
-    );
-}

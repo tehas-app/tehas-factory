@@ -450,13 +450,13 @@ fn a_cycle_whose_facts_name_no_repo_still_keeps_the_lean_record_and_ends_70() {
 }
 
 #[test]
-fn a_classic_cycle_keeps_no_lean_record_and_a_lean_one_of_no_file_is_no_warning() {
+fn a_run_that_is_no_lean_run_keeps_no_lean_record_and_a_lean_one_of_no_file_is_no_warning() {
     let h = Host::new("lean-none");
     h.result("handoff", "verify", "feature/issue-7-x", "build-blocked");
     let work = h.dir.join("work");
     fs::write(work.join(".tehas-workspaces"), "").unwrap();
     fs::create_dir_all(work.join("widget-7")).unwrap();
-    // Classic: no copy, whatever the workspace holds.
+    // No row to read the driver from: no copy, whatever the workspace holds.
     fs::create_dir_all(work.join("widget-7/.pi/lean-state")).unwrap();
     fs::write(
         work.join("widget-7/.pi/lean-state/7.json"),

@@ -163,8 +163,6 @@ fn old_pr(
 
 fn refreshed(name: &str) -> World {
     let w = twenty(name);
-    // The cases here refresh, which is the classic runner's.
-    w.classic();
     w.caps_continue();
     w.minimal(&["TEHAS_CLONE_DEPTH=3"]);
     w
