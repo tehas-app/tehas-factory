@@ -116,6 +116,7 @@ pub struct Live {
 
 impl Live {
     /// The programs of the host as it is: `git` and `gh`, found on `PATH`.
+    /// The push's credential stays the host's gh in 2.1.
     pub fn new() -> Result<Live, String> {
         Ok(Live {
             git: found("git")?,
