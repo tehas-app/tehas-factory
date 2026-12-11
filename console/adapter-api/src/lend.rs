@@ -17,18 +17,28 @@
 //! (10.7). The secret of every token lent on the connection is watched
 //! for in answers until the token expires; where the watch is full of
 //! tokens still valid, a call is lent no token rather than one forgotten.
+//!
+//! A board call carries the caller's links the same way (10.2, `links`):
+//! same-item, or the store's rows. The desk holds them while that call is
+//! in flight, for the thread serving it alone, and `Desk::links` answers
+//! the adapter's `Join` from them: from the rows alone, never by number.
+//! Outside such a call there are none, and a read of them is unread.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tehas_ports::{At, Secret, Token};
+use tehas_ports::{
+    At, BlueprintNo, Got, Links, Outcome, SameItem, Secret, TicketKey, Token, Unread,
+};
 
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::http::wire::{Cause, Keys, Stamp};
+use crate::typed::{decode, encode};
 
 /// One served connection's token desk: the gate's keys while a call of
 /// the connection is in flight, and nothing outside one.
@@ -45,12 +55,18 @@ struct Inner {
     /// The tokens lent on the connection, each until it expires: an
     /// answer that carries one is refused.
     watch: Mutex<Vec<Token>>,
+    /// The links of the call in flight, where it carried any.
+    links: Mutex<Option<CallLinks>>,
     /// What core sent with the call in flight beside its token, and the
     /// thread serving the call: the only one it is given to.
     stamp: Mutex<Option<(ThreadId, Stamp)>>,
     /// The last cause the call in flight failed for on the upstream path.
     cause: Mutex<Option<Cause>>,
 }
+
+/// The most rows of links one board call carries: past it the caller
+/// sends nothing and the host refuses the call.
+const MAX_LINKS: usize = 2048;
 
 /// The most tokens the desk watches for at once. Past it a call is lent
 /// no token.
@@ -59,6 +75,114 @@ const WATCHED: usize = 64;
 /// The least time an owed renewal answer is read for as its call ends,
 /// though it was due before: one already come in whole is read then.
 const SETTLE_FLOOR: Duration = Duration::from_millis(100);
+
+/// The links a board call carries (10.2): which blueprints each ticket's
+/// approval covers, as the caller's store records them. The host joins a
+/// board the adapter leaves to it through these alone, for that call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Book {
+    /// Ticket and blueprint are one item, the same number both ways: the
+    /// host answers as `SameItem` does.
+    SameItem,
+    /// The store's rows, each a ticket and a blueprint linked to it. They
+    /// are the only truth: a ticket with no row has no blueprint, and a
+    /// blueprint with no row no ticket, whatever their numbers.
+    Rows(Vec<(TicketKey, BlueprintNo)>),
+}
+
+/// The links of the call in flight, and the thread serving it: the only
+/// one they answer.
+struct CallLinks {
+    thread: ThreadId,
+    table: Table,
+}
+
+/// A book as the desk reads it: the rows indexed both ways.
+enum Table {
+    SameItem,
+    Rows {
+        blueprints: HashMap<TicketKey, Vec<BlueprintNo>>,
+        tickets: HashMap<BlueprintNo, TicketKey>,
+    },
+}
+
+impl Table {
+    fn of(book: Book) -> Table {
+        match book {
+            Book::SameItem => Table::SameItem,
+            Book::Rows(rows) => {
+                let mut blueprints: HashMap<TicketKey, Vec<BlueprintNo>> = HashMap::new();
+                let mut tickets = HashMap::new();
+                for (ticket, no) in rows {
+                    blueprints.entry(ticket.clone()).or_default().push(no);
+                    tickets.insert(no, ticket);
+                }
+                for nos in blueprints.values_mut() {
+                    nos.sort_unstable();
+                }
+                Table::Rows {
+                    blueprints,
+                    tickets,
+                }
+            }
+        }
+    }
+}
+
+/// The links as a board call carries them: the word `same-item`, or a
+/// list of rows, each the ticket as the ports' typed item writes it and
+/// the blueprint's number. Past `MAX_LINKS` rows it is too large and
+/// nothing is sent.
+pub(crate) fn links_item(book: &Book) -> Result<Item, Outcome> {
+    let rows = match book {
+        Book::SameItem => return Ok(Item::Text(SAME_ITEM.to_string())),
+        Book::Rows(rows) => rows,
+    };
+    if rows.len() > MAX_LINKS {
+        return Err(Outcome::Unread(Unread::TooLarge));
+    }
+    let invalid = || Outcome::Refused(tehas_ports::Refusal::Invalid);
+    rows.iter()
+        .map(|(ticket, no)| {
+            Ok(Item::Map(vec![
+                ("ticket".to_string(), encode(ticket).map_err(|_| invalid())?),
+                (
+                    "blueprint".to_string(),
+                    Item::Int(i64::try_from(no.get()).map_err(|_| invalid())?),
+                ),
+            ]))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Item::List)
+}
+
+/// The book `item` carries, or None where it does not read: another
+/// word or shape, a row whose ticket is no ticket key or whose blueprint
+/// is no number above 0, a blueprint linked twice, which the store's
+/// table never holds, or more than `MAX_LINKS` rows.
+pub(crate) fn links_of(item: &Item) -> Option<Book> {
+    if item.text() == Some(SAME_ITEM) {
+        return Some(Book::SameItem);
+    }
+    let rows = item.list()?;
+    if rows.len() > MAX_LINKS {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let ticket: TicketKey = decode(row.get("ticket")?).ok()?;
+        let no = BlueprintNo::new(u64::try_from(row.get("blueprint")?.int()?).ok()?)?;
+        if !seen.insert(no) {
+            return None;
+        }
+        out.push((ticket, no));
+    }
+    Some(Book::Rows(out))
+}
+
+/// The word of a book whose ticket and blueprint are one item.
+const SAME_ITEM: &str = "same-item";
 
 /// The handle of the call in flight.
 struct Live {
@@ -274,6 +398,7 @@ impl Desk {
                 live: Mutex::new(None),
                 line: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
+                links: Mutex::new(None),
                 stamp: Mutex::new(None),
                 cause: Mutex::new(None),
             }),
@@ -323,8 +448,19 @@ impl Desk {
 
     /// Call `call` is in flight on this thread, with the handle it lent,
     /// none where the watch has no room for its token, and what core sent
-    /// with it beside the token.
-    pub(crate) fn open(&self, call: u64, lent: Option<(u64, Token)>, stamp: Stamp) {
+    /// with it beside the token. Its links, where it carried any, are the
+    /// call's whatever its token.
+    pub(crate) fn open(
+        &self,
+        call: u64,
+        lent: Option<(u64, Token)>,
+        links: Option<Book>,
+        stamp: Stamp,
+    ) {
+        *lock(&self.inner.links) = links.map(|book| CallLinks {
+            thread: std::thread::current().id(),
+            table: Table::of(book),
+        });
         *lock(&self.inner.stamp) = Some((std::thread::current().id(), stamp));
         *lock(&self.inner.cause) = None;
         let lent = lent.filter(|(_, token)| self.watch(token));
@@ -364,6 +500,7 @@ impl Desk {
     /// it failed for on the upstream path, if any.
     pub(crate) fn close(&self) -> Option<Cause> {
         *lock(&self.inner.live) = None;
+        *lock(&self.inner.links) = None;
         *lock(&self.inner.stamp) = None;
         let cause = lock(&self.inner.cause).take();
         self.line(|line| {
@@ -379,6 +516,48 @@ impl Desk {
         lock(&self.inner.stamp)
             .as_ref()
             .is_some_and(|(thread, _)| *thread == me)
+    }
+}
+
+impl Desk {
+    /// The links of the call in flight, as the adapter's `Join` reads
+    /// them: what the call carried, on the thread serving it. Outside
+    /// such a call, on another thread, or in a call that carried none,
+    /// every read is `Unread(Inconsistent)`.
+    pub fn links(&self) -> Arc<dyn Links> {
+        Arc::new(DeskLinks(self.clone()))
+    }
+}
+
+/// The links of a desk's call in flight.
+struct DeskLinks(Desk);
+
+impl DeskLinks {
+    fn read<R>(&self, f: impl FnOnce(&Table) -> Got<R>) -> Got<R> {
+        let me = std::thread::current().id();
+        let links = lock(&self.0.inner.links);
+        match links.as_ref().filter(|l| l.thread == me) {
+            Some(l) => f(&l.table),
+            None => Err(Outcome::Unread(Unread::Inconsistent)),
+        }
+    }
+}
+
+impl Links for DeskLinks {
+    fn blueprints_of(&self, ticket: &TicketKey) -> Got<Vec<BlueprintNo>> {
+        self.read(|table| match table {
+            Table::SameItem => SameItem.blueprints_of(ticket),
+            Table::Rows { blueprints, .. } => {
+                Ok(blueprints.get(ticket).cloned().unwrap_or_default())
+            }
+        })
+    }
+
+    fn ticket_of(&self, blueprint: BlueprintNo) -> Got<Option<TicketKey>> {
+        self.read(|table| match table {
+            Table::SameItem => SameItem.ticket_of(blueprint),
+            Table::Rows { tickets, .. } => Ok(tickets.get(&blueprint).cloned()),
+        })
     }
 }
 
@@ -556,6 +735,62 @@ mod tests {
         assert!(desk.secret_in(secrets[0].as_bytes()));
         assert!(!desk.secret_in(&last[1..]));
         assert!(!desk.secret_in(b""));
+    }
+
+    /// The links are the call's alone: outside a call, on another thread
+    /// than the call's, and in a later call that carried none, a read is
+    /// `Unread(Inconsistent)`, never an answer by number. In the call,
+    /// rows answer from the rows alone, and same-item as `SameItem`.
+    #[test]
+    fn links_are_the_calls_alone() {
+        use std::num::NonZeroU64;
+        use tehas_ports::{KeyText, Outcome, Unread};
+        let desk = Desk::new(Duration::from_secs(540));
+        let links = desk.links();
+        let unread = Outcome::Unread(Unread::Inconsistent);
+        let seven = TicketKey::Number(NonZeroU64::new(7).unwrap());
+        let key = TicketKey::Key(KeyText::new("PROJ-7").unwrap());
+        let no = |n| BlueprintNo::new(n).unwrap();
+        assert_eq!(links.blueprints_of(&seven), Err(unread.clone()), "outside");
+        assert_eq!(links.ticket_of(no(7)), Err(unread.clone()), "outside");
+        desk.open(
+            1,
+            None,
+            Some(Book::Rows(vec![(key.clone(), no(12))])),
+            Stamp::default(),
+        );
+        assert_eq!(links.blueprints_of(&key), Ok(vec![no(12)]));
+        assert_eq!(links.blueprints_of(&seven), Ok(vec![]), "not by number");
+        assert_eq!(links.ticket_of(no(12)), Ok(Some(key.clone())));
+        assert_eq!(links.ticket_of(no(7)), Ok(None), "not by number");
+        let other = desk.links();
+        let theirs = std::thread::spawn(move || other.ticket_of(BlueprintNo::new(12).unwrap()))
+            .join()
+            .unwrap();
+        assert_eq!(theirs, Err(unread.clone()), "another thread");
+        desk.close();
+        assert_eq!(
+            links.ticket_of(no(12)),
+            Err(unread.clone()),
+            "after the call"
+        );
+        desk.open(2, None, None, Stamp::default());
+        assert_eq!(
+            links.blueprints_of(&key),
+            Err(unread.clone()),
+            "a call of none"
+        );
+        assert_eq!(
+            links.ticket_of(no(12)),
+            Err(unread.clone()),
+            "a call of none"
+        );
+        desk.close();
+        desk.open(3, None, Some(Book::SameItem), Stamp::default());
+        assert_eq!(links.blueprints_of(&seven), Ok(vec![no(7)]));
+        assert_eq!(links.ticket_of(no(7)), Ok(Some(seven)));
+        assert_eq!(links.blueprints_of(&key), Ok(vec![]));
+        desk.close();
     }
 
     /// Tokens of different lengths are each found where they sit, and a

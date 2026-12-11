@@ -64,7 +64,7 @@ use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
-use tehas_ports::{self as p, At, SameItem, Sent};
+use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -673,9 +673,10 @@ pub fn instance(rt: &Runtime, desk: &Desk) -> Result<Adapter<Data>, String> {
             desk.clone(),
         )?,
     );
-    // The adapter host reads no state store; the caller holds the pin over
-    // the socket.
-    Adapter::new(store, component, &linker, Arc::new(SameItem), None)
+    // The adapter host reads no state store: the links are the caller's,
+    // carried with each board call and read through the desk, and the
+    // caller holds the pin over the socket.
+    Adapter::new(store, component, &linker, desk.links(), None)
         .map_err(|why| format!("the adapter does not answer: {why}"))
 }
 

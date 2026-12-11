@@ -16,7 +16,7 @@
 //! summed bound let through, the place not freed, the remote check let
 //! through) each law fails at its own assertion.
 
-mod common;
+pub mod common;
 
 use std::fs;
 use std::num::NonZeroU64;
