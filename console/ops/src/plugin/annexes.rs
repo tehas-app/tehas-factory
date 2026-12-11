@@ -110,8 +110,8 @@ pub(super) fn read(
         Ok(Some((_, names))) => names.iter().map(String::as_str).collect(),
         _ => BTreeSet::new(),
     };
-    let named: BTreeSet<&str> = vouched.iter().map(|v| v.annex).collect();
-    for name in present.difference(&named) {
+    let listed: BTreeSet<&str> = vouched.iter().map(|v| v.annex).collect();
+    for name in present.difference(&listed) {
         out.lines.push(format!(
             "plugins: {} has no vouched entry, and is not read",
             under(FOLDER, name)
@@ -123,7 +123,7 @@ pub(super) fn read(
             Ok(Some((dir, _))) if present.contains(v.annex) => annex(dir, v, who),
             // An annex package with no plugins may come with no folder.
             _ if v.plugins.is_empty() => continue,
-            _ => Err(format!("it has no folder {FOLDER}/{}", v.annex)),
+            _ => Err(format!("it has no folder {FOLDER}/{}", named(v.annex))),
         };
         match read {
             Ok((package, files)) => stand(&mut out, blessing, v, &package, &files),
@@ -131,7 +131,7 @@ pub(super) fn read(
                 out.lines.push(format!(
                     "plugins: the annex {} is refused, so none of its plugins stands \
                      embedded: {why}",
-                    v.annex
+                    named(v.annex)
                 ));
                 for (name, commit) in &v.plugins {
                     out.plugins
@@ -171,9 +171,10 @@ fn stand(
                 package_sha256: of(INDEX),
             }
         });
+        let annex = named(v.annex);
         out.lines.push(match &standing {
-            Ok(_) => format!("plugin {name} of the annex {}: stands embedded", v.annex),
-            Err(why) => format!("plugin {name} of the annex {}: stands none: {why}", v.annex),
+            Ok(_) => format!("plugin {name} of the annex {annex}: stands embedded"),
+            Err(why) => format!("plugin {name} of the annex {annex}: stands none: {why}"),
         });
         out.plugins.push(delivery(v, name, commit, standing));
     }
@@ -421,6 +422,16 @@ fn quoted(text: &str) -> String {
     format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
 }
 
+/// A vouched annex's name as a reason shows it, as the package reader
+/// shows a checked name: bare while it fits the cut, else quoted and cut.
+fn named(annex: &str) -> String {
+    if annex.chars().count() <= SHOWN_MAX {
+        annex.to_string()
+    } else {
+        quoted(annex)
+    }
+}
+
 /// `path` read from the folder, under the fixed `prefix` of the reader's
 /// own words, as a reason shows it: quoted whole, the prefix as it is and
 /// the path by the rule of [`quoted`], but cut to keep its end, where the
@@ -488,7 +499,7 @@ fn blank(c: char) -> bool {
 /// release, and the files it was read from; Err the first reason it is
 /// refused.
 fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, Files), String> {
-    let shown = format!("{FOLDER}/{}", v.annex);
+    let shown = format!("{FOLDER}/{}", named(v.annex));
     let dir = match folder(top, v.annex, &shown, who) {
         Ok(d) => d,
         Err(Fault::Absent) => return Err(format!("it has no folder {shown}")),
@@ -513,6 +524,8 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, File
     let mut walk = Walk {
         who,
         shown: format!("{shown}/{PLUGINS}"),
+        // Inside the quotes of a path the name needs none of its own.
+        inside: format!("{FOLDER}/{}/{PLUGINS}", named(v.annex).trim_matches('"')),
         files: 0,
         folders: 0,
         bytes: 0,
@@ -542,6 +555,8 @@ struct Walk {
     who: Account,
     /// `annexes/<annex>/plugin`, as the reasons show it.
     shown: String,
+    /// The same as the start of a path [`under`] quotes.
+    inside: String,
     files: usize,
     folders: usize,
     bytes: u64,
@@ -553,7 +568,7 @@ impl Walk {
     /// entry has a record of.
     fn plugins(&mut self, dir: &OwnedFd, records: &BTreeSet<&str>) -> Result<(), String> {
         for name in entries(dir, &self.shown)? {
-            let at = under(&self.shown, &name);
+            let at = under(&self.inside, &name);
             match judge(dir, &name, &at, self.who) {
                 Ok((Kind::Folder, _)) => {}
                 Ok((Kind::File, _)) => {
@@ -575,7 +590,7 @@ impl Walk {
     /// One plugin root: only its manifest, its index, `dist/` and
     /// `skills/`, the two folders walked whole.
     fn root(&mut self, dir: &OwnedFd, name: &str) -> Result<(), String> {
-        let shown = under(&self.shown, name);
+        let shown = under(&self.inside, name);
         for entry in entries(dir, &shown)? {
             let path = format!("{name}/{entry}");
             match entry.as_str() {
@@ -601,7 +616,7 @@ impl Walk {
         path: &str,
         depth: usize,
     ) -> Result<(), String> {
-        let shown = under(&self.shown, path);
+        let shown = under(&self.inside, path);
         self.folders += 1;
         if self.folders > FOLDERS_MAX || depth > DEPTH_MAX {
             return Err(format!(
@@ -612,7 +627,7 @@ impl Walk {
         let fd = folder(dir, name, &shown, self.who).map_err(|f| f.why(&shown))?;
         for entry in entries(&fd, &shown)? {
             let inner = format!("{path}/{entry}");
-            let at = under(&self.shown, &inner);
+            let at = under(&self.inside, &inner);
             match judge(&fd, &entry, &at, self.who) {
                 Ok((Kind::Folder, _)) => self.folder(&fd, &entry, &inner, depth + 1)?,
                 Ok((Kind::File, _)) => self.file(&fd, &entry, &inner)?,
@@ -625,7 +640,7 @@ impl Walk {
     /// A file of a root, `path` in `plugin/`, counted against the caps
     /// before it is read.
     fn file(&mut self, dir: &OwnedFd, name: &str, path: &str) -> Result<(), String> {
-        let shown = under(&self.shown, path);
+        let shown = under(&self.inside, path);
         self.files += 1;
         if self.files > FILES_MAX {
             return Err(format!("{} holds over {FILES_MAX} files", self.shown));

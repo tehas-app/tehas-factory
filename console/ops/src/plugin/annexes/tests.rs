@@ -972,3 +972,76 @@ fn a_fault_after_wide_characters_shows_in_the_annex_walk() {
     }
     assert!(got.is_empty(), "{got:#?}");
 }
+
+/// An annex name longer than the cut prints quoted and cut in every line
+/// of the update, as the package reader prints it: with no folder, with a
+/// vouched plugin the folder lacks, beside one that stands, and in the
+/// walk of its folder.
+#[test]
+fn a_long_annex_name_is_shown_cut_in_every_line() {
+    let long = "a".repeat(60);
+    let lines = |name: &str, deliver: bool, stray: &[&str]| {
+        let instance = TestDir::new(name);
+        fs::set_permissions(instance.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let panel = root(&long, "panel");
+        let (text, sha) = key(3);
+        if deliver {
+            push(&instance, &long, &text, &[("panel", &panel)]);
+        } else {
+            folder(&instance.join("annexes"));
+        }
+        for s in stray {
+            file(&at(&instance, &format!("{long}/{s}")), b"more\n");
+        }
+        vouch(
+            &instance,
+            &[Entry {
+                annex: &long,
+                key_sha256: sha,
+                plugins: vec![
+                    record("panel", &digest(&panel)),
+                    record("board", &digest(&panel)),
+                ],
+            }],
+        );
+        let d = delivered(&instance);
+        let mut out: Vec<String> = d
+            .plugins
+            .into_iter()
+            .filter_map(|p| p.standing.err())
+            .collect();
+        out.extend(d.lines);
+        out
+    };
+    let mut got = Vec::new();
+    for (what, said) in [
+        ("no folder", lines("annexes-long-name-none", false, &[])),
+        (
+            "a plugin the folder lacks",
+            lines("annexes-long-name-lacks", true, &[]),
+        ),
+        (
+            "a stray entry",
+            lines("annexes-long-name-stray", true, &["x"]),
+        ),
+        (
+            "a stray entry of a root",
+            lines("annexes-long-name-root", true, &["plugin/panel/x"]),
+        ),
+    ] {
+        if said.is_empty() {
+            got.push(format!("{what}: no line"));
+        }
+        for l in said {
+            let run = l
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            if run > 48 || !l.contains('…') {
+                got.push(format!("{what}: {l}"));
+            }
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}

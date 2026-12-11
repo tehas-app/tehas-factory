@@ -1455,7 +1455,9 @@ mod tests {
         let got = with(base, "dist/driver/open.js", b"const s = \"open;\n".to_vec());
         assert_eq!(
             refused(&m, &got),
-            [r#"dist/driver/open.js: could not be read as JavaScript: line 1: "Unterminated string""#]
+            [
+                r#"dist/driver/open.js: could not be read as JavaScript: line 1: "Unterminated string""#
+            ]
         );
     }
 
