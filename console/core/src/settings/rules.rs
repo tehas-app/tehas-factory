@@ -709,9 +709,15 @@ fn is_upstream(v: &str) -> bool {
 }
 
 /// A DNS name in lower case: 1 to 253 bytes, labels of 1 to 63 of a-z, 0-9
-/// and inner dashes. A last label of digits alone would make an IPv4
-/// address, so none is.
+/// and inner dashes. A last label of digits alone, or of `0x` and hex
+/// digits alone (none included), is a number to the URL standard's host
+/// parser and makes the host an IPv4 address, so neither is.
 fn is_host_name(s: &str) -> bool {
+    let number = |l: &str| {
+        all_digits(l)
+            || l.strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
     let label = |l: &str| {
         (1..=63).contains(&l.len())
             && l.bytes()
@@ -721,7 +727,7 @@ fn is_host_name(s: &str) -> bool {
     };
     (1..=253).contains(&s.len())
         && s.split('.').all(label)
-        && s.rsplit('.').next().is_some_and(|last| !all_digits(last))
+        && s.rsplit('.').next().is_some_and(|last| !number(last))
 }
 
 fn is_pins(v: &str) -> bool {
@@ -1005,6 +1011,7 @@ fn follow(v: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::upstream_tests::{EXAMPLES, PIN_A, UPSTREAM, UPSTREAM_SPKI};
 
     #[test]
     fn a_repository_is_owner_and_name_of_safe_characters() {
@@ -1405,168 +1412,6 @@ mod tests {
         );
     }
 
-    const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
-    const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
-    const PIN_A: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-
-    /// The examples of the upstream's two settings, the same rows as the
-    /// adapter host's list: each setting, a value, and whether its rule
-    /// takes it. The first rows are the host's list as it is; the rows
-    /// after it add the cases the shared table names.
-    const EXAMPLES: &[(&str, &str, bool)] = &[
-        (UPSTREAM, "https://upstream.test", true),
-        (UPSTREAM, "https://upstream.test:8443", true),
-        (UPSTREAM, "https://upstream.test:1", true),
-        (UPSTREAM, "https://upstream.test:65535", true),
-        (UPSTREAM, "https://upstream", true),
-        (UPSTREAM, "https://a-b.c-d.example", true),
-        // The host trims its environment's values; the load takes a line
-        // as it is, and nothing may follow the authority.
-        (UPSTREAM, " https://upstream.test ", false),
-        (UPSTREAM, "http://upstream.test", false),
-        (UPSTREAM, "HTTPS://upstream.test", false),
-        (UPSTREAM, "https://Upstream.test", false),
-        (UPSTREAM, "https://user@upstream.test", false),
-        (UPSTREAM, "https://user:pass@upstream.test", false),
-        (UPSTREAM, "https://upstream.test/", false),
-        (UPSTREAM, "https://upstream.test/v1", false),
-        (UPSTREAM, "https://upstream.test?q", false),
-        (UPSTREAM, "https://upstream.test#f", false),
-        (UPSTREAM, "https://[::1]", false),
-        (UPSTREAM, "https://[::1]:443", false),
-        (UPSTREAM, "https://192.0.2.4", false),
-        (UPSTREAM, "https://127.0.0.1:8443", false),
-        (UPSTREAM, "https://upstream.test:0", false),
-        (UPSTREAM, "https://upstream.test:65536", false),
-        (UPSTREAM, "https://upstream.test:+1", false),
-        (UPSTREAM, "https://upstream.test:0443", false),
-        (UPSTREAM, "https://upstream.test:", false),
-        (UPSTREAM, "https://upstream.test:443:1", false),
-        (UPSTREAM, "https://", false),
-        (UPSTREAM, "https://up stream.test", false),
-        (UPSTREAM, "https://upstream_test", false),
-        (UPSTREAM, "upstream.test", false),
-        (UPSTREAM_SPKI, PIN_A, true),
-        (
-            UPSTREAM_SPKI,
-            concat!(
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                " ",
-                "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-            ),
-            true,
-        ),
-        (UPSTREAM_SPKI, "", false),
-        (
-            UPSTREAM_SPKI,
-            concat!(
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                " ",
-                "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
-                " ",
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            ),
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF",
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeef",
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff0",
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            concat!(
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                "  ",
-                "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-            ),
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            concat!(
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                "\t",
-                "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-            ),
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            concat!(
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                " ",
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-            ),
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            concat!(
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                " "
-            ),
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            concat!(
-                " ",
-                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-            ),
-            false,
-        ),
-        (
-            UPSTREAM_SPKI,
-            "sha256/ABEiM0RVZneImaq7zN3u/wARIjNEVWZ3iJmqu8zd7v8=",
-            false,
-        ),
-        // The cases of the shared table the host's list does not hold.
-        (UPSTREAM, "direct", true),
-        (UPSTREAM, "", true),
-        (UPSTREAM, "https://gw", true),
-        (UPSTREAM, "https://gw.example.org", true),
-        (UPSTREAM, "https://gw.example.org:8443", true),
-        (UPSTREAM, "https://gw.example.org:1", true),
-        (UPSTREAM, "https://gw.example.org:65535", true),
-        (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org", true),
-        (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true),
-        (UPSTREAM, "http://gw", false),
-        (UPSTREAM, "https://GW.example.org", false),
-        (UPSTREAM, "https://gw.example.org/", false),
-        (UPSTREAM, "https://gw.example.org/v1", false),
-        (UPSTREAM, "https://u@gw.example.org", false),
-        (UPSTREAM, "https://gw.example.org?x", false),
-        (UPSTREAM, "https://gw.example.org#x", false),
-        // A private address, made of parts: scripts/check-generic.sh keeps
-        // its literal out of platform files.
-        (UPSTREAM, concat!("https://", "10.0", ".0.1"), false),
-        (UPSTREAM, "https://[::1]", false),
-        (UPSTREAM, "https://gw.example.org:0", false),
-        (UPSTREAM, "https://gw.example.org:65536", false),
-        (UPSTREAM, "https://gw.example.org:08443", false),
-        (UPSTREAM, "https://-gw.example.org", false),
-        (UPSTREAM, "https://gw-.example.org", false),
-        (UPSTREAM, "https://gw..example.org", false),
-        (UPSTREAM, "https://gw.123", false),
-        (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org", false),
-        (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false),
-        (UPSTREAM, "gw.example.org:8443", false),
-        (UPSTREAM, "https://gw.example.org ", false),
-        (UPSTREAM, "Direct", false),
-        (UPSTREAM_SPKI, "d6iRzK+9Y8kUY2zPp0a2rw==", false),
-    ];
-
     /// Every example through its setting's rule: taken or refused as the
     /// list says, and a refusal gives the rule's reason, which names the
     /// shape and never the value.
@@ -1584,8 +1429,8 @@ mod tests {
             }
             let why = if *name == UPSTREAM { url } else { pins };
             assert_eq!(got, Err(why.to_string()), "{name}={value:?}");
-            if value.trim().len() > 3 {
-                assert!(!why.contains(value.trim()), "{name}={value:?}");
+            if value.len() > 3 {
+                assert!(!why.contains(value), "{name}={value:?}");
             }
         }
     }

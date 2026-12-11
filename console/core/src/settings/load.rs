@@ -1782,6 +1782,43 @@ mod tests {
         }
     }
 
+    /// Every example of the upstream's settings through the load, beside
+    /// a well formed other half: taken where the rule takes it, and
+    /// otherwise refused by its rule, naming the setting and never the
+    /// value, in a release too.
+    #[test]
+    fn the_load_holds_every_example_of_the_upstream_settings() {
+        use crate::settings::upstream_tests::{EXAMPLES, UPSTREAM};
+        let url = "https://adapter.example.org";
+        for (name, value, taken) in EXAMPLES {
+            let line = format!("{name}={value}");
+            let other = if *name == UPSTREAM {
+                format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}")
+            } else {
+                format!("TEHAS_ADAPTER_UPSTREAM={url}")
+            };
+            let got = upstream_load(&[&line, &other]);
+            if *taken {
+                assert_eq!(got, Ok(()), "{line}");
+                continue;
+            }
+            let Err(why) = rules::check(name, value) else {
+                panic!("{line}: the rule takes it");
+            };
+            if value.is_empty() {
+                // An empty pin set is no pins: the pair rule's case.
+                assert!(got.is_err_and(|e| e.contains(" is not set: ")), "{line}");
+                continue;
+            }
+            let want = format!("{name} is not valid: {why} (see {FILE})");
+            assert_eq!(got, Err(want.clone()), "{line}");
+            assert_eq!(refused(&[&line]), want, "{line}");
+            if value.len() > 3 {
+                assert!(!want.contains(value), "{line}");
+            }
+        }
+    }
+
     /// `direct` loads in a release as unset and empty do: no building
     /// refusal, no pair rule, and the line stays as the instance gave it.
     #[test]
