@@ -28,6 +28,7 @@
 //! is said and never read. A folder caught half pushed fails its digests
 //! and stands none until an update finds it whole.
 
+use super::{quoted, under};
 use rustix::fs::{fstat, open, openat, Dir, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use std::collections::BTreeSet;
@@ -123,7 +124,10 @@ pub(super) fn read(
             Ok(Some((dir, _))) if present.contains(v.annex) => annex(dir, v, who),
             // An annex package with no plugins may come with no folder.
             _ if v.plugins.is_empty() => continue,
-            _ => Err(format!("it has no folder {FOLDER}/{}", named(v.annex))),
+            _ => Err(format!(
+                "it has no folder {FOLDER}/{}",
+                super::shown(v.annex, true)
+            )),
         };
         match read {
             Ok((package, files)) => stand(&mut out, blessing, v, &package, &files),
@@ -131,7 +135,7 @@ pub(super) fn read(
                 out.lines.push(format!(
                     "plugins: the annex {} is refused, so none of its plugins stands \
                      embedded: {why}",
-                    named(v.annex)
+                    super::shown(v.annex, true)
                 ));
                 for (name, commit) in &v.plugins {
                     out.plugins
@@ -171,7 +175,7 @@ fn stand(
                 package_sha256: of(INDEX),
             }
         });
-        let annex = named(v.annex);
+        let annex = super::shown(v.annex, true);
         out.lines.push(match &standing {
             Ok(_) => format!("plugin {name} of the annex {annex}: stands embedded"),
             Err(why) => format!("plugin {name} of the annex {annex}: stands none: {why}"),
@@ -406,100 +410,11 @@ fn entries(dir: &OwnedFd, shown: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The most characters a name read from the folder prints as between its
-/// quotes, its escapes and the mark of a cut counted: the package reader's
-/// bound in tehas-core.
-const SHOWN_MAX: usize = 48;
-
-/// A name read from the folder as a reason shows it, by the rule the
-/// package reader shows the text it copies with: quoted, every character
-/// that does not print escaped, the zero width space and joiners
-/// [`hidden`] lets through among them, and cut so that at most
-/// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut. A
-/// name on disk is up to 255 bytes.
-fn quoted(text: &str) -> String {
-    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
-    format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
-}
-
-/// A vouched annex's name as a reason shows it, as the package reader
-/// shows a checked name: bare while it fits the cut, else quoted and cut.
-fn named(annex: &str) -> String {
-    if annex.chars().count() <= SHOWN_MAX {
-        annex.to_string()
-    } else {
-        quoted(annex)
-    }
-}
-
-/// `path` read from the folder, under the fixed `prefix` of the reader's
-/// own words, as a reason shows it: quoted whole, the prefix as it is and
-/// the path by the rule of [`quoted`], but cut to keep its end, where the
-/// entry at fault is, with the `…` at its start. A path is up to 16
-/// folders deep.
-fn under(prefix: &str, path: &str) -> String {
-    let (mut pieces, over) = fit(path.chars().rev(), SHOWN_MAX);
-    pieces.reverse();
-    format!(
-        "\"{prefix}/{}{}\"",
-        if over { "…" } else { "" },
-        pieces.concat()
-    )
-}
-
-/// The printed form of each of `chars` while they fit in `room`, and
-/// whether any is left out; when one is, they fit in `room - 1`, which
-/// leaves a place for the mark.
-fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
-    let mut pieces = Vec::new();
-    let mut n = 0;
-    for c in chars {
-        let p = printed(c);
-        n += p.chars().count();
-        pieces.push(p);
-        if n > room {
-            while n >= room {
-                n -= pieces.pop().map_or(0, |p| p.chars().count());
-            }
-            return (pieces, true);
-        }
-    }
-    (pieces, false)
-}
-
-/// One character as a reason prints it: escaped when it does not print,
-/// else as it is.
-fn printed(c: char) -> String {
-    if !c.is_ascii() && (hidden(c) || blank(c)) {
-        c.escape_unicode().to_string()
-    } else {
-        c.escape_debug().to_string()
-    }
-}
-
-/// A character std may take for printable that prints blank: a space
-/// other than U+0020, the zero width space and joiners, the Hangul
-/// fillers, the Mongolian vowel separator and the braille blank.
-fn blank(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{200b}'
-                ..='\u{200d}'
-                    | '\u{115f}'
-                    | '\u{1160}'
-                    | '\u{3164}'
-                    | '\u{ffa0}'
-                    | '\u{180e}'
-                    | '\u{2800}'
-        )
-}
-
 /// One vouched annex's folder read, its package read under the tag's
 /// release, and the files it was read from; Err the first reason it is
 /// refused.
 fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, Files), String> {
-    let shown = format!("{FOLDER}/{}", named(v.annex));
+    let shown = format!("{FOLDER}/{}", super::shown(v.annex, true));
     let dir = match folder(top, v.annex, &shown, who) {
         Ok(d) => d,
         Err(Fault::Absent) => return Err(format!("it has no folder {shown}")),
@@ -525,7 +440,10 @@ fn annex(top: &OwnedFd, v: &VouchedAnnex, who: Account) -> Result<(Package, File
         who,
         shown: format!("{shown}/{PLUGINS}"),
         // Inside the quotes of a path the name needs none of its own.
-        inside: format!("{FOLDER}/{}/{PLUGINS}", named(v.annex).trim_matches('"')),
+        inside: format!(
+            "{FOLDER}/{}/{PLUGINS}",
+            super::shown(v.annex, true).trim_matches('"')
+        ),
         files: 0,
         folders: 0,
         bytes: 0,

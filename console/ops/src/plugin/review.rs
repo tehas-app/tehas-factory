@@ -344,10 +344,10 @@ fn write_dist(base: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
                 .recursive(true)
                 .mode(0o700)
                 .create(parent)
-                .map_err(|e| format!("{}: {e}", parent.display()))?;
+                .map_err(|e| format!("{}: {e}", super::quoted(path)))?;
         }
         tehas_core::file::write_atomic(&to, bytes, 0o600, &tehas_core::file::Temp::Unique)
-            .map_err(|e| format!("{path}: {e}"))?;
+            .map_err(|e| format!("{}: {e}", super::quoted(path)))?;
     }
     Ok(())
 }
@@ -1114,6 +1114,6 @@ mod tests {
             vetted: None,
         };
         let why = review(&mut x, &g, &pin(C), C).unwrap_err();
-        assert_eq!(why, format!("the fetch of {C} failed: offline"));
+        assert_eq!(why, format!("the fetch of {C} failed: \"offline\""));
     }
 }
