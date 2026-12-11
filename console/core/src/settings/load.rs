@@ -1911,6 +1911,58 @@ mod tests {
         assert_eq!(upstream_load(&[]), Ok(()));
     }
 
+    /// A named upstream needs its pins, its client certificate and that
+    /// certificate's key; the certificate and the key each need the other,
+    /// with no upstream too.
+    #[test]
+    fn an_upstream_needs_its_certificate_and_its_key_and_the_two_go_together() {
+        let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org";
+        let pins = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
+        let pins = pins.as_str();
+        let cert = "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt";
+        let key = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key";
+        let named = |missing: &str, give: &str| {
+            Err(format!("TEHAS_ADAPTER_UPSTREAM names an upstream and {missing} is not set: give {give} (see {FILE})"))
+        };
+        let crt =
+            "the absolute path of the client certificate the adapter host presents to the upstream";
+        let crt_key = "the absolute path of that certificate's key";
+        assert_eq!(
+            upstream_load(&[url, pins]),
+            named("TEHAS_ADAPTER_UPSTREAM_CERT", crt)
+        );
+        assert_eq!(
+            upstream_load(&[url, pins, cert]),
+            named("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", crt_key)
+        );
+        assert_eq!(
+            upstream_load(&[url, pins, key]),
+            named("TEHAS_ADAPTER_UPSTREAM_CERT", crt)
+        );
+        let alone = |set: &str, unset: &str| {
+            Err(format!(
+                "{set} is set and {unset} is not set: give both or neither (see {FILE})"
+            ))
+        };
+        assert_eq!(
+            upstream_load(&[cert]),
+            alone(
+                "TEHAS_ADAPTER_UPSTREAM_CERT",
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY"
+            )
+        );
+        assert_eq!(
+            upstream_load(&[key]),
+            alone(
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+                "TEHAS_ADAPTER_UPSTREAM_CERT"
+            )
+        );
+        let direct = "TEHAS_ADAPTER_UPSTREAM=direct";
+        assert_eq!(upstream_load(&[direct, cert, key]), Ok(()));
+        assert_eq!(upstream_load(&[url, pins, cert, key]), Ok(()));
+    }
+
     /// What a release says first: a malformed value by its shape, then an
     /// upstream named without its pins.
     #[test]
