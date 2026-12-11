@@ -324,6 +324,7 @@ fn writer(
     before: i64,
     retry: &RetryPolicy,
     events: tehas_ports::events::Dispatcher,
+    gh_on_host: bool,
 ) -> Writer {
     // run_poll refused a bound that does not read before it built this.
     let plan = plan_bounds_of_env().unwrap_or(PLAN_DEFAULTS);
@@ -337,16 +338,21 @@ fn writer(
     let analytics = libexec.join("analytics");
     let analytics = (env("TEHAS_ANALYTICS") == "on" && analytics.is_file())
         .then(|| analytics.to_string_lossy().into_owned());
+    let calls = Calls::for_poll(
+        secs("tehas_store_bound", 20),
+        libexec.join("store").to_string_lossy().into_owned(),
+        retry,
+    );
     Writer {
         repo: settings.repo.clone(),
         home: home.to_path_buf(),
         gh: "gh".into(),
         docker: "docker".into(),
-        calls: Calls::for_poll(
-            secs("tehas_store_bound", 20),
-            libexec.join("store").to_string_lossy().into_owned(),
-            retry,
-        ),
+        calls: if gh_on_host {
+            calls
+        } else {
+            calls.without_gh()
+        },
         poll_at,
         // The poll asked for its row, and said nothing of it: both are the
         // state of one poll, made here and not by its parts.
@@ -572,8 +578,9 @@ impl End<'_> {
 /// memory for the rest of it. One `Arc` and one `Mutex` of its own, as the
 /// poll's two sets of calls - its reads and its writes - are two `Calls` and
 /// both ask this for the token before they start one.
+/// None where the poll has no gh side: it then asks for no token at all.
 #[derive(Default)]
-struct PollToken(Arc<Mutex<Option<String>>>);
+struct PollToken(Option<Arc<Mutex<Option<String>>>>);
 
 /// How long the poll waits for its one run of the token program, as its other
 /// gh calls wait for their bound.
@@ -587,14 +594,15 @@ impl PollToken {
     /// they did before and each pays for a token of its own. The token is held
     /// here and nowhere else: never logged, never written, never recorded.
     fn get(&self, home: &Path) -> Option<String> {
+        let kept = self.0.as_ref()?;
         {
-            let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let held = kept.lock().unwrap_or_else(|e| e.into_inner());
             if held.is_some() {
                 return held.clone();
             }
         }
         let token = read_gh_token(home, TOKEN_BOUND);
-        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = kept.lock().unwrap_or_else(|e| e.into_inner());
         // Another call of the poll asked while this one ran: its token is the
         // poll's, and no second one is kept.
         if held.is_none() {
@@ -739,7 +747,7 @@ pub fn run_poll(
     let retry = RetryPolicy::default();
     // The token is taken before anything reads the bot: a first mint writes
     // state/github/login, and this poll acts as that login.
-    let token = PollToken::default();
+    let token = PollToken(wiring.gh_on_host.then(Default::default));
     let first_token = token.get(home);
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
@@ -751,6 +759,7 @@ pub fn run_poll(
         tehas_core::time::now(),
         &retry,
         events,
+        wiring.gh_on_host,
     );
     w.assignee = match wiring.assignee {
         Some(Ok(id)) => Some(id),
@@ -891,13 +900,19 @@ fn body(
         refresh_status(w);
     }
     let now = w.before;
+    let calls = Calls::for_poll(
+        secs("tehas_store_bound", 20),
+        home.join("libexec/store").to_string_lossy().into_owned(),
+        retry,
+    );
     let mut src = Sources {
         home,
-        calls: Calls::for_poll(
-            secs("tehas_store_bound", 20),
-            home.join("libexec/store").to_string_lossy().into_owned(),
-            retry,
-        ),
+        // The reads have a gh side where the writes have one.
+        calls: if w.calls.gh.is_some() {
+            calls
+        } else {
+            calls.without_gh()
+        },
         systemctl: "systemctl".into(),
         now,
         models: crate::read::models::Models::read(),
@@ -1873,6 +1888,7 @@ mod tests {
             mark_name: |_| String::new(),
             marker_text: |_| String::new(),
             assignee: None,
+            gh_on_host: true,
         }
     }
 

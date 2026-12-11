@@ -1,0 +1,116 @@
+//! A whole poll on the adapter branch: the operator's site served from the
+//! ports' fake over the dispatcher's own caller socket, and no gh to run.
+//! The gh first on the PATH is the harness's denied one, which records each
+//! run and fails, and the App's token program records what it is asked.
+
+mod common;
+
+use common::{has, lacks, Run, World};
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
+
+/// The name the fake's project has, which no case can change.
+const PROJECT: &str = "fake/project";
+
+/// One poll of `site` with `repo` as the setting, on the adapter branch.
+/// The served site lives as long as the poll runs.
+fn poll(site: Arc<dyn tehas_ports::Site>, repo: &str) -> (World, Run) {
+    let w = World::new("adapter-reads");
+    // No stub gh: the denied one is the first on the PATH.
+    std::fs::remove_file(w.t().join("bin/gh")).unwrap();
+    w.home_file("libexec/tehas-adapter", "");
+    let token = w.home.join("bin/tehasbot");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    tehas_core::testing::write_exe(
+        &token,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+    )
+    .unwrap();
+    let served = Served::temp(site).expect("the sockets bind");
+    let (sock, dir) = served.env();
+    w.env(sock, &dir.to_string_lossy());
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    // The checkout is a clone of the setting, whatever the site names.
+    let origin = std::process::Command::new("git")
+        .arg("-C")
+        .arg(w.checkout())
+        .args(["remote", "set-url", "origin"])
+        .arg(format!("https://example.test/{repo}.git"))
+        .status()
+        .unwrap();
+    assert!(origin.success());
+    w.slots(
+        1,
+        &[
+            &format!("TEHAS_REPO={repo}"),
+            &format!("TEHAS_WORK_REPO={}", w.checkout().display()),
+        ],
+    );
+    let r = w.poll();
+    drop(served);
+    (w, r)
+}
+
+fn fake() -> Arc<dyn tehas_ports::Site> {
+    Arc::new(FakeSite::new(&tehas_ports::fake::World::new()))
+}
+
+/// What the denied programs were asked, one run a line.
+fn denied(w: &World) -> String {
+    std::fs::read_to_string(w.t().join("denied")).unwrap_or_default()
+}
+
+/// (a) and (b): a whole poll runs no gh and asks for no App token.
+#[test]
+fn a_poll_on_the_adapter_branch_runs_no_gh_and_asks_no_token() {
+    let (w, r) = poll(fake(), PROJECT);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(
+        !denied(&w).lines().any(|l| l.starts_with("gh ")),
+        "gh was run: {}\n{}",
+        denied(&w),
+        r.out
+    );
+    lacks(&w.calls("tehasbot"), "github-token");
+    lacks(&r.out, "the name of the repository could not be read");
+}
+
+/// (c): a name the code host cannot give stops the poll with the line of an
+/// unreadable name.
+#[test]
+fn a_facts_read_that_fails_stops_the_poll_on_an_unreadable_name() {
+    let site = Faulty::new(FakeSite::new(&tehas_ports::fake::World::new()))
+        .on(Op::CodeHost(CodeHostOp::Facts), Fault::Unreachable);
+    let (w, r) = poll(Arc::new(site), PROJECT);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "ERROR: the name of the repository could not be read",
+    );
+    assert_eq!(w.started(), "");
+    assert!(!denied(&w).lines().any(|l| l.starts_with("gh ")));
+}
+
+/// (d): a name that differs only in case is the same repository.
+#[test]
+fn a_name_that_differs_in_case_passes() {
+    let (w, r) = poll(fake(), "Fake/Project");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "is now");
+    assert!(!denied(&w).lines().any(|l| l.starts_with("gh ")));
+}
+
+/// (e): a repository the code host names otherwise was renamed.
+#[test]
+fn a_renamed_repository_stops_the_poll_with_the_rename_line() {
+    let (w, r) = poll(fake(), "acme/widget");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "ERROR: acme/widget is now fake/project on GitHub: set TEHAS_REPO in ",
+    );
+    assert_eq!(w.started(), "");
+    assert!(!denied(&w).lines().any(|l| l.starts_with("gh ")));
+}

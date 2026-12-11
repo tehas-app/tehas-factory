@@ -163,6 +163,7 @@ fn main() {
             mark_name,
             marker_text,
             assignee: assignee(&PathBuf::from(&home), &settings.repo),
+            gh_on_host: OPERATOR.get().is_none(),
         },
     ));
 }

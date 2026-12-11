@@ -143,6 +143,11 @@ pub struct Wiring {
     /// why when it could not be resolved, and the claim then goes without
     /// an assignee.
     pub assignee: Option<Result<tehas_ports::AccountId, String>>,
+    /// Whether the poll runs gh and the App's token program on this host:
+    /// the built-in site. False where the site is the operator's: the poll
+    /// then reads the repository's name through the code host, runs no gh
+    /// and asks for no token.
+    pub gh_on_host: bool,
 }
 
 /// The wiring's word for a label as a mark, read through the map the host

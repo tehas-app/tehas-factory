@@ -66,6 +66,28 @@ pub struct Sources<'a> {
     pub faults: Vec<&'static str>,
 }
 
+/// The repository's current name, None when it cannot be read. Where the
+/// poll has a gh side it is full_name of GitHub's REST answer; where the
+/// site is the operator's it is the code host's name of the project.
+fn repo_name(
+    calls: &mut Calls,
+    code_host: Option<&mut (dyn tehas_ports::CodeHost + 'static)>,
+    repo: &str,
+) -> Option<String> {
+    if calls.gh.is_none() {
+        let facts = code_host?.facts().ok()?;
+        return Some(facts.name.as_str().to_string());
+    }
+    calls
+        .gh(&["api", &format!("repos/{repo}")])
+        .ok()
+        .and_then(|v| {
+            v.get("full_name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+}
+
 /// The facts a decision names in needs that are read only when it asks:
 /// the sandbox image's and the model's answers to images, and whether the
 /// image takes --continue-pr. Returns whether any was read.
@@ -340,18 +362,15 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         work,
         marks,
     } = queue(src, c)?;
-    let calls = &mut src.calls;
     // The board answers by a repository's id, which a rename leaves
-    // standing, so the poll asks GitHub's REST API for the repository's
-    // name, full_name, and checks it against the setting.
-    s["repo"] = json!(calls
-        .gh(&["api", &format!("repos/{}", c.repo)])
-        .ok()
-        .and_then(|v| {
-            v.get("full_name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        }));
+    // standing, so the poll reads the repository's name and checks it
+    // against the setting.
+    s["repo"] = json!(repo_name(
+        &mut src.calls,
+        src.code_host.as_deref_mut(),
+        &c.repo
+    ));
+    let calls = &mut src.calls;
     if let Some(labels) = q.labels.take() {
         s["tehas_labels"] = labels;
     }
@@ -2193,7 +2212,7 @@ esac"#,
                 home: Some(dir.to_string_lossy().into_owned()),
                 bound: Duration::from_secs(10),
                 store_bound: Duration::from_secs(10),
-                gh: dir.join("bin").join("gh").to_string_lossy().into_owned(),
+                gh: Some(dir.join("bin").join("gh").to_string_lossy().into_owned()),
                 store: dir.join("bin").join("store").to_string_lossy().into_owned(),
                 gh_count: 0,
                 gh_token: None,

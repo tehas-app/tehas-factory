@@ -416,7 +416,7 @@ pub(super) fn world() -> World {
             home: None,
             bound: Duration::from_secs(10),
             store_bound: Duration::from_secs(10),
-            gh: s("gh"),
+            gh: Some(s("gh")),
             store: s("store"),
             gh_count: 0,
             gh_token: None,
