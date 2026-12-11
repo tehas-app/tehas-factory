@@ -1127,7 +1127,7 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         self.0.ask(
             &entry,
             Box::new(|g, s, h| g.identity().call_me(s, h)),
-            |a| Ok(from::account(a)),
+            from::account,
         )
     }
 
@@ -1147,7 +1147,7 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         self.0.ask(
             &entry,
             Box::new(move |g, s, h| g.identity().call_account(s, h, &who)),
-            |a| Ok(from::account(a)),
+            from::account,
         )
     }
 
@@ -1160,7 +1160,7 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         self.0.ask(
             &entry,
             Box::new(move |g, s, h| g.identity().call_account_by_login(s, h, &login)),
-            |a| Ok(from::account(a)),
+            from::account,
         )
     }
 

@@ -1217,10 +1217,32 @@ pub mod from {
         }
     }
 
-    pub fn account(a: w::Account) -> p::Account {
+    std::thread_local! {
+        /// The factory's own account id of the handle whose answer is read
+        /// on this thread, set by `bot` for that read alone.
+        static BOT: std::cell::Cell<Option<NonZeroU64>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The bot id `account` reads, set on this thread until the scope
+    /// drops; the one before comes back then.
+    pub struct BotScope(Option<NonZeroU64>);
+
+    /// Read the answers of this thread with `id` as the factory's own
+    /// account until the scope drops. None makes no account ours.
+    pub fn bot(id: Option<NonZeroU64>) -> BotScope {
+        BotScope(BOT.with(|b| b.replace(id)))
+    }
+
+    impl Drop for BotScope {
+        fn drop(&mut self) {
+            BOT.with(|b| b.set(self.0));
+        }
+    }
+
+    pub fn account(a: w::Account) -> p::Got<p::Account> {
         let mut out = p::Account::new(realm(a.realm), p::Login::new(a.login), account_kind(a.kind));
         out.id = a.id.map(p::AccountId::new);
-        out
+        Ok(out)
     }
 
     pub fn standing(s: w::Standing) -> p::Standing {
@@ -1449,7 +1471,7 @@ pub mod from {
             web_link(v.link)?,
         );
         out.title = v.title;
-        out.author = v.author.map(account);
+        out.author = v.author.map(account).transpose()?;
         out.author_relation = v.author_relation.map(relation).transpose()?;
         out.from_fork = v.from_fork;
         out.draft = v.draft;
@@ -1468,13 +1490,13 @@ pub mod from {
         out.size = v.size.map(size).transpose()?;
         out.body = v.body;
         out.edited = v.edited.map(p::At::new);
-        out.editor = v.editor.map(account);
+        out.editor = v.editor.map(account).transpose()?;
         Ok(out)
     }
 
     pub fn change_event(v: w::ChangeEvent) -> p::Got<p::ChangeEvent> {
         let mut out = p::ChangeEvent::new(change_happened(v.what)?, p::At::new(v.at));
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.committed = v.committed.map(p::At::new);
         Ok(out)
     }
@@ -1525,7 +1547,7 @@ pub mod from {
     pub fn change_review(v: w::ChangeReview) -> p::Got<p::ChangeReview> {
         let mut out =
             p::ChangeReview::new(decimal(&v.id)?, p::At::new(v.at), v.body, web_link(v.link)?);
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         Ok(out)
     }
 
@@ -1534,7 +1556,7 @@ pub mod from {
             w::ChangeState::Open => p::ChangeState::Open,
             w::ChangeState::Merged(r) => p::ChangeState::Merged {
                 at: p::At::new(r.at),
-                by: r.by.map(account),
+                by: r.by.map(account).transpose()?,
                 commit: r
                     .commit
                     .map(|x| -> p::Got<_> { p::CommitId::new(x).map_err(|_| MALFORMED) })
@@ -1631,7 +1653,7 @@ pub mod from {
                 merged: r.merged,
             },
             w::Closer::Commit(a) => p::Closer::Commit(p::CommitId::new(a).map_err(|_| MALFORMED)?),
-            w::Closer::Account(a) => p::Closer::Account(account(a)),
+            w::Closer::Account(a) => p::Closer::Account(account(a)?),
             w::Closer::ChangeElsewhere(r) => p::Closer::change_elsewhere(
                 p::ProjectName::new(r.project),
                 p::ItemName::new(r.item),
@@ -1648,8 +1670,8 @@ pub mod from {
             p::Revision::new(v.revision),
             web_link(v.link)?,
         );
-        out.author = v.author.map(account);
-        out.editor = v.editor.map(account);
+        out.author = v.author.map(account).transpose()?;
+        out.editor = v.editor.map(account).transpose()?;
         out.edited = v.edited.map(p::At::new);
         out.body = v.body;
         out.markers = v
@@ -1692,7 +1714,7 @@ pub mod from {
 
     pub fn edit(v: w::Edit) -> p::Got<p::Edit> {
         let mut out = p::Edit::new(p::At::new(v.at));
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.after = v.after;
         out.markers = v
             .markers
@@ -1764,8 +1786,8 @@ pub mod from {
             w::Happened::Priority(a) => p::Happened::Priority(priority(a)?),
             w::Happened::BlockerAdded(a) => p::Happened::BlockerAdded(ref_item(a)?),
             w::Happened::BlockerRemoved(a) => p::Happened::BlockerRemoved(ref_item(a)?),
-            w::Happened::Assigned(a) => p::Happened::Assigned(account(a)),
-            w::Happened::Unassigned(a) => p::Happened::Unassigned(account(a)),
+            w::Happened::Assigned(a) => p::Happened::Assigned(account(a)?),
+            w::Happened::Unassigned(a) => p::Happened::Unassigned(account(a)?),
             w::Happened::Targeted(a) => p::Happened::Targeted(a.map(p::TargetId::new)),
             w::Happened::Retitled(r) => p::Happened::Retitled {
                 from: r.from,
@@ -2111,7 +2133,7 @@ pub mod from {
 
     pub fn review(v: w::Review) -> p::Got<p::Review> {
         let mut out = p::Review::new(verdict(v.verdict)?, p::At::new(v.at));
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.notes = v
             .notes
             .into_iter()
@@ -2123,7 +2145,7 @@ pub mod from {
     pub fn review_comment(v: w::ReviewComment) -> p::Got<p::ReviewComment> {
         let mut out =
             p::ReviewComment::new(decimal(&v.id)?, p::At::new(v.at), v.body, web_link(v.link)?);
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.edited = v.edited.map(p::At::new);
         out.path = v
             .path
@@ -2135,7 +2157,7 @@ pub mod from {
 
     pub fn review_note(v: w::ReviewNote) -> p::Got<p::ReviewNote> {
         let mut out = p::ReviewNote::default();
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.path = v
             .path
             .map(|x| -> p::Got<_> { p::RepoPath::new(x).map_err(|_| MALFORMED) })
@@ -2207,7 +2229,7 @@ pub mod from {
             .into_iter()
             .map(blocker)
             .collect::<p::Got<Vec<_>>>()?;
-        out.assignees = v.assignees.into_iter().map(account).collect();
+        out.assignees = list(v.assignees, account)?;
         out.markers = v
             .markers
             .into_iter()
@@ -2270,7 +2292,7 @@ pub mod from {
             .map(mark_held)
             .collect::<p::Got<Vec<_>>>()?;
         out.target = v.target.map(target_name).transpose()?;
-        out.author = v.author.map(account);
+        out.author = v.author.map(account).transpose()?;
         out.parent = v.parent.map(ref_ticket_key).transpose()?;
         // A stable id that breaks the rule, or a url that is no web link,
         // is an answer that cannot be read.
@@ -2295,7 +2317,7 @@ pub mod from {
 
     pub fn ticket_event(v: w::TicketEvent) -> p::Got<p::TicketEvent> {
         let mut out = p::TicketEvent::new(happened(v.what)?);
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.at = v.at.map(p::At::new);
         out.mark_id = v.mark_id.map(p::MarkId::new);
         out.event_id = v.event_id.map(p::EventId::new);
@@ -2468,9 +2490,9 @@ mod tests {
             p::AccountKind::Unknown,
         ] {
             let mut a = p::Account::new(p::Realm::Issues, p::Login::new("a"), k);
-            assert_eq!(from::account(to::account(&a)), a);
+            assert_eq!(from::account(to::account(&a)), Ok(a.clone()));
             a.id = Some(p::AccountId::new("1"));
-            assert_eq!(from::account(to::account(&a)), a);
+            assert_eq!(from::account(to::account(&a)), Ok(a));
         }
         for s in [
             p::Standing::None,
