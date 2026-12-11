@@ -80,9 +80,14 @@ impl Tree {
 
     /// A pack of v9.9.9 into out/, with the stub console and `more`.
     fn pack(&self, more: &[&str]) -> Result<Packed, Fail> {
+        self.pack_with_tag("v9.9.9", more)
+    }
+
+    /// A pack of `tag` into out/, with the stub console and `more`.
+    fn pack_with_tag(&self, tag: &str, more: &[&str]) -> Result<Packed, Fail> {
         let out = self.path("out").display().to_string();
         let console = self.path("console").display().to_string();
-        let mut v = vec!["v9.9.9", out.as_str(), "--console", console.as_str()];
+        let mut v = vec![tag, out.as_str(), "--console", console.as_str()];
         v.extend(more);
         pack(&run_args(&v), Some(&self.root()), self.dir.path())
     }
@@ -1039,6 +1044,11 @@ impl Tree {
 
     /// A pack with the front, the engine and its WIT, and `more`.
     fn pack_engine(&self, more: &[&str]) -> Result<Packed, Fail> {
+        self.pack_engine_tag("v9.9.9", more)
+    }
+
+    /// A pack of `tag` with the front, the engine and its WIT, and `more`.
+    fn pack_engine_tag(&self, tag: &str, more: &[&str]) -> Result<Packed, Fail> {
         let front = self.path("tehas-front").display().to_string();
         let engine = self.path("engine.wasm").display().to_string();
         let wit = self.path("engine.wasm.wit").display().to_string();
@@ -1051,7 +1061,7 @@ impl Tree {
             wit.as_str(),
         ];
         v.extend(more);
-        self.pack(&v)
+        self.pack_with_tag(tag, &v)
     }
 
     /// `tar -tvzf`: each member's line.
@@ -1219,6 +1229,181 @@ fn the_tarball_holds_only_files_and_directories_under_one_top() {
         assert!(!name.split('/').any(|part| part == ".."), "{line}");
     }
     assert_eq!(t.unpacked(&p.tarball, "VERSION"), "v9.9.9\n");
+}
+
+/// The raw 512 byte headers of a tarball: gzip taken off with the command,
+/// the headers walked here. A strict reader reads these bytes, so the law
+/// reads them too.
+fn raw_headers(tarball: &str) -> Vec<[u8; 512]> {
+    let out = Command::new("gzip")
+        .args(["-dc", tarball])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "gzip -dc {tarball}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bytes = out.stdout;
+    let mut headers = Vec::new();
+    let mut off = 0;
+    while off + 512 <= bytes.len() {
+        let h: [u8; 512] = bytes[off..off + 512].try_into().unwrap();
+        if h.iter().all(|b| *b == 0) {
+            break;
+        }
+        headers.push(h);
+        let field = &h[124..236];
+        let end = field
+            .iter()
+            .position(|b| *b == b' ' || *b == 0)
+            .unwrap_or(field.len());
+        let digits = std::str::from_utf8(&field[..end]).unwrap_or("").trim();
+        let size = u64::from_str_radix(digits, 8).unwrap_or(0) as usize;
+        off += 512 + size.div_ceil(512) * 512;
+    }
+    headers
+}
+
+/// The member name of a header: the name field up to its first NUL.
+fn member_name(h: &[u8; 512]) -> String {
+    let field = &h[..100];
+    let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+/// The plain words every refusal here says: who reads the tarball and what
+/// it refuses.
+const NAME_FIELD_WHY: &str =
+    "a reader in another repository refuses a name that does not fit the tar header's name field";
+
+#[test]
+fn every_tarball_member_fits_the_tar_name_field() {
+    // A strict reader in another repository takes the members of a release
+    // tarball as regular files and directories alone, and reads each member
+    // name whole from the 100 byte name field: no ustar prefix, no pax or
+    // GNU long name header. The longest tag form allowed for is
+    // v2.10.10-beta.10, whose top directory tehas-v2.10.10-beta.10/ is 23
+    // bytes, so every path inside it, a directory with its trailing slash,
+    // is at most 77 bytes.
+    let t = Tree::with_engine();
+    let p = t
+        .pack_engine_tag("v2.10.10-beta.10", &["--commit", COMMIT])
+        .unwrap();
+    let top = "tehas-v2.10.10-beta.10/";
+    let headers = raw_headers(&p.tarball);
+    assert!(headers.len() > 10, "only {} headers read", headers.len());
+    for h in &headers {
+        let name = member_name(h);
+        let typeflag = h[156];
+        assert!(
+            matches!(typeflag, b'0' | 0 | b'5'),
+            "member {name} has typeflag {:?}: the strict reader takes regular files and directories alone",
+            typeflag as char
+        );
+        assert!(
+            h[345..500].iter().all(|b| *b == 0),
+            "member {name} splits its name into the ustar prefix field: {NAME_FIELD_WHY}"
+        );
+        assert!(
+            name.len() <= 100,
+            "member {name} is {} bytes: {NAME_FIELD_WHY}",
+            name.len()
+        );
+        let rest = name
+            .strip_prefix(top)
+            .unwrap_or_else(|| panic!("member {name} is outside {top}"));
+        let inner = if typeflag == b'5' && !rest.ends_with('/') {
+            format!("{rest}/")
+        } else {
+            rest.to_string()
+        };
+        assert!(
+            inner.len() <= 77,
+            "member {name} is {} bytes inside {top}: {NAME_FIELD_WHY}",
+            inner.len()
+        );
+    }
+    let out = Command::new("tar")
+        .args(["-xzOf", &p.tarball, "tehas-v2.10.10-beta.10/VERSION"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "v2.10.10-beta.10\n");
+}
+
+/// The paths the pack writes itself into the tarball, from the names pack.rs
+/// holds rather than copies of them. The engine and its WIT are named
+/// through super:: because this module's engine fixtures shadow the names.
+fn pack_written() -> Vec<String> {
+    let mut v = vec![
+        "VERSION".to_string(),
+        "COMMIT".to_string(),
+        "libexec/console".to_string(),
+        format!("libexec/{}", super::FRONT),
+        format!("libexec/{}", super::ENGINE),
+        format!("libexec/{}", super::ENGINE_WIT),
+        format!("libexec/{}", tehas_core::features::ADAPTER_COMPONENT),
+    ];
+    v.extend(PROGRAMS.iter().map(|(_, dest)| format!("libexec/{dest}")));
+    v
+}
+
+/// The paths under `rel` of the checkout, a directory with its trailing
+/// slash, each entry judged where it stands.
+fn walked(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let m = fs::symlink_metadata(root.join(rel))
+        .unwrap_or_else(|e| panic!("{rel} is missing from the checkout: {e}"));
+    if m.file_type().is_symlink() {
+        panic!(
+            "{rel} is a symbolic link: the strict reader takes regular files and directories alone"
+        );
+    }
+    if m.is_dir() {
+        out.push(format!("{rel}/"));
+        for e in fs::read_dir(root.join(rel)).unwrap() {
+            let name = e.unwrap().file_name();
+            walked(root, &format!("{rel}/{}", name.to_string_lossy()), out);
+        }
+    } else {
+        assert!(
+            m.is_file(),
+            "{rel} is neither a regular file nor a directory"
+        );
+        out.push(rel.to_string());
+    }
+}
+
+#[test]
+fn every_checkout_path_the_release_ships_fits_the_tar_name_field() {
+    // The same law read off the checkout, before a build: what
+    // lib/release.list names and what the pack writes by name must each
+    // fit the name field under the longest allowed top directory,
+    // tehas-v2.10.10-beta.10/ at 23 bytes, so 77 bytes inside it.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = fs::read_to_string(repo.join("lib/release.list")).unwrap();
+    let mut paths: Vec<String> = release_list(&list, "plain");
+    for section in ["dirs", "extra"] {
+        for e in release_list(&list, section) {
+            walked(&repo, &e, &mut paths);
+        }
+    }
+    paths.extend(pack_written());
+    for p in &paths {
+        assert!(
+            p.len() <= 77,
+            "released path {p} is {} bytes inside the top directory: {NAME_FIELD_WHY}",
+            p.len()
+        );
+        if let Ok(m) = fs::symlink_metadata(repo.join(p)) {
+            if m.file_type().is_symlink() {
+                panic!("{p} is a symbolic link: the strict reader takes regular files and directories alone");
+            }
+            assert!(
+                m.is_file() || m.is_dir(),
+                "{p} is neither a regular file nor a directory"
+            );
+        }
+    }
 }
 
 // The release workflow: the engine it carries, what it packs and the one file
