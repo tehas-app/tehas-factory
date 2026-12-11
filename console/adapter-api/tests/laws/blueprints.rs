@@ -1189,3 +1189,23 @@ fn edit_comment_of_another_id_or_a_person_with_the_bot_id_is_forbidden() {
         assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
     }
 }
+
+/// A wrong pin refuses the edit as it refuses every write, before the
+/// author is read.
+#[test]
+fn edit_comment_under_a_wrong_pin_reads_no_author() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let pin = Some(ProjectId::new("another"));
+        let (site, adapter) = rig(&w, Lie::None, None, FACTORY_BOT, pin);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        let none = MarkerEdit {
+            set: vec![],
+            drop: vec![],
+        };
+        let got = h.edit_comment(&id("the factory's"), "x", &none, &Revision::new("r1"));
+        assert_eq!(got, Err(Outcome::Unread(Unread::Inconsistent)));
+        assert_eq!(site.calls(READS), 0, "no author read");
+        assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
+    }
+}

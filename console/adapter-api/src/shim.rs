@@ -2816,11 +2816,14 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
         // The factory edits its own comments alone, as in tree: the
         // handle is the factory's and knows the bot id, and the comment,
         // read first on the read side, is the factory's. Else nothing is
-        // sent.
+        // sent. The pin is held first, as for every write, so a wrong pin
+        // spends no read of the author.
         let bot = match self.writes.bot {
             Some(bot) if self.writes.ours => bot,
             _ => return Err(Outcome::Forbidden),
         };
+        past(self.writes.until)?;
+        self.writes.confirm()?;
         let read = self.reads.comments_by_id(std::slice::from_ref(id));
         let read = read.into_iter().find(|(k, _)| k == id).map(|(_, c)| c);
         own_comment(
