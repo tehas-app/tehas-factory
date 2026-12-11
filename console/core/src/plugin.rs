@@ -68,13 +68,15 @@ enum Keep {
     Head,
     /// The end, where the key or the entry at fault is in a path.
     Tail,
-    /// From a few characters before the byte offset given, where a fault
-    /// lies.
+    /// From a little before the byte offset given, where a fault lies:
+    /// at most [`LEAD_MAX`] printed characters, so the fault and the text
+    /// after it always show.
     Near(usize),
 }
 
-/// How many characters [`Keep::Near`] keeps before the fault.
-const BEFORE: usize = 16;
+/// The most characters [`Keep::Near`] prints before the fault: a third of
+/// the room, counted as printed, escapes and all.
+const LEAD_MAX: usize = SHOWN_MAX / 3;
 
 /// `text` as it prints between quotes: every character that does not print
 /// escaped, cut to the part `keep` names so that at most [`SHOWN_MAX`]
@@ -92,11 +94,15 @@ fn cut(text: &str, keep: Keep) -> String {
             String::from(if over { "…" } else { "" }) + &pieces.concat()
         }
         Keep::Near(at) => {
-            let from = text[..at]
-                .char_indices()
-                .rev()
-                .nth(BEFORE - 1)
-                .map_or(0, |(i, _)| i);
+            let mut from = at;
+            let mut lead = 0;
+            for (i, c) in text[..at].char_indices().rev() {
+                lead += printed(c).chars().count();
+                if lead > LEAD_MAX {
+                    break;
+                }
+                from = i;
+            }
             if from == 0 {
                 return cut(text, Keep::Head);
             }

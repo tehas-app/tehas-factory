@@ -945,3 +945,30 @@ fn a_blank_looking_name_is_shown_escaped() {
     let d = delivered(&instance);
     refused(&d, OBEYA, r#"holds "a\u{2800}b""#);
 }
+
+/// Characters that print wide, each set before each fault of a malformed
+/// index line: the package reader's law has the same table.
+const WIDE: [char; 5] = ['\u{301}', '\u{3000}', '\u{e000}', '\u{200b}', '\u{2800}'];
+const FAULTS: [(&str, &str); 3] = [("\u{1b}x", r"\u{1b}x"), ("/../x", "/../x"), ("\\x", r"\\x")];
+
+#[test]
+fn a_fault_after_wide_characters_shows_in_the_annex_walk() {
+    let sum = sha256_hex(b"x");
+    let mut got = Vec::new();
+    for c in WIDE {
+        for (fault, escaped) in FAULTS {
+            let instance = world("annexes-wide");
+            let index = at(&instance, "obeya/plugin/panel/tehas-package.sha256");
+            let mut bytes =
+                format!("{sum}  dist/{}{fault}\n", c.to_string().repeat(20)).into_bytes();
+            bytes.extend(fs::read(&index).unwrap());
+            file(&index, &bytes);
+            let said = reasons(&instance);
+            match said.iter().find(|l| l.contains("not sha256sum's")) {
+                Some(l) if l.contains(escaped) && !l.contains(c) => {}
+                l => got.push(format!("{} before {escaped}: {l:?}", c.escape_unicode())),
+            }
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}

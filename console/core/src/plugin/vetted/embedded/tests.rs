@@ -1233,6 +1233,27 @@ fn a_path_that_escapes_long_is_cut_by_its_printed_length() {
     assert!(got.is_empty(), "{got:#?}");
 }
 
+/// Characters that print wide, each set before each fault of a malformed
+/// index line: the annex walk's law has the same table.
+const WIDE: [char; 5] = ['\u{301}', '\u{3000}', '\u{e000}', '\u{200b}', '\u{2800}'];
+const FAULTS: [(&str, &str); 3] = [("\u{1b}x", r"\u{1b}x"), ("/../x", "/../x"), ("\\x", r"\\x")];
+
+#[test]
+fn a_fault_after_wide_characters_still_shows() {
+    let sum = sha256_hex(b"x");
+    let mut got = Vec::new();
+    for c in WIDE {
+        for (fault, escaped) in FAULTS {
+            let line = format!("{sum}  dist/{}{fault}", c.to_string().repeat(20));
+            let why = malformed(&line);
+            if !why.contains(escaped) || why.contains(c) {
+                got.push(format!("{} before {escaped}: {why}", c.escape_unicode()));
+            }
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}
+
 #[test]
 fn a_malformed_index_line_shows_its_first_fault() {
     let sum = sha256_hex(b"x");
