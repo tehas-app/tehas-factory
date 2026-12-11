@@ -367,6 +367,14 @@ pub struct Given {
     pub served: bool,
 }
 
+impl Given {
+    /// The handles the no cycle comment is a note through where the
+    /// operator's adapter serves them; none says it by gh.
+    pub fn notes(&self) -> Option<crate::apply::HandlesOf> {
+        self.served.then_some(self.handles)
+    }
+}
+
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
@@ -1098,7 +1106,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // A fresh workspace for this cycle, the gate it runs, the check that it can
     // push, its copy of the code index and its mounts. A return before the
     // container runs puts back the workspace it moved aside.
-    let notes = g.served.then_some(g.handles);
+    let notes = g.notes();
     let mut set = prepare::Aside::default();
     let rc = prepare::tree(
         home,
@@ -1550,11 +1558,118 @@ mod tests {
         }
     }
 
+    /// The cases that set the process's GH_TOKEN: one at a time.
+    static TOKENS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn tokens() -> std::sync::MutexGuard<'static, ()> {
+        TOKENS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A served start's refusal comment the port does not take, refused or
+    /// lost to a fault of the site, is said and never falls back to gh.
+    #[test]
+    fn a_served_refusal_comment_the_port_does_not_take_runs_no_gh() {
+        use tehas_ports::fake::{Fault, Op, TicketsOp};
+        let d = tehas_core::testdir::TestDir::new("work-comment-refused");
+        let log = d.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let ids = Default::default();
+        let no = Fault::Refused(tehas_ports::Refusal::Unsupported);
+        for fault in [no, Fault::Server { applied: false }] {
+            let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+            crate::apply::world::set_faulty(&w, Op::Tickets(TicketsOp::Note), fault);
+            let f = Files {
+                home: d.path(),
+                issue: 7,
+                record: "",
+                dir: &d.join("images"),
+                inside: "/in",
+                kept: &d.join("kept.json"),
+                text_wait: 5,
+                ids: &ids,
+                handles: crate::apply::world::handles,
+                served: true,
+            };
+            say(&f, "Tehas started no cycle: why.", &gh);
+            assert!(w.wrote().is_empty(), "{fault:?}");
+            assert!(!log.exists(), "{fault:?}: gh ran");
+        }
+    }
+
+    /// The served limit until the attach check moves to the ports: a start
+    /// holds no app token, so the attach program fetches a private
+    /// repository's user attachment with an empty GH_TOKEN, is answered 404
+    /// and the start is refused with the attachment comment.
+    #[test]
+    fn a_served_start_fetches_attachments_with_no_token_and_is_refused() {
+        let _held = tokens();
+        let d = tehas_core::testdir::TestDir::new("work-attach-served");
+        let (asked, seen) = (d.join("asked"), d.join("seen"));
+        let console = d.join("console");
+        let script = "#!/bin/sh\necho \"$*\" >>'{a}'\ncase \"$*\" in *--cycle*) echo ghs_cycle ;; label*) ;; *) echo ghs_app ;; esac\n";
+        let script = script.replace("{a}", &asked.to_string_lossy());
+        tehas_core::testing::write_exe(&console, script).unwrap();
+        const WHY: &str = "https://github.com/user-attachments/assets/1 answered 404";
+        let attach = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$GH_TOKEN\" >'{}'\ngrep -q user-attachments/assets/1 || exit 3\n\
+             [ -n \"$GH_TOKEN\" ] && why= || why='{WHY}'\n\
+             echo '{{\"api\":1,\"ok\":true,\"verb\":\"issue\",\"why\":\"'\"$why\"'\"}}'\n",
+            seen.display()
+        );
+        fs::create_dir_all(d.join("libexec")).unwrap();
+        tehas_core::testing::write_exe(d.join("libexec/attach"), attach).unwrap();
+        let console = console.to_string_lossy().into_owned();
+        std::env::set_var("GH_TOKEN", "ghs_inherited");
+        assert_eq!(github_token(&console, true), 0);
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+        crate::apply::world::set(&w);
+        let ids = Default::default();
+        let f = Files {
+            home: d.path(),
+            issue: 7,
+            record: "",
+            dir: &d.join("images"),
+            inside: "/in",
+            kept: &d.join("kept.json"),
+            text_wait: 5,
+            ids: &ids,
+            handles: crate::apply::world::handles,
+            served: true,
+        };
+        let answer = r#"{"body":"See https://github.com/user-attachments/assets/1"}"#;
+        let got = fetch(&f, answer, &console);
+        std::env::remove_var(sandbox::CYCLE_TOKEN);
+        assert_eq!(got, Err(i32::from(NOT_STARTED)));
+        assert_eq!(
+            fs::read_to_string(&seen).unwrap(),
+            "\n",
+            "the child's GH_TOKEN"
+        );
+        let asks = fs::read_to_string(&asked).unwrap();
+        assert!(
+            !asks.lines().any(|l| l == "tehasbot github-token"),
+            "{asks}"
+        );
+        let bodies: Vec<_> = w
+            .wrote()
+            .into_iter()
+            .filter_map(|x| match x.what {
+                tehas_ports::Write::TicketNote { body, .. } => Some(body),
+                _ => None,
+            })
+            .collect();
+        let want = tehas_ports::Body::Text(refused_comment(WHY));
+        assert_eq!(bodies, vec![want]);
+    }
+
     /// A served start asks the app for the cycle's narrowed token alone and
     /// holds no GH_TOKEN of the app's, not even one it inherited; a start
     /// on the built-in path holds both.
     #[test]
     fn a_served_start_holds_no_app_token_and_keeps_the_cycle_token() {
+        let _held = tokens();
         let d = tehas_core::testdir::TestDir::new("work-tokens");
         let asked = d.join("asked");
         let console = d.join("console");

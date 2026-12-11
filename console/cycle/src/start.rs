@@ -365,7 +365,8 @@ pub fn note(
         .is_ok()
 }
 
-/// A comment that says why no cycle started. Its path stays on the host.
+/// A comment that says why no cycle started: a note through the tickets port
+/// where the ports are served, else made by gh on the host.
 pub fn tell(home: &Path, notes: Option<HandlesOf>, issue: u64, repo: &str, wait: u64, why: &str) {
     comment(
         home,
@@ -628,6 +629,50 @@ mod tests {
             let ran = fs::read_to_string(&log).unwrap_or_default();
             assert_eq!(ran.contains("issue comment 7"), !served, "{ran}");
         }
+    }
+
+    /// A served no cycle comment the port does not take, refused or lost
+    /// to a fault of the site, is said and never falls back to gh.
+    #[test]
+    fn a_served_comment_the_port_does_not_take_runs_no_gh() {
+        use tehas_ports::fake::{Fault, Op, TicketsOp};
+        let h = home("comment-refused");
+        let log = h.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&h, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let no = Fault::Refused(tehas_ports::Refusal::Unsupported);
+        for fault in [no, Fault::Server { applied: false }] {
+            let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+            crate::apply::world::set_faulty(&w, Op::Tickets(TicketsOp::Note), fault);
+            let notes = Some(crate::apply::world::handles as HandlesOf);
+            comment(h.path(), notes, 7, "acme/widget", 5, "why", &gh);
+            assert!(w.wrote().is_empty(), "{fault:?}");
+            assert!(!log.exists(), "{fault:?}: gh ran");
+        }
+    }
+
+    /// A served start stopped before its read: one note through the port,
+    /// the gh it names never run.
+    #[test]
+    fn a_served_text_stop_is_one_note_and_runs_no_gh() {
+        let h = home("text-served");
+        let log = h.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&h, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+        crate::apply::world::set(&w);
+        let mut t = text_in(&h, "Words.", "T");
+        (t.served, t.why) = (true, "no approval".to_string());
+        let got = text(h.path(), &t, crate::apply::world::handles, Some(&gh));
+        assert_eq!(got, Err(i32::from(tehas_core::exit::work::NOT_STARTED)));
+        let notes = w
+            .wrote()
+            .into_iter()
+            .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
+        assert_eq!(notes.count(), 1);
+        assert!(!log.exists(), "gh ran");
     }
 
     #[test]

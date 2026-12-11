@@ -1320,23 +1320,33 @@ pub(crate) mod world {
     use super::Handles;
     use std::path::Path;
     use std::time::Duration;
-    use tehas_ports::fake::World;
+    use tehas_ports::fake::{Fault, Faulty, Op, World};
+
+    type Set = Option<(World, Option<(Op, Fault)>)>;
 
     thread_local! {
-        static WORLD: std::cell::RefCell<Option<World>> = const { std::cell::RefCell::new(None) };
+        static WORLD: std::cell::RefCell<Set> = const { std::cell::RefCell::new(None) };
     }
 
     /// The world the next handles of this thread are made on.
     pub fn set(w: &World) {
-        WORLD.with(|c| *c.borrow_mut() = Some(w.clone()));
+        WORLD.with(|c| *c.borrow_mut() = Some((w.clone(), None)));
+    }
+
+    /// [`set`], with `op` answering `fault`.
+    pub fn set_faulty(w: &World, op: Op, fault: Fault) {
+        WORLD.with(|c| *c.borrow_mut() = Some((w.clone(), Some((op, fault)))));
     }
 
     pub fn handles(_: &Path, _: &str, _: Duration, _: Duration) -> tehas_ports::Got<Handles> {
         use tehas_ports::{Actor, Caller, Scope, Site};
-        let w = WORLD
+        let (w, fault) = WORLD
             .with(|w| w.borrow().clone())
             .expect("the case set its world");
-        let site = tehas_ports::fake::FakeSite::new(&w);
+        let mut site = Faulty::new(tehas_ports::fake::FakeSite::new(&w));
+        if let Some((op, fault)) = fault {
+            site = site.on(op, fault);
+        }
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("work"));
         Ok(Handles {
             writes: Box::new(tehas_ports::Writer {
