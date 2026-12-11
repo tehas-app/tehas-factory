@@ -269,7 +269,8 @@ pub fn rows(
 /// The rows of the list: those of the settings, then `delivered`. `held`
 /// is why no plugin can run here, None when the feature is on. While it is
 /// held nothing of the home is read: no state, no enablement record and no
-/// runs, so the store is not called.
+/// runs, so the store is not called, and every row is off with the reason,
+/// a delivered one that stands too.
 fn listed(
     held: Option<&str>,
     get: &dyn Fn(&str) -> String,
@@ -283,6 +284,11 @@ fn listed(
         Some(_) => rows(get, &|_| None, &|_| (None, 0), &|_| None),
     };
     all.extend(delivered);
+    if let Some(why) = held {
+        for row in &mut all {
+            row.off = Some(why.to_string());
+        }
+    }
     all
 }
 
@@ -611,8 +617,10 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
     match asked {
         Words::List { json: json_out } => {
             let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+            // The check above, in the words of a plugin's row.
+            let held = features::needs("plugins", "this plugin", &get).err();
             let rows = listed(
-                held.err().as_deref(),
+                held.as_deref(),
                 &get,
                 &|name| prepare::read_state(&home, name),
                 &|name| store_runs(&home, name),
@@ -731,6 +739,45 @@ mod tests {
         // Not vouched for at all: nothing listed.
         std::fs::remove_file(instance.join("vouched.json")).unwrap();
         assert!(delivered(&instance, uid, gid).is_empty());
+    }
+
+    /// Under the hold no plugin can run: a pin row and a delivered row that
+    /// stands are both off, with the reason, whatever they would read.
+    #[test]
+    fn under_the_hold_every_plugin_is_off_with_the_reason() {
+        let instance = annexes_tests::world("plugin-list-held");
+        let meta = std::fs::metadata(&instance).unwrap();
+        let standing = delivered(&instance, Some(meta.uid()), Some(meta.gid()));
+        assert_eq!(standing[0].standing_why, None);
+        assert_eq!(standing[0].state.state, Word::Ready);
+        let line = format!("{PIN} view");
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
+        ]);
+        let why = features::needs("plugins", "this plugin", &get).unwrap_err();
+        assert!(
+            why.contains("this release does not turn plugins on"),
+            "{why}"
+        );
+        let rows = listed(Some(&why), &get, &none, &never, &no_record, standing);
+        let all: serde_json::Value = serde_json::from_str(&json(&rows).dump()).unwrap();
+        let plugins = all["plugins"].as_array().unwrap();
+        assert_eq!(plugins.len(), 4);
+        for p in plugins {
+            assert_eq!(p["state"], "off", "{p}");
+            assert_eq!(p["refusal"], why.as_str(), "{p}");
+        }
+        assert_eq!(
+            text(&rows)[0],
+            format!(
+                "floorplan\t{URL}@{PIN}\toff: {why}\tgrants: view\tlast run: none\ttokens today: 0"
+            )
+        );
+        assert_eq!(
+            text(&rows)[2],
+            format!("panel\tannex obeya@{PIN}\toff: {why}\tstanding: embedded")
+        );
     }
 
     #[test]

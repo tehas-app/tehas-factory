@@ -98,6 +98,21 @@ fn the_list_answers_under_the_hold() {
         assert_eq!(rc, 0, "{name}: {out}{err}");
         let j: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(j["api"], 1, "{out}");
+        let pinned: Vec<&serde_json::Value> = j["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["name"] == "floorplan")
+            .collect();
+        assert_eq!(pinned.len(), usize::from(name == "pinned"), "{out}");
+        for p in pinned {
+            assert_eq!(p["state"], "off", "{out}");
+            assert_eq!(
+                p["refusal"],
+                "this plugin needs the feature plugins, and this release does not turn plugins on",
+                "{out}"
+            );
+        }
     }
 }
 
