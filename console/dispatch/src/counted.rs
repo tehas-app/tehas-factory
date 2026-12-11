@@ -1,0 +1,162 @@
+//! The handles of the operator's site, each call they make counted for the
+//! poll's cost. The count is the poll's own, so a link that reconnects, and
+//! with it the host's meter, does not lose calls.
+
+use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tehas_ports::*;
+
+/// A handle that adds one to `calls` for each call it passes on.
+struct Counted<T: ?Sized> {
+    inner: Box<T>,
+    calls: Arc<AtomicU64>,
+}
+
+fn count<T: ?Sized>(inner: Box<T>, calls: &Arc<AtomicU64>) -> Counted<T> {
+    let calls = calls.clone();
+    Counted { inner, calls }
+}
+
+/// `h`'s handles, counted into `calls`.
+pub fn handles(h: crate::apply::Handles, calls: &Arc<AtomicU64>) -> crate::apply::Handles {
+    crate::apply::Handles {
+        writes: Box::new(count(h.writes, calls)),
+        tickets: Box::new(count(h.tickets, calls)),
+        blueprints: Box::new(count(h.blueprints, calls)),
+        code_host: Box::new(count(h.code_host, calls)),
+        board: Box::new(count(h.board, calls)),
+    }
+}
+
+/// `b`, counted into `calls`.
+pub fn board(b: Box<dyn Board + Send>, calls: &Arc<AtomicU64>) -> Box<dyn Board + Send> {
+    Box::new(count(b, calls))
+}
+
+macro_rules! pass {
+    ($($m:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => {$(
+        fn $m(&mut self, $($a: $t),*) -> $r {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.$m($($a),*)
+        }
+    )*};
+}
+
+impl<T: ?Sized + Reports> Reports for Counted<T> {
+    fn take_reports(&mut self) -> Vec<Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl<T: ?Sized + Cites> Cites for Counted<T> {
+    fn cite(&self, what: &Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl<T: ?Sized + Writes> Writes for Counted<T> {
+    pass!(send(w: &Write, files: &dyn Blobs) -> Got<Receipt>;);
+    fn read_only(&self) -> bool {
+        self.inner.read_only()
+    }
+}
+
+impl<T: ?Sized + Tickets> Tickets for Counted<T> {
+    pass!(
+        ticket(key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket>;
+        what_is(number: NonZeroU64) -> Got<Item>;
+        what_are(numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)>;
+        list(filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>>;
+        recent(filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>>;
+        recently_closed(first: NonZeroU32) -> Got<Took<ClosedTicket>>;
+        count(filter: &Filter) -> Got<u64>;
+        several(keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)>;
+        several_with_closers(keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)>;
+        history(key: &TicketKey, window: Window, only: Option<&[HappenedKind]>) -> Got<Took<TicketEvent>>;
+        notes(key: &TicketKey, window: Window) -> Got<Took<Comment>>;
+        note_edits(id: &CommentId, bound: Bound) -> Got<Whole<Edit>>;
+        blockers(key: &TicketKey) -> Got<Whole<Blocker>>;
+        parts(key: &TicketKey) -> Got<Whole<Part>>;
+        closed_since(filter: &Filter, since: At, bound: Bound) -> Got<Whole<ClosedTicket>>;
+        search(words: &str, within: Within, open: Option<bool>, first: NonZeroU32) -> Got<Took<TicketDigest>>;
+        filed_by(by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>>;
+        find_marked(mark: &Mark, kind: &MarkerKind, key: &MarkerKey, open: Option<bool>) -> Got<Whole<TicketKey>>;
+        kinds() -> Got<Whole<Kind>>;
+        marks(bound: Bound) -> Got<Whole<MarkHeld>>;
+        targets(bound: Bound) -> Got<Whole<Target>>;
+        members(target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>>;
+        changed(since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
+        delta(from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta>;
+    );
+    fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+        self.inner.new_ticket_link(title, text)
+    }
+}
+
+impl<T: ?Sized + Blueprints> Blueprints for Counted<T> {
+    pass!(
+        blueprint(no: BlueprintNo, depth: Depth) -> Got<Blueprint>;
+        several(nos: &[BlueprintNo], depth: Depth) -> Vec<(BlueprintNo, Got<Blueprint>)>;
+        comments(no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>>;
+        comments_by_id(ids: &[CommentId]) -> Vec<(CommentId, Got<Comment>)>;
+        body_edits(no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>>;
+        comment_edits(id: &CommentId, bound: Bound) -> Got<Whole<Edit>>;
+        body_edits_of(nos: &[BlueprintNo], bound: Bound) -> Vec<(BlueprintNo, Got<Whole<Edit>>)>;
+        body_edits_together(nos: &[BlueprintNo], bound: Bound) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>>;
+        comment_edits_of(ids: &[CommentId], bound: Bound) -> Vec<(CommentId, Got<Whole<Edit>>)>;
+        search(words: &str, within: Within, open: Option<bool>, first: NonZeroU32) -> Got<Took<BlueprintHit>>;
+        attachments(no: BlueprintNo) -> Got<Whole<Attachment>>;
+        fetch(a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did;
+        changed(since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
+        delta(from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta>;
+    );
+    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        self.inner.attachments_in(text)
+    }
+}
+
+impl<T: ?Sized + CodeHost> CodeHost for Counted<T> {
+    pass!(
+        facts() -> Got<Facts>;
+        branch(name: &Branch) -> Got<Option<CommitId>>;
+        compare(base: &CommitId, head: &CommitId) -> Got<Compared>;
+        file(path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>>;
+        changes(filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>>;
+        change(no: ChangeNo, bound: Bound) -> Got<Change>;
+        changed_files(no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>>;
+        activity(no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>>;
+        reviews(no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>>;
+        review_comments(no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>>;
+        conversation(no: ChangeNo, bound: Bound) -> Got<Whole<Comment>>;
+        may_write(who: &Login) -> Got<bool>;
+        checks(at: &CommitId, name: Option<&str>) -> Got<Checks>;
+        branch_checks(branch: &Branch, name: Option<&str>) -> Got<Option<(CommitId, Checks)>>;
+        tags(bound: Bound) -> Got<Whole<Tag>>;
+        recent_tags(first: NonZeroU32) -> Got<Took<Tag>>;
+        resolve_tag(name: &TagName) -> Got<CommitId>;
+        releases(bound: Bound) -> Got<Whole<Release>>;
+        recent_releases(first: NonZeroU32) -> Got<Took<Release>>;
+        latest_release() -> Got<Option<Release>>;
+        release(tag: &TagName) -> Got<Release>;
+        download(tag: &TagName, file: &FileName, limit: u64, into: &mut dyn std::io::Write) -> Did;
+        archive(at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did;
+        changed(since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
+        delta(from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
+        remote(access: Access) -> Got<Remote>;
+    );
+}
+
+impl<T: ?Sized + Board> Board for Counted<T> {
+    pass!(
+        open_work(ask: &BoardAsk, bound: Bound) -> Got<OpenWork>;
+        work_item(key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem>;
+        closed_work(ask: &BoardAsk, since: At, bound: Bound) -> Got<Whole<(TicketKey, Got<WorkItem>)>>;
+        target_work(ask: &BoardAsk, target: &TargetId, bound: Bound) -> Got<Whole<(TicketKey, Got<WorkItem>)>>;
+        open_changes(ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>>;
+        as_blockers(numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)>;
+    );
+}

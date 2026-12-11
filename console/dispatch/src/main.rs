@@ -164,7 +164,6 @@ fn main() {
             marker_text,
             assignee: assignee(&PathBuf::from(&home), &settings.repo),
             gh_on_host: OPERATOR.get().is_none(),
-            metered,
         },
     ));
 }
@@ -211,15 +210,6 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
     .map_err(|down| down.why)?;
     let _ = OPERATOR.set(site);
     Ok(())
-}
-
-/// The calls the operator's site metered for the poll's caller: none on the
-/// direct path.
-fn metered() -> u64 {
-    let rows = OPERATOR.get().map(|site| site.meter()).unwrap_or_default();
-    let poll = tehas_ports::Caller::new("poll");
-    let polls = rows.iter().filter(|r| r.caller == poll);
-    polls.map(|r| u64::from(r.calls)).sum()
 }
 
 /// The site the poll's handles open on: the operator's site the preflight
@@ -356,7 +346,12 @@ fn board(
     bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
-    board_of(|| site(home, repo, gh, token, bound, calls))
+    let counted = OPERATOR.get().map(|_| calls.clone());
+    let made = board_of(|| site(home, repo, gh, token, bound, calls))?;
+    Ok(match counted {
+        Some(calls) => tehas_dispatch::counted::board(made, &calls),
+        None => made,
+    })
 }
 
 /// The board of `board` on the branch [`poll_site`] picks, for a test to
@@ -377,7 +372,12 @@ fn handles(
     bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
-    handles_of(|| site(home, repo, gh, token, bound, calls))
+    let counted = OPERATOR.get().map(|_| calls.clone());
+    let made = handles_of(|| site(home, repo, gh, token, bound, calls))?;
+    Ok(match counted {
+        Some(calls) => tehas_dispatch::counted::handles(made, &calls),
+        None => made,
+    })
 }
 
 /// The handles of `handles` on the branch [`poll_site`] picks, for a test

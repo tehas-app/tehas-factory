@@ -5,12 +5,13 @@
 
 mod common;
 
-use common::{has, lacks, Run, World};
-use std::sync::Arc;
+use common::{has, lacks, Run, World, READY_MARK};
+use std::sync::{Arc, Mutex};
 use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::sockets::Socket;
 use tehas_core::home::{Home, State};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
-use tehas_ports::{Act, Mark, Site};
+use tehas_ports::{Act, Actor, Caller, Mark, Scope, Site};
 
 /// The name the fake's project has, which no case can change.
 const PROJECT: &str = "fake/project";
@@ -27,6 +28,11 @@ fn poll_after(
     repo: &str,
     seed: impl FnOnce(&World),
 ) -> (World, Run) {
+    poll_on(&Served::temp(site).expect("the sockets bind"), repo, seed)
+}
+
+/// `poll_after` on a host already served.
+fn poll_on(served: &Served, repo: &str, seed: impl FnOnce(&World)) -> (World, Run) {
     let w = World::new("adapter-reads");
     seed(&w);
     // No stub gh: the denied one is the first on the PATH.
@@ -39,7 +45,6 @@ fn poll_after(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
     )
     .unwrap();
-    let served = Served::temp(site).expect("the sockets bind");
     let (sock, dir) = served.env();
     w.env(sock, &dir.to_string_lossy());
     w.env(tehas_core::features::TEST_VAR, "adapter");
@@ -59,7 +64,6 @@ fn poll_after(
         ],
     );
     let r = w.poll();
-    drop(served);
     (w, r)
 }
 
@@ -185,22 +189,91 @@ fn an_aged_push_fault_is_held_and_no_probe_is_run() {
     assert_eq!(kept.trim(), fault);
 }
 
-/// The poll's record counts, as its gh calls, the calls the operator's site
-/// metered for the poll.
+/// The sites the host made, one a connection, as the adapter host does.
+type Made = Arc<Mutex<Vec<Arc<Faulty<FakeSite>>>>>;
+
+/// `world` served with a site for each connection, and the sites made.
+fn served(world: tehas_ports::fake::World, name: &str) -> (Served, Made) {
+    let made: Made = Arc::default();
+    let dir = std::env::temp_dir().join(format!("ad-{}-{name}", std::process::id()));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&dir)
+        .unwrap();
+    let keep = made.clone();
+    let served = Served::start_with(&dir, move |_| {
+        let site = Arc::new(Faulty::new(FakeSite::new(&world)));
+        keep.lock().unwrap().push(site.clone());
+        site as Arc<dyn Site>
+    })
+    .unwrap();
+    (served, made)
+}
+
+/// The port calls each site made took, one count a site. A call of the
+/// host's board is one, however many reads its join makes.
+fn polled(made: &Made) -> Vec<u64> {
+    let sites = made.lock().unwrap();
+    sites.iter().map(|s| u64::from(s.requests())).collect()
+}
+
+/// The gh count of the last poll's record.
+fn recorded(w: &World) -> Option<u64> {
+    let shown: serde_json::Value = serde_json::from_str(&w.store(&["poll-show"]).out).unwrap();
+    shown
+        .pointer("/last/gh")
+        .and_then(serde_json::Value::as_u64)
+}
+
+/// The poll's record counts, as its gh calls, the port calls it made: the
+/// hung slice read keeps the link quiet past its reconnect inside the
+/// poll, and calls of the same caller before the poll are not its own.
 #[test]
 fn the_record_counts_the_port_calls_of_the_poll() {
-    let site = Arc::new(FakeSite::new(&tehas_ports::fake::World::new()));
-    let (w, r) = poll(site.clone(), PROJECT);
+    let (served, made) = served(tehas_ports::fake::World::new(), "count");
+    let by = Actor::Ours(Scope::Full);
+    let site = served.site(Socket::Dispatch);
+    let mut host = site.code_host(&by, Caller::new("poll")).unwrap();
+    for _ in 0..3 {
+        host.facts().unwrap();
+    }
+    assert_eq!(polled(&made), [3]);
+    let (w, r) = poll_on(&served, PROJECT, |w| {
+        w.touch("slice-hangs");
+        w.env("TEHAS_SLICE_WAIT", "40");
+    });
     assert_eq!(r.rc, 0, "{}", r.out);
-    let rows = site.meter();
-    let polls = rows.iter().filter(|m| m.caller.as_str() == "poll");
-    let n: u64 = polls.map(|m| u64::from(m.calls)).sum();
-    assert!(n > 0, "{rows:?}");
-    let shown: serde_json::Value = serde_json::from_str(&w.store(&["poll-show"]).out).unwrap();
-    let gh = shown
-        .pointer("/last/gh")
-        .and_then(serde_json::Value::as_u64);
-    assert_eq!(gh, Some(n), "{shown}");
+    let n = polled(&made).iter().sum::<u64>() - 3;
+    assert!(n > 0);
+    assert_eq!(recorded(&w), Some(n));
+}
+
+/// A link that reconnects between two port calls of one poll loses none of
+/// them: the mark an account not allowed applied is taken off after the
+/// slow slice read, on a new connection. The next poll's record counts its
+/// own calls alone.
+#[test]
+fn the_record_counts_the_calls_on_both_sides_of_a_reconnect() {
+    let world = tehas_ports::fake::World::new().ticket(7, |t| {
+        t.title("Count").marked(Mark::Act(Act::Approve), "alice")
+    });
+    let (served, made) = served(world, "reconnect");
+    let (w, r) = poll_on(&served, PROJECT, |w| {
+        w.touch("slice-slow");
+        w.env("TEHAS_SLICE_WAIT", "40");
+        let pins = [(READY_MARK.to_string(), "LA_act:approve".to_string())];
+        tehas_core::label_pins::save(&w.home, &pins.into()).unwrap();
+    });
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, &format!("clear #7: {READY_MARK} off"));
+    let sites = polled(&made);
+    assert!(sites.iter().filter(|n| **n > 0).count() > 1, "{sites:?}");
+    let n = sites.iter().sum::<u64>();
+    assert!(n > 0);
+    assert_eq!(recorded(&w), Some(n), "{sites:?}");
+    assert_eq!(w.poll().rc, 0);
+    let next = polled(&made).iter().sum::<u64>() - n;
+    assert!(next > 0);
+    assert_eq!(recorded(&w), Some(next));
 }
 
 /// A cycle's end fault due for the poll's own finish: its issue is read with

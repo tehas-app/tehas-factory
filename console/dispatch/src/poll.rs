@@ -745,7 +745,6 @@ pub fn run_poll(
     // The token is taken before anything reads the bot: a first mint writes
     // state/github/login, and this poll acts as that login.
     let token = PollToken(wiring.gh_on_host.then(Default::default));
-    let metered = (wiring.metered)();
     let first_token = token.get(home);
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
@@ -832,9 +831,6 @@ pub fn run_poll(
     for n in w.calls.retry.taken() {
         failed_read(home, dry, &n);
     }
-    let ported = (wiring.metered)().saturating_sub(metered);
-    w.port_calls
-        .fetch_add(ported, std::sync::atomic::Ordering::Relaxed);
     end.gh += w.calls.gh_count + w.port_calls.load(std::sync::atomic::Ordering::Relaxed) as u32;
     end.starts = w.starts;
     end.changed.queue = w.changed;
@@ -1880,7 +1876,6 @@ mod tests {
             marker_text: |_| String::new(),
             assignee: None,
             gh_on_host: true,
-            metered: || 0,
         }
     }
 
