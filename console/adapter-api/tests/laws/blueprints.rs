@@ -740,9 +740,11 @@ fn a_trap_through_the_blueprint_writes_is_the_ports_failure() {
             h.blueprint(bp(no), Depth::All).map(drop),
             Err(trapped.clone())
         );
+        // The edit of a comment reads its author first, on the read
+        // handle, and that read traps: two traps there, four on writes.
         assert_eq!(
             h.take_reports(),
-            vec![report(trapped.clone(), 1), report(trapped.clone(), 5)]
+            vec![report(trapped.clone(), 2), report(trapped.clone(), 4)]
         );
         assert_eq!(h.take_reports(), vec![], "a report is taken once");
         assert!(w.wrote().is_empty(), "a trap writes nothing");
