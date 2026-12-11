@@ -316,10 +316,21 @@ fn caps_wait_of_env() -> Result<u64, String> {
     tehas_core::sandbox::caps_wait().map_err(|shape| format!("TEHAS_CAPS_WAIT must be {shape}"))
 }
 
+/// The calls of one poll, its reads' or its writes': with a gh side only
+/// where gh is on the host.
+fn poll_calls(home: &Path, retry: &RetryPolicy, gh_on_host: bool) -> Calls {
+    Calls::for_poll(
+        secs("tehas_store_bound", 20),
+        home.join("libexec/store").to_string_lossy().into_owned(),
+        retry,
+        gh_on_host.then(|| "gh".into()),
+    )
+}
+
 fn writer(
     home: &Path,
     settings: &Settings,
-    bot: &str,
+    gh_on_host: bool,
     poll_at: i64,
     before: i64,
     retry: &RetryPolicy,
@@ -342,11 +353,8 @@ fn writer(
         home: home.to_path_buf(),
         gh: "gh".into(),
         docker: "docker".into(),
-        calls: Calls::for_poll(
-            secs("tehas_store_bound", 20),
-            libexec.join("store").to_string_lossy().into_owned(),
-            retry,
-        ),
+        calls: poll_calls(home, retry, gh_on_host),
+        gh_on_host,
         poll_at,
         // The poll asked for its row, and said nothing of it: both are the
         // state of one poll, made here and not by its parts.
@@ -364,11 +372,7 @@ fn writer(
                 .collect(),
             millwright: crate::settings::account(&env("TEHAS_MILLWRIGHT_LOGIN")).to_string(),
             refused_labels: Vec::new(),
-            bot: if bot.is_empty() {
-                env("TEHAS_BOT_LOGIN")
-            } else {
-                bot.to_string()
-            },
+            bot: env("TEHAS_BOT_LOGIN"),
             owner: env("TEHAS_ASSIGNEE"),
             systemctl: "systemctl".into(),
             start_cmd: opt("TEHAS_CYCLE_START_CMD"),
@@ -572,8 +576,8 @@ impl End<'_> {
 /// memory for the rest of it. One `Arc` and one `Mutex` of its own, as the
 /// poll's two sets of calls - its reads and its writes - are two `Calls` and
 /// both ask this for the token before they start one.
-#[derive(Default)]
-struct PollToken(Arc<Mutex<Option<String>>>);
+/// None where the poll has no gh side: it then asks for no token at all.
+struct PollToken(Option<Arc<Mutex<Option<String>>>>);
 
 /// How long the poll waits for its one run of the token program, as its other
 /// gh calls wait for their bound.
@@ -587,14 +591,15 @@ impl PollToken {
     /// they did before and each pays for a token of its own. The token is held
     /// here and nowhere else: never logged, never written, never recorded.
     fn get(&self, home: &Path) -> Option<String> {
+        let kept = self.0.as_ref()?;
         {
-            let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let held = kept.lock().unwrap_or_else(|e| e.into_inner());
             if held.is_some() {
                 return held.clone();
             }
         }
         let token = read_gh_token(home, TOKEN_BOUND);
-        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = kept.lock().unwrap_or_else(|e| e.into_inner());
         // Another call of the poll asked while this one ran: its token is the
         // poll's, and no second one is kept.
         if held.is_none() {
@@ -739,14 +744,14 @@ pub fn run_poll(
     let retry = RetryPolicy::default();
     // The token is taken before anything reads the bot: a first mint writes
     // state/github/login, and this poll acts as that login.
-    let token = PollToken::default();
+    let token = PollToken(wiring.gh_on_host.then(Default::default));
     let first_token = token.get(home);
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
     let mut w = writer(
         home,
         settings,
-        "",
+        wiring.gh_on_host,
         0,
         tehas_core::time::now(),
         &retry,
@@ -893,11 +898,8 @@ fn body(
     let now = w.before;
     let mut src = Sources {
         home,
-        calls: Calls::for_poll(
-            secs("tehas_store_bound", 20),
-            home.join("libexec/store").to_string_lossy().into_owned(),
-            retry,
-        ),
+        calls: poll_calls(home, retry, w.gh_on_host),
+        gh_on_host: w.gh_on_host,
         systemctl: "systemctl".into(),
         now,
         models: crate::read::models::Models::read(),
@@ -1873,6 +1875,7 @@ mod tests {
             mark_name: |_| String::new(),
             marker_text: |_| String::new(),
             assignee: None,
+            gh_on_host: true,
         }
     }
 

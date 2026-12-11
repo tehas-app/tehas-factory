@@ -41,7 +41,10 @@ pub struct Verdict {
 
 fn only(o: &Map<String, Value>, keys: &[&str], at: &str) -> Result<(), String> {
     match o.keys().find(|k| !keys.contains(&k.as_str())) {
-        Some(k) => Err(format!("{at}: {k} is no field of a verdict")),
+        Some(k) => Err(format!(
+            "{at}: {} is no field of a verdict",
+            super::shown(k, super::is_key(k))
+        )),
         None => Ok(()),
     }
 }

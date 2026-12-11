@@ -26,7 +26,7 @@
 
 use super::{Blessing, Vouched};
 use crate::plugin::manifest::{self, Manifest};
-use crate::plugin::{grant, is_name, shown};
+use crate::plugin::{grant, is_name, quoted, shown, Keep};
 use crate::sum::sha256_hex;
 use crate::text::hidden;
 use std::collections::{BTreeMap, BTreeSet};
@@ -217,14 +217,15 @@ impl Blessing {
         }
         let Some(root) = package.roots.iter().find(|r| r.name == plugin) else {
             return Err(format!(
-                "the annex package of {} delivered no plugin {plugin}",
-                package.annex
+                "the annex package of {} delivered no plugin {}",
+                shown(&package.annex, true),
+                shown(plugin, true)
             ));
         };
         let Some(entry) = self.vouched.get(&package.annex) else {
             return Err(format!(
                 "industry vouches for no release of the annex {}",
-                package.annex
+                shown(&package.annex, true)
             ));
         };
         vouches(entry, package, root)?;
@@ -249,11 +250,11 @@ impl Blessing {
 /// entry, so the record of that name is the only one that could match.
 /// Err names the first part that differs, so a refusal says its reason.
 fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String> {
-    let annex = &package.annex;
+    let annex = shown(&package.annex, true);
     if entry.annex != package.annex {
         return Err(format!(
             "industry's vouch names the annex {} and not {annex}",
-            entry.annex
+            shown(&entry.annex, true)
         ));
     }
     if entry.tag != package.tag
@@ -262,7 +263,8 @@ fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String
         return Err(format!(
             "industry vouches for the annex {annex} at the tag {}, and the package is of \
              the tag {}",
-            entry.tag, package.tag
+            shown(&entry.tag, true),
+            shown(&package.tag, true)
         ));
     }
     if entry.key_sha256 != package.key_sha256 {
@@ -274,7 +276,7 @@ fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String
     let Some(record) = entry.plugins.iter().find(|p| p.name == root.name) else {
         return Err(format!(
             "industry's vouch for the annex {annex} has no record of the plugin {}",
-            root.name
+            shown(&root.name, true)
         ));
     };
     for (field, vouched, found) in [
@@ -289,7 +291,7 @@ fn vouches(entry: &Vouched, package: &Package, root: &Root) -> Result<(), String
         if vouched != found {
             return Err(format!(
                 "the plugin {}'s {field} differs from industry's vouch for the annex {annex}",
-                root.name
+                shown(&root.name, true)
             ));
         }
     }
@@ -374,6 +376,42 @@ fn is_plain(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// The byte offset of the first fault of a malformed index line: a digest
+/// that is not 64 lowercase hex, other than two spaces after it, a
+/// character [`is_plain`] refuses or a backslash, an empty, `.` or `..`
+/// part, or the index naming itself.
+fn fault_at(line: &str) -> usize {
+    let hex = line
+        .bytes()
+        .take(64)
+        .take_while(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        .count();
+    if hex < 64 {
+        return hex;
+    }
+    if !line[64..].starts_with("  ") {
+        return 64;
+    }
+    let path = &line[66..];
+    let char_at = path
+        .char_indices()
+        .find(|(_, c)| c.is_control() || hidden(*c) || *c == '\\')
+        .map(|(i, _)| i);
+    let mut part_at = None;
+    let mut i = 0;
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            part_at = Some(i);
+            break;
+        }
+        i += part.len() + 1;
+    }
+    66 + match (char_at, part_at) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b).unwrap_or(0),
+    }
+}
+
 /// The first two paths of `paths`, or of the folders that hold them, that
 /// differ and are equal once case folded (`to_lowercase` of the whole
 /// path): on a disk that folds case one would take the other's place.
@@ -414,11 +452,12 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
             ));
         }
         if !seen.insert(path.as_str()) {
-            return Err(format!("{path}: given twice"));
+            return Err(format!("{}: given twice", shown(path, false)));
         }
         let Some((name, inner)) = rest.split_once('/') else {
             return Err(format!(
-                "{path}: a file directly under {FOLDER}, where only plugin roots sit"
+                "{}: a file directly under {FOLDER}, where only plugin roots sit",
+                shown(path, false)
             ));
         };
         let at = held.entry(name).or_default();
@@ -435,7 +474,11 @@ fn folders(files: &[(String, Vec<u8>)]) -> Result<Roots<'_>, String> {
         at.push((inner, body.as_slice()));
     }
     if let Some((one, two)) = folded_twice(seen.iter().copied()) {
-        return Err(format!("{one} and {two}: two paths equal once case folded"));
+        return Err(format!(
+            "{} and {}: two paths equal once case folded",
+            shown(one, false),
+            shown(two, false)
+        ));
     }
     Ok(held)
 }
@@ -448,7 +491,8 @@ fn root(
     annex: &str,
     release: &str,
 ) -> Result<Root, Vec<String>> {
-    let said = |e: &str| format!("{FOLDER}{name}: {e}");
+    let at = shown(&format!("{FOLDER}{name}"), is_name(name));
+    let said = |e: &str| format!("{at}: {e}");
     if !is_name(name) {
         return Err(vec![said("the root's name is no plugin name")]);
     }
@@ -460,7 +504,8 @@ fn root(
             || path.starts_with(SKILLS);
         if !kept {
             why.push(said(&format!(
-                "holds {path}, and a root holds only {MANIFEST}, {INDEX}, {DIST} and {SKILLS}"
+                "holds {}, and a root holds only {MANIFEST}, {INDEX}, {DIST} and {SKILLS}",
+                shown(path, false)
             )));
         }
     }
@@ -499,7 +544,10 @@ fn root(
             )));
         }
         for s in m.skills.iter().filter(|s| file(s).is_none()) {
-            why.push(said(&format!("names the skill {s}, which the root lacks")));
+            why.push(said(&format!(
+                "names the skill {}, which the root lacks",
+                shown(s, false)
+            )));
         }
     }
     let (Some(package_sha256), Some((manifest, embedded))) = (package_sha256, read) else {
@@ -540,7 +588,7 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
         let malformed = || {
             format!(
                 "{INDEX} holds a line that is not sha256sum's: {}",
-                shown(line, false)
+                quoted(line, Keep::Near(fault_at(line)))
             )
         };
         let (sum, path) = line.split_at_checked(64).ok_or_else(malformed)?;
@@ -553,14 +601,21 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
             .is_some_and(|last| last.as_bytes() >= path.as_bytes())
         {
             return Err(format!(
-                "{INDEX} is not sorted by path as bytes, or names {path} twice"
+                "{INDEX} is not sorted by path as bytes, or names {} twice",
+                shown(path, false)
             ));
         }
         let Some((_, bytes)) = files.iter().find(|(p, _)| *p == path) else {
-            return Err(format!("{INDEX} names {path}, which the root lacks"));
+            return Err(format!(
+                "{INDEX} names {}, which the root lacks",
+                shown(path, false)
+            ));
         };
         if sha256_hex(bytes) != sum {
-            return Err(format!("{path} is not the digest {INDEX} names"));
+            return Err(format!(
+                "{} is not the digest {INDEX} names",
+                shown(path, false)
+            ));
         }
         named.push(path);
     }
@@ -568,7 +623,7 @@ fn index_matches(index: &[u8], files: &[(&str, &[u8])]) -> Result<(), String> {
         .iter()
         .find(|(p, _)| *p != INDEX && !named.contains(p))
     {
-        Some((p, _)) => Err(format!("{p} is not in {INDEX}")),
+        Some((p, _)) => Err(format!("{} is not in {INDEX}", shown(p, false))),
         None => Ok(()),
     }
 }

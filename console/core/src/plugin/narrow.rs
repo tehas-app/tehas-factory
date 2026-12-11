@@ -185,7 +185,12 @@ fn matches(pattern: &str, part: &str) -> bool {
 pub fn tracked(listing: &[u8]) -> Result<Vec<Tracked>, String> {
     let mut out = Vec::new();
     for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let bad = || format!("not a tree entry: {}", String::from_utf8_lossy(record));
+        let bad = || {
+            format!(
+                "not a tree entry: {}",
+                super::shown(&String::from_utf8_lossy(record), false)
+            )
+        };
         let tab = record.iter().position(|b| *b == b'\t').ok_or_else(bad)?;
         let head = std::str::from_utf8(&record[..tab]).map_err(|_| bad())?;
         let mut words = head.split(' ');
@@ -628,5 +633,13 @@ mod tests {
         assert_eq!(joined("l", "./c//d").as_deref(), Some("c/d"));
         assert_eq!(joined("l", "../c"), None);
         assert_eq!(joined("a/l", "/c"), None);
+    }
+
+    /// A record that is no tree entry shows quoted and cut.
+    #[test]
+    fn a_bad_record_is_shown_cut() {
+        let record = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+        let why = tracked(record.as_bytes()).unwrap_err();
+        assert_eq!(crate::plugin::unruly(&why), None);
     }
 }

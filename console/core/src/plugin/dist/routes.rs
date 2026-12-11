@@ -363,7 +363,7 @@ fn unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
                     Entry::Occupied(e) => {
                         return Err(de::Error::custom(format_args!(
                             "the key {} is given twice",
-                            e.key()
+                            super::super::shown(e.key(), false)
                         )))
                     }
                     Entry::Vacant(e) => {
@@ -537,7 +537,10 @@ pub(crate) fn refused(bytes: &[u8]) -> Option<String> {
 /// [`super::read_adapter`], with its operations.
 pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
     let t = wire::table(bytes).map_err(|e| {
-        format!("not the route table api/adapter-routes.schema.json describes: {e}")
+        format!(
+            "not the route table api/adapter-routes.schema.json describes: {}",
+            super::super::shown(&e.to_string(), false)
+        )
     })?;
     let say = |why: &str| Err(format!("{why}, as api/adapter-routes.schema.json has it"));
     if t.mapping != 1 {
@@ -593,7 +596,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         }
         let mut declared = std::collections::BTreeSet::new();
         if let Some(v) = r.variables.iter().find(|v| !declared.insert(&v.name)) {
-            return Err(format!("a route declares the variable {} twice", v.name));
+            return Err(format!(
+                "a route declares the variable {} twice",
+                super::super::shown(&v.name, true)
+            ));
         }
         if let Some(why) = unheld(r) {
             return Err(why.to_string());
@@ -959,7 +965,7 @@ mod tests {
         let why = refused(b"1").unwrap_or_default();
         assert!(
             why.starts_with(
-                "not the route table api/adapter-routes.schema.json describes: invalid type: integer `1`, expected struct Table "
+                "not the route table api/adapter-routes.schema.json describes: \"invalid type: integer `1`, expected struct "
             ),
             "{why}"
         );
@@ -983,7 +989,7 @@ mod tests {
             assert_ne!(t, s);
             let why = refused(t.as_bytes()).unwrap_or_default();
             let want = format!(
-                "not the route table api/adapter-routes.schema.json describes: the key {key} is given twice"
+                "not the route table api/adapter-routes.schema.json describes: \"the key \\\"{key}\\\" is given twice"
             );
             assert!(why.starts_with(&want), "{why}");
         }
@@ -1415,5 +1421,37 @@ mod tests {
                 "the reader took {name:?}"
             );
         }
+    }
+
+    /// A key the table does not know, a word none of its own and a key
+    /// given twice are copied from the file into the reason: quoted, every
+    /// character that does not print escaped, and cut.
+    #[test]
+    fn a_parse_error_shows_the_file_s_text_escaped_and_cut() {
+        let k = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+        let sample = api("adapter-routes.sample.json");
+        let mut unknown = sample.clone();
+        unknown[k.as_str()] = json!(1);
+        let mut word = sample.clone();
+        word["origins"][0]["credential"] = json!(k);
+        let twice = sample.to_string().replacen(
+            "\"intent\":{",
+            "\"intent\":{\"\\u001bk\":\"number\",\"\\u001bk\":\"number\",",
+            1,
+        );
+        let mut got = Vec::new();
+        for (what, t) in [
+            ("an unknown key", unknown.to_string()),
+            ("an unknown word", word.to_string()),
+            ("a key given twice", twice),
+        ] {
+            match refused(t.as_bytes()) {
+                None => got.push(format!("{what}: read")),
+                Some(why) => {
+                    got.extend(super::super::super::unruly(&why).map(|e| format!("{what}: {e}")))
+                }
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

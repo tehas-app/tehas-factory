@@ -362,6 +362,9 @@ mod tests {
             },
         };
         assert_eq!(to::work_item(&item), lit);
+        // The fake's ticket is the factory's: ours where the read knows
+        // the bot id.
+        let _bot = crate::cross::from::bot(std::num::NonZeroU64::new(p::fake::FACTORY_ID));
         assert_eq!(from::work_item(lit.clone()), Ok(item.clone()));
         let items = p::Whole::new(vec![
             (key(1), Ok(item)),

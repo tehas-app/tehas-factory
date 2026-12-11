@@ -91,3 +91,35 @@ fn a_socket_directory_of_unreadable_bytes_stops_the_poll_at_78_and_no_panic() {
     assert!(!err.contains("panicked"), "no panic in the start:\n{err}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A socket directory the poll may not enter, as when the login user's
+/// programs started before it joined the instance's group, is a host that
+/// does not answer: the poll stops at the preflight with 78 and names the
+/// socket. It never reads GitHub directly instead.
+#[test]
+fn a_socket_directory_the_poll_cannot_open_stops_it_at_78() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = installed();
+    let sock = temp("sock");
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o000))
+        .expect("the mode is set");
+    // Root enters any directory: there the stop is the same, for no socket.
+    let denied = std::fs::read_dir(&sock).is_err();
+    let (rc, err) = poll(
+        &home,
+        &[("TEHAS_ADAPTER_SOCK_DIR", sock.clone().into_os_string())],
+    );
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set back");
+    let _ = std::fs::remove_dir_all(&sock);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(rc, 78, "exit and stderr:\n{err}");
+    assert!(
+        err.contains("the adapter host does not answer"),
+        "the stop names the host it could not reach:\n{err}"
+    );
+    assert!(
+        !denied || err.contains("ermission denied"),
+        "the stop says the directory was refused:\n{err}"
+    );
+}
