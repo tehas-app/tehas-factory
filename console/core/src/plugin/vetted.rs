@@ -924,10 +924,12 @@ struct Memory<'a> {
     /// Each taken binding's grants, by plugin, folded repository, version
     /// and commit (R4, R5).
     taken: BTreeMap<(&'a str, String, &'a str, &'a str), BTreeSet<&'a str>>,
-    /// Each plugin's taken releases by line: patch to version and the
-    /// grants taken (R6).
-    lines: BTreeMap<(&'a str, u32, u32), BTreeMap<u32, (&'a str, BTreeSet<&'a str>)>>,
+    /// Each plugin's taken releases by line (R6).
+    lines: BTreeMap<(&'a str, u32, u32), Line<'a>>,
 }
+
+/// One line's taken releases: patch to version and the grants taken.
+type Line<'a> = BTreeMap<u32, (&'a str, BTreeSet<&'a str>)>;
 
 impl<'a> Memory<'a> {
     fn of(releases: &'a [Release]) -> Memory<'a> {
