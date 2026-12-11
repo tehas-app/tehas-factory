@@ -318,10 +318,10 @@ fn a_rest_delete_with_no_body_is_still_sent() {
 }
 
 /// A rest read finds a pull request by its head branch before a write:
-/// the route's `head` query key, typed at load, takes the value the
-/// adapter fills from its call's argument, held to its type by the gate's
-/// query rules (`Gate::check`, then `unheld`, which holds a search
-/// alone), and is sent.
+/// the adapter gives the `head` value, the gate holds it to the type the
+/// route's `head` query key took at load (`Gate::check`'s query loop,
+/// then `unheld`), and it is sent. The value is not tied to an argument
+/// of the port call.
 #[test]
 fn a_pulls_read_by_its_head_query_is_sent() {
     use super::loaded_tests::{data, Seen};
