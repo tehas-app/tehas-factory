@@ -606,11 +606,14 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 ## Our own plugins: the vetted list
 
 Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted
-through a signed list rather than a person's approval. A host fetches the
-list, `plugins.json`, with its Sigstore signature and trusts it only
-through that signature. Its shape is `api/vetted-list.schema.json`, which
+through a signed list rather than a person's approval. A host will fetch
+the list, `plugins.json`, with its Sigstore signature and trust it only
+through that signature. The fetch, the stored record and what
+`tehas status` says of the list arrive in a later prerelease: nothing
+fetches, stores or applies a vetted list yet, and what follows are the
+rules of its reader. Its shape is `api/vetted-list.schema.json`, which
 ships from 2.1.0-beta.2 and is frozen at 2.1 and only added to after it.
-Every object is closed: a field the host does not know refuses the list.
+Every object is closed: a field the reader does not know refuses the list.
 
 The list has `api`, `serial`, `expires` and `plugins`. Each plugin row has
 its `name`, `asks`, `model`, `needs`, `state` (`building`, `vetted`,

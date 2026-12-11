@@ -80,8 +80,8 @@ pub struct AllowedIdentity {
     pub issuer: String,
     /// The producer repository, owner and name.
     pub repository: String,
-    /// The repository's immutable code host id. A renamed or recreated
-    /// repository gains nothing.
+    /// The numeric repository id. A renamed or recreated repository
+    /// gains nothing.
     pub repository_id: String,
     /// The workflow ref, the Build Signer URI: `owner/repo/.github/
     /// workflows/vet.yml@refs/heads/main`.
@@ -1799,8 +1799,8 @@ impl<'a> WhichCase<'a> {
     /// The case the plugin gate path builds: the fields as given, and
     /// `blessed` answered by the source instead of set by hand. The
     /// mark is taken only for a repository the source names by its
-    /// immutable id: an entry marked blessed whose repository the file
-    /// does not name is not blessed, and with no repository id known
+    /// numeric repository id: an entry marked blessed whose repository
+    /// the file does not name is not blessed, and with no repository id known
     /// the plugin is not blessed, so a host that cannot ask the code
     /// host fails closed. A plugin is blessed only when every entry the
     /// host holds of it, its vetted entry of the list and its release
