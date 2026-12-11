@@ -626,24 +626,16 @@ fn a_table_core_refuses_is_refused_with_cores_reason() {
 }
 
 /// A rest route of `operation` sending `method` to `path`, under the
-/// instance's repository, its `number` from the adapter where the path
-/// names one, each query key of `keys` with its ty.
+/// instance's repository: its owner written, its `{repo}` the instance's,
+/// each query key of `keys` with its ty.
 pub(super) fn rest(operation: &str, method: &str, path: &str, keys: &[(&str, &str)]) -> String {
-    let mut vars = vec![
-        "{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}".to_string(),
-        "{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}".to_string(),
-    ];
-    if path.contains("{number}") {
-        vars.push("{\"name\": \"number\", \"ty\": \"number\", \"source\": \"argument\"}".into());
-    }
     let keys: Vec<String> = keys
         .iter()
         .map(|(k, ty)| format!("[\"{k}\", \"{ty}\"]"))
         .collect();
     format!(
-        "{{\"operation\": \"{operation}\", \"kind\": \"rest\", \"method\": \"{method}\", \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [{}], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{}]}}",
-        keys.join(", "),
-        vars.join(", ")
+        "{{\"operation\": \"{operation}\", \"kind\": \"rest\", \"method\": \"{method}\", \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [{}], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}}]}}",
+        keys.join(", ")
     )
 }
 
@@ -676,33 +668,21 @@ pub(super) fn rest_table(routes: &[String]) -> String {
     )
 }
 
-/// The path of an issue's comments, under the instance's repository.
-pub(super) const COMMENTS: &str = "/repos/{owner}/{repo}/issues/{number}/comments";
+/// The path of issue 7's comments, under the instance's repository.
+pub(super) const COMMENTS: &str = "/repos/acme/{repo}/issues/7/comments";
+
+/// The path of comment 9, under the instance's repository.
+pub(super) const COMMENT: &str = "/repos/acme/{repo}/issues/comments/9";
 
 /// The laws' table of rest writes and reads: a comment posted, edited and
 /// put, the comments read, a comment deleted, and a persisted read.
 pub(super) fn writes_table() -> Table {
     let routes = vec![
         rest("comments.create", "POST", COMMENTS, &[]),
-        rest(
-            "comments.edit",
-            "PATCH",
-            "/repos/{owner}/{repo}/issues/comments/{number}",
-            &[],
-        ),
-        rest(
-            "lock.put",
-            "PUT",
-            "/repos/{owner}/{repo}/issues/{number}/lock",
-            &[],
-        ),
+        rest("comments.edit", "PATCH", COMMENT, &[]),
+        rest("lock.put", "PUT", "/repos/acme/{repo}/issues/7/lock", &[]),
         rest("comments.list", "GET", COMMENTS, &[]),
-        rest(
-            "comments.delete",
-            "DELETE",
-            "/repos/{owner}/{repo}/issues/comments/{number}",
-            &[],
-        ),
+        rest("comments.delete", "DELETE", COMMENT, &[]),
         persisted(
             "BoardOnePull",
             &[
