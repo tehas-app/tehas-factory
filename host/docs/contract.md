@@ -1884,9 +1884,12 @@ above.
   `TEHAS_PLUGIN_GATE_ADDR` are checked and inert while a release holds the
   feature: a malformed line stops every command with exit 78 by its rule,
   and a good one does nothing.
-- `tehas plugin` and its subcommands exit 78 and read nothing more,
-  and `tehas update` fetches and builds no plugin. `tehas plugin check
-  <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
+- The list form, `tehas plugin` and `tehas plugin --json`, answers with
+  exit 0: it shows the adapter's row and each plugin as `off` with the
+  reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`
+  and `tehas plugin test` exit 78, and `tehas update` still fetches and
+  builds no plugin. `tehas plugin check <dir>` runs: it reads a local
+  folder and no settings. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
   `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
@@ -2047,6 +2050,8 @@ and no `building` mark.
   a socket directory that is empty, or an adapter host that cannot be
   reached there, stops them with exit 78 and says why. No command,
   no label, no `--json` field of another command, no MCP tool, no unit.
+  The one exception is `tehas plugin --json`: the adapter's row and the
+  top level `adapter`.
   What the adapter's parts promise beyond this is contract when a release
   names it.
 - `Identity`'s `public` fact, the code host's public view asked of
