@@ -9,6 +9,7 @@ use common::{git, has, lacks, Run, World};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
+use tehas_ports::{Act, Mark};
 
 /// The name the fake's project has, which no case can change.
 const PROJECT: &str = "fake/project";
@@ -150,4 +151,30 @@ fn a_journal_row_of_gh_words_is_settled_with_no_gh() {
         "{}",
         denied(&w)
     );
+}
+
+/// A push fault past its wait, with an issue to start: the probe would ask
+/// the App for a cycle token, so on the adapter branch it is not run and
+/// the fault holds as it is.
+#[test]
+fn an_aged_push_fault_is_held_and_no_probe_is_run() {
+    let world = tehas_ports::fake::World::new().ticket(7, |t| {
+        t.title("Count").marked(Mark::Act(Act::Approve), "alice")
+    });
+    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+    let fault = format!(r#"{{"at":"{at}","login":"tehas-bot","line":"denied"}}"#);
+    let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
+        w.home_file("state/push-fault.json", &format!("{fault}\n"));
+        w.env("PI_ENSEMBLE_IMAGE", "tehas-sandbox:test");
+    });
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&w.calls("tehasbot"), "github-token");
+    lacks(&w.calls("docker"), "run");
+    has(
+        &r.out,
+        "push probe: not run where the site is the operator's",
+    );
+    assert_eq!(w.started(), "");
+    let kept = std::fs::read_to_string(w.home.join("state/push-fault.json")).unwrap();
+    assert_eq!(kept.trim(), fault);
 }
