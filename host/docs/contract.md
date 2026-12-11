@@ -2508,7 +2508,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 69 | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next run reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `tehas update --pending` stops with it too until the carry has had its one |
 | 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, or there is no console or no platform to update from |
 
-The vetted list of our own plugins changes none of these statuses: a list that fails its check, a stale list and an expired one are said by `tehas status`, and the update exits as above.
+No update reads the vetted list of our own plugins yet, so it changes none of these statuses, and the update exits as above.
 
 ### tehas labels
 

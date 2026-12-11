@@ -247,7 +247,7 @@
               },
               "blessed": {
                 "type": "boolean",
-                "description": "The blessed mark, which a host takes only for a repository api/plugins-blessed names by its immutable id."
+                "description": "The blessed mark, which a host takes only for a repository api/plugins-blessed names by the numeric repository id."
               },
               "state": {
                 "enum": [
