@@ -571,15 +571,14 @@ fn validate_list(list: &VettedList) -> Result<(), String> {
             list.expires
         ));
     }
-    let mut names: Vec<&str> = Vec::with_capacity(list.plugins.len());
+    let mut names: BTreeSet<&str> = BTreeSet::new();
     for p in &list.plugins {
         if !is_plugin_name(&p.name) {
             return Err(format!("the plugin name is not a word: {}", p.name));
         }
-        if names.contains(&p.name.as_str()) {
+        if !names.insert(&p.name) {
             return Err(format!("the plugin {} is listed twice", p.name));
         }
-        names.push(&p.name);
         match (p.state, &p.vetted) {
             (Word::Building | Word::Refused, None) => {}
             (Word::Vetted | Word::Revoked, Some(e)) => {

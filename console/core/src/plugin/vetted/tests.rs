@@ -3557,3 +3557,44 @@ fn the_blessed_pin_names_its_release_refusal() {
         "{out:?}"
     );
 }
+
+/// The work a signed list can make: the merge of many rows and the check
+/// of a row with many grants stay near n log n (Security low). The sizes
+/// are those at which the quadratic merge took minutes.
+#[test]
+fn a_large_list_merges_and_checks_in_n_log_n() {
+    const ROWS: usize = 8000;
+    const GRANTS: usize = 80_000;
+    let rows: Vec<String> = (0..ROWS)
+        .map(|i| {
+            row_json(
+                &format!("p{i}"),
+                "vetted",
+                Some(&release_entry(
+                    &format!("1.2.{i}"),
+                    &format!("{i:040x}"),
+                    &["view"],
+                    None,
+                )),
+            )
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let list = parse(list_json(8, "2026-12-31T00:00:00Z", &rows).as_bytes()).expect("parses");
+    let after = accept(&record_with(Vec::new(), Vec::new()), &list);
+    let again = accept(&after, &list);
+    assert_eq!(again.releases.len(), ROWS);
+    let merge = started.elapsed();
+    let words: Vec<String> = (0..GRANTS).map(|i| format!("g{i}")).collect();
+    let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+    let wide = rows_list(9, &[("wide", release_entry("2.0.0", COMMIT, &refs, None))]);
+    let taken = accept(&record_with(Vec::new(), Vec::new()), &wide);
+    let started = std::time::Instant::now();
+    assert_eq!(check(&taken, "wide", &named_entry(&wide, "wide")), Ok(()));
+    let grants = started.elapsed();
+    eprintln!(
+        "{ROWS} rows parsed and merged twice in {merge:?}; {GRANTS} grants checked in {grants:?}"
+    );
+    assert!(merge.as_secs() < 20, "{ROWS} rows took {merge:?}");
+    assert!(grants.as_secs() < 5, "{GRANTS} grants took {grants:?}");
+}
