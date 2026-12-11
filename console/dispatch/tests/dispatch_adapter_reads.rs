@@ -225,3 +225,19 @@ fn a_due_end_fault_waits_with_no_gh() {
     assert_eq!(kept, format!("{rec}\n"));
     no_gh_ran(&w);
 }
+
+/// A name from the code host reaches the log with its control characters
+/// cut, so it cannot forge a line of its own.
+#[test]
+fn a_name_with_control_characters_is_cut_in_the_rename_line() {
+    let world = tehas_ports::fake::World::new().named("fake/x\n2026 INFO: forged\u{1b}[31m");
+    let (_w, r) = poll(Arc::new(FakeSite::new(&world)), "acme/widget");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "is now fake/x?2026 INFO: forged?[31m on GitHub");
+    assert!(
+        !r.out.lines().any(|l| l.starts_with("2026 INFO")),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains('\u{1b}'), "{}", r.out);
+}
