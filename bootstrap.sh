@@ -594,13 +594,14 @@ plugin_read_records() {
 
 # Runs <script> with <args> as <user> under root's time limit, and prints its
 # output once it has ended. The output goes to a file of root's, not to a pipe,
-# so a process the user leaves behind cannot hold root, and a run with no end
-# line failed.
+# so a process the user leaves behind cannot hold root. The end line comes only
+# when the script's last status is 0; otherwise sh exits with that status, and
+# a run with no end line failed.
 plugin_as() { # <user> <script> [<arg>...]
   local tmp out rc=0
   tmp=$(mktemp) || return 1
   timeout -k 5 10 runuser -u "$1" -- sh -c "$2
-echo; echo plugin_as_end" sh "${@:3}" </dev/null >"$tmp" 2>/dev/null || rc=$?
+r=\$?; [ \$r = 0 ] || exit \$r; echo; echo plugin_as_end" sh "${@:3}" </dev/null >"$tmp" 2>/dev/null || rc=$?
   out=$(head -c 65536 -- "$tmp")
   rm -f -- "$tmp"
   [ "$out" != "${out%$'\n'plugin_as_end}" ] || [ "$rc" != 0 ] || rc=1

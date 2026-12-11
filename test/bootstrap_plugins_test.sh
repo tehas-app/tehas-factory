@@ -64,8 +64,7 @@ owner() { cat "$db/own/$(printf %s "$1" | tr / %)" 2>/dev/null; }
 uid() { getent_db passwd "$1" 3; }
 gid() { getent_db group "$1" 3; }
 getent_db() { grep "^$2:" "$db/$1" | cut -d: -f"$3"; }
-# What the host holds: every account, group, owner and file of the part, the drop ins' inodes and times too.
-state() { cat "$db/passwd" "$db/group"; { grep -r . "$db/own" "$etc" "$T"/*/.config/systemd "$T/lk"; find "$T"/*/.config/systemd "$T/lk" -printf '%p %i %T@\n'; } 2>/dev/null | sort || :; }
+state() { cat "$db/passwd" "$db/group"; { grep -r . "$db/own" "$etc" "$T"/*/.config/systemd "$T/lk"; find "$T"/*/.config/systemd "$T/lk" -printf '%p %i %T@\n'; } 2>/dev/null | sort || :; } # What the host holds: every account, group, owner and file of the part, the drop ins' inodes and times too.
 # What a run changed; asking about a unit changes nothing.
 changes() { for c in useradd groupadd usermod gpasswd chown chmod visudo; do t_calls "$c"; done; t_calls systemctl | grep -v '^is-enabled \|^show '; }
 # A run that stops, and says <words>: refused stops before any change.
@@ -221,11 +220,11 @@ t_eq "$t_rc:$(changes)" "1:"
 t_contains "$t_out" "the group tehas-$a is there"
 t_eq "$([ -e "$etc/tehas/instances/$a" ] && echo there)" ""
 
-t_case "a role group with no account, an account, a unit or a directory not of the instance each stop the run"
+t_case "a role group with no account, an account, a unit or a directory not of the instance, or a pointer alice cannot read, each stop the run"
 for planted in "group:the group tehas-ad-$a is there without its account" \
   "comment:the account tehas-op-$a is there and is not the op user" \
   "unit:tehas-af-$a.timer is there and was not written for the instance $a" "new:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new is there and is not a regular file" \
-  "dir:view is there and is not alice:tehas-op-$a" "dropin:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "L.config:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user/tehas-cycle@.service.d:alice cannot write $T/alice/.config/systemd/user/tehas-cycle@" "L.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf:tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh"; do
+  "dir:view is there and is not alice:tehas-op-$a" "dropin:$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "L.config:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user:alice cannot write $T/alice/.config/systemd/user/tehas-" "L.config/systemd/user/tehas-cycle@.service.d:alice cannot write $T/alice/.config/systemd/user/tehas-cycle@" "L.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf:tehas-mcp.service.d/tehas-adapter.conf is there and was not written by bootstrap.sh" "pointer:could not read $T/alice/.config/tehas/instance-dir as alice; nothing was changed"; do
   fresh
   t_run "$bootstrap plugins alice --repo acme/widget"
   case ${planted%%:*} in
@@ -235,6 +234,7 @@ for planted in "group:the group tehas-ad-$a is there without its account" \
     dir) echo "1002 1002 750" >"$db/own/$(printf %s "$var/tehas/$a/view" | tr / %)" ;;
     dropin) sed -i 1d "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf" ;;
     new) mkdir "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new" ;;
+    pointer) chmod 000 "$T/alice/.config/tehas/instance-dir" ;;
     L*) p=$T/alice/${planted:1} && p=${p%%:*} && cp -r "$p" "$T/lk" && rm -r "$p" && ln -s "$T/lk" "$p" && chmod -R a-w "$T/lk" ;; # a link at each level to a copy alice cannot write: written as alice, nothing goes through it
   esac
   refused "$bootstrap plugins alice --repo acme/widget" "${planted#*:}"
