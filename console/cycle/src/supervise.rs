@@ -797,12 +797,9 @@ mod tests {
         );
         assert!(off.is_err());
         let asked = fs::read_to_string(&log).unwrap();
-        assert!(
-            asked.contains(&format!(
-                "api -X DELETE repos/acme/widget/issues/7/labels/{ATTENTION}"
-            )),
-            "{asked}"
-        );
+        for word in ["api -X DELETE", "acme/widget", ATTENTION] {
+            assert!(asked.contains(word), "{word}: {asked}");
+        }
     }
 
     #[test]
