@@ -69,7 +69,6 @@ t_eq "$(t_calls sudo)" ""
 t_contains "$t_out" "later: the plugin units run the programs in $home/tehas/libexec, not $other/libexec"
 
 # The adapter host's upstream, in instance.env and on the unit bootstrap.sh wrote.
-t_env TEHAS_TEST_FEATURES=adapter-upstream
 u=https://adapter.example.org:8443 p=$(printf 'a%.0s' {1..64}) uc=/etc/tehas/upstream/alice/cert.pem uk=/etc/tehas/upstream/alice/key.pem
 up=("TEHAS_ADAPTER_UPSTREAM=$u" "TEHAS_ADAPTER_UPSTREAM_SPKI=$p" "TEHAS_ADAPTER_UPSTREAM_CERT=$uc" "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=$uk")
 fix="sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --upstream $u --upstream-spki \"$p\" --upstream-cert $uc --upstream-cert-key $uk"
