@@ -693,19 +693,24 @@ plugin_dropin_text() { # <id> <instance>
 # regular file that bootstrap wrote, for any instance, since the user's
 # instance may change. Where each goes, the user must be able to write.
 plugin_dropins_check() { # <user>
-  local user=$1 u files=() out line f i=0 mark re='^[0-9a-f]{8} '
+  local user=$1 u files=() out line f i=0 mark re='^[0-9a-f]{8} ' script
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
   mark=$(plugin_mark 0)
   mark=${mark%0 }
-  # shellcheck disable=SC2016  # expanded by the shell the user runs
-  out=$(runuser -u "$user" -- timeout 10 sh -c 'for f; do
-      p=${f%/*}
-      while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; done
-      if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "!"
-      elif [ ! -d "$p" ] || [ ! -w "$p" ] || [ ! -x "$p" ]; then echo "?"
-      elif [ -f "$f" ]; then printf "= "; head -c 4097 -- "$f" | head -n 1 | tr -d "\n"; echo
-      else echo "-"; fi
-    done' sh "${files[@]}") || die "could not read the drop ins of $user as $user; nothing was changed"
+  script=$(
+    cat <<'EOF'
+for f; do
+  p=${f%/*}
+  while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; done
+  if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "!"
+  elif [ ! -d "$p" ] || [ ! -w "$p" ] || [ ! -x "$p" ]; then echo "?"
+  elif [ -f "$f" ]; then printf "= "; head -c 4097 -- "$f" | head -n 1 | tr -d "\n"; echo
+  else echo "-"; fi
+done
+EOF
+  )
+  out=$(runuser -u "$user" -- timeout 10 sh -c "$script" sh "${files[@]}") ||
+    die "could not read the drop ins of $user as $user; nothing was changed"
   while IFS= read -r line; do
     f=${files[i]}
     i=$((i + 1))
@@ -722,16 +727,20 @@ plugin_dropins_check() { # <user>
 # Writes the drop ins of <user> as that user, 0644 in directories of 0755,
 # each only when its text differs, put in place by one rename.
 plugin_dropins_write() { # <user>
-  local user=$1 u files=()
+  local user=$1 u files=() script
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
-  # shellcheck disable=SC2016  # expanded by the shell the user runs
-  runuser -u "$user" -- sh -c 'umask 022
-    t=$1
-    shift
-    for f; do
-      printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
-      mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
-    done' sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "${files[@]}" ||
+  script=$(
+    cat <<'EOF'
+umask 022
+t=$1
+shift
+for f; do
+  printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
+  mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
+done
+EOF
+  )
+  runuser -u "$user" -- sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "${files[@]}" ||
     die "could not write the drop ins of $user as $user"
 }
 
@@ -833,7 +842,7 @@ plugin_plan() { # <user>
       die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
     fi
     [ -n "$o" ] ||
-      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, and run systemctl --user daemon-reload as that user; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -1013,7 +1022,7 @@ plugin_apply() { # <user>
     die "could not restart the changed units ${restart[*]} of the instance $id"
   plugin_dropins_write "$user"
   echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
-  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after systemctl --user daemon-reload and a restart of those units"
+  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
 }
 
 do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>]
