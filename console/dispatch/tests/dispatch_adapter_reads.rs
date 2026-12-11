@@ -139,6 +139,12 @@ fn a_journal_row_of_gh_words_is_settled_with_no_gh() {
     });
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "the journal's action 1 (label-add on #7");
+    // The line says why no read was made, not that a gh call failed.
+    has(
+        &r.out,
+        "no gh where the site is the operator's; the next poll",
+    );
+    lacks(&r.out, "/issues/7 failed;");
     assert!(
         !denied(&w).lines().any(|l| l.starts_with("gh ")),
         "{}",

@@ -330,9 +330,15 @@ impl Writer {
                 args.push("--paginate".into());
             }
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            w.calls
-                .gh(&refs)
-                .map_err(|_| format!("gh api {path} failed"))
+            // With no gh on the host none ran: its line says so.
+            let on_host = w.gh_on_host;
+            w.calls.gh(&refs).map_err(|f| {
+                if on_host {
+                    format!("gh api {path} failed")
+                } else {
+                    f.line.trim_start_matches("ERROR: ").to_string()
+                }
+            })
         };
         match kind {
             "label-add" | "label-remove" | "label-remove-only" => {
