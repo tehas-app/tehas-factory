@@ -1057,6 +1057,7 @@ pub struct Active {
 ///     expires: 0,
 ///     last_fetch: 0,
 ///     revocations: Vec::new(),
+///     releases: Vec::new(),
 ///     actives: Vec::new(),
 /// };
 /// ```
@@ -1065,6 +1066,18 @@ pub struct Active {
 /// use tehas_core::plugin::vetted::AcceptedRecord;
 /// let record = AcceptedRecord::initial();
 /// assert!(record.to_json().is_ok());
+/// ```
+///
+/// ```compile_fail
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let mut record = AcceptedRecord::initial();
+/// record.releases.clear();
+/// ```
+///
+/// ```
+/// use tehas_core::plugin::vetted::AcceptedRecord;
+/// let mut record = AcceptedRecord::initial();
+/// record = record.clone();
 /// ```
 ///
 /// A stored record is read inside this module alone: neither the reader
