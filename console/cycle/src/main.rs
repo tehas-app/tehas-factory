@@ -592,8 +592,10 @@ fn ports_start(home: &Path) {
     }
 }
 
-/// Whether the verb's preflight kept the operator's site: its ports are
-/// served there, and it runs no gh and holds no app token for them.
+/// Whether the verb's preflight kept the operator's site, which then serves
+/// its ports and the start holds no app GH_TOKEN. The cycle token is still
+/// minted and the finish still finds gh. The attach fetch runs with no token,
+/// a named limit until it moves to the ports.
 fn served() -> bool {
     OPERATOR.lock().unwrap().is_some()
 }
@@ -1470,7 +1472,7 @@ mod tests {
             .clone()
             .expect("the preflight kept its site");
         assert!(!held.realms().is_empty());
-        // So the verbs write through it, with no gh and no app token.
+        // So the verbs write through it, and the start holds no app GH_TOKEN.
         assert!(super::served());
         let home = temp("home");
         let mut ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
