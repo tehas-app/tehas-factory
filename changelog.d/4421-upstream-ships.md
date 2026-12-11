@@ -19,7 +19,7 @@
   every command with 78, and now names `adapter-egress`. `flags` in
   `tehas api --json` gains `"adapter-egress": false`, and the new
   setting `TEHAS_ADAPTER_EGRESS`, off by default, stops every command
-  with 78 when on, as `adapter-egress` is still being built
+  with 78 when on or 1, as `adapter-egress` is still being built
   (tehas-app/tehas-factory#4421).
 
 ### Adopter action
