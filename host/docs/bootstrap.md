@@ -209,7 +209,9 @@ parts are ASCII letters, digits, dots, dashes and underscores, with no `..`
 and no empty part. These are the rules the settings hold the four to, so no
 value can carry a newline, a quote, a backslash, a `$` or a `%` into the
 unit. A value out of its form, an option given twice or a set that is not
-whole stops the run with 64 and changes nothing.
+whole stops the run with 64 and changes nothing. `tehas setup` writes the
+four values to `instance.env` and prints this run with the instance's
+values ([tehas setup](/tools-setup#tehas-setup)).
 
 The unit then carries `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
 `Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
