@@ -50,6 +50,7 @@ t_lacks "$t_out" "tehas-previews"
 t_eq "$([ -d "$th/preview" ] && [ -d "$th/items" ] && echo there)" "there"
 # A host gets its tools from bootstrap.sh before its first install.
 t_lacks "$t_out" "bootstrap.sh user"
+t_eq "$(grep -rl TEHAS_ADAPTER_SOCK_DIR "$home/.config/systemd" "$fixture/host/systemd")" "" # no caller names the socket directory: bootstrap.sh's plugin part gives it
 # The run that makes the home leaves the mark that says it is tehas's.
 t_eq "$([ -f "$th/$install_marker" ] && echo there)" "there"
 
