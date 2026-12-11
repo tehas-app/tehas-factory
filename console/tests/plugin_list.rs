@@ -136,6 +136,47 @@ fn the_list_answers_under_the_hold() {
     }
 }
 
+/// The schema check the core's tests hold api/ to.
+mod fits {
+    use serde_json::{json, Value};
+    include!("../core/src/plugin/schema/fits.rs");
+}
+
+/// Under the hold the list answers with JSON its schema holds, however
+/// many plugins a host pins up to TEHAS_PLUGINS_MAX's default of 42, and
+/// with a plugin an annex delivered after them.
+#[test]
+fn the_list_under_the_hold_fits_its_schema_with_many_plugins() {
+    let schema = fs::read_to_string(root().join("api/plugin.schema.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+    for count in [5, 42] {
+        let pins: Vec<String> = (0..count)
+            .map(|i| format!("p{i}=https://github.com/acme/p{i}@{PIN}"))
+            .collect();
+        let h = Fresh::new(
+            &format!("many{count}"),
+            &[&format!("TEHAS_PLUGINS='{}'", pins.join(" "))],
+        );
+        // Industry's vouched set names one plugin of an annex: its row
+        // follows the pins.
+        let set = serde_json::json!({"obeya": {"annex": "obeya", "tag": "v1.1.0",
+            "key_sha256": "b".repeat(64), "plugins": [{"name": "panel",
+            "repo_id": "R_kgDOH3xk7c", "commit": PIN, "package_sha256": "c".repeat(64)}]}});
+        let vouched = h.t.join("instance/vouched.json");
+        fs::write(&vouched, set.to_string()).unwrap();
+        fs::set_permissions(&vouched, fs::Permissions::from_mode(0o600)).unwrap();
+        let (rc, out, err) = h.tehas(&["plugin", JSON]);
+        assert_eq!(rc, 0, "{count}: {out}{err}");
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let rows = j["plugins"].as_array().unwrap();
+        assert_eq!(rows.len(), count + 2, "{out}");
+        assert_eq!(rows[count]["annex"], "obeya", "{out}");
+        assert!(rows[..=count].iter().all(|p| p["state"] == "off"), "{out}");
+        assert_eq!(rows[count + 1]["kind"], "adapter", "{out}");
+        assert!(fits::fits(&j, &schema), "{count} pins: {out}");
+    }
+}
+
 /// Review, skills and test still need the feature: 78 under the hold.
 #[test]
 fn every_other_verb_stops_under_the_hold() {
