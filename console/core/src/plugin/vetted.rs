@@ -44,11 +44,12 @@
 //! - R5 Same binding, no more grants. An entry whose plugin, repository,
 //!   version and commit equal a taken binding may not ask a grant beyond
 //!   that binding's taken grants (`BindingGrew`).
-//! - R6 Minor bump. An entry may not ask a grant that no taken release of
-//!   the same plugin on the same `<major>.<minor>` at a lower version
-//!   asked, unless no taken release of that plugin is below it on that
-//!   line (`GrantNeedsMinor` names the highest such taken release).
-//!   Refused and only seen rows never count here.
+//! - R6 Minor bump. An entry may not ask a grant that the highest taken
+//!   release of the same plugin below it on the same `<major>.<minor>`
+//!   did not ask. With no taken release below it on that line, there is
+//!   no limit. `GrantNeedsMinor` names that highest release. A grant
+//!   dropped in a patch comes back only with a minor bump. Refused and
+//!   only seen rows never count here.
 //! - R7 Order. The memory after a list, and every answer after it, is the
 //!   same for any order of that list's rows.
 //! - R8 Approval. [`check_auto_approval`] knows which plugin the pin is
@@ -845,9 +846,10 @@ pub enum ReleaseRefusal {
         was: String,
         now: String,
     },
-    /// The entry asks grants that no release the host took of the plugin
-    /// before it on the same `<major>.<minor>` asked: a new grant is at
-    /// least a minor bump (R6). `prior` is the highest such release.
+    /// The entry asks grants that the highest release the host took of
+    /// the plugin before it on the same `<major>.<minor>` did not ask: a
+    /// new grant, or one a patch dropped, needs a minor bump (R6).
+    /// `prior` is that highest release.
     GrantNeedsMinor {
         repo: String,
         version: String,
@@ -922,10 +924,9 @@ struct Memory<'a> {
     /// Each taken binding's grants, by plugin, folded repository, version
     /// and commit (R4, R5).
     taken: BTreeMap<(&'a str, String, &'a str, &'a str), BTreeSet<&'a str>>,
-    /// Each plugin's taken releases by line, patch to version (R6).
-    lines: BTreeMap<(&'a str, u32, u32), BTreeMap<u32, &'a str>>,
-    /// The lowest taken patch of a plugin's line that asked a grant (R6).
-    asked: BTreeMap<(&'a str, u32, u32, &'a str), u32>,
+    /// Each plugin's taken releases by line: patch to version and the
+    /// grants taken (R6).
+    lines: BTreeMap<(&'a str, u32, u32), BTreeMap<u32, (&'a str, BTreeSet<&'a str>)>>,
 }
 
 impl<'a> Memory<'a> {
@@ -956,11 +957,10 @@ impl<'a> Memory<'a> {
                 m.lines
                     .entry((&r.plugin, major, minor))
                     .or_default()
-                    .insert(patch, &r.version);
-                for g in &r.grants {
-                    let low = m.asked.entry((&r.plugin, major, minor, g)).or_insert(patch);
-                    *low = (*low).min(patch);
-                }
+                    .entry(patch)
+                    .or_insert_with(|| (&r.version, BTreeSet::new()))
+                    .1
+                    .extend(r.grants.iter().map(String::as_str));
             }
         }
         m
@@ -1023,7 +1023,7 @@ fn release_refusal<'a>(
             grants: entry.grants.clone(),
         });
     };
-    let (_, prior) = memory
+    let (_, (prior, asked)) = memory
         .lines
         .get(&(plugin, major, minor))?
         .range(..patch)
@@ -1031,12 +1031,7 @@ fn release_refusal<'a>(
     let more: Vec<String> = entry
         .grants
         .iter()
-        .filter(|g| {
-            memory
-                .asked
-                .get(&(plugin, major, minor, g.as_str()))
-                .is_none_or(|low| *low >= patch)
-        })
+        .filter(|g| !asked.contains(g.as_str()))
         .cloned()
         .collect();
     (!more.is_empty()).then(|| ReleaseRefusal::GrantNeedsMinor {

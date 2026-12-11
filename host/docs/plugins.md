@@ -653,10 +653,12 @@ rules. A host will apply them once it fetches a list.
 - **A release asks no more than it was taken with.** The same plugin,
   repository, version and commit asking a grant beyond those is refused.
 - **A new grant is at least a minor bump.** An entry may not ask a grant
-  that no taken release of the same plugin below it on the same
-  `<major>.<minor>` asked, unless there is none below it: `1.2.1` may ask
-  less than `1.2.0`, a `1.2.2` may ask again what `1.2.0` asked, and a
-  grant new to the line waits for `1.3.0` or `2.0.0`. A release that
+  that the highest taken release of the same plugin below it on the same
+  `<major>.<minor>` did not ask. With no taken release below it on that
+  line, there is no limit. The refusal names that highest release. So
+  `1.2.1` may ask less than `1.2.0`, but a grant `1.2.1` dropped comes
+  back only with a minor bump: `1.2.2` may not ask it again, `1.3.0` or
+  `2.0.0` may. A grant new to the line waits the same way. A release that
   arrives below one already taken is measured the same way, and the
   higher one is measured against it in turn. Refused releases never count.
 - **The order of the rows changes nothing.** The memory after a list, and

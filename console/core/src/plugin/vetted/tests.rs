@@ -2485,21 +2485,45 @@ fn a_new_grant_needs_a_minor_bump() {
             grants: vec!["record".to_string()],
         }))
     );
-    // A grant some taken release below it on the line asked is no new
-    // grant (R6): a narrower 1.2.1 taken, then a 1.2.2 asking menu back,
-    // which 1.2.0 asked. A grant none of them asked is new, and the
-    // highest of them is named.
+    // The highest release before it on the minor is the one compared: a
+    // narrower 1.2.1 taken, then a 1.2.2 asking menu back.
     let narrow = accept(&base, &release_list(9, "1.2.1", OTHER, &["view"]));
     assert_eq!(narrow.releases.len(), 3);
-    let back = |grants: &[&str]| {
-        let list = release_list(10, "1.2.2", THIRD, grants);
-        release_check(&narrow, "review", &named_entry(&list, "review"))
-    };
-    assert_eq!(back(&["view", "menu"]), Ok(()));
+    let back = release_list(10, "1.2.2", THIRD, &["view", "menu"]);
     assert!(matches!(
-        back(&["view", "record"]),
+        release_check(&narrow, "review", back.plugins[0].vetted.as_ref().expect("vetted")),
         Err(ReleaseRefusal::GrantNeedsMinor { ref prior, .. }) if prior == "1.2.1"
     ));
+}
+
+/// R6: a grant a patch dropped comes back only with a minor bump. The
+/// highest taken release below on the line is the measure, not every one.
+#[test]
+fn a_grant_dropped_in_a_patch_comes_back_only_with_a_minor() {
+    let wide = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view", "menu"]),
+    );
+    let narrow = accept(&wide, &release_list(9, "1.2.1", OTHER, &["view"]));
+    assert!(
+        narrow.releases.iter().filter(|r| r.taken).count() == 2,
+        "both taken: {:?}",
+        narrow.releases
+    );
+    let check = |version: &str| {
+        let list = release_list(10, version, THIRD, &["view", "menu"]);
+        release_check(&narrow, "review", &named_entry(&list, "review"))
+    };
+    assert_eq!(
+        check("1.2.2"),
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.2".to_string(),
+            prior: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    );
+    assert_eq!(check("1.3.0"), Ok(()));
 }
 
 #[test]
@@ -3726,29 +3750,32 @@ impl Model {
                 });
             }
         }
-        // R6: a grant some taken lower release of the plugin on the line
-        // asked, unless the line has none below.
+        // R6: only grants the highest taken release of the plugin below it
+        // on the line asked, unless the line has none below.
         let (major, minor, patch) = M_PARTS[v];
-        let mut union: Vec<&str> = Vec::new();
         let mut prior: Option<usize> = None;
         for taken in self.taken[p] {
             for (v2, commits) in taken.iter().enumerate() {
                 let (a, b, q) = M_PARTS[v2];
-                if (a, b) != (major, minor) || q >= patch {
-                    continue;
-                }
-                for g in commits.iter().flatten() {
-                    union.extend(M_GRANTS[*g]);
-                    if prior.is_none_or(|old| M_PARTS[old].2 < q) {
-                        prior = Some(v2);
-                    }
+                if (a, b) == (major, minor)
+                    && q < patch
+                    && commits.iter().any(Option::is_some)
+                    && prior.is_none_or(|old| M_PARTS[old].2 < q)
+                {
+                    prior = Some(v2);
                 }
             }
         }
         if let Some(prior) = prior {
+            let mut allowed: Vec<&str> = Vec::new();
+            for taken in self.taken[p] {
+                for g in taken[prior].iter().flatten() {
+                    allowed.extend(M_GRANTS[*g]);
+                }
+            }
             let more: Vec<String> = m_strings(asks)
                 .into_iter()
-                .filter(|a| !union.contains(&a.as_str()))
+                .filter(|a| !allowed.contains(&a.as_str()))
                 .collect();
             if !more.is_empty() {
                 return Err(ReleaseRefusal::GrantNeedsMinor {
