@@ -616,7 +616,7 @@ echo; echo plugin_as_end" sh "${@:3}" </dev/null >"$tmp" 2>/dev/null || rc=$?
 plugin_instance_of() { # <user> <home>
   local pointer=$2/.config/tehas/instance-dir dir="" rc=0
   # shellcheck disable=SC2016  # expanded by the shell the user runs
-  dir=$(runuser -u "$1" -- timeout 10 sh -c 'if [ -e "$1" ] || [ -L "$1" ]; then [ -f "$1" ] || exit 3; head -c 4097 -- "$1"; fi' sh "$pointer") || rc=$?
+  dir=$(plugin_as "$1" 'if [ -e "$1" ] || [ -L "$1" ]; then [ -f "$1" ] || exit 3; head -c 4097 -- "$1"; fi' "$pointer") || rc=$?
   case $rc in
     0) ;;
     3) die "$pointer is not a regular file; nothing was changed" ;;
@@ -907,7 +907,7 @@ plugin_plan() { # <user>
   plug_path=$path
   # The directory is the login user's, asked as that user, so no user can take
   # another's instance, or a directory of root's, for its own.
-  if [ -e "$path" ] && ! runuser -u "$user" -- test -O "$path"; then
+  if [ -e "$path" ] && ! timeout -k 5 10 runuser -u "$user" -- test -O "$path" </dev/null >/dev/null 2>&1; then
     die "$path is not $user's, so it is not the instance of $user; nothing was changed"
   fi
   # A recorded instance is taken only by the user it was made for: its rule

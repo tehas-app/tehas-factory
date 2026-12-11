@@ -122,7 +122,7 @@ alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service"
 t_eq "$(t_calls systemctl | grep -v '^show ')" "daemon-reload
 enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 t_contains "$t_out" "plugin part done for the instance $a"
-t_eq "$(t_calls runuser | grep "^-u " | cut -d' ' -f1-5 | paste -sd,)" "-u alice -- timeout 10,-u alice -- test -O,-u alice -- sh -c,-u alice -- sh -c" # the pointer, the owner of the instance directory, the drop ins' check and write: as alice
+t_eq "$(t_calls runuser | grep "^-u " | cut -d' ' -f1-5 | paste -sd,)" "-u alice -- sh -c,-u alice -- test -O,-u alice -- sh -c,-u alice -- sh -c" # the pointer, the owner of the instance directory, the drop ins' check and write: as alice
 t_contains "$(t_calls runuser)" "test -O $T/srv/a"
 
 t_case "plugins run again changes nothing"
