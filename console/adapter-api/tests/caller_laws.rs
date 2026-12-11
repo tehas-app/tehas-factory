@@ -15,8 +15,10 @@ use std::time::Duration;
 
 use tehas_adapter_api::caller::{Connection, End, HOST_NOT_MERGEABLE};
 use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use tehas_adapter_api::site::{AdapterSite, Lender};
+use tehas_adapter_api::lend::Book;
+use tehas_adapter_api::site::{AdapterSite, Lender, LinkBook};
 use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_adapter_api::typed::encode;
 use tehas_ports::Site as _;
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Secret, Sent, Token, Unread};
 
@@ -1203,4 +1205,364 @@ fn a_caller_lends_a_handle_with_each_port_call_and_renews_only_that_one() {
         "one lend, one renewal"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The links a board call carries (10.2, tehas-app/tehas-factory#4494).
+
+/// The most rows of links one call carries, as the socket bounds them.
+const MAX_LINKS: usize = 2048;
+
+/// A book that gives its answers in turn, the last one again for ever
+/// after, and counts what it was asked.
+struct Turns {
+    answers: Mutex<Vec<Result<Book, String>>>,
+    asked: AtomicU32,
+}
+
+impl Turns {
+    fn of(answers: Vec<Result<Book, String>>) -> Arc<Turns> {
+        Arc::new(Turns {
+            answers: Mutex::new(answers),
+            asked: AtomicU32::new(0),
+        })
+    }
+}
+
+impl LinkBook for Turns {
+    fn book(&self) -> Result<Book, String> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let mut answers = self.answers.lock().expect("one lock");
+        match answers.len() {
+            1 => answers[0].clone(),
+            _ => answers.remove(0),
+        }
+    }
+}
+
+fn key(n: u64) -> tehas_ports::TicketKey {
+    tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+}
+
+fn rows(n: usize) -> Book {
+    Book::Rows(
+        (1..=n as u64)
+            .map(|i| (key(i), tehas_ports::BlueprintNo::new(i).unwrap()))
+            .collect(),
+    )
+}
+
+fn full() -> tehas_ports::Actor {
+    tehas_ports::Actor::Ours(tehas_ports::Scope::Full)
+}
+
+const LINKS: tehas_ports::Caller = tehas_ports::Caller::new("test.links");
+
+/// A site over the laws' host that sends what `book` gives, connected
+/// with its realm question answered: the host, and the site's thread
+/// running `work` on it.
+fn linked_site<R: Send + 'static>(
+    tag: &str,
+    book: Option<Arc<Turns>>,
+    work: impl FnOnce(&AdapterSite) -> R + Send + 'static,
+) -> (PathBuf, Host, std::thread::JoinHandle<R>) {
+    let (dir, listener) = listening(tag, Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = match book {
+            Some(book) => {
+                AdapterSite::connect_linked(&site_dir, Socket::Dispatch, Ok(None), None, book)
+            }
+            None => AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)),
+        }
+        .expect("the site connects");
+        work(&site)
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    assert_eq!(
+        realms.body.get("links"),
+        None,
+        "a site question carries none"
+    );
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    (dir, host, site)
+}
+
+#[test]
+fn links_past_the_bound_are_refused_unsent_and_the_connection_stays_in_step() {
+    let book = Turns::of(vec![Ok(rows(MAX_LINKS + 1)), Ok(rows(MAX_LINKS))]);
+    let (dir, mut host, site) = linked_site("links-big", Some(book.clone()), |site| {
+        let first = site.board(&full(), LINKS).map(|_| ());
+        let second = site.board(&full(), LINKS).map(|_| ());
+        (first, second)
+    });
+    let open = host.recv();
+    assert_eq!(open.seq, 1, "the refused call took no number");
+    assert_eq!(open.body.text("port"), Some("board"));
+    assert_eq!(open.body.text("method"), Some("open"));
+    let links = open.body.get("links").expect("a board call carries links");
+    let sent = links.list().expect("rows").len();
+    assert_eq!(sent, MAX_LINKS, "the rows at the bound go");
+    host.end_ok(open.call, Item::Int(0));
+    let (first, second) = site.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "links past the bound are refused here, unsent"
+    );
+    assert_eq!(second, Ok(()), "the connection stays in step");
+    assert_eq!(book.asked.load(Ordering::Relaxed), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_book_read_sends_nothing() {
+    let book = Turns::of(vec![Err("the store is down".to_string())]);
+    let (dir, mut host, site) = linked_site("links-failed", Some(book.clone()), |site| {
+        let board = site.board(&full(), LINKS).map(|_| ());
+        let tickets = site.tickets(&full(), LINKS).map(|_| ());
+        (board, tickets)
+    });
+    let open = host.recv();
+    assert_eq!(open.seq, 1, "nothing went out for the board");
+    assert_eq!(open.body.text("port"), Some("tickets"));
+    assert_eq!(
+        open.body.get("links"),
+        None,
+        "only a board call carries links"
+    );
+    host.end_ok(open.call, Item::Int(0));
+    let (board, tickets) = site.join().expect("the calls return");
+    assert_eq!(
+        board,
+        Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::No,
+        })
+    );
+    assert_eq!(tickets, Ok(()));
+    assert_eq!(
+        book.asked.load(Ordering::Relaxed),
+        1,
+        "asked for the board alone"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_board_call_carries_its_books_rows_or_same_item_without_a_book() {
+    for given in [true, false] {
+        let rows = Book::Rows(vec![(key(7), tehas_ports::BlueprintNo::new(12).unwrap())]);
+        let book = given.then(|| Turns::of(vec![Ok(rows)]));
+        let (dir, mut host, site) = linked_site("links-sent", book, |site| {
+            let mut board = site.board(&full(), LINKS)?;
+            let _ = board.as_blockers(&[std::num::NonZeroU64::new(3).unwrap()]);
+            Ok::<(), Outcome>(())
+        });
+        let want = match given {
+            true => Item::List(vec![Item::Map(vec![
+                ("ticket".to_string(), encode(&key(7)).unwrap()),
+                ("blueprint".to_string(), Item::Int(12)),
+            ])]),
+            false => Item::Text("same-item".to_string()),
+        };
+        let open = host.recv();
+        assert_eq!(open.body.text("method"), Some("open"));
+        assert_eq!(
+            open.body.get("links"),
+            Some(want.clone()),
+            "the open, {given}"
+        );
+        host.end_ok(open.call, Item::Int(0));
+        let method = host.recv();
+        assert_eq!(method.body.text("method"), Some("as-blockers"));
+        assert_eq!(method.body.get("links"), Some(want), "a method, {given}");
+        host.end_ok(method.call, Item::List(Vec::new()));
+        site.join().expect("the calls return").expect("they answer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A lender that lends no token and gives a bound and addresses.
+struct Stamps {
+    bound: Option<Vec<(String, String)>>,
+    resolved: Vec<(String, Vec<std::net::IpAddr>)>,
+}
+
+impl Lender for Stamps {
+    fn lend(&self) -> Option<Token> {
+        None
+    }
+    fn bound(&self) -> Option<Vec<(String, String)>> {
+        self.bound.clone()
+    }
+    fn resolved(&self) -> Vec<(String, Vec<std::net::IpAddr>)> {
+        self.resolved.clone()
+    }
+}
+
+/// The frames a site connected with `keys` sends for two port calls and
+/// a site question, each answered, after its preflight: the preflight's
+/// frame first.
+fn stamped_frames(keys: Option<Arc<dyn Lender>>) -> Vec<Frame> {
+    let (dir, listener) = listening("stamp", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = match keys {
+            Some(keys) => AdapterSite::connect_lending(&site_dir, Socket::Dispatch, Ok(None), keys),
+            None => AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)),
+        }
+        .expect("the site connects");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let c = tehas_ports::Caller::new("test.stamp");
+        let _ = site.tickets(&by, c).map(|_| ());
+        let _ = site.tickets(&by, c).map(|_| ());
+        let _ = site.meter();
+    });
+    let mut host = Host::accept(&listener);
+    let mut frames = Vec::new();
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    frames.push(realms);
+    for _ in 0..2 {
+        let open = host.recv();
+        host.end_ok(
+            open.call,
+            Item::Int(i64::try_from(frames.len()).unwrap_or(0)),
+        );
+        frames.push(open);
+    }
+    let meter = host.recv();
+    host.end_ok(meter.call, Item::List(Vec::new()));
+    frames.push(meter);
+    site.join().expect("the site returns");
+    let _ = std::fs::remove_dir_all(&dir);
+    frames
+}
+
+/// 5.4: core gives every call its own request id, 16 bytes, fresh each
+/// call, a site question's too; the bare preflight carries none.
+#[test]
+fn every_call_carries_a_fresh_request_id_of_its_own() {
+    for keys in [
+        None,
+        Some(Arc::new(Stamps {
+            bound: None,
+            resolved: Vec::new(),
+        }) as Arc<dyn Lender>),
+    ] {
+        let frames = stamped_frames(keys);
+        assert_eq!(frames[0].body.text("method"), Some("realms"));
+        assert_eq!(
+            frames[0].body.get("request"),
+            None,
+            "the preflight carries none"
+        );
+        let ids: Vec<Vec<u8>> = frames[1..]
+            .iter()
+            .map(|f| {
+                f.body
+                    .get("request")
+                    .and_then(|i| i.bytes().map(<[u8]>::to_vec))
+                    .expect("the call carries a request id")
+            })
+            .collect();
+        assert_eq!(frames[3].body.text("port"), Some("site"));
+        for (n, id) in ids.iter().enumerate() {
+            assert_eq!(id.len(), 16);
+            assert!(!ids[..n].contains(id), "each call's id is its own");
+        }
+    }
+}
+
+/// 10.4: the lender's bound rides each port call and no site question;
+/// the addresses ride every call. A lender's defaults carry neither.
+#[test]
+fn a_lenders_bound_rides_port_calls_alone_and_addresses_every_call() {
+    let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
+    let six: std::net::IpAddr = "2001:db8::7".parse().expect("an address");
+    let keys = Arc::new(Stamps {
+        bound: Some(vec![
+            ("contents".to_string(), "read".to_string()),
+            ("issues".to_string(), "write".to_string()),
+        ]),
+        resolved: vec![("up.example".to_string(), vec![at, six])],
+    });
+    let frames = stamped_frames(Some(keys));
+    let bound = Item::Map(vec![
+        ("contents".to_string(), Item::Text("read".to_string())),
+        ("issues".to_string(), Item::Text("write".to_string())),
+    ]);
+    let resolved = Item::Map(vec![(
+        "up.example".to_string(),
+        Item::List(vec![
+            Item::Text("192.0.2.7".to_string()),
+            Item::Text("2001:db8::7".to_string()),
+        ]),
+    )]);
+    assert_eq!(frames[0].body.get("permissions"), None);
+    assert_eq!(frames[0].body.get("resolved"), None);
+    for open in &frames[1..3] {
+        assert_eq!(open.body.text("method"), Some("open"));
+        assert_eq!(open.body.get("permissions"), Some(bound.clone()));
+        assert_eq!(open.body.get("resolved"), Some(resolved.clone()));
+    }
+    assert_eq!(frames[3].body.text("port"), Some("site"));
+    assert_eq!(
+        frames[3].body.get("permissions"),
+        None,
+        "a site question carries no bound"
+    );
+    assert_eq!(frames[3].body.get("resolved"), Some(resolved));
+    // A lender's defaults, and no lender, carry neither.
+    for keys in [
+        None,
+        Some(Arc::new(Lends {
+            tokens: Mutex::new(Vec::new()),
+            asked: AtomicU32::new(0),
+        }) as Arc<dyn Lender>),
+    ] {
+        for f in stamped_frames(keys) {
+            assert_eq!(f.body.get("permissions"), None);
+            assert_eq!(f.body.get("resolved"), None);
+        }
+    }
+}
+
+/// A bound of no permission, and a name of no address, say nothing core
+/// could send: the call carries no bound then, and no entry of that
+/// name, so the host never refuses a call for what its own lender left
+/// empty.
+#[test]
+fn an_empty_bound_or_address_list_is_not_sent() {
+    let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
+    let keys = Arc::new(Stamps {
+        bound: Some(Vec::new()),
+        resolved: vec![
+            ("empty.example".to_string(), Vec::new()),
+            ("up.example".to_string(), vec![at]),
+        ],
+    });
+    let frames = stamped_frames(Some(keys));
+    let resolved = Item::Map(vec![(
+        "up.example".to_string(),
+        Item::List(vec![Item::Text("192.0.2.7".to_string())]),
+    )]);
+    for f in &frames[1..] {
+        assert_eq!(f.body.get("permissions"), None, "no empty bound");
+        assert_eq!(f.body.get("resolved"), Some(resolved.clone()));
+    }
+    let keys = Arc::new(Stamps {
+        bound: None,
+        resolved: vec![("empty.example".to_string(), Vec::new())],
+    });
+    for f in stamped_frames(Some(keys)) {
+        assert_eq!(f.body.get("resolved"), None, "no name of no address");
+    }
 }

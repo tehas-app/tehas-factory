@@ -345,6 +345,9 @@ impl Wire for Recorded {
             }
         }
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The store's data of one pass: the host's own, its gate sending through
@@ -571,6 +574,7 @@ impl Laws {
             },
             group_text: String::new(),
             repo: Some(repository.to_string()),
+            upstream: None,
         };
         let (book, log) = (self.book.clone(), self.log.clone());
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {

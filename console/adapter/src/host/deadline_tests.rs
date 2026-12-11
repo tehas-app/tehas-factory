@@ -51,6 +51,9 @@ impl Wire for Paged {
             peer: None,
         })
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The host's data over a gate granted the fixture's origin, whose every

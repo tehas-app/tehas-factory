@@ -374,12 +374,15 @@ for 10 minutes, and until they age out only people who already have a
 session get in.
 
 The view of an embedded UI plugin reaches its own annex only through the
-host: `request` and `subscribe` on the view's port are relayed to that
-annex alone, over its bridge with the annex key, and answered with
-`response`, `event` and `end`; the view never holds the annex key or the
-person's credential, and the frame keeps `connect-src 'none'`
-(tehas-app/tehas-factory#4485). Until the relay ships, the element answers
-these types `unknown`.
+host: `<tehas-plugin-view>` hands `request` and `subscribe` on the view's
+port to the relay the host page sets on it, which calls that annex alone,
+over its door with the annex key and the host's session header for the
+person, and answers with `response`, `event` and `end`. The element itself
+makes no network call; the view never holds the annex key or any credential
+of the person, the annex trusts the host and never the view, and the frame
+keeps `connect-src 'none'` (tehas-app/tehas-factory#4485, #4621).
+[Plugin views](/frontend#plugin-views) has the messages, their limits and
+the `reload` refusal.
 
 ### The gate and the menu
 

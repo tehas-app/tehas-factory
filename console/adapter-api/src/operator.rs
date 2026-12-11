@@ -17,7 +17,7 @@ use std::sync::Arc;
 use tehas_ports as p;
 
 use crate::caller::Down;
-use crate::site::{AdapterSite, Lender};
+use crate::site::{AdapterSite, Lender, LinkBook};
 use crate::sockets::Socket;
 
 /// The name the operator gives a program its socket directory by. It is
@@ -71,6 +71,19 @@ pub fn connect_with(
         Some(keys) => AdapterSite::connect_lending(&dir, socket, pin, keys),
         None => AdapterSite::connect(&dir, socket, pin),
     }
+}
+
+/// As [`connect_with`], sending with each board call the links `book`
+/// holds at that call ([`AdapterSite::connect_linked`]).
+pub fn connect_linked(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+    keys: Option<Arc<dyn Lender>>,
+    book: Arc<dyn LinkBook>,
+) -> Result<AdapterSite, Down> {
+    let dir = sock_dir(lookup)?;
+    AdapterSite::connect_linked(&dir, socket, pin, keys, book)
 }
 
 /// The value of `name` in the process's environment, read with `var_os`:

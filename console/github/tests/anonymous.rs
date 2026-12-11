@@ -44,15 +44,22 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 impl Stub {
     fn new(name: &str) -> Stub {
-        Stub::answering(name, "recorded/anonymous")
+        Stub::answering(name, "recorded/anonymous", 0)
     }
 
     /// A stub that answers from the synthetic `case` first.
     fn synthetic(name: &str, case: &str) -> Stub {
-        Stub::answering(name, &format!("synthetic/anonymous/{case}"))
+        Stub::answering(name, &format!("synthetic/anonymous/{case}"), 0)
     }
 
-    fn answering(name: &str, first: &str) -> Stub {
+    /// A host that takes `takes` seconds to give each answer: the stub
+    /// answers only when its `--max-time` gives it that long, and else
+    /// ends as curl ends when its time runs out, with 28, at once.
+    fn slow(name: &str, takes: u64) -> Stub {
+        Stub::answering(name, "recorded/anonymous", takes)
+    }
+
+    fn answering(name: &str, first: &str, takes: u64) -> Stub {
         let serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
         let dir = TestDir::new(name);
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -63,7 +70,9 @@ for a in "$@"; do printf '%s\n' "$a"; done >> "$d/argv"
 printf -- '--\n' >> "$d/argv"
 tr '\0' '\n' < /proc/$$/environ >> "$d/env"
 printf -- '--\n' >> "$d/env"
-for a in "$@"; do url=$a; done
+t=0; was=
+for a in "$@"; do [ "$was" = --max-time ] && t=$a; was=$a; url=$a; done
+[ "$t" -lt {takes} ] && exit 28
 f=$(printf '%s' "${{url#https://api.github.com/}}" | tr -c 'A-Za-z0-9' '_')
 for r in '{first}' '{recorded}'; do
   if [ -f "$r/$f" ]; then cat "$r/$f"; exit 0; fi
@@ -73,6 +82,7 @@ printf 'HTTP/2 404 \r\n\r\n{{"message":"Not Found"}}'
             dir = dir.path().display(),
             first = tests.join(first).display(),
             recorded = tests.join("recorded/anonymous").display(),
+            takes = takes,
         );
         let program = dir.join("curl");
         std::fs::write(&program, script).unwrap();
@@ -489,6 +499,28 @@ fn a_limit_with_no_readable_reset_holds_the_budget_for_a_minute() {
     }
 }
 
+/// The shapes of a limit whose time is not a reset of a spent budget are
+/// `Spent` too, so their words must hold for them: a 429 with no rate
+/// headers is held for the floor, a minute, and a secondary limit with a
+/// budget left (remaining 37) is held for its `retry-after`, 30 seconds
+/// (tehas-app/tehas-factory#4427).
+#[test]
+fn a_limit_that_is_no_spent_budget_is_spent_until_its_own_time() {
+    for (case, until) in [("bare-429", 1_795_530_060), ("retry-after", 1_795_530_030)] {
+        let stub = Stub::synthetic(&format!("github-anonymous-{case}"), case);
+        let site = site(REPO, &stub, Arc::new(MemoryLedger::new()));
+        let mut h = site.code_host(&Actor::Anonymous, CALLER).unwrap();
+        assert_eq!(
+            h.releases(ALL_MAX).err(),
+            Some(Outcome::Spent {
+                pool: Pool::Calls,
+                until: At::new(until),
+            }),
+            "{case}"
+        );
+    }
+}
+
 /// A spent budget cannot be made on demand, so the case is synthetic. Its
 /// reset is 174168 s off: the budget is held for an hour, the most any
 /// server's reset or `retry-after` holds it.
@@ -518,6 +550,44 @@ fn a_spent_anonymous_budget_is_kept_and_the_next_call_makes_no_request() {
     assert_eq!(stub.asked().len(), 1);
     assert_eq!(h.latest_release().err(), Some(spent));
     assert_eq!(stub.asked().len(), 1, "no request while spent");
+}
+
+/// A page the host takes a minute to give is read, not timed out: a page
+/// of a hundred releases with their notes and files is about 4 MB, which
+/// a slow link takes tens of seconds over (tehas-app/tehas-factory#4427).
+#[test]
+fn a_page_the_host_takes_a_minute_to_give_is_read() {
+    let stub = Stub::slow("github-anonymous-slow", 60);
+    let ledger = Arc::new(MemoryLedger::new());
+    let site = site("tehas-app/tehas-rec-releases-many", &stub, ledger);
+    let mut h = site.code_host(&Actor::Anonymous, CALLER).unwrap();
+    match h.releases(ALL_MAX) {
+        Ok(releases) => assert_eq!(releases.items().len(), 101),
+        Err(o) => panic!("cannot read: {}", o.line()),
+    }
+    assert_eq!(stub.asked().len(), 2);
+}
+
+/// A page past the bound is a timeout, said as one, and it holds no later
+/// read back: the ledger keeps the host failing, never the budget spent.
+#[test]
+fn a_page_past_the_bound_times_out_and_the_next_read_still_goes_out() {
+    let stub = Stub::slow("github-anonymous-timeout", 600);
+    let ledger = Arc::new(MemoryLedger::new());
+    let site = site(REPO, &stub, Arc::clone(&ledger));
+    let timed_out = Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::Maybe,
+    };
+    let mut h = site.code_host(&Actor::Anonymous, CALLER).unwrap();
+    assert_eq!(h.releases(ALL_MAX).err(), Some(timed_out.clone()));
+    assert_eq!(timed_out.line(), "timed out; it may have been sent");
+    let whose = Whose::Pool(anonymous(), Pool::Calls);
+    let health = ledger.health(&HostId::new("github.com"), &whose);
+    assert_eq!(health.unwrap(), HealthState::Healthy);
+    let mut again = site.code_host(&Actor::Anonymous, CALLER).unwrap();
+    assert_eq!(again.releases(ALL_MAX).err(), Some(timed_out));
+    assert_eq!(stub.asked().len(), 2, "a timeout holds no later read back");
 }
 
 #[test]
@@ -748,7 +818,7 @@ fn curls_arguments_are_pinned() {
             "--connect-timeout",
             "10",
             "--max-time",
-            "30",
+            "120",
             "--max-filesize",
             "16777216",
             "--header",

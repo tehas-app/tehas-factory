@@ -46,6 +46,9 @@ impl Wire for FakeWire {
             peer: None,
         }))
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 struct FakeKeys;

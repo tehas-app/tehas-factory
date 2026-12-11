@@ -75,8 +75,22 @@ const TRADE: &str = "https://github.com/login/oauth/access_token";
 /// so no token, no proxy and no config file's place.
 pub const ENV: [(&str, &str); 2] = [("PATH", "/usr/bin:/bin"), ("LC_ALL", "C")];
 
-/// The most time one request takes, connecting and answering.
+/// The most time one request with a credential takes, connecting and
+/// answering.
 const LIMIT: Duration = Duration::from_secs(30);
+
+/// The most time one anonymous GET takes, connecting and answering. A page
+/// of a hundred releases with their notes and files is about 4 MB, and the
+/// host may take seconds before its first byte: in 30 seconds such a page
+/// needs a link of better than 130 KB a second, and a slower one times out
+/// though the host answers. In 120 seconds it needs about 35 KB a second.
+/// That this was the pins' timeout (tehas-app/tehas-factory#4427) is
+/// inferred from the code and the fake host, not measured on the runner
+/// that failed. curl ends with 28 for its [`CONNECT`] bound too, and a
+/// connect that stalls past it is said the same way: this bound does not
+/// touch that case, which stays open. A caller with a bound of its own
+/// gives it to the handle as its deadline, which holds each GET to it.
+const PAGE: Duration = Duration::from_secs(120);
 
 /// The most time it takes to connect.
 const CONNECT: u64 = 10;
@@ -158,6 +172,16 @@ impl Curl {
     /// The arguments of a GET of `path` under [`API`] within `limit`, or
     /// `Refused(Invalid)` for a path that could leave the API's host.
     pub fn argv(&self, path: &str, limit: Duration) -> Result<Vec<String>, Outcome> {
+        self.get_argv(path, limit, PAGE)
+    }
+
+    /// The same, its time limit held to `most`.
+    fn get_argv(
+        &self,
+        path: &str,
+        limit: Duration,
+        most: Duration,
+    ) -> Result<Vec<String>, Outcome> {
         if !path_ok(path) {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
@@ -170,7 +194,7 @@ impl Curl {
                 "X-GitHub-Api-Version: 2022-11-28",
             ],
             &format!("{API}{path}"),
-            LIMIT,
+            most,
             self.cap,
         ))
     }
@@ -209,23 +233,18 @@ impl Curl {
         argv
     }
 
-    /// One GET of `path` under [`API`], within `limit` and the cap. A
-    /// failure of the request is an outcome; an answer of any status is
-    /// the caller's to read.
+    /// One GET of `path` under [`API`], within `limit` (at most [`PAGE`])
+    /// and the cap. A failure of the request is an outcome; an answer of
+    /// any status is the caller's to read.
     pub(crate) fn get(&self, path: &str, limit: Duration) -> Result<Answer, Outcome> {
         let argv = self.argv(path, limit)?;
-        self.send(&argv, None, limit)
+        self.send(&argv, None)
     }
 
     /// curl with `argv`, and `config` on its standard input when given
-    /// (`argv` then reads it with `--config -`), within `limit` and the
-    /// cap.
-    fn send(
-        &self,
-        argv: &[String],
-        config: Option<&str>,
-        limit: Duration,
-    ) -> Result<Answer, Outcome> {
+    /// (`argv` then reads it with `--config -`), within the time `argv`
+    /// gives it ([`wait`]) and the cap.
+    fn send(&self, argv: &[String], config: Option<&str>) -> Result<Answer, Outcome> {
         let (mut child, out) = self.spawn(argv, config)?;
         let cap = self.cap;
         let (tx, rx) = mpsc::channel();
@@ -234,7 +253,7 @@ impl Curl {
             let read = out.take(cap + 1).read_to_end(&mut bytes).is_ok();
             let _ = tx.send((read, bytes));
         });
-        let Ok((read, bytes)) = rx.recv_timeout(limit.min(LIMIT) + GRACE) else {
+        let Ok((read, bytes)) = rx.recv_timeout(wait(argv)) else {
             stop(&mut child);
             return Err(unavailable(Passing::Timeout));
         };
@@ -345,7 +364,7 @@ impl Curl {
         std::thread::spawn(move || {
             let _ = tx.send(stream(out, into, cap));
         });
-        let Ok(got) = rx.recv_timeout(limit.min(DOWNLOAD_LIMIT) + GRACE) else {
+        let Ok(got) = rx.recv_timeout(wait(&argv)) else {
             stop(&mut child);
             return Err(unavailable(Passing::Timeout));
         };
@@ -365,6 +384,20 @@ impl Curl {
         finish(&mut child, whole)?;
         Ok(answer)
     }
+}
+
+/// How long curl with `argv` is waited on before it is stopped: the
+/// `--max-time` `argv` gives it, and [`GRACE`]. The one place the wait is
+/// made, from the one number curl itself is given, so the two never part.
+/// Every argument list is made by `args`, which gives it; one that did not
+/// would be waited on for [`LIMIT`].
+fn wait(argv: &[String]) -> Duration {
+    let given = argv
+        .windows(2)
+        .find(|w| w[0] == "--max-time")
+        .and_then(|w| w[1].parse().ok())
+        .map(Duration::from_secs);
+    given.unwrap_or(LIMIT) + GRACE
 }
 
 /// curl's end, once its output is read: 0 with the output whole is the
@@ -435,7 +468,7 @@ impl Authorised {
     /// The arguments of a GET of `path` under [`API`] with a credential:
     /// the anonymous GET's, reading the rest from standard input.
     fn argv(&self, path: &str, limit: Duration) -> Result<Vec<String>, Outcome> {
-        let mut argv = self.curl.argv(path, limit)?;
+        let mut argv = self.curl.get_argv(path, limit, LIMIT)?;
         let address = argv.pop().unwrap_or_default();
         argv.extend(["--config".to_string(), "-".to_string(), address]);
         Ok(argv)
@@ -463,7 +496,7 @@ impl Authorised {
         let argv = self.argv(path, limit)?;
         let header = format!("Authorization: Bearer {}", quotable(bearer)?);
         let config = format!("header = \"{header}\"\n");
-        self.curl.send(&argv, Some(&config), limit)
+        self.curl.send(&argv, Some(&config))
     }
 
     /// One POST at [`TRADE`] of `form`, its names and values url-encoded by
@@ -480,8 +513,7 @@ impl Authorised {
                 quotable(value)?
             ));
         }
-        self.curl
-            .send(&self.trade_argv(limit), Some(&config), limit)
+        self.curl.send(&self.trade_argv(limit), Some(&config))
     }
 }
 
@@ -893,5 +925,36 @@ mod tests {
         let a = parse(b"HTTP/1.1 404 Not Found\nlink: <x>\n\n{}").unwrap();
         assert_eq!((a.status, a.header("link")), (404, Some("<x>")));
         assert!(parse(b"no head").is_none());
+    }
+
+    /// The time curl is given and the wait on its output are one number:
+    /// an anonymous GET has 120 seconds and is waited on for 125, a GET
+    /// with a credential and a sign-in's trade still stop at 30 and are
+    /// waited on for 35, and a fetch has 600 and 605. A caller's longer
+    /// limit is held to each, and a shorter one is kept.
+    #[test]
+    fn the_wait_on_curl_is_the_time_curl_was_given() {
+        let long = Duration::MAX;
+        let given = |argv: &[String]| {
+            let at = argv.iter().position(|a| a == "--max-time").unwrap();
+            argv[at + 1].clone()
+        };
+        let curl = Curl::new();
+        let page = curl.argv("repos/a/b/releases", long).unwrap();
+        assert_eq!((given(&page), wait(&page)), ("120".into(), secs(125)));
+        let authorised = Authorised::default();
+        let with = authorised.argv("repos/a/b/releases", long).unwrap();
+        assert_eq!((given(&with), wait(&with)), ("30".into(), secs(35)));
+        let trade = authorised.trade_argv(long);
+        assert_eq!((given(&trade), wait(&trade)), ("30".into(), secs(35)));
+        let file = "https://api.github.com/repos/a/b/releases/assets/1";
+        let fetch = curl.fetch_argv(file, long, CAP).unwrap();
+        assert_eq!((given(&fetch), wait(&fetch)), ("600".into(), secs(605)));
+        let short = curl.argv("repos/a/b/releases", secs(7)).unwrap();
+        assert_eq!((given(&short), wait(&short)), ("7".into(), secs(12)));
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
     }
 }

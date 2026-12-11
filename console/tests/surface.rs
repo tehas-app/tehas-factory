@@ -55,6 +55,7 @@ const OPEN: &[(&str, &str)] = &[
     ("plugins", "schema plugin-test"),
     ("plugins", "schema plugin-verdict"),
     ("plugins", "schema plugin-view-answer"),
+    ("plugins", "schema plugin-view-context"),
     ("plugins", "schema plugin-view-end"),
     ("plugins", "schema plugin-view-error"),
     ("plugins", "schema plugin-view-event"),

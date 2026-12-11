@@ -57,7 +57,10 @@
 # pull request, the script from 111605 to 111769. When a view fails, the
 # dock says how to get past a sign-in its frame cannot hold: approved on
 # 2026-12-10 in the pull request, the script from 111769 to 112258.
-page dashboard 112258 31427
+# The dock's element relays a view's calls and sends it its context:
+# approved on 2026-12-10 in the pull request, the script from 112258 to
+# 129437, plugin-view.js growing from 25049 to 42234 bytes.
+page dashboard 129437 31427
 page manual 0 23627
 island factory/tehas-factory-console 4156
 island factory/parts 847

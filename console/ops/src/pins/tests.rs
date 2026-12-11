@@ -407,6 +407,56 @@ fn an_answer_over_the_bound_fails_closed_with_the_bound_words() {
     );
 }
 
+/// The pins' words for a read of cli/cli that the anonymous handle
+/// answers with `fault`.
+fn said_of(fault: fake::Fault) -> String {
+    let faulty = fake::Faulty::new(fake::FakeSite::new(&gh_releases(&["v2.1.0"])))
+        .on(fake::Op::CodeHost(fake::CodeHostOp::Releases), fault);
+    let anon = move |_: &str| faulty.code_host(&Actor::Anonymous, Caller::new("pins"));
+    let world = super::Curl {
+        anon: &anon,
+        curl: "curl",
+    };
+    world.gh_releases("cli/cli").unwrap_err()
+}
+
+/// Every limit on an anonymous read is said in the same words, which hold
+/// for each shape the handle answers `Spent` with: a spent budget with
+/// GitHub's reset, the floor of a 429 with no rate headers, a secondary
+/// limit's `retry-after` with a budget left, and a far reset held to the
+/// hour. None of them is said as a spent budget that resets, and none as a
+/// timeout (tehas-app/tehas-factory#4427).
+#[test]
+fn any_limit_on_an_anonymous_read_is_said_in_neutral_words() {
+    for (until, at) in [
+        (1_796_917_347, "2026-12-10T15:42:27Z"),
+        (1_795_530_060, "2026-11-24T14:21:00Z"),
+        (1_795_530_030, "2026-11-24T14:20:30Z"),
+        (1_795_533_600, "2026-11-24T15:20:00Z"),
+    ] {
+        let spent = fake::Fault::Spent {
+            pool: tehas_ports::Pool::Calls,
+            until: tehas_ports::At::new(until),
+        };
+        assert_eq!(
+            said_of(spent),
+            format!(
+                "cannot read cli/cli: GitHub limits reads from this address \
+                 with no credential; try again after {at}"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_read_that_timed_out_is_said_as_a_timeout() {
+    let late = fake::Fault::TimeoutMaybe { applied: false };
+    assert_eq!(
+        said_of(late),
+        "cannot read cli/cli: timed out; it may have been sent"
+    );
+}
+
 fn npm(versions: &[&str]) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for v in versions {

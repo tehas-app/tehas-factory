@@ -16,6 +16,7 @@
 //! site hold theirs.
 
 use std::io::Read as _;
+use std::net::IpAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,7 +29,7 @@ use tehas_ports as p;
 
 use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
-use crate::lend::handle_item;
+use crate::lend::{handle_item, links_item, Book};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -47,6 +48,9 @@ struct Inner {
     pin: Result<Option<p::ProjectId>, String>,
     /// Where the tokens this caller lends come from; None lends none.
     keys: Option<Arc<dyn Lender>>,
+    /// Where the links each board call carries come from; None sends
+    /// same-item.
+    book: Option<Arc<dyn LinkBook>>,
     /// The id of the next handle lent.
     lent: AtomicU64,
 }
@@ -108,6 +112,26 @@ impl SiteView {
         self.over(&mut link, port, method, args, None)
     }
 
+    /// The links entry of a call on `port`: a board call's alone, read
+    /// from the book before the call takes the link, so a slow read holds
+    /// no other call and ages no connection. With no book it is
+    /// same-item. A book that cannot be read answers as a server that
+    /// failed, and links past the bound as too large: either way nothing
+    /// is sent, and the connection stays in step.
+    fn links_for(&self, port: Port) -> p::Got<Option<Wire>> {
+        if port != Port::Board {
+            return Ok(None);
+        }
+        let book = match &self.inner.book {
+            None => Book::SameItem,
+            Some(book) => book.book().map_err(|_| p::Outcome::Unavailable {
+                why: p::Passing::Server,
+                sent: p::Sent::No,
+            })?,
+        };
+        links_item(&book).map(Some)
+    }
+
     fn link(&self) -> std::sync::MutexGuard<'_, Link> {
         self.inner
             .link
@@ -141,6 +165,32 @@ impl SiteView {
         // flight; any other handle is refused. The site's own questions
         // reach no port and lend nothing.
         let mut args = args;
+        // Every call carries a request id of its own (5.4), and the
+        // addresses core resolved; a port call carries the calling
+        // socket's bound too (10.4).
+        if let Some(id) = request_id() {
+            args.push(("request".to_string(), Wire::Bytes(id.to_vec())));
+        }
+        let keys = self.inner.keys.as_ref();
+        // A bound of no permission and a name of no address say nothing:
+        // neither is sent.
+        let bound = keys
+            .filter(|_| port != Port::Site)
+            .and_then(|k| k.bound())
+            .filter(|b| !b.is_empty());
+        if let Some(bound) = bound {
+            let levels = bound.into_iter().map(|(k, v)| (k, Wire::Text(v)));
+            args.push(("permissions".to_string(), Wire::Map(levels.collect())));
+        }
+        let mut resolved = keys.map(|k| k.resolved()).unwrap_or_default();
+        resolved.retain(|(_, addresses)| !addresses.is_empty());
+        if !resolved.is_empty() {
+            let names = resolved.into_iter().map(|(name, addresses)| {
+                let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));
+                (name, Wire::List(texts.collect()))
+            });
+            args.push(("resolved".to_string(), Wire::Map(names.collect())));
+        }
         let lent = (port != Port::Site).then(|| self.inner.lend()).flatten();
         let mut current = lent.as_ref().map(|(id, _)| *id);
         if let Some((id, token)) = &lent {
@@ -202,16 +252,24 @@ impl SiteView {
         Ok(())
     }
 
-    /// One `open` on the link: the handle's number and the connection it
-    /// belongs to.
-    fn open_on(&self, link: &mut Link, port: Port, by: &Wire, caller: p::Caller) -> p::Got<Opened> {
-        let args = vec![
+    /// One `open` on the link, with the `links` of a board's: the
+    /// handle's number and the connection it belongs to.
+    fn open_on(
+        &self,
+        link: &mut Link,
+        port: Port,
+        by: &Wire,
+        caller: p::Caller,
+        links: Option<Wire>,
+    ) -> p::Got<Opened> {
+        let mut args = vec![
             ("by".to_string(), by.clone()),
             (
                 "caller".to_string(),
                 Wire::Text(caller.as_str().to_string()),
             ),
         ];
+        args.extend(links.map(|l| ("links".to_string(), l)));
         match self.over(link, port, "open", args, None)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
@@ -346,14 +404,45 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     Some(rows)
 }
 
-/// Where a caller takes the token it lends the host with each port call,
-/// and the fresh one the host's renewal asks for (10.4). A program that
-/// connects with none lends nothing, and the host then sends nothing that
-/// needs the factory's token.
+/// A fresh request id, 16 bytes of the system's random source; None
+/// where it cannot be read, and the call then carries none.
+fn request_id() -> Option<[u8; 16]> {
+    let mut id = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut id))
+        .ok()?;
+    Some(id)
+}
+
+/// What a caller sends the host with each port call: the token it lends,
+/// and the fresh one the host's renewal asks for (10.4), the calling
+/// socket's permission bound and the addresses core resolved (10.3,
+/// 10.4). A program that connects with none lends nothing, and the host
+/// then sends nothing that needs the factory's token.
 pub trait Lender: Send + Sync {
     /// A token for one port call, with its expiry; None when core has none
     /// to give, and the call carries none.
     fn lend(&self) -> Option<p::Token>;
+    /// The calling socket's permission bound, as pairs of permission and
+    /// level, carried with each port call; None carries none.
+    fn bound(&self) -> Option<Vec<(String, String)>> {
+        None
+    }
+    /// The addresses core resolved, by name, carried with every call;
+    /// none carries none.
+    fn resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
+        Vec::new()
+    }
+}
+
+/// Where a caller takes the links each board call carries (10.2): the
+/// store's book of which blueprints each ticket's approval covers. A
+/// program that connects with none sends same-item, which is right on
+/// every setup where ticket and blueprint are one item.
+pub trait LinkBook: Send + Sync {
+    /// The links as the store holds them now; Err where they cannot be
+    /// read, and the board call is then not sent.
+    fn book(&self) -> Result<Book, String>;
 }
 
 /// One caller's site over the adapter host's socket: what the programs
@@ -394,11 +483,34 @@ impl AdapterSite {
         AdapterSite::connect_with(sock_dir, socket, pin, None)
     }
 
+    /// As [`AdapterSite::connect`], lending a token from `keys` where it
+    /// gives one, and sending with each board call the links `book`
+    /// holds at that call. A book that cannot be read sends nothing.
+    pub fn connect_linked(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
+        book: Arc<dyn LinkBook>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, Some(book))
+    }
+
     fn connect_with(
         sock_dir: &Path,
         socket: Socket,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, None)
+    }
+
+    fn connect_all(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
+        book: Option<Arc<dyn LinkBook>>,
     ) -> Result<AdapterSite, Down> {
         // The realm question is the preflight, asked on the bare
         // connection before any handle opens and before the command
@@ -454,6 +566,7 @@ impl AdapterSite {
                     realms,
                     pin,
                     keys,
+                    book,
                     lent: AtomicU64::new(0),
                 }),
                 until: None,
@@ -474,9 +587,10 @@ impl AdapterSite {
             return Err(p::Outcome::Forbidden);
         }
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let links = self.view.links_for(port)?;
         let opened = {
             let mut link = self.view.link();
-            self.view.open_on(&mut link, port, &by, caller)?
+            self.view.open_on(&mut link, port, &by, caller, links)?
         };
         Ok(Box::new(Remote {
             view: self.view.clone(),
@@ -623,6 +737,7 @@ impl Remote {
         mut entries: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
     ) -> p::Got<(Wire, Vec<u8>)> {
+        let links = self.view.links_for(self.port)?;
         let mut link = self.view.link();
         let on = if held { self.confirm(&mut link)? } else { None };
         self.view.ready(&mut link)?;
@@ -637,13 +752,18 @@ impl Remote {
         let number = {
             let mut handle = self.handle.lock().expect("one lock, never across a wait");
             if handle.generation != link.generation {
-                *handle = self
-                    .view
-                    .open_on(&mut link, self.port, &self.by, self.caller)?;
+                *handle = self.view.open_on(
+                    &mut link,
+                    self.port,
+                    &self.by,
+                    self.caller,
+                    links.clone(),
+                )?;
             }
             handle.number
         };
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
+        entries.extend(links.map(|l| ("links".to_string(), l)));
         self.view
             .over(&mut link, self.port, method, entries, max_bytes)
     }
@@ -675,7 +795,7 @@ impl Remote {
             _ => {
                 let ask = self
                     .view
-                    .open_on(link, Port::CodeHost, &self.by, self.caller)?;
+                    .open_on(link, Port::CodeHost, &self.by, self.caller, None)?;
                 let number = ask.number;
                 confirmed.ask = Some(ask);
                 number
