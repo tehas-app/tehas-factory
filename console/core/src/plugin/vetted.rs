@@ -1009,7 +1009,7 @@ pub struct Active {
 /// Only the accept rule of [`accept_candidate`] merges a verified list
 /// into the record, through `merged`. The two public constructors start
 /// a record with no list accepted, the rebuilt one keeping the
-/// revocations its caller passes. A stored record is read back only
+/// revocations and releases its caller passes. A stored record is read back only
 /// inside this module, and its reader refuses an unknown or a missing
 /// key. The fields are private, read through the accessors here by this
 /// module's rules alone. None of these compile, written from another
@@ -1116,20 +1116,21 @@ impl AcceptedRecord {
     /// The record a host rebuilds when its own is missing or corrupt
     /// (4.1): from the release's defaults, with no revocations of its
     /// own, until a list is fetched and verified. Nothing of a lost record
-    /// is invented: with no revocations accepted since the rebuild, a
-    /// commit known as revoked only by the lost record can run again, so
-    /// the rebuild keeps the revocations the caller still holds and the
-    /// edge passes what the store's copy answered before it failed its
-    /// checksum, if anything. The serial starts at none: no new commit is
-    /// auto-approved before a first verified list.
-    pub fn rebuilt(revocations: Vec<Revocation>) -> AcceptedRecord {
+    /// is invented, but what the caller still holds is kept: a commit
+    /// known as revoked only by the lost record could run again, and a
+    /// version known only by the lost record could come back at another
+    /// commit, so the rebuild keeps the revocations and the releases the
+    /// caller passes, which the edge reads from the store's copy before it
+    /// failed its checksum, if anything. The serial starts at none: no new
+    /// commit is auto-approved before a first verified list.
+    pub fn rebuilt(revocations: Vec<Revocation>, releases: Vec<Release>) -> AcceptedRecord {
         AcceptedRecord {
             digest: String::new(),
             serial: 0,
             expires: 0,
             last_fetch: 0,
             revocations,
-            releases: Vec::new(),
+            releases,
             actives: Vec::new(),
         }
     }
@@ -1137,7 +1138,7 @@ impl AcceptedRecord {
     /// A record with no list accepted: the state before the host's first
     /// fetch, running only the release's defaults.
     pub fn initial() -> AcceptedRecord {
-        AcceptedRecord::rebuilt(Vec::new())
+        AcceptedRecord::rebuilt(Vec::new(), Vec::new())
     }
 
     /// The record a candidate becomes: the list's digest, serial, expiry

@@ -1234,7 +1234,10 @@ fn an_offline_restart_runs_the_record_on_disk() {
 #[test]
 fn a_corrupt_record_is_rebuilt_and_approves_nothing_until_a_list_lands() {
     assert!(AcceptedRecord::from_json("{\"nope\":1}").is_err());
-    let rebuilt = AcceptedRecord::rebuilt(vec![revoked("tehas-app/tehas-plugin-review", COMMIT)]);
+    let rebuilt = AcceptedRecord::rebuilt(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        Vec::new(),
+    );
     // No list has been verified since: nothing new is auto-approved.
     assert!(!rebuilt.auto_approvable(now()));
     // And a commit known revoked by the revocations kept through the
@@ -2544,7 +2547,9 @@ fn releases_are_never_dropped() {
     old.as_object_mut().expect("object").remove("releases");
     assert!(AcceptedRecord::from_json(&old.to_string()).is_err());
     // A rebuilt or initial record starts with none.
-    assert!(AcceptedRecord::rebuilt(Vec::new()).releases.is_empty());
+    assert!(AcceptedRecord::rebuilt(Vec::new(), Vec::new())
+        .releases
+        .is_empty());
     assert!(AcceptedRecord::initial().releases.is_empty());
 }
 
@@ -2892,4 +2897,26 @@ fn auto_approval_judges_against_the_memory_after_the_merge() {
         let after = accept(&empty, &xy);
         assert!(which_of(&xy, name, &after).is_err(), "{name}");
     }
+}
+
+/// The record a host rebuilds, keeping the revocations and the releases
+/// its caller still holds.
+fn rebuild(revocations: Vec<Revocation>, releases: Vec<Release>) -> AcceptedRecord {
+    AcceptedRecord::rebuilt(revocations, releases)
+}
+
+#[test]
+fn a_rebuilt_record_keeps_the_releases_its_caller_holds() {
+    let first = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    let rebuilt = rebuild(first.revocations.clone(), first.releases.clone());
+    assert_eq!(rebuilt.releases, first.releases);
+    assert_eq!(rebuilt.serial, 0, "nothing else of the lost record is kept");
+    let moved = release_list(9, "1.2.0", OTHER, &["view"]);
+    assert!(matches!(
+        check(&rebuilt, "review", &named_entry(&moved, "review")),
+        Err(ReleaseRefusal::MovedTag { .. })
+    ));
 }
