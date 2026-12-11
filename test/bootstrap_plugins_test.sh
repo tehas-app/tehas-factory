@@ -234,7 +234,7 @@ for planted in "group:the group tehas-ad-$a is there without its account" \
     dropin) sed -i 1d "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf" ;;
     new) mkdir "$T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf.new" ;;
     pointer) chmod 000 "$T/alice/.config/tehas/instance-dir" ;;
-    L*) p=$T/alice/${planted:1} && p=${p%%:*} && cp -r "$p" "$T/lk" && rm -r "$p" && ln -s "$T/lk" "$p" && chmod -R a-w "$T/lk" ;; # a link at each level to a copy alice cannot write: written as alice, nothing goes through it
+    L*) p=$T/alice/${planted:1} && p=${p%%:*} && cp -R "$p" "$T/lk" && rm -r "$p" && ln -s "$T/lk" "$p" && chmod -R a-w "$T/lk" ;; # a link at each level to a copy alice cannot write: written as alice, nothing goes through it
   esac
   refused "$bootstrap plugins alice --repo acme/widget" "${planted#*:}"
 done
