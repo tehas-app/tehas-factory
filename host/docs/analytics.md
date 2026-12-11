@@ -179,6 +179,13 @@ call; one that a caller killed during the call leaves is removed by
 | `tool_calls`, `tool_errors` | The result's `usage.toolCalls` and `usage.toolErrors`: the tool calls the run's children started, a codemode script's nested calls included, and those that ended in an error. NULL where the result has none: a pi-rukas before v0.14.66 (`features.usageTools`), a result that could not count them, a planning turn | 4 |
 | `result_driver` | The result's `driver`: the engine that ran the issue, `classic` or `lean`, beside `driver`, the one the approval bound. NULL where the result names none or another word | 4 |
 
+The `driver` column holds `classic` rows from releases before 2.2, when
+classic was a driver. Those rows are read as history, and the CHECK that
+accepts the two words stays for their sake: an old row is stored, read and
+counted like any other, and no later cleanup may take `classic` from it. A
+new row never gets `classic`: lean has been the only driver since 2.2, and
+every start of 2.2 names its driver in its approval.
+
 The outcome of a work run, the first row that matches, top to bottom.
 `tehas_core::outcome::end` decides it:
 

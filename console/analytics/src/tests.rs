@@ -2288,6 +2288,57 @@ fn a_run_stores_the_driver_its_approval_bound_and_nothing_else() {
     }
 }
 
+/// The ledger keeps the rows of the releases before 2.2. A row whose driver
+/// word is `classic` is kept by the CHECK, read back and counted with the
+/// rest, refused by nothing, so no later cleanup may take that word from the
+/// CHECK. A row that names no driver word keeps none of its own, and the
+/// record of a start that names none reads as lean, as every reader of a
+/// record has read it since 2.2.
+#[test]
+fn a_classic_history_row_is_read_and_counted_and_a_row_naming_no_driver_reads_lean() {
+    let home = scratch("driver-history");
+    let started = secs("2026-10-18T10:16:39Z");
+    let line = json!({"at": "2026-10-18T10:20:00Z", "started": started, "rc": 0,
+                      "status": "handoff"});
+    let mut conn: Option<Connection> = None;
+    for (issue, approval) in [
+        (1, json!({"how": "approved", "driver": "classic"})),
+        (2, json!({"how": "approved", "driver": "lean"})),
+        (3, json!({"how": "approved"})),
+    ] {
+        history(&home, issue, std::slice::from_ref(&line));
+        fact(&home, issue, "approval", approval);
+        conn = Some(record(&home, issue, started + 300));
+    }
+    let conn = conn.expect("every issue recorded");
+    let driver_of = |issue: i64| -> Option<String> {
+        conn.query_row("SELECT driver FROM runs WHERE issue = ?1", [issue], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        driver_of(1).as_deref(),
+        Some("classic"),
+        "the CHECK keeps the classic row"
+    );
+    assert_eq!(driver_of(2).as_deref(), Some("lean"));
+    assert_eq!(
+        driver_of(3),
+        None,
+        "a row that names no driver word keeps none"
+    );
+    let counted: i64 = one(&conn, "SELECT COUNT(*) FROM runs");
+    assert_eq!(counted, 3, "the classic row is counted with the rest");
+    let classic: i64 = one(&conn, "SELECT COUNT(*) FROM runs WHERE driver = 'classic'");
+    assert_eq!(classic, 1);
+    assert_eq!(
+        tehas_core::driver::Driver::of_record(&json!({"how": "approved"})),
+        Some(tehas_core::driver::Driver::Lean),
+        "a record that names no driver word reads as lean"
+    );
+}
+
 /// A lean run the host's default chose that stopped before any model call:
 /// one run, with its driver, the how of the start and the failure kind lean
 /// gave. It parks with its reason and waits for a person.
