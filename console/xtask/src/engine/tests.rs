@@ -435,6 +435,11 @@ const PIN_KEYS: [&str; 4] = ["tag", "commit", "sha256", "wit_sha256"];
 /// The pin's values in the order of PIN_KEYS, or why the text is no pin.
 /// Comment lines (`#`) and empty lines may come anywhere.
 fn pin(text: &str) -> Result<Vec<&str>, String> {
+    // lines() hides a CR before an LF, so a CR has to be refused whole:
+    // the pin on disk holds LF endings and no CR anywhere.
+    if text.contains('\r') {
+        return Err("a carriage return in the pin".to_string());
+    }
     let mut values = Vec::new();
     for line in text.lines() {
         if line.is_empty() || line.starts_with('#') {
@@ -551,6 +556,11 @@ fn a_pin_out_of_form_is_refused() {
             good.replace("# a comment", "a comment"),
         ),
         ("a blank line of spaces", good.replace("\n\n", "\n \n")),
+        ("CRLF endings", good.replace("\n", "\r\n")),
+        (
+            "a lone CR at the end of a comment line",
+            good.replace("# a comment", "# a comment\r"),
+        ),
     ];
     for (case, text) in cases {
         assert_ne!(text, good, "{case} does not change the pin");
