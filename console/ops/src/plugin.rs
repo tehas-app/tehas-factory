@@ -1,6 +1,7 @@
 //! `tehas plugin`: the plugins of this factory, console/src/usage/plugin.txt.
-//! Plugins is a feature a release holds off: with it off the command says so
-//! and exits 78. `tehas plugin` reads the settings and what `tehas update`
+//! Plugins is a feature a release holds off: with it off the list still
+//! answers, and every other verb but check says so and exits 78. `tehas
+//! plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
 //! fetches a commit and reads it for a person to grant. `test` runs a
 //! plugin's built tests on the operator against the fakes (test.rs).
@@ -575,7 +576,11 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Skills { .. } => "tehas plugin skills",
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
-    if let Err(why) = features::needs("plugins", what, &get) {
+    // The list reads and answers while a release holds plugins; every other
+    // verb still needs the feature. TEHAS_PLUGIN=on never reaches here: the
+    // settings load refuses it with 78 while the release holds plugins.
+    let held = features::needs("plugins", what, &get);
+    if let (Err(why), false) = (&held, matches!(asked, Words::List { .. })) {
         eprintln!("{what}: {why}");
         return exit::SETTINGS;
     }
