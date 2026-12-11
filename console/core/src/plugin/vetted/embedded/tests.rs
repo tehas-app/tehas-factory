@@ -310,7 +310,8 @@ fn the_index_must_name_every_file_of_the_root_and_nothing_else() {
         .err()
         .unwrap();
     assert!(
-        err.iter().any(|e| e.contains("dist/late.js is not in")),
+        err.iter()
+            .any(|e| e.contains(r#""dist/late.js" is not in"#)),
         "{err:?}"
     );
     let mut short = panel(b"app", b"# Guide\n");
@@ -1044,4 +1045,243 @@ fn the_package_bounds_each_refuse_one_past_them() {
     let big = |n: usize| vec![("plugin/panel/dist/big.js".to_string(), vec![0u8; n])];
     assert!(!over(&big(BYTES_MAX)), "at the bound of bytes");
     assert!(over(&big(BYTES_MAX + 1)), "one byte past the bound");
+}
+
+/// A plain path part of 100000 characters.
+fn long() -> String {
+    "a".repeat(100_000)
+}
+
+/// The reasons the package reader gives for `files`.
+fn refusals(files: &[(String, Vec<u8>)]) -> Vec<String> {
+    Package::read(ANNEX, TAG, RELEASE, &key(), files)
+        .err()
+        .expect("refused")
+}
+
+/// The fixture root holding a manifest, `files` by their path in the root
+/// and `index` as its index, written as given.
+fn indexed(index: &str, files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    let m = manifest("panel", &["product"], &json!({}).to_string());
+    let mut out = vec![("plugin/panel/tehas-plugin.json".to_string(), m.clone())];
+    out.extend(
+        files
+            .iter()
+            .map(|(p, b)| (format!("plugin/panel/{p}"), b.to_vec())),
+    );
+    out.push((format!("plugin/panel/{INDEX}"), index.as_bytes().to_vec()));
+    out
+}
+
+/// The index line of the manifest `indexed` writes.
+fn manifest_line() -> String {
+    let m = manifest("panel", &["product"], &json!({}).to_string());
+    format!("{}  {MANIFEST}\n", sha256_hex(&m))
+}
+
+/// Each `(said, reasons)` whose reason holding `said` is long or shows
+/// the path unquoted, with its length.
+fn not_cut(cases: &[(&str, Vec<String>)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (said, why) in cases {
+        match why.iter().find(|e| e.contains(said)) {
+            None => out.push(format!("{said}: no such reason")),
+            Some(r) if r.chars().count() >= 200 || !r.contains('"') => {
+                out.push(format!("{said}: {} characters", r.chars().count()))
+            }
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn a_long_path_in_the_layout_is_shown_cut_and_quoted() {
+    let long = long();
+    let path = format!("plugin/panel/dist/{long}");
+    let mut twice = panel(b"app", b"# Guide\n");
+    twice.push((path.clone(), b"x".to_vec()));
+    twice.push((path, b"x".to_vec()));
+    let under = vec![(format!("plugin/{long}"), b"x".to_vec())];
+    let folded = vec![
+        (format!("plugin/panel/dist/A{long}"), b"x".to_vec()),
+        (format!("plugin/panel/dist/a{long}"), b"x".to_vec()),
+    ];
+    let named = vec![(format!("plugin/{long}/x"), b"x".to_vec())];
+    let mut held = panel(b"app", b"# Guide\n");
+    held.push((format!("plugin/panel/{long}"), b"x".to_vec()));
+    let faults = not_cut(&[
+        ("given twice", refusals(&twice)),
+        ("directly under", refusals(&under)),
+        ("equal once case folded", refusals(&folded)),
+        ("no plugin name", refusals(&named)),
+        ("a root holds only", refusals(&held)),
+    ]);
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[test]
+fn a_long_path_in_the_index_is_shown_cut_and_quoted() {
+    let long = long();
+    let path = format!("dist/{long}");
+    let line = format!("{}  {path}\n", sha256_hex(b"x"));
+    let twice = format!("{line}{line}{}", manifest_line());
+    let lacks = format!("{line}{}", manifest_line());
+    let other = format!("{}  {path}\n{}", sha256_hex(b"y"), manifest_line());
+    let faults = not_cut(&[
+        ("not sorted", refusals(&indexed(&twice, &[(&path, b"x")]))),
+        ("the root lacks", refusals(&indexed(&lacks, &[]))),
+        (
+            "is not the digest",
+            refusals(&indexed(&other, &[(&path, b"x")])),
+        ),
+        (
+            "is not in",
+            refusals(&indexed(&manifest_line(), &[(&path, b"x")])),
+        ),
+    ]);
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[test]
+fn a_skill_the_root_lacks_is_shown_quoted() {
+    let m = manifest(
+        "panel",
+        &["product", "skill:guide"],
+        &json!({"skills": ["skills/guide/SKILL.md"]}).to_string(),
+    );
+    let why = refusals(&root_files("panel", &[(MANIFEST, &m)]));
+    assert!(
+        why.iter()
+            .any(|e| e.contains(r#"names the skill "skills/guide/SKILL.md", which"#)),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn a_zero_width_character_in_a_path_is_shown_escaped() {
+    for (c, escaped) in [
+        ('\u{200b}', r"\u{200b}"),
+        ('\u{200c}', r"\u{200c}"),
+        ('\u{200d}', r"\u{200d}"),
+    ] {
+        let index = format!("{}  dist/a{c}b.js\n{}", sha256_hex(b"x"), manifest_line());
+        let why = refusals(&indexed(&index, &[]));
+        let reason = why
+            .iter()
+            .find(|e| e.contains("the root lacks"))
+            .expect("the path is said");
+        assert!(
+            reason.contains(&format!("\"dist/a{escaped}b.js\"")) && !reason.contains(c),
+            "{reason:?}"
+        );
+    }
+}
+
+/// The reason the package reader gives for the one line `line` in the
+/// index of a root that holds only its manifest.
+fn malformed(line: &str) -> String {
+    let index = format!("{line}\n{}", manifest_line());
+    refusals(&indexed(&index, &[]))
+        .into_iter()
+        .find(|e| e.contains("not sha256sum's"))
+        .expect("the malformed line is said")
+}
+
+#[test]
+fn a_malformed_index_line_shows_where_its_fault_lies() {
+    let sum = sha256_hex(b"x");
+    let why = malformed(&format!("{sum}  dist/a\u{1b}[2Jb.js"));
+    let near = format!(r#""…{}  dist/a\u{{1b}}[2Jb.js""#, &sum[56..]);
+    assert!(why.contains(&near) && !why.contains('\u{1b}'), "{why:?}");
+    let why = malformed(&format!("{sum}  dist/{}\u{1b}", "a".repeat(100_000)));
+    assert!(why.chars().count() < 200, "{} characters", why.len());
+}
+
+/// A line that fits the cut whole shows whole, wherever its fault lies.
+#[test]
+fn a_short_malformed_line_shows_whole() {
+    let line = format!("{}z", &sha256_hex(b"x")[..40]);
+    let why = malformed(&line);
+    assert!(why.contains(&format!("\"{line}\"")), "{why:?}");
+}
+
+#[test]
+fn a_malformed_index_line_prints_no_control_or_format_character() {
+    for line in [
+        "\u{1b}[2J\u{202e}sj.tsid".to_string(),
+        format!("{}\u{1b}[2J\u{202e}", "a".repeat(10)),
+    ] {
+        let why = malformed(&line);
+        assert!(
+            !why.contains('\u{1b}') && !why.contains('\u{202e}'),
+            "{why:?}"
+        );
+        assert!(why.contains(r"\u{1b}[2J\u{202e}"), "{why:?}");
+    }
+}
+
+#[test]
+fn a_path_that_escapes_long_is_cut_by_its_printed_length() {
+    let mut got = Vec::new();
+    for (what, part) in [
+        ("200 U+10FFFF", "\u{10ffff}".repeat(200)),
+        ("64 zero width spaces", "\u{200b}".repeat(64)),
+    ] {
+        let index = format!("{}  dist/{part}\n{}", sha256_hex(b"x"), manifest_line());
+        let why = refusals(&indexed(&index, &[]));
+        match why.iter().find(|e| e.contains("the root lacks")) {
+            None => got.push(format!("{what}: no reason, of {why:?}")),
+            Some(e) if e.chars().count() >= 200 || !e.contains("…\"") => {
+                got.push(format!("{what}: {} characters, {e}", e.chars().count()))
+            }
+            Some(_) => {}
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}
+
+/// Characters that print wide, each set before each fault of a malformed
+/// index line: the annex walk's law has the same table.
+const WIDE: [char; 5] = ['\u{301}', '\u{3000}', '\u{e000}', '\u{200b}', '\u{2800}'];
+const FAULTS: [(&str, &str); 3] = [("\u{1b}x", r"\u{1b}x"), ("/../x", "/../x"), ("\\x", r"\\x")];
+
+#[test]
+fn a_fault_after_wide_characters_still_shows() {
+    let sum = sha256_hex(b"x");
+    let mut got = Vec::new();
+    for c in WIDE {
+        for (fault, escaped) in FAULTS {
+            let line = format!("{sum}  dist/{}{fault}", c.to_string().repeat(20));
+            let why = malformed(&line);
+            if !why.contains(escaped) || why.contains(c) {
+                got.push(format!("{} before {escaped}: {why}", c.escape_unicode()));
+            }
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}
+
+#[test]
+fn a_malformed_index_line_shows_its_first_fault() {
+    let sum = sha256_hex(b"x");
+    let a = "a".repeat(100);
+    let mut got = Vec::new();
+    for (what, line, fault) in [
+        (
+            "a control character",
+            format!("{sum}  dist/{a}\u{1b}x"),
+            r"\u{1b}x",
+        ),
+        ("a .. part", format!("{sum}  dist/{a}/../x"), "/../x"),
+        ("a backslash", format!("{sum}  dist/{a}\\x"), r"\\x"),
+        ("one space", format!("{sum} dist/{a}"), " dist/"),
+        ("an empty part", format!("{sum}  dist/{a}//x"), "//x"),
+    ] {
+        let why = malformed(&line);
+        if !why.contains(fault) || why.chars().count() >= 200 {
+            got.push(format!("{what}: {why}"));
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
 }

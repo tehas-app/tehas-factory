@@ -303,3 +303,17 @@ fn a_link_target_longer_than_the_most_is_left_out() {
         "committed\n"
     );
 }
+
+/// A commit that is no commit id shows quoted, escaped and cut.
+#[test]
+fn a_bad_commit_is_shown_cut() {
+    let t = TestDir::new("narrow-bad-commit");
+    let why = prepare(
+        &t.join("clone"),
+        &format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200)),
+        &no_rules(),
+        &t.join("views"),
+    )
+    .unwrap_err();
+    assert_eq!(super::super::unruly(&why), None);
+}
