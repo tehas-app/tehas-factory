@@ -137,17 +137,17 @@ impl SiteView {
     }
 
     /// The time left before this view's deadline, None where it names
-    /// none; zero once the time has passed.
+    /// none; zero once the time has passed. The clock is read to the
+    /// microsecond: a call that asks its resolver asks no longer than
+    /// what its own deadline leaves, whole seconds and fraction.
     fn stamp_wait(&self) -> Option<Duration> {
         self.until.map(|at| {
-            let left = at.secs() - {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(i64::MAX, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-            };
-            u64::try_from(left)
-                .map(Duration::from_secs)
-                .unwrap_or_default()
+            let left = Duration::from_secs(at.secs().max(0) as u64);
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(Duration::ZERO, |now| {
+                    left.checked_sub(now).unwrap_or_default()
+                })
         })
     }
 

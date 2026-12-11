@@ -119,6 +119,236 @@ impl Host {
             .collect();
         self.send(Kind::End, call, Body::map(entries));
     }
+
+    /// One frame in when it comes; None when the caller sends nothing
+    /// more within the read limit or closes. A law that holds a call
+    /// must not be held by the host's own read in turn.
+    fn try_recv(&mut self) -> Option<Frame> {
+        let mut head = [0u8; 4];
+        match self.stream.read_exact(&mut head) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return None;
+            }
+            Err(_) => return None,
+        }
+        let len = u32::from_be_bytes(head) as usize;
+        let mut buffer = vec![0u8; 4 + len];
+        buffer[..4].copy_from_slice(&head);
+        self.stream
+            .read_exact(&mut buffer[4..])
+            .expect("the frame arrives whole");
+        let frame = frame::decode(&buffer).expect("the caller sends one frame");
+        self.in_bound
+            .take(&frame, &mut self.calls)
+            .expect("the caller keeps the profile");
+        Some(frame)
+    }
+}
+
+/// A host that answers whatever comes: the realms preflight, then each
+/// frame it reads, until the caller goes silent or closes. The frames
+/// are kept for the law to read back.
+fn served(mut host: Host, seen: Arc<Mutex<Vec<Frame>>>) {
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    seen.lock().expect("one lock").push(realms);
+    host.stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("the host reads with a long clock");
+    while let Some(frame) = host.try_recv() {
+        let answer = match frame.body.text("method") {
+            Some("open") => Item::Int(1),
+            _ => Item::Text(String::new()),
+        };
+        host.end_ok(frame.call, answer);
+        seen.lock().expect("one lock").push(frame);
+    }
+}
+
+/// The hung resolver of the two site laws: fast until the law arms it,
+/// then a lookup that sleeps far past any deadline, with the asks
+/// counted.
+fn hung_lender(
+    socket: Socket,
+    armed: &Arc<std::sync::atomic::AtomicBool>,
+    asked: &Arc<AtomicU32>,
+) -> Arc<Stamped> {
+    let (hang, count) = (armed.clone(), asked.clone());
+    Arc::new(stamped(socket, "up.example", move |_| {
+        if hang.load(Ordering::SeqCst) {
+            count.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        vec![ip("192.0.2.7")]
+    }))
+}
+
+/// Wait until the wall clock sits in the last half of a second and
+/// name that second: a deadline at the next whole second is then well
+/// under a second away, so the law's call waits on a real fraction of
+/// one, not a whole second.
+fn aim_under_a_second() -> i64 {
+    loop {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a wall clock");
+        if (500..800).contains(&now.subsec_millis()) {
+            return now.as_secs() as i64;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// No held call carries an answer it never got: a method frame of a
+/// hung lookup carries no resolved entry and no token.
+fn held_frames_carry_nothing(seen: &Arc<Mutex<Vec<Frame>>>) {
+    for f in seen.lock().expect("one lock").iter() {
+        let method = f.body.text("method").unwrap_or_default();
+        if matches!(method, "realms" | "open") {
+            continue;
+        }
+        assert_eq!(
+            f.body.get("resolved"),
+            None,
+            "{method}: a hung lookup is no addresses"
+        );
+        assert_eq!(
+            f.body.get("token"),
+            None,
+            "{method}: the stamp lends no token"
+        );
+    }
+}
+
+/// The deadline law at the site level: a view made by `Site::until`
+/// whose resolver hangs far past the deadline ends its wait at the
+/// deadline, not past it. The call is held for want of an address,
+/// never sent as a call that fell through to the direct path.
+#[test]
+fn a_view_deadline_ends_the_lookup_wait_at_its_time() {
+    let (dir, listener) = listening("view-until", Socket::Cycle);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = Arc::new(AtomicU32::new(0));
+    let keys = hung_lender(Socket::Cycle, &armed, &asked);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let watching = seen.clone();
+    let host = std::thread::spawn(move || served(Host::accept(&listener), watching));
+    let site = AdapterSite::connect_lending(&dir, Socket::Cycle, Ok(None), keys)
+        .expect("the site connects");
+    let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+    // The open asks the resolver too: take the handle while it answers,
+    // so the law's own call is the one that meets the hung lookup.
+    let handle = site
+        .tickets(&by, tehas_ports::Caller::new("test.deadline"))
+        .expect("the host opens the handle");
+    drop(handle);
+    armed.store(true, Ordering::SeqCst);
+    let secs = aim_under_a_second();
+    let view = site.until(At::new(secs + 1));
+    let began = std::time::Instant::now();
+    let _ = view.meter();
+    let took = began.elapsed();
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "the call asked its resolver"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "the call waited on the hung lookup past its deadline: {took:?}"
+    );
+    held_frames_carry_nothing(&seen);
+    // The view keeps the connection open as much as the site does:
+    // give both up before waiting for the host to see the close.
+    drop((view, site));
+    host.join().expect("the host ends");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The lock law at the site level: a call that waits on a hung lookup
+/// holds no other call of the same site behind the connection's lock.
+/// A call started while the first waits ends within its own deadline,
+/// on the handle path and on the exchange path alike.
+#[test]
+fn a_hung_lookup_holds_no_later_call_behind_the_link() {
+    let (dir, listener) = listening("hung-link", Socket::Cycle);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = Arc::new(AtomicU32::new(0));
+    let keys = hung_lender(Socket::Cycle, &armed, &asked);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let watching = seen.clone();
+    let host = std::thread::spawn(move || served(Host::accept(&listener), watching));
+    let site = AdapterSite::connect_lending(&dir, Socket::Cycle, Ok(None), keys)
+        .expect("the site connects");
+    let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+    let caller = tehas_ports::Caller::new("test.lock");
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a wall clock")
+        .as_secs() as i64;
+    // The handles open while the resolver still answers: the law's
+    // calls, not their opens, are the ones that meet the hung lookup.
+    let far = site.until(At::new(secs + 30));
+    let far_handle = far
+        .tickets(&by, caller)
+        .expect("the host opens the far handle");
+    // The near handle is opened into the last part of its own second,
+    // so its open crosses before its deadline falls.
+    let near_secs = aim_under_a_second();
+    let near = site.until(At::new(near_secs + 1));
+    let mut near_handle = near
+        .tickets(&by, caller)
+        .expect("the host opens the near handle");
+    armed.store(true, Ordering::SeqCst);
+    // The two waiting calls, one per path, each with time to spare:
+    // under the mutation that resolves below the lock they hold it for
+    // their whole five-second wait.
+    let first_raw = std::thread::spawn(move || {
+        let mut handle = far_handle;
+        handle.what_is(std::num::NonZeroU64::new(1).expect("a number"))
+    });
+    let far_two = site.until(At::new(secs + 30));
+    let first_exchange = std::thread::spawn(move || far_two.meter());
+    let waited = std::time::Instant::now();
+    while asked.load(Ordering::SeqCst) == 0 && waited.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        asked.load(Ordering::SeqCst) >= 1,
+        "the waiting calls asked the hung resolver"
+    );
+    // The second calls, each under its own near deadline: the first
+    // waits at most what that deadline leaves, and the lock must not
+    // make it wait for the first call's lookup.
+    let began = std::time::Instant::now();
+    let _ = near_handle.what_is(std::num::NonZeroU64::new(2).expect("a number"));
+    let raw = began.elapsed();
+    assert!(
+        raw < Duration::from_secs(2),
+        "a fresh call waited behind the link for the hung lookup: {raw:?}"
+    );
+    let near_two = site.until(At::new(secs + 1));
+    let began = std::time::Instant::now();
+    let _ = near_two.meter();
+    let exchanged = began.elapsed();
+    assert!(
+        exchanged < Duration::from_secs(2),
+        "a fresh site question waited behind the link for the hung lookup: {exchanged:?}"
+    );
+    first_raw.join().expect("the first call returns").ok();
+    first_exchange
+        .join()
+        .expect("the first site question returns");
+    held_frames_carry_nothing(&seen);
+    // Every view of the site holds the connection: give them all up
+    // before waiting for the host to see the close.
+    drop((far, near, near_handle, near_two, site));
+    host.join().expect("the host ends");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn refused() -> impl FnMut(u64) -> Option<Item> {
