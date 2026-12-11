@@ -238,9 +238,18 @@ pub fn from_env(own_uid: u32) -> Result<Config, String> {
         std::fs::read_to_string(path).map_err(|why| format!("{path} does not read: {why}"))
     };
     load(
-        &|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()),
+        &|name| setting(&|n| std::env::var(n).ok(), name),
         own_uid,
         &read("/etc/passwd")?,
         &read("/etc/group")?,
     )
 }
+
+/// The setting `name` as the host reads it from its environment, `var`:
+/// a value of spaces alone is read as unset.
+fn setting(var: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    var(name).filter(|v| !v.trim().is_empty())
+}
+
+#[cfg(test)]
+mod env_tests;

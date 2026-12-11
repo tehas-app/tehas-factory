@@ -1090,6 +1090,26 @@ fn a_write_redirected_onto_a_route_it_left_on_is_sent_once() {
     assert_eq!(g.wire().seen.len(), 1, "the write left once");
     assert_eq!(refused(g.request(unlock("7"))), Rule::Writes);
     assert_eq!(g.wire().seen.len(), 1, "and is not made again");
+
+    // A hop whose path two routes name is held where any of them, not the
+    // first alone, is a route the request left on.
+    let mut g = gate();
+    g.begin(
+        call(
+            Credential::Factory,
+            vec![
+                item_route("unlock", true, false),
+                item_route("{what}", true, false),
+            ],
+            5,
+        ),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.extend([again(), Ok(ok(b"{}"))]);
+    assert_eq!(after_send(g.request(what("7", "other"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1, "the write left once");
 }
 
 fn lock_route() -> Route {
