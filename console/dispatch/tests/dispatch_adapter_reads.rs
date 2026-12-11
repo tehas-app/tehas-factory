@@ -8,6 +8,7 @@ mod common;
 use common::{git, has, lacks, Run, World};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
+use tehas_core::home::{Home, State};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
 use tehas_ports::{Act, Mark, Site};
 
@@ -130,12 +131,11 @@ fn a_renamed_repository_stops_the_poll_with_the_rename_line() {
 /// A 1.x write a dead poll left is read by the writer's own calls: on the
 /// adapter branch they have no gh side, so the read runs nothing.
 #[test]
-fn a_journal_row_of_gh_words_is_settled_with_no_gh() {
+fn a_journal_row_of_the_old_kind_is_settled_with_no_gh() {
     let (w, r) = poll_after(fake(), PROJECT, |w| {
         let at = w.row(&["poll-begin"])["at"].to_string();
         let at = at.trim_matches('"');
-        let args = r#"{"gh":["issue","edit","7","--add-label","tehas:running"]}"#;
-        let words = ["--kind", "label-add", "--issue", "7", "--args", args];
+        let words = ["--kind", "label-add", "--issue", "7", "--args", "{}"];
         let rec = [
             &["journal-record", "--poll", at][..],
             &words,
@@ -146,6 +146,7 @@ fn a_journal_row_of_gh_words_is_settled_with_no_gh() {
         assert_eq!(w.store(&["journal-attempt", "--action", "1"]).rc, 0);
     });
     assert_eq!(r.rc, 0, "{}", r.out);
+    no_gh_ran(&w);
     has(&r.out, "the journal's action 1 (label-add on #7");
     // The line says why no read was made, not that a gh call failed.
     has(
@@ -153,11 +154,6 @@ fn a_journal_row_of_gh_words_is_settled_with_no_gh() {
         "no gh where the site is the operator's; the next poll",
     );
     lacks(&r.out, "/issues/7 failed;");
-    assert!(
-        !denied(&w).lines().any(|l| l.starts_with("gh ")),
-        "{}",
-        denied(&w)
-    );
 }
 
 /// A push fault past its wait, with an issue to start: the probe would ask
@@ -170,19 +166,20 @@ fn an_aged_push_fault_is_held_and_no_probe_is_run() {
     });
     let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
     let fault = format!(r#"{{"at":"{at}","login":"tehas-bot","line":"denied"}}"#);
+    let file = |w: &World| Home::new(&w.home).state(State::PushFault);
     let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
-        w.home_file("state/push-fault.json", &format!("{fault}\n"));
+        std::fs::write(file(w), format!("{fault}\n")).unwrap();
         w.env("PI_ENSEMBLE_IMAGE", "tehas-sandbox:test");
     });
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&w.calls("tehasbot"), "github-token");
-    lacks(&w.calls("docker"), "run");
+    lacks(&w.calls(tehas_core::testing::DOCKER_BIN), "run");
     has(
         &r.out,
         "push probe: not run where the site is the operator's",
     );
     assert_eq!(w.started(), "");
-    let kept = std::fs::read_to_string(w.home.join("state/push-fault.json")).unwrap();
+    let kept = std::fs::read_to_string(file(&w)).unwrap();
     assert_eq!(kept.trim(), fault);
 }
 
@@ -198,7 +195,10 @@ fn the_record_counts_the_port_calls_of_the_poll() {
     let n: u64 = polls.map(|m| u64::from(m.calls)).sum();
     assert!(n > 0, "{rows:?}");
     let shown: serde_json::Value = serde_json::from_str(&w.store(&["poll-show"]).out).unwrap();
-    assert_eq!(shown["last"]["gh"].as_u64(), Some(n), "{shown}");
+    let gh = shown
+        .pointer("/last/gh")
+        .and_then(serde_json::Value::as_u64);
+    assert_eq!(gh, Some(n), "{shown}");
 }
 
 /// A cycle's end fault due for the poll's own finish: its issue is read with
@@ -207,7 +207,7 @@ fn the_record_counts_the_port_calls_of_the_poll() {
 #[test]
 fn a_due_end_fault_waits_with_no_gh() {
     let rec = serde_json::json!({"issue": 7, "attempt": 1, "step": "push", "github": true,
-        "host": true, "why": "HTTP 502", "at": tehas_core::time::now() - 60, "tries": [],
+        "host": true, "why": "a bad gateway", "at": tehas_core::time::now() - 60, "tries": [],
         "stopped": "", "said": false});
     let file = |w: &World| w.cycles_dir().join("7.end-failed.json");
     let (w, r) = poll_after(fake(), PROJECT, |w| {
