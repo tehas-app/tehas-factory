@@ -522,8 +522,12 @@ fn is_hex_shape(s: &str) -> bool {
 /// reader does not know is no list. The signature check runs before this
 /// at the port; the serial rule runs beside it at `accept_candidate`.
 pub fn parse(bytes: &[u8]) -> Result<VettedList, String> {
-    let list: VettedList =
-        serde_json::from_slice(bytes).map_err(|e| format!("the list does not parse: {e}"))?;
+    let list: VettedList = serde_json::from_slice(bytes).map_err(|e| {
+        format!(
+            "the list does not parse: {}",
+            super::shown(&e.to_string(), false)
+        )
+    })?;
     validate_list(&list)?;
     Ok(list)
 }
@@ -716,8 +720,12 @@ pub struct Defaults {
 /// Read the release's default entries. They are gate material: closed
 /// objects, and every entry must stand as a list entry would.
 pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
-    let d: Defaults = serde_json::from_slice(bytes)
-        .map_err(|e| format!("the default entries do not parse: {e}"))?;
+    let d: Defaults = serde_json::from_slice(bytes).map_err(|e| {
+        format!(
+            "the default entries do not parse: {}",
+            super::shown(&e.to_string(), false)
+        )
+    })?;
     if d.api != 1 {
         return Err(format!("the default entries' api is {}, not 1", d.api));
     }

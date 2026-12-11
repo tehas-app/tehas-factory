@@ -163,6 +163,52 @@ fn blank(c: char) -> bool {
         )
 }
 
+/// Why `reason` breaks the rule of a copied text, or None when it keeps
+/// it: a character that does not print shows only escaped, a quoted text
+/// holds at most [`SHOWN_MAX`] characters, one ends with the mark of a
+/// cut, and no run of the words outside the quotes is longer than that.
+#[cfg(test)]
+fn unruly(reason: &str) -> Option<String> {
+    if let Some(c) = reason
+        .chars()
+        .find(|&c| c != ' ' && !c.is_ascii_graphic() && printed(c) != c.to_string())
+    {
+        return Some(format!("{c:?} prints raw: {reason:?}"));
+    }
+    let (mut quoted, mut outside) = (Vec::new(), String::new());
+    let mut chars = reason.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            outside.push(c);
+            continue;
+        }
+        let mut inner = String::new();
+        loop {
+            match chars.next() {
+                None => return Some(format!("a quote is left open: {reason:?}")),
+                Some('"') => break,
+                Some('\\') => {
+                    inner.push('\\');
+                    inner.extend(chars.next());
+                }
+                Some(d) => inner.push(d),
+            }
+        }
+        outside.push(' ');
+        quoted.push(inner);
+    }
+    if quoted.iter().any(|q| q.chars().count() > SHOWN_MAX) {
+        return Some(format!("a quoted text over the cut: {reason:?}"));
+    }
+    if !quoted.iter().any(|q| q.ends_with('…')) {
+        return Some(format!("no mark of a cut: {reason:?}"));
+    }
+    if outside.split(' ').any(|w| w.chars().count() > SHOWN_MAX) {
+        return Some(format!("a bare run over the cut: {reason:?}"));
+    }
+    None
+}
+
 /// The front of the grants settings, one per plugin:
 /// `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case.
 pub const GRANTS: &str = "TEHAS_PLUGIN_GRANTS_";
