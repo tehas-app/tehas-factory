@@ -28,6 +28,10 @@ const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
 /// the host sets it.
 const PERSISTED_BODY: u32 = 20480;
 
+/// The cap of a rest write's body. A GitHub comment of 65536 characters
+/// is at most 256 KiB as UTF-8; the JSON around it fits in the rest.
+const REST_WRITE_BODY: u32 = 512 << 10;
+
 /// The GraphQL endpoint: a graphql route is a POST to it alone, so the
 /// operation and the instance's variables are all a request can carry.
 const ENDPOINT: &str = "/graphql";
@@ -130,11 +134,9 @@ impl Table {
             if methods.is_empty() {
                 continue;
             }
-            let body = if on.iter().any(|p| p.route.body.is_some()) {
-                Body::Bounded(PERSISTED_BODY)
-            } else {
-                Body::None
-            };
+            // The host reads no manifest, so it has no ask of its own to
+            // bound the grant with.
+            let body = origin_body(on.iter().map(|p| p.route.body), None);
             let url = format!("https://{}", o.host);
             let credential = o.credential != routes::Credential::None;
             origins.push(
@@ -198,6 +200,18 @@ impl Table {
             routes,
             writes: m.writes,
         })
+    }
+}
+
+/// The body an origin is granted, of the caps of its loaded routes,
+/// `caps`: bounded at the largest, never past `asked`, the body the
+/// component's manifest asks for the origin. No body where no route takes
+/// one.
+fn origin_body(caps: impl IntoIterator<Item = Option<u32>>, asked: Option<Body>) -> Body {
+    match (caps.into_iter().flatten().max(), asked) {
+        (None, _) | (_, Some(Body::None)) => Body::None,
+        (Some(most), None) => Body::Bounded(most),
+        (Some(most), Some(Body::Bounded(n))) => Body::Bounded(most.min(n)),
     }
 }
 
@@ -375,6 +389,11 @@ fn planned_of(
     } else {
         None
     };
+    let body = match (persisted, method) {
+        (true, _) => Some(PERSISTED_BODY),
+        (false, "GET" | "HEAD") => None,
+        (false, _) => Some(REST_WRITE_BODY),
+    };
     let write = match &op {
         Some(_) => r.op_type == Some(operations::OperationType::Mutation),
         None => method != "GET",
@@ -387,7 +406,7 @@ fn planned_of(
             path: path.clone(),
             vars,
             query,
-            body: persisted.then_some(PERSISTED_BODY),
+            body,
             write,
             idempotent: !write || matches!(method, "PUT" | "DELETE"),
             persisted: op,

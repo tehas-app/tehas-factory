@@ -7,13 +7,13 @@
 
 use std::time::{Duration, Instant};
 
-use tehas_adapter_api::http::grant::{Call, Grant, Kind, Operation, Type, Var};
+use tehas_adapter_api::http::grant::{Body, Call, Grant, Kind, Operation, Type, Var};
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_core::plugin::dist::operations;
 
-use super::{limits, Table, CORPUS, PERSISTED_BODY};
+use super::{limits, origin_body, Table, CORPUS, PERSISTED_BODY, REST_WRITE_BODY};
 
 /// The repository of the laws' instance.
 pub(super) const REPO: &str = "acme/widgets";
@@ -623,4 +623,156 @@ fn a_table_core_refuses_is_refused_with_cores_reason() {
     let bad = table.replace("\"mapping\": 1", "\"mapping\": 2");
     let why = refused(&bad, &ops);
     assert!(why.starts_with("dist/routes.json: mapping is 1"), "{why}");
+}
+
+/// A rest route of `operation` sending `method` to `path`, under the
+/// instance's repository, its `number` from the adapter where the path
+/// names one, each query key of `keys` with its ty.
+pub(super) fn rest(operation: &str, method: &str, path: &str, keys: &[(&str, &str)]) -> String {
+    let mut vars = vec![
+        "{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}".to_string(),
+        "{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}".to_string(),
+    ];
+    if path.contains("{number}") {
+        vars.push("{\"name\": \"number\", \"ty\": \"number\", \"source\": \"argument\"}".into());
+    }
+    let keys: Vec<String> = keys
+        .iter()
+        .map(|(k, ty)| format!("[\"{k}\", \"{ty}\"]"))
+        .collect();
+    format!(
+        "{{\"operation\": \"{operation}\", \"kind\": \"rest\", \"method\": \"{method}\", \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [{}], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{}]}}",
+        keys.join(", "),
+        vars.join(", ")
+    )
+}
+
+/// The port method the laws' rest tables route operation `op` alone to.
+pub(super) fn port(op: &str) -> String {
+    format!("tickets.{}", op.to_lowercase().replace('.', "_"))
+}
+
+/// A route table of `routes` on the origin `api`, each route its own port
+/// method (`port`), with a write for each.
+pub(super) fn rest_table(routes: &[String]) -> String {
+    let methods: Vec<String> = routes
+        .iter()
+        .map(|r| {
+            let op = super::replay_tests::json(r, tehas_core::call::store_failed)["operation"]
+                .as_str()
+                .expect("an operation")
+                .to_string();
+            format!(
+                "\"{}\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [{}]}}",
+                port(&op),
+                quoted(&op)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        methods.join(", ")
+    )
+}
+
+/// The path of an issue's comments, under the instance's repository.
+pub(super) const COMMENTS: &str = "/repos/{owner}/{repo}/issues/{number}/comments";
+
+/// The laws' table of rest writes and reads: a comment posted, edited and
+/// put, the comments read, a comment deleted, and a persisted read.
+pub(super) fn writes_table() -> Table {
+    let routes = vec![
+        rest("comments.create", "POST", COMMENTS, &[]),
+        rest(
+            "comments.edit",
+            "PATCH",
+            "/repos/{owner}/{repo}/issues/comments/{number}",
+            &[],
+        ),
+        rest(
+            "lock.put",
+            "PUT",
+            "/repos/{owner}/{repo}/issues/{number}/lock",
+            &[],
+        ),
+        rest("comments.list", "GET", COMMENTS, &[]),
+        rest(
+            "comments.delete",
+            "DELETE",
+            "/repos/{owner}/{repo}/issues/comments/{number}",
+            &[],
+        ),
+        persisted(
+            "BoardOnePull",
+            &[
+                ("owner", "text(100)", "instance"),
+                ("name", "text(100)", "instance"),
+                ("number", "number", "argument"),
+            ],
+        ),
+    ];
+    let table = rest_table(&routes);
+    let ops = operations_file(&[Op::of("BoardOnePull")]);
+    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+}
+
+/// The loaded route of operation `op` of table `t`.
+fn route_of(t: &Table, op: &str) -> tehas_adapter_api::http::grant::Route {
+    t.methods[&port(op)].routes[0].route.clone()
+}
+
+/// A rest write takes a body up to the write cap, 512 KiB: a GitHub
+/// comment of 65536 characters is at most 256 KiB as UTF-8, and the JSON
+/// around it fits the rest. A rest read takes none, and a persisted read
+/// keeps its own cap.
+#[test]
+fn a_rest_write_takes_the_write_cap_and_a_read_none() {
+    assert_eq!(REST_WRITE_BODY, 524_288);
+    let t = writes_table();
+    for op in ["comments.create", "comments.edit", "lock.put"] {
+        assert_eq!(route_of(&t, op).body, Some(REST_WRITE_BODY), "{op}");
+    }
+    assert_eq!(route_of(&t, "comments.list").body, None);
+    assert_eq!(route_of(&t, "BoardOnePull").body, Some(PERSISTED_BODY));
+}
+
+/// A rest DELETE is a write too, so it may carry a body up to the write
+/// cap; one with none is sent as before.
+#[test]
+fn a_rest_delete_takes_the_write_cap() {
+    let t = writes_table();
+    assert_eq!(route_of(&t, "comments.delete").body, Some(REST_WRITE_BODY));
+}
+
+/// An origin is granted a body bounded at the largest cap of its loaded
+/// routes: the write cap beside a persisted read, the persisted cap alone,
+/// and no body where its routes take none.
+#[test]
+fn an_origin_is_granted_the_largest_cap_of_its_routes() {
+    let body = |t: &Table| t.origins.iter().find(|o| o.id == "api").map(|o| o.body);
+    assert_eq!(body(&writes_table()), Some(Body::Bounded(REST_WRITE_BODY)));
+    assert_eq!(body(&loaded()), Some(Body::Bounded(PERSISTED_BODY)));
+    let reads = rest_table(&[rest("comments.list", "GET", COMMENTS, &[])]);
+    let t = Table::load(reads.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    assert_eq!(body(&t), Some(Body::None));
+}
+
+/// The origin's grant is never larger than the manifest asks: a smaller
+/// ask bounds it, a larger one leaves the largest route cap, and an ask of
+/// no body grants none.
+#[test]
+fn a_smaller_manifest_ask_bounds_the_origins_grant() {
+    let caps = [None, Some(PERSISTED_BODY), Some(REST_WRITE_BODY)];
+    assert_eq!(origin_body(caps, None), Body::Bounded(REST_WRITE_BODY));
+    assert_eq!(
+        origin_body(caps, Some(Body::Bounded(1024))),
+        Body::Bounded(1024)
+    );
+    assert_eq!(
+        origin_body(caps, Some(Body::Bounded(8 << 20))),
+        Body::Bounded(REST_WRITE_BODY)
+    );
+    assert_eq!(origin_body(caps, Some(Body::None)), Body::None);
+    assert_eq!(origin_body([None, None], None), Body::None);
 }
