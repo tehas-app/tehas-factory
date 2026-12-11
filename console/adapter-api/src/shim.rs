@@ -413,6 +413,17 @@ impl Entry {
         self
     }
 
+    /// The entry with ticket `key`'s number beside its values as `no`,
+    /// the word a write route shared with blueprints and changes binds
+    /// its issue by. A key of no number gives none, so such a route is
+    /// left out of its call.
+    fn issue(mut self, key: &TicketKey) -> Entry {
+        if let TicketKey::Number(n) = key {
+            self.values.push(("no", as_number(n.get())));
+        }
+        self
+    }
+
     /// The values of the argument `name`; None where the call has none.
     fn value(&self, name: &str) -> Option<Vec<String>> {
         self.values
@@ -1881,7 +1892,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         key: &TicketKey,
         step: &Step,
     ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
-        let entry = Entry::of("ticket-writes.apply", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.apply", vec![("key", as_key(key))]).issue(key);
         let asked = first_part(step);
         let stopped = |why: Outcome| {
             let mut out = Applied::default();
@@ -1955,7 +1966,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
-        let entry = Entry::of("ticket-writes.mark", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.mark", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let mark = to::mark(mark);
         self.did(
@@ -1965,7 +1976,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
-        let entry = Entry::of("ticket-writes.unmark", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.unmark", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let mark = to::mark(mark);
         self.did(
@@ -1975,7 +1986,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
-        let entry = Entry::of("ticket-writes.close", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.close", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let reason = to::close_reason(reason);
         self.did(
@@ -1985,7 +1996,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
-        let entry = Entry::of("ticket-writes.close_at", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.close_at", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let reason = to::close_reason(reason);
         self.writes.ask(
@@ -1999,7 +2010,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         let entry = Entry::of(
             "ticket-writes.note",
             vec![("key", as_key(key)), ("body", as_text(body))],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let body = body.to_string();
         let markers: Vec<w::Marker> = markers.iter().map(to::marker).collect();
@@ -2035,7 +2047,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
                 ("title", title.map(str::to_string).into_iter().collect()),
                 ("text", text.map(str::to_string).into_iter().collect()),
             ],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let title = title.map(str::to_string);
         let text = text.map(str::to_string);
@@ -2059,7 +2072,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn reopen(&mut self, key: &TicketKey) -> Did {
-        let entry = Entry::of("ticket-writes.reopen", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.reopen", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         self.did(
             &entry,
@@ -2068,7 +2081,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
-        let entry = Entry::of("ticket-writes.set_kind", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.set_kind", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let kind = kind.map(to::kind);
         self.did(
@@ -2078,7 +2091,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        let entry = Entry::of("ticket-writes.set_priority", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.set_priority", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let p = to::priority(&p);
         self.did(
@@ -2088,7 +2101,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
-        let entry = Entry::of("ticket-writes.wait_on", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.wait_on", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let on = to::item(on);
         self.did(
@@ -2098,7 +2111,7 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     }
 
     fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
-        let entry = Entry::of("ticket-writes.stop_waiting", vec![("key", as_key(key))]);
+        let entry = Entry::of("ticket-writes.stop_waiting", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
         let on = to::item(on);
         self.did(
@@ -2111,7 +2124,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         let entry = Entry::of(
             "ticket-writes.assign",
             vec![("key", as_key(key)), ("who", as_text(who.as_str()))],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let who = who.as_str().to_string();
         self.did(
@@ -2186,7 +2200,8 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
                     target.map(|v| v.as_str().to_string()).into_iter().collect(),
                 ),
             ],
-        );
+        )
+        .issue(key);
         let key = to::ticket_key(key);
         let target = target.map(|t| t.as_str().to_string());
         self.did(
