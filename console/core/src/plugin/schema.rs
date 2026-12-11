@@ -3,205 +3,7 @@
 
 use serde_json::{json, Value};
 
-/// Whether `v` fits `s`. A keyword this does not know fails the test, so
-/// none is passed over. `$ref` names another file of api/, which
-/// console/tests/events_contract.rs resolves: here it adds nothing.
-pub fn fits(v: &Value, s: &Value) -> bool {
-    let s = s.as_object().unwrap();
-    let known = [
-        "$schema",
-        "$id",
-        "$ref",
-        "title",
-        "description",
-        "type",
-        "const",
-        "enum",
-        "required",
-        "additionalProperties",
-        "properties",
-        "items",
-        "minimum",
-        "maximum",
-        "minLength",
-        "maxLength",
-        "pattern",
-        "maxItems",
-        "uniqueItems",
-        "contains",
-        "dependentSchemas",
-        "not",
-        "allOf",
-        "anyOf",
-        "if",
-        "then",
-        "else",
-        "minItems",
-        "prefixItems",
-        "maxProperties",
-        "propertyNames",
-        "default",
-    ];
-    for key in s.keys() {
-        assert!(known.contains(&key.as_str()), "the schema uses {key}");
-    }
-    let ty = |t: &Value| match t.as_str().unwrap() {
-        "object" => v.is_object(),
-        "array" => v.is_array(),
-        "string" => v.is_string(),
-        "integer" => v.is_u64() || v.is_i64(),
-        "null" => v.is_null(),
-        "boolean" => v.is_boolean(),
-        other => panic!("type {other}"),
-    };
-    let types = match s.get("type") {
-        None => vec![],
-        Some(Value::Array(list)) => list.iter().collect(),
-        Some(t) => vec![t],
-    };
-    if !types.is_empty() && !types.into_iter().any(ty) {
-        return false;
-    }
-    if s.get("const").is_some_and(|c| c != v) {
-        return false;
-    }
-    if s.get("enum")
-        .and_then(Value::as_array)
-        .is_some_and(|words| !words.contains(v))
-    {
-        return false;
-    }
-    if s.get("not").is_some_and(|n| fits(v, n)) {
-        return false;
-    }
-    if let Some(list) = s.get("allOf").and_then(Value::as_array) {
-        if !list.iter().all(|p| fits(v, p)) {
-            return false;
-        }
-    }
-    if let Some(list) = s.get("anyOf").and_then(Value::as_array) {
-        if !list.iter().any(|p| fits(v, p)) {
-            return false;
-        }
-    }
-    // if/then/else: the then arm when the if fits, the else arm when it does not.
-    if let Some(p) = s.get("if") {
-        let branch = if fits(v, p) {
-            s.get("then")
-        } else {
-            s.get("else")
-        };
-        if branch.is_some_and(|b| !fits(v, b)) {
-            return false;
-        }
-    }
-    if let Some(n) = v.as_f64() {
-        if s.get("minimum")
-            .and_then(Value::as_f64)
-            .is_some_and(|m| n < m)
-            || s.get("maximum")
-                .and_then(Value::as_f64)
-                .is_some_and(|m| n > m)
-        {
-            return false;
-        }
-    }
-    if let Some(text) = v.as_str() {
-        let len = text.chars().count() as u64;
-        if s.get("minLength")
-            .and_then(Value::as_u64)
-            .is_some_and(|m| len < m)
-            || s.get("maxLength")
-                .and_then(Value::as_u64)
-                .is_some_and(|m| len > m)
-        {
-            return false;
-        }
-        if let Some(p) = s.get("pattern").and_then(Value::as_str) {
-            if !regex::Regex::new(p).unwrap().is_match(text) {
-                return false;
-            }
-        }
-    }
-    if let Some(list) = v.as_array() {
-        if s.get("minItems")
-            .and_then(Value::as_u64)
-            .is_some_and(|m| (list.len() as u64) < m)
-        {
-            return false;
-        }
-        if s.get("maxItems")
-            .and_then(Value::as_u64)
-            .is_some_and(|m| list.len() as u64 > m)
-        {
-            return false;
-        }
-        if s.get("uniqueItems") == Some(&json!(true))
-            && list.iter().enumerate().any(|(i, x)| list[..i].contains(x))
-        {
-            return false;
-        }
-        if let Some(prefix) = s.get("prefixItems").and_then(Value::as_array) {
-            if !list.iter().zip(prefix).all(|(x, p)| fits(x, p)) {
-                return false;
-            }
-        }
-        if let Some(item) = s.get("items") {
-            if !list.iter().all(|x| fits(x, item)) {
-                return false;
-            }
-        }
-        if let Some(c) = s.get("contains") {
-            if !list.iter().any(|x| fits(x, c)) {
-                return false;
-            }
-        }
-    }
-    if let Some(m) = v.as_object() {
-        if s.get("maxProperties")
-            .and_then(Value::as_u64)
-            .is_some_and(|n| (m.len() as u64) > n)
-        {
-            return false;
-        }
-        // A map's keys, each a string held to the schema there.
-        if let Some(names) = s.get("propertyNames") {
-            if !m.keys().all(|k| fits(&json!(k), names)) {
-                return false;
-            }
-        }
-        let props = s.get("properties").and_then(Value::as_object);
-        if let Some(req) = s.get("required").and_then(Value::as_array) {
-            if !req.iter().all(|k| m.contains_key(k.as_str().unwrap())) {
-                return false;
-            }
-        }
-        for (k, x) in m {
-            match props.and_then(|p| p.get(k)) {
-                Some(sub) if !fits(x, sub) => return false,
-                Some(_) => {}
-                None if s.get("additionalProperties") == Some(&json!(false)) => return false,
-                // A map: the key is free and the value keeps to the schema
-                // in additionalProperties, which is a schema, not false.
-                None => {
-                    if let Some(ap) = s.get("additionalProperties") {
-                        if ap != &json!(true) && !fits(x, ap) {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(deps) = s.get("dependentSchemas").and_then(Value::as_object) {
-            for (k, sub) in deps {
-                if m.contains_key(k) && !fits(v, sub) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
-}
+include!("schema/fits.rs");
 
 /// A file of api/, read as JSON.
 pub fn api(name: &str) -> Value {
@@ -251,7 +53,7 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
         "https://github.com/tehas-app/tehas-factory/api/plugin.schema.json"
     );
     closed(&s);
-    for name in ["sample", "empty", "refused", "ready", "off"] {
+    for name in ["sample", "empty", "refused", "ready", "off", "adapter"] {
         assert!(fits(&api(&format!("plugin.{name}.json")), &s), "{name}");
     }
     let mut built = api("plugin.ready.json");
@@ -277,6 +79,86 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     let mut word = api("plugin.sample.json");
     word["plugins"][0]["vetted_serial"] = json!("seven");
     assert!(!fits(&word, &s), "a serial that is text");
+}
+
+/// The adapter's row: the kind adapter, the pin's tag, commit and digests,
+/// no URL and no package digest; a plugin's row has none of the pin's
+/// fields. The top level names the adapter. The list has no bound of its
+/// own: TEHAS_PLUGINS_MAX bounds the pins, and an annex adds its plugins.
+#[test]
+fn the_adapter_row_fits_the_schema_of_tehas_plugin() {
+    let s = api("plugin.schema.json");
+    let doc = api("plugin.adapter.json");
+    assert_eq!(doc["plugins"][1]["kind"], "adapter");
+    assert!(fits(&doc, &s));
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut d = doc.clone();
+        f(&mut d);
+        fits(&d, &s)
+    };
+    // A pin that could not be read: refused, the pin's values null.
+    assert!(with(&|d| {
+        let a = &mut d["plugins"][1];
+        a["state"] = json!("refused");
+        a["refusal"] = json!("this release's adapter pin cannot be read");
+        for k in ["tag", "commit", "asset_sha256", "component_sha256"] {
+            a[k] = json!(null);
+        }
+    }));
+    assert!(
+        !with(&|d| d["plugins"][1]["commit"] = json!(null)),
+        "ready with no commit"
+    );
+    assert!(
+        !with(&|d| d["plugins"][0]["commit"] = json!(null)),
+        "a plugin with no commit"
+    );
+    for k in ["tag", "commit", "asset_sha256", "component_sha256"] {
+        assert!(
+            !with(&|d| {
+                d["plugins"][1].as_object_mut().unwrap().remove(k);
+            }),
+            "an adapter with no {k}"
+        );
+    }
+    for (k, v) in [
+        ("tag", json!("v1.0.0-rc.5")),
+        ("asset_sha256", json!("a".repeat(64))),
+        ("component_sha256", json!("a".repeat(64))),
+    ] {
+        assert!(
+            !with(&|d| d["plugins"][0][k] = v.clone()),
+            "a plugin with {k}"
+        );
+    }
+    assert!(!with(
+        &|d| d["plugins"][1]["package_sha256"] = json!("a".repeat(64))
+    ));
+    assert!(!with(
+        &|d| d["plugins"][1]["url"] = json!("https://github.com/a/b")
+    ));
+    assert!(!with(&|d| d["plugins"][1]["state"] = json!("off")));
+    assert!(!with(&|d| d["plugins"][1]["tag"] = json!("1.0.0")));
+    assert!(!with(&|d| d["plugins"][1]["commit"] = json!("0123abc")));
+    assert!(!with(
+        &|d| d["plugins"][1]["asset_sha256"] = json!("A".repeat(64))
+    ));
+    assert!(!with(&|d| d["plugins"][0]["kind"] = json!("annex")));
+    assert!(!with(&|d| {
+        d["plugins"][0].as_object_mut().unwrap().remove("kind");
+    }));
+    assert!(!with(&|d| {
+        d.as_object_mut().unwrap().remove("adapter");
+    }));
+    assert!(!with(&|d| d["adapter"] = json!("GitHub")));
+    // No bound on the rows: 42 pins, the default most, and the adapter.
+    let plugin = doc["plugins"][0].clone();
+    assert!(with(&|d| {
+        let list = d["plugins"].as_array_mut().unwrap();
+        for _ in 0..41 {
+            list.insert(0, plugin.clone());
+        }
+    }));
 }
 
 /// A plugin an annex delivered (tehas-app/tehas-factory#4479): no URL of
