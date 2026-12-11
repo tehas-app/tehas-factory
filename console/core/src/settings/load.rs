@@ -1043,10 +1043,35 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
             "TEHAS_SITE_ANALYTICS_NAME is not set and TEHAS_SITE_ANALYTICS_SRC is (see {file})"
         ));
     }
-    if names_upstream(vars) && !some("TEHAS_ADAPTER_UPSTREAM_SPKI") {
-        return Err(format!(
-            "TEHAS_ADAPTER_UPSTREAM names an upstream and TEHAS_ADAPTER_UPSTREAM_SPKI is not set: give one or two sha256 pins of the upstream's server key (see {file})"
-        ));
+    let (cert, key) = (
+        "TEHAS_ADAPTER_UPSTREAM_CERT",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+    );
+    if names_upstream(vars) {
+        for (name, give) in [
+            (
+                "TEHAS_ADAPTER_UPSTREAM_SPKI",
+                "one or two sha256 pins of the upstream's server key",
+            ),
+            (
+                cert,
+                "the absolute path of the client certificate the adapter host presents to the upstream",
+            ),
+            (key, "the absolute path of that certificate's key"),
+        ] {
+            if !some(name) {
+                return Err(format!(
+                    "TEHAS_ADAPTER_UPSTREAM names an upstream and {name} is not set: give {give} (see {file})"
+                ));
+            }
+        }
+    }
+    for (set, unset) in [(cert, key), (key, cert)] {
+        if some(set) && !some(unset) {
+            return Err(format!(
+                "{set} is set and {unset} is not set: give both or neither (see {file})"
+            ));
+        }
     }
     // One axis of parallelism: several cycles of one workstream, or one cycle
     // of several. Both would multiply the agents and the gates on the same
@@ -1709,6 +1734,10 @@ mod tests {
         assert!(!vars.is_set("TEHAS_ADAPTER"));
     }
 
+    /// The client certificate and its key a named upstream needs.
+    const CERT: &str = "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt";
+    const KEY: &str = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key";
+
     /// The pair rule's words for an upstream named without its pins.
     fn no_pins() -> String {
         format!("TEHAS_ADAPTER_UPSTREAM names an upstream and TEHAS_ADAPTER_UPSTREAM_SPKI is not set: give one or two sha256 pins of the upstream's server key (see {FILE})")
@@ -1716,15 +1745,16 @@ mod tests {
 
     #[test]
     fn the_adapter_upstream_settings_load_in_a_release_and_an_upstream_needs_its_pins() {
-        for (name, value) in [
-            ("TEHAS_ADAPTER_UPSTREAM_SPKI", SPKI),
-            ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/u/tehas/adapter.crt"),
-            (
-                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
-                "/home/u/tehas/adapter.key",
-            ),
+        let cert = "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt";
+        let key = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key";
+        loads(&[&format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}")]);
+        // The certificate and its key load as a pair.
+        loads(&[cert, key]);
+        for name in [
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
         ] {
-            loads(&[&format!("{name}={value}")]);
             // A malformed value is named by its rule.
             let space = format!("{name}=two words");
             assert!(
@@ -1746,9 +1776,10 @@ mod tests {
         ]);
     }
 
-    /// An instance that names an upstream with its pins, and its client
-    /// certificate, loads in a release; the egress refusals and the
-    /// origins stop it, naming adapter-egress, until a test turns that on.
+    /// An instance that names an upstream with its pins, its client
+    /// certificate and that certificate's key loads in a release; the
+    /// egress refusals and the origins stop it, naming adapter-egress,
+    /// until a test turns that on.
     #[test]
     fn a_release_loads_an_upstream_with_one_or_two_pins_and_its_certificate() {
         let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org";
@@ -1758,8 +1789,6 @@ mod tests {
         let cert = "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt";
         let key = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key";
         for lines in [
-            vec![url, one.as_str()],
-            vec![url, two.as_str()],
             vec![url, one.as_str(), cert, key],
             vec![url, two.as_str(), cert, key],
         ] {
@@ -1849,7 +1878,7 @@ mod tests {
             } else {
                 format!("TEHAS_ADAPTER_UPSTREAM={url}")
             };
-            let got = upstream_load(&[&line, &other]);
+            let got = upstream_load(&[&line, &other, CERT, KEY]);
             if *taken {
                 assert_eq!(got, Ok(()), "{line}");
                 continue;
@@ -1902,7 +1931,7 @@ mod tests {
             Err(why)
         );
         let pins = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
-        assert_eq!(upstream_load(&[url, &pins]), Ok(()));
+        assert_eq!(upstream_load(&[url, &pins, CERT, KEY]), Ok(()));
         // No upstream asks for no pins.
         for none in ["", "direct"] {
             let line = format!("TEHAS_ADAPTER_UPSTREAM={none}");
@@ -1980,9 +2009,9 @@ mod tests {
         // A well formed upstream with malformed pins.
         assert!(refused(&[url, "TEHAS_ADAPTER_UPSTREAM_SPKI=x"])
             .starts_with("TEHAS_ADAPTER_UPSTREAM_SPKI is not valid: "),);
-        // A well formed upstream with no pins, and a well formed pair.
+        // A well formed upstream with no pins, and one with all it needs.
         assert_eq!(refused(&[url]), no_pins());
-        loads(&[url, &pins]);
+        loads(&[url, &pins, CERT, KEY]);
     }
 
     #[test]
@@ -1991,6 +2020,8 @@ mod tests {
         let mut host = Fake::with(&[
             "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443",
             &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}"),
+            CERT,
+            KEY,
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd",
         ]);
         assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
