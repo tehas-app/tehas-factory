@@ -94,10 +94,27 @@ fn the_list_answers_under_the_hold() {
         let h = Fresh::new(name, &more);
         let (rc, out, err) = h.tehas(&["plugin"]);
         assert_eq!(rc, 0, "{name}: {out}{err}");
+        assert!(
+            out.ends_with("\trefused: not installed: libexec has no tehas-adapter\n"),
+            "{out}"
+        );
+        assert!(
+            out.lines().last().unwrap().starts_with("github\tadapter "),
+            "{out}"
+        );
         let (rc, out, err) = h.tehas(&["plugin", "--json"]);
         assert_eq!(rc, 0, "{name}: {out}{err}");
         let j: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(j["api"], 1, "{out}");
+        assert_eq!(j["adapter"], "github", "{out}");
+        // An install from a checkout carries no adapter.
+        let adapter = j["plugins"].as_array().unwrap().last().unwrap();
+        assert_eq!(adapter["kind"], "adapter", "{out}");
+        assert_eq!(adapter["state"], "refused", "{out}");
+        assert_eq!(
+            adapter["refusal"], "not installed: libexec has no tehas-adapter",
+            "{out}"
+        );
         let pinned: Vec<&serde_json::Value> = j["plugins"]
             .as_array()
             .unwrap()

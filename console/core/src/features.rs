@@ -66,7 +66,7 @@ pub const ADAPTER_COMPONENT: &str = "adapter/adapter.wasm";
 /// What api/adapter/component.pin names of the adapter's plugin release:
 /// its tag, its commit, and the sha256 of its release asset and of the
 /// component inside it.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct AdapterPin {
     pub tag: String,
     pub commit: String,
