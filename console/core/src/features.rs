@@ -113,14 +113,14 @@ pub const FEATURES: &[Feature] = &[
         programs: &["tehas-adapter"],
         units: &[],
     },
-    // The adapter's upstream, its pinning and its egress refusals, and each
-    // plugin's origin: still being built when the adapter ships, and
-    // reserved under `adapter` since 2.0 (hence its since). Its selector
-    // names the upstream: unset, empty or `direct`, the adapter speaks to
-    // GitHub directly. Nothing reads them yet: the feature only reserves the
-    // settings, so a line that names an upstream or sets one of the others
-    // stops every command with 78 before any call to GitHub, Docker or git.
-    // It has no program of its own: the adapter host is the adapter's.
+    // The adapter's upstream and its pinning: still being built when the
+    // adapter ships, and reserved under `adapter` since 2.0 (hence its
+    // since). Its selector names the upstream: unset, empty or `direct`,
+    // the adapter speaks to GitHub directly. Nothing reads them yet: the
+    // feature only reserves the settings, so a line that names an upstream
+    // or sets one of the others stops every command with 78 before any call
+    // to GitHub, Docker or git. It has no program of its own: the adapter
+    // host is the adapter's.
     Feature {
         name: "adapter-upstream",
         stage: Stage::Building,
@@ -130,8 +130,6 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_ADAPTER_UPSTREAM_SPKI",
             "TEHAS_ADAPTER_UPSTREAM_CERT",
             "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
-            "TEHAS_PLUGIN_ORIGINS_<NAME>",
-            "TEHAS_ADAPTER_EGRESS_DENY",
         ],
         since: "v2.0.0-beta.1",
         programs: &[],
@@ -167,6 +165,21 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_REMOTE_CHECKIN_S",
         ],
         since: "v2.1.0-alpha.3",
+        programs: &[],
+        units: &[],
+    },
+    // The hosts the adapter's egress refuses and each plugin's origin:
+    // reserved under `adapter` since 2.0 and part of `adapter-upstream`
+    // until it shipped. Still being built: a line of either, or the switch
+    // on, stops every command with 78. Last, so the keys of `flags` only
+    // grow at the end.
+    Feature {
+        name: "adapter-egress",
+        stage: Stage::Building,
+        setting: "TEHAS_ADAPTER_EGRESS",
+        shape: Shape::Switch,
+        settings: &["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"],
+        since: "v2.1.0-beta.2",
         programs: &[],
         units: &[],
     },
@@ -714,7 +727,13 @@ mod tests {
 
     #[test]
     fn a_building_setting_is_a_building_features_switch_or_own_setting() {
-        for name in ["TEHAS_LEAN", "TEHAS_WORK_ORDERS", "TEHAS_PLACEMENT"] {
+        for name in [
+            "TEHAS_LEAN",
+            "TEHAS_WORK_ORDERS",
+            "TEHAS_PLACEMENT",
+            "TEHAS_ADAPTER_EGRESS",
+            "TEHAS_ADAPTER_EGRESS_DENY",
+        ] {
             assert!(building_setting(name), "{name}");
         }
         for name in [
@@ -1057,22 +1076,18 @@ mod tests {
         assert_eq!(refuse_building(&vars(&[at, (TEST_VAR, name)])), Ok(()));
         let empty = vars(&[("TEHAS_ADAPTER_UPSTREAM", "")]);
         assert_eq!(refuse_building(&empty), Ok(()));
-        for setting in [
-            "TEHAS_ADAPTER_UPSTREAM_SPKI",
-            "TEHAS_ADAPTER_UPSTREAM_CERT",
-            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
-            "TEHAS_PLUGIN_ORIGINS_<NAME>",
-            "TEHAS_ADAPTER_EGRESS_DENY",
-        ] {
+        assert_eq!(
+            upstream.settings,
+            [
+                "TEHAS_ADAPTER_UPSTREAM_SPKI",
+                "TEHAS_ADAPTER_UPSTREAM_CERT",
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+            ]
+        );
+        for setting in upstream.settings {
             assert!(building_setting(setting), "{setting}");
-            // A family's row is refused by the real line the instance has.
-            let real = if setting.ends_with(crate::settings::rules::FAMILY) {
-                "TEHAS_PLUGIN_ORIGINS_FLOORPLAN"
-            } else {
-                setting
-            };
-            let set = |n: &str| (n == setting).then(|| real.to_string());
-            let why = format!("{real} is set and adapter-upstream is still being built in this release: take the line out");
+            let set = |n: &str| (n == *setting).then(|| n.to_string());
+            let why = format!("{setting} is set and adapter-upstream is still being built in this release: take the line out");
             assert_eq!(refuse_building_settings(&set, &vars(&[])), Err(why.clone()));
             assert_eq!(refuse_building_settings(&set, &adapter), Err(why));
             // A test that can turn the feature on may set its settings.
@@ -1228,20 +1243,29 @@ mod tests {
     #[test]
     fn every_line_of_a_reserved_adapter_setting_in_a_file_is_found() {
         let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='https://adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
-        let upstream = [
-            "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
-            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
-            "TEHAS_ADAPTER_EGRESS_DENY is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
+        let upstream = "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)";
+        let egress = [
+            "TEHAS_ADAPTER_EGRESS_DENY is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)",
+            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)",
         ];
-        assert_eq!(found_in_with(text, "/i/instance.env", &vars(&[])), upstream);
+        let all = [upstream, egress[0], egress[1]];
+        assert_eq!(found_in_with(text, "/i/instance.env", &vars(&[])), all);
         assert_eq!(
             found_in_with(text, "/i/instance.env", &vars(&[(TEST_VAR, "adapter")])),
-            upstream
+            all
+        );
+        assert_eq!(
+            found_in_with(
+                text,
+                "/i/instance.env",
+                &vars(&[(TEST_VAR, "adapter-upstream")])
+            ),
+            egress
         );
         assert!(found_in_with(
             text,
             "/i/instance.env",
-            &vars(&[(TEST_VAR, "adapter-upstream")])
+            &vars(&[(TEST_VAR, "adapter-upstream adapter-egress")])
         )
         .is_empty());
         // The adapter has shipped: its selector's line is its rule's to refuse.
@@ -1403,7 +1427,7 @@ mod tests {
         // Every ruled name under a feature's setting is the setting or one
         // of the settings of a feature. A family's row may belong to another
         // feature: TEHAS_PLUGIN_ORIGINS_<NAME> reads the plugins' names but
-        // belongs to the adapter's upstream, which 2.1 builds the read for.
+        // belongs to adapter-egress, which builds the read for it.
         for s in crate::settings::rules::TABLE {
             if FEATURES
                 .iter()

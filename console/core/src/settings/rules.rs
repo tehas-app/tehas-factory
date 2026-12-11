@@ -398,16 +398,20 @@ pub const TABLE: &[Setting] = &[
     // default, for the adapter the release names as its default.
     given("TEHAS_ADAPTER", Rule::Selector),
     // The adapter's upstream, being built (core/src/features.rs). While it
-    // is building the load refuses a line that sets one of these, and an
-    // upstream of `direct`, which names none; the rows hold the shape 2.1
-    // will read: the upstream an https address, unset, empty or `direct`
-    // for none, and its pins one or two sha256 of the upstream's server
-    // key, which an upstream needs (load.rs). TEHAS_PLUGIN_ORIGINS_<NAME>
-    // is a family, one per plugin, like TEHAS_PLUGIN_GRANTS_<NAME>.
+    // is building the load refuses a line that names an upstream or sets
+    // one of its own, but not an upstream of `direct`, which names none;
+    // the rows hold the shape 2.1 will read: the upstream an https address,
+    // unset, empty or `direct` for none, and its pins one or two sha256 of
+    // the upstream's server key, which an upstream needs (load.rs).
     given("TEHAS_ADAPTER_UPSTREAM", Rule::Upstream(DIRECT)),
     given("TEHAS_ADAPTER_UPSTREAM_SPKI", Rule::Pins),
     given("TEHAS_ADAPTER_UPSTREAM_CERT", Rule::Path),
     given("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", Rule::Path),
+    // The adapter's egress refusals and each plugin's origin, being built
+    // as adapter-egress (core/src/features.rs): the load refuses its switch
+    // on and a line that sets one of these. TEHAS_PLUGIN_ORIGINS_<NAME> is
+    // a family, one per plugin, like TEHAS_PLUGIN_GRANTS_<NAME>.
+    always("TEHAS_ADAPTER_EGRESS", SWITCH, "0"),
     given("TEHAS_ADAPTER_EGRESS_DENY", Rule::EgressHosts),
     given("TEHAS_PLUGIN_ORIGINS_<NAME>", Rule::OneWord),
     // Work orders, being built (core/src/features.rs): the switch only.
@@ -486,9 +490,10 @@ pub const FAMILY: &str = "<NAME>";
 /// The front of the names of the model endpoints' tokens, one per provider.
 pub const MODEL_KEY: &str = "TEHAS_MODEL_KEY_";
 
-/// The front of the family of plugin origins the 2.1 adapter reads, one per
-/// plugin: every name with the front before the [`FAMILY`] end takes the
-/// row's rule. Reserved with the adapter, refused while it is building.
+/// The front of the family of plugin origins, one per plugin: every name
+/// with the front before the [`FAMILY`] end takes the row's rule. Reserved
+/// with the adapter, it belongs to adapter-egress and is refused while that
+/// is building.
 pub const PLUGIN_ORIGINS: &str = "TEHAS_PLUGIN_ORIGINS_";
 
 /// The settings of the host, not of an instance: the environment a command
@@ -1188,10 +1193,11 @@ mod tests {
             "TEHAS_PLUGIN",
             "TEHAS_WORK_ORDERS",
             "TEHAS_REMOTE_RUNNER",
+            "TEHAS_ADAPTER_EGRESS",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 15);
+        assert_eq!(switches.len(), 16);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);

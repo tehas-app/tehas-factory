@@ -1711,19 +1711,28 @@ mod tests {
 
     #[test]
     fn the_adapter_upstream_settings_stop_a_release_load_naming_their_feature() {
-        for (name, value) in [
-            ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443"),
-            ("TEHAS_ADAPTER_UPSTREAM_SPKI", SPKI),
-            ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/u/tehas/adapter.crt"),
+        for (name, value, feature) in [
+            (
+                "TEHAS_ADAPTER_UPSTREAM",
+                "https://adapter.example.org:8443",
+                "adapter-upstream",
+            ),
+            ("TEHAS_ADAPTER_UPSTREAM_SPKI", SPKI, "adapter-upstream"),
+            (
+                "TEHAS_ADAPTER_UPSTREAM_CERT",
+                "/home/u/tehas/adapter.crt",
+                "adapter-upstream",
+            ),
             (
                 "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
                 "/home/u/tehas/adapter.key",
+                "adapter-upstream",
             ),
-            ("TEHAS_ADAPTER_EGRESS_DENY", "pypi.org"),
+            ("TEHAS_ADAPTER_EGRESS_DENY", "pypi.org", "adapter-egress"),
         ] {
             assert_eq!(
                 refused(&[&format!("{name}={value}")]),
-                format!("{name} is set and adapter-upstream is still being built in this release: take the line out (see {FILE})")
+                format!("{name} is set and {feature} is still being built in this release: take the line out (see {FILE})")
             );
             // A malformed value is named as such before the feature.
             let space = format!("{name}=two words");
@@ -1736,7 +1745,7 @@ mod tests {
         // has, as the update names it.
         assert_eq!(
             refused(&["TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd"]),
-            format!("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-upstream is still being built in this release: take the line out (see {FILE})")
+            format!("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-egress is still being built in this release: take the line out (see {FILE})")
         );
         // Naming the adapter alone leaves its upstream refused.
         let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
@@ -1885,7 +1894,7 @@ mod tests {
 
     #[test]
     fn the_adapter_upstream_settings_load_where_a_test_turns_the_feature_on() {
-        let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream")]);
+        let mut vars = start(&[(crate::features::TEST_VAR, "adapter-upstream adapter-egress")]);
         let mut host = Fake::with(&[
             "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443",
             &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}"),
