@@ -316,10 +316,21 @@ fn caps_wait_of_env() -> Result<u64, String> {
     tehas_core::sandbox::caps_wait().map_err(|shape| format!("TEHAS_CAPS_WAIT must be {shape}"))
 }
 
+/// The calls of one poll, its reads' or its writes': with a gh side only
+/// where gh is on the host.
+fn poll_calls(home: &Path, retry: &RetryPolicy, gh_on_host: bool) -> Calls {
+    Calls::for_poll(
+        secs("tehas_store_bound", 20),
+        home.join("libexec/store").to_string_lossy().into_owned(),
+        retry,
+        gh_on_host.then(|| "gh".into()),
+    )
+}
+
 fn writer(
     home: &Path,
     settings: &Settings,
-    bot: &str,
+    gh_on_host: bool,
     poll_at: i64,
     before: i64,
     retry: &RetryPolicy,
@@ -342,11 +353,8 @@ fn writer(
         home: home.to_path_buf(),
         gh: "gh".into(),
         docker: "docker".into(),
-        calls: Calls::for_poll(
-            secs("tehas_store_bound", 20),
-            libexec.join("store").to_string_lossy().into_owned(),
-            retry,
-        ),
+        calls: poll_calls(home, retry, gh_on_host),
+        gh_on_host,
         poll_at,
         // The poll asked for its row, and said nothing of it: both are the
         // state of one poll, made here and not by its parts.
@@ -364,11 +372,7 @@ fn writer(
                 .collect(),
             millwright: crate::settings::account(&env("TEHAS_MILLWRIGHT_LOGIN")).to_string(),
             refused_labels: Vec::new(),
-            bot: if bot.is_empty() {
-                env("TEHAS_BOT_LOGIN")
-            } else {
-                bot.to_string()
-            },
+            bot: env("TEHAS_BOT_LOGIN"),
             owner: env("TEHAS_ASSIGNEE"),
             systemctl: "systemctl".into(),
             start_cmd: opt("TEHAS_CYCLE_START_CMD"),
@@ -747,15 +751,12 @@ pub fn run_poll(
     let mut w = writer(
         home,
         settings,
-        "",
+        wiring.gh_on_host,
         0,
         tehas_core::time::now(),
         &retry,
         events,
     );
-    if !wiring.gh_on_host {
-        w.calls = w.calls.without_gh();
-    }
     w.assignee = match wiring.assignee {
         Some(Ok(id)) => Some(id),
         Some(Err(why)) => {
@@ -895,19 +896,10 @@ fn body(
         refresh_status(w);
     }
     let now = w.before;
-    let calls = Calls::for_poll(
-        secs("tehas_store_bound", 20),
-        home.join("libexec/store").to_string_lossy().into_owned(),
-        retry,
-    );
     let mut src = Sources {
         home,
-        // The reads have a gh side where the writes have one.
-        calls: if w.calls.gh.is_some() {
-            calls
-        } else {
-            calls.without_gh()
-        },
+        calls: poll_calls(home, retry, w.gh_on_host),
+        gh_on_host: w.gh_on_host,
         systemctl: "systemctl".into(),
         now,
         models: crate::read::models::Models::read(),

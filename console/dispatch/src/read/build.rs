@@ -64,21 +64,19 @@ pub struct Sources<'a> {
     /// without words, and the poll records the class rather than class the
     /// line it logs. Empty when the failed read was not the queue's.
     pub faults: Vec<&'static str>,
+    /// `Wiring::gh_on_host`: false where the site is the operator's.
+    pub gh_on_host: bool,
 }
 
-/// The repository's current name, None when it cannot be read. Where the
-/// poll has a gh side it is full_name of GitHub's REST answer; where the
-/// site is the operator's it is the code host's name of the project.
-fn repo_name(
-    calls: &mut Calls,
-    code_host: Option<&mut (dyn tehas_ports::CodeHost + 'static)>,
-    repo: &str,
-) -> Option<String> {
-    if calls.gh.is_none() {
-        let facts = code_host?.facts().ok()?;
+/// The repository's current name, None when it cannot be read. Where gh is
+/// on the host it is full_name of GitHub's REST answer; where the site is
+/// the operator's it is the code host's name of the project.
+fn repo_name(src: &mut Sources, repo: &str) -> Option<String> {
+    if !src.gh_on_host {
+        let facts = src.code_host.as_deref_mut()?.facts().ok()?;
         return Some(facts.name.as_str().to_string());
     }
-    calls
+    src.calls
         .gh(&["api", &format!("repos/{repo}")])
         .ok()
         .and_then(|v| {
@@ -365,11 +363,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The board answers by a repository's id, which a rename leaves
     // standing, so the poll reads the repository's name and checks it
     // against the setting.
-    s["repo"] = json!(repo_name(
-        &mut src.calls,
-        src.code_host.as_deref_mut(),
-        &c.repo
-    ));
+    s["repo"] = json!(repo_name(src, &c.repo));
     let calls = &mut src.calls;
     if let Some(labels) = q.labels.take() {
         s["tehas_labels"] = labels;
@@ -2244,6 +2238,7 @@ esac"#,
             said: Vec::new(),
             credit: None,
             faults: Vec::new(),
+            gh_on_host: true,
         }
     }
 

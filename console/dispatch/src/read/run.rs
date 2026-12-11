@@ -541,25 +541,24 @@ impl Calls {
     /// prints them. A poll builds its `Calls` this way and never by assigning
     /// `retry` afterwards: a `Calls` of the poll that forgot the argument would
     /// quietly own its own budget and its own lines, and nothing would say so.
-    pub fn for_poll(store_bound: Duration, store: String, retry: &RetryPolicy) -> Calls {
+    /// `gh` is None where the poll's site is the operator's.
+    pub fn for_poll(
+        store_bound: Duration,
+        store: String,
+        retry: &RetryPolicy,
+        gh: Option<String>,
+    ) -> Calls {
         Calls {
             home: std::env::var("TEHAS_HOME").ok().filter(|h| !h.is_empty()),
             bound: Duration::from_secs(30),
             store_bound,
-            gh: Some("gh".into()),
+            gh,
             store,
             gh_count: 0,
             gh_token: None,
             retry: retry.clone(),
             run_gh: gh_process,
         }
-    }
-
-    /// The same calls with no gh side, for a poll whose site is the
-    /// operator's: its reads go through the ports.
-    pub fn without_gh(mut self) -> Calls {
-        self.gh = None;
-        self
     }
 }
 
@@ -1542,8 +1541,8 @@ printf '[{{"number":1}}]\n'
     /// one at a time or side by side.
     #[test]
     fn calls_without_gh_run_none_and_count_none() {
-        let mut calls = Calls::idle(STUB_BOUND, "store".into()).without_gh();
-        calls.run_gh = unreached;
+        let mut calls = Calls::idle(STUB_BOUND, "store".into());
+        (calls.gh, calls.run_gh) = (None, unreached);
         let one = calls.gh(&["api", "rate_limit"]).err().unwrap();
         assert!(
             one.line

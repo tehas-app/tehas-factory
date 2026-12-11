@@ -16,7 +16,17 @@ const PROJECT: &str = "fake/project";
 /// One poll of `site` with `repo` as the setting, on the adapter branch.
 /// The served site lives as long as the poll runs.
 fn poll(site: Arc<dyn tehas_ports::Site>, repo: &str) -> (World, Run) {
+    poll_after(site, repo, |_| {})
+}
+
+/// `poll`, with `seed` given the world first.
+fn poll_after(
+    site: Arc<dyn tehas_ports::Site>,
+    repo: &str,
+    seed: impl FnOnce(&World),
+) -> (World, Run) {
     let w = World::new("adapter-reads");
+    seed(&w);
     // No stub gh: the denied one is the first on the PATH.
     std::fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.home_file("libexec/tehas-adapter", "");
@@ -107,4 +117,31 @@ fn a_renamed_repository_stops_the_poll_with_the_rename_line() {
     );
     assert_eq!(w.started(), "");
     assert!(!denied(&w).lines().any(|l| l.starts_with("gh ")));
+}
+
+/// A 1.x write a dead poll left is read by the writer's own calls: on the
+/// adapter branch they have no gh side, so the read runs nothing.
+#[test]
+fn a_journal_row_of_gh_words_is_settled_with_no_gh() {
+    let (w, r) = poll_after(fake(), PROJECT, |w| {
+        let at = w.row(&["poll-begin"])["at"].to_string();
+        let at = at.trim_matches('"');
+        let args = r#"{"gh":["issue","edit","7","--add-label","tehas:running"]}"#;
+        let words = ["--kind", "label-add", "--issue", "7", "--args", args];
+        let rec = [
+            &["journal-record", "--poll", at][..],
+            &words,
+            &["--before", at],
+        ]
+        .concat();
+        assert_eq!(w.store(&rec).rc, 0);
+        assert_eq!(w.store(&["journal-attempt", "--action", "1"]).rc, 0);
+    });
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "the journal's action 1 (label-add on #7");
+    assert!(
+        !denied(&w).lines().any(|l| l.starts_with("gh ")),
+        "{}",
+        denied(&w)
+    );
 }

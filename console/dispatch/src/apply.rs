@@ -42,6 +42,8 @@ pub struct Writer {
     pub docker: String,
     /// The store's calls, journal and records.
     pub calls: Calls,
+    /// `Wiring::gh_on_host`: false where the site is the operator's.
+    pub gh_on_host: bool,
     /// The poll's row, from poll-begin: what each action names. 0 until the
     /// first write begins it.
     pub poll_at: i64,

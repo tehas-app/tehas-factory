@@ -423,6 +423,7 @@ pub(super) fn world() -> World {
             retry: RetryPolicy::default(),
             run_gh: gh_process,
         },
+        gh_on_host: true,
         poll_at: 1000,
         row_not_begun: false,
         before: 990,
