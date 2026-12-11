@@ -9,8 +9,8 @@ and the code disagree, the code wins and the page is changed.
 ## What you are given
 
 - The product's code at the commit, read-only.
-- `raw/head.json`: the commit, its date and `describe` (the latest tag and the
-  commits since it). `raw/tags.json`: every version tag. `raw/log.jsonl`: one
+- `raw/head.json`: the commit, its date and `describe` (the latest version tag and
+  the commits since it). `raw/tags.json`: every version tag. `raw/log.jsonl`: one
   commit per line since the last build, or all of them on the first.
   `raw/changed.json`: the paths changed since the last build and the pages
   whose `sources` name one of them. `raw/changelog.md`, where there is one.
