@@ -18,6 +18,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use tehas_core::features::AdapterPin;
 
 /// A refusal: the exit status and what is said after "pack-release: ".
 #[derive(Debug, PartialEq)]
@@ -202,59 +203,6 @@ const ENGINE_WIT: &str = "engine/engine.wasm.wit";
 
 /// The pin of the adapter's component, in the tree.
 const PIN: &str = "api/adapter/component.pin";
-
-/// What the pin names: the github plugin's tag, the sha256 of its release
-/// asset and of the component inside it.
-#[derive(Debug, PartialEq)]
-struct Pin {
-    tag: String,
-    asset: String,
-    component: String,
-}
-
-/// The pin's text: `tag=`, `asset-sha256=` and `component-sha256=`, one
-/// line each in that order and nothing else, each hash 64 lowercase hex.
-fn component_pin(text: &str) -> Result<Pin, String> {
-    const KEYS: [&str; 3] = ["tag", "asset-sha256", "component-sha256"];
-    let Some(body) = text.strip_suffix('\n') else {
-        return Err("the last line has no newline".into());
-    };
-    let lines: Vec<&str> = body.split('\n').collect();
-    if lines.len() != KEYS.len() {
-        return Err(format!(
-            "{} lines, and a pin is three: {}",
-            lines.len(),
-            KEYS.join(", ")
-        ));
-    }
-    let mut values = [String::new(), String::new(), String::new()];
-    for ((line, key), slot) in lines.iter().zip(KEYS).zip(&mut values) {
-        let Some(value) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) else {
-            return Err(format!("{line:?} is not the {key}= line"));
-        };
-        let (ok, want) = if key == "tag" {
-            (
-                is_tag(value),
-                "a tag of the plugin, vX.Y.Z or a prerelease of one",
-            )
-        } else {
-            (
-                tehas_core::grammar::is_hex(value, 64, 64),
-                "64 lowercase hex digits",
-            )
-        };
-        if !ok {
-            return Err(format!("{key} is {value:?}, not {want}"));
-        }
-        *slot = value.to_string();
-    }
-    let [tag, asset, component] = values;
-    Ok(Pin {
-        tag,
-        asset,
-        component,
-    })
-}
 
 /// The pin of the plugin engine, in the tree.
 const ENGINE_PIN: &str = "api/engine/pin";
@@ -594,7 +542,7 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         let Ok(text) = fs::read_to_string(at(PIN)) else {
             return fail(1, format!("{PIN} is missing from {rd}"));
         };
-        let pin = component_pin(&text).or_else(|why| fail(1, format!("{rd}/{PIN}: {why}")))?;
+        let pin = AdapterPin::parse(&text).or_else(|why| fail(1, format!("{rd}/{PIN}: {why}")))?;
         let Ok(bytes) = fs::read(at(&a.component)) else {
             return fail(1, format!("cannot read {}", a.component));
         };

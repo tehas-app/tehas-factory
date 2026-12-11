@@ -756,8 +756,15 @@ fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The commit of the plugin's release a pin of these tests names.
+const RELEASED: &str = "692efffd6569326a15f4e35f997bc8b429f9b562";
+
 fn pin_text(tag: &str, asset: &str, component: &str) -> String {
-    format!("tag={tag}\nasset-sha256={asset}\ncomponent-sha256={component}\n")
+    pin_at(tag, RELEASED, asset, component)
+}
+
+fn pin_at(tag: &str, commit: &str, asset: &str, component: &str) -> String {
+    format!("tag={tag}\ncommit={commit}\nasset-sha256={asset}\ncomponent-sha256={component}\n")
 }
 
 impl Tree {
@@ -802,14 +809,15 @@ impl Tree {
 }
 
 #[test]
-fn the_pin_is_three_named_lines() {
+fn the_pin_is_four_named_lines() {
     let (a, c) = ("0".repeat(64), "f".repeat(64));
-    let pin = component_pin(&pin_text("v1.0.0-rc.2", &a, &c)).unwrap();
+    let pin = AdapterPin::parse(&pin_text("v1.0.0-rc.2", &a, &c)).unwrap();
     assert_eq!(pin.tag, "v1.0.0-rc.2");
+    assert_eq!(pin.commit, RELEASED);
     assert_eq!(pin.asset, a);
     assert_eq!(pin.component, c);
     assert_eq!(
-        component_pin(&pin_text("v2.3.4", &a, &c)).unwrap().tag,
+        AdapterPin::parse(&pin_text("v2.3.4", &a, &c)).unwrap().tag,
         "v2.3.4"
     );
     let good = pin_text("v1.0.0-rc.2", &a, &c);
@@ -837,19 +845,37 @@ fn the_pin_is_three_named_lines() {
         pin_text("v1.0.0-rc.2", &a, &"f".repeat(65)),
         pin_text("v1.0.0-rc.2", &a, &format!("{}g", "f".repeat(63))),
         pin_text("v1.0.0-rc.2", &format!(" {}", "0".repeat(63)), &c),
+        // The three lines of a pin before the commit.
+        format!("tag=v1.0.0-rc.2\nasset-sha256={a}\ncomponent-sha256={c}\n"),
+        good.replace(&format!("commit={RELEASED}\n"), ""),
+        good.replace("commit=", "commit-sha="),
+        pin_at("v1.0.0-rc.2", &RELEASED[..39], &a, &c),
+        pin_at("v1.0.0-rc.2", &RELEASED.to_uppercase(), &a, &c),
+        pin_at("v1.0.0-rc.2", &format!("{RELEASED}0"), &a, &c),
+        pin_at("v1.0.0-rc.2", "", &a, &c),
     ];
     for text in bad {
-        let why = component_pin(&text).expect_err(&format!("{text:?} is refused"));
+        let why = AdapterPin::parse(&text).expect_err(&format!("{text:?} is refused"));
         assert!(!why.is_empty(), "{text:?}");
     }
+    let three = format!("tag=v1.0.0-rc.2\nasset-sha256={a}\ncomponent-sha256={c}\n");
+    assert_eq!(
+        AdapterPin::parse(&three).unwrap_err(),
+        "3 lines, and a pin is four: tag, commit, asset-sha256, component-sha256"
+    );
 }
 
 #[test]
 fn the_trees_pin_reads() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = fs::read_to_string(repo.join(PIN)).unwrap();
-    let pin = component_pin(&text).unwrap();
+    let pin = AdapterPin::parse(&text).unwrap();
     assert!(is_tag(&pin.tag), "{}", pin.tag);
+    assert!(
+        tehas_core::grammar::commit_id(&pin.commit),
+        "{}",
+        pin.commit
+    );
 }
 
 #[test]
@@ -876,7 +902,7 @@ fn the_adapter_and_its_component_go_where_the_host_reads_them() {
         ])
         .output()
         .unwrap();
-    let pin = component_pin(&fs::read_to_string(t.path("tree").join(PIN)).unwrap()).unwrap();
+    let pin = AdapterPin::parse(&fs::read_to_string(t.path("tree").join(PIN)).unwrap()).unwrap();
     assert_eq!(sha(&out.stdout), pin.component);
     let out = Command::new("tar")
         .args(["-tvzf", &p.tarball])
