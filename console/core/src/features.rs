@@ -255,9 +255,11 @@ fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
 }
 
 /// The variable the host's own units give a caller the adapter host's
-/// socket directory in; this release's units give none, so the callers
-/// read GitHub directly. The adapter API reads the same name as its
-/// `operator::SOCK_DIR`; the dispatcher's tests hold the two equal.
+/// socket directory in. They give it where the plugin part is installed
+/// (`bootstrap.sh plugins <user>` writes each caller's drop in); elsewhere
+/// they give none and the callers read GitHub directly. The adapter API
+/// reads the same name as its `operator::SOCK_DIR`; the dispatcher's tests
+/// hold the two equal.
 pub const ADAPTER_SOCK_VAR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 
 /// The lookup the callers build over the process's environment for the

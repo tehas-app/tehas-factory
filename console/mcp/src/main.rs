@@ -24,9 +24,11 @@
 //! The links of a repository come from the operator's adapter only where
 //! the adapter host is installed and the host's own units give the server
 //! its socket directory: the adapter is on and the home's libexec directory
-//! holds `tehas-adapter`, where install.sh puts it. This release's units
-//! give it none, so the server reads GitHub directly, as in 2.0. Where they
-//! do, the links come over the server's own caller socket
+//! holds `tehas-adapter`, where install.sh puts it. The units give it where
+//! the plugin part is installed (`bootstrap.sh plugins <user>` writes the
+//! drop in); elsewhere they give none and the server reads GitHub directly,
+//! as in 2.0. Where they do, the links come over the server's own caller
+//! socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection before the server listens, and a host that is down, silent or
 //! unreadable stops the command there. Otherwise, and in a test or lab build
@@ -563,7 +565,7 @@ mod tests {
         // directory; never under the gh stub. The adapter is on by
         // default; a checkout installs no program for it, and so takes
         // the direct path, as does an install whose units give it none,
-        // as in this release.
+        // one without the plugin part.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -625,7 +627,7 @@ mod tests {
         let links = links_of(&found, Some(&home), github_site).expect("the gh stub");
         assert!(direct(links));
         // Installed, and the host's own units give no socket directory:
-        // direct, as every install is in this release.
+        // direct, as an install without the plugin part is.
         let links = links_of(&lookup(&[]), Some(&home), github_site).expect("installed, unset");
         assert!(direct(links));
         let links = links_of(&lookup(&[NAMED]), Some(&home), github_site).expect("unset");
