@@ -2073,13 +2073,15 @@ ships. `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset, empty or
   refused as malformed first. Empty lines, and
   `TEHAS_ADAPTER_UPSTREAM=direct`, load as if left out.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
-  a host name in lower case, no IP address, a port from 1 to 65535 with no
-  leading zero, and nothing after it.
+  a host name in lower case of 1 to 253 bytes, labels of 1 to 63, its last
+  label neither all digits nor `0x` with only hex digits after it, so no IP
+  address in any spelling; a port from 1 to 65535 with no leading zero; and
+  nothing after it.
 - `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
   upstream's server key, 64 lower case hex characters each, one space
   apart and never the same twice.
-- Where `adapter-upstream` is on, an upstream named without its pins
-  stops every command with exit 78, naming both settings.
+- Once `adapter-upstream` is no longer being built, an upstream named
+  without its pins stops every command with exit 78, naming both settings.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program. Its settings become public by an addition in the
   release that publishes them.
