@@ -1127,7 +1127,10 @@ pub fn made_linked(
             files: Files::default(),
         },
     );
-    Adapter::new(store, component, &linker, links, pin)
+    // The probe names the factory's account as a component does, a bot:
+    // the shim reads it as ours by the fake's own id for it.
+    let bot = Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID));
+    Adapter::new(store, component, &linker, links, pin, bot)
 }
 
 /// An adapter of one pass through the probe, its writes pinned to the id

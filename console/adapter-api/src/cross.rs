@@ -63,10 +63,11 @@ pub mod to {
         }
     }
 
+    /// The factory's own account is a bot to the world: a world's `ours`
+    /// never reads back (`from::account`), so none is written.
     pub fn account_kind(k: p::AccountKind) -> w::AccountKind {
         match k {
-            p::AccountKind::Ours => w::AccountKind::Ours,
-            p::AccountKind::Bot => w::AccountKind::Bot,
+            p::AccountKind::Ours | p::AccountKind::Bot => w::AccountKind::Bot,
             p::AccountKind::Person => w::AccountKind::Person,
             p::AccountKind::Unknown => w::AccountKind::Unknown,
         }
@@ -1239,8 +1240,22 @@ pub mod from {
         }
     }
 
+    /// An account as the ports read it. The factory's own account is
+    /// the host's to judge: a bot whose id is the bot id of the read, in
+    /// its canonical decimal, is `Ours`, and nothing else is. A component
+    /// that names an account `ours` itself fails the answer.
     pub fn account(a: w::Account) -> p::Got<p::Account> {
-        let mut out = p::Account::new(realm(a.realm), p::Login::new(a.login), account_kind(a.kind));
+        let bot = BOT.with(std::cell::Cell::get);
+        let kind = match a.kind {
+            w::AccountKind::Ours => return Err(MALFORMED),
+            w::AccountKind::Bot
+                if bot.is_some_and(|b| a.id.as_deref() == Some(b.to_string().as_str())) =>
+            {
+                p::AccountKind::Ours
+            }
+            k => account_kind(k),
+        };
+        let mut out = p::Account::new(realm(a.realm), p::Login::new(a.login), kind);
         out.id = a.id.map(p::AccountId::new);
         Ok(out)
     }
@@ -2484,7 +2499,6 @@ mod tests {
             assert_eq!(from::realm(to::realm(r)), r);
         }
         for k in [
-            p::AccountKind::Ours,
             p::AccountKind::Bot,
             p::AccountKind::Person,
             p::AccountKind::Unknown,
@@ -2494,6 +2508,16 @@ mod tests {
             a.id = Some(p::AccountId::new("1"));
             assert_eq!(from::account(to::account(&a)), Ok(a));
         }
+        // Ours goes out as the bot it is, and reads back as ours only
+        // where the read knows the bot id.
+        let mut ours = p::Account::new(p::Realm::Issues, p::Login::new("a"), p::AccountKind::Ours);
+        ours.id = Some(p::AccountId::new("1"));
+        assert_eq!(to::account(&ours).kind, w::AccountKind::Bot);
+        let mut bot = ours.clone();
+        bot.kind = p::AccountKind::Bot;
+        assert_eq!(from::account(to::account(&ours)), Ok(bot));
+        let _bot = from::bot(std::num::NonZeroU64::new(1));
+        assert_eq!(from::account(to::account(&ours)), Ok(ours));
         for s in [
             p::Standing::None,
             p::Standing::Read,
@@ -2516,6 +2540,123 @@ mod tests {
             r.calls = 3;
             assert_eq!(from::report(to::report(&r)), r);
         }
+    }
+
+    fn world_account(kind: w::AccountKind, login: &str, id: Option<&str>) -> w::Account {
+        w::Account {
+            realm: w::Realm::CodeHost,
+            login: login.to_string(),
+            kind,
+            id: id.map(str::to_string),
+        }
+    }
+
+    fn kind_of(a: w::Account) -> p::Got<p::AccountKind> {
+        from::account(a).map(|a| a.kind)
+    }
+
+    fn bot_42() -> from::BotScope {
+        from::bot(std::num::NonZeroU64::new(42))
+    }
+
+    /// A component never names the factory's account itself: its `ours`
+    /// fails the answer, with a bot id or without.
+    #[test]
+    fn a_components_ours_is_refused() {
+        let ours = || world_account(w::AccountKind::Ours, "tehas-bot", Some("42"));
+        assert_eq!(kind_of(ours()), Err(from::MALFORMED));
+        let _bot = bot_42();
+        assert_eq!(kind_of(ours()), Err(from::MALFORMED));
+        let mut c = w::Comment {
+            id: "c1".to_string(),
+            author: Some(ours()),
+            body: String::new(),
+            created: 0,
+            edited: None,
+            editor: None,
+            markers: Vec::new(),
+            revision: "r1".to_string(),
+            raw: None,
+            link: "https://example.com/c1".to_string(),
+        };
+        assert_eq!(
+            from::comment(c.clone()),
+            Err(from::MALFORMED),
+            "the whole answer"
+        );
+        c.author = Some(world_account(w::AccountKind::Bot, "tehas-bot", Some("42")));
+        assert!(from::comment(c).is_ok());
+    }
+
+    fn bot(login: &str, id: &str) -> w::Account {
+        world_account(w::AccountKind::Bot, login, Some(id))
+    }
+
+    #[test]
+    fn a_bot_with_the_bot_id_is_ours() {
+        let _bot = bot_42();
+        assert_eq!(kind_of(bot("tehas-bot", "42")), Ok(p::AccountKind::Ours));
+    }
+
+    #[test]
+    fn another_bot_stays_a_bot() {
+        let _bot = bot_42();
+        assert_eq!(kind_of(bot("other-bot", "43")), Ok(p::AccountKind::Bot));
+        let no_id = world_account(w::AccountKind::Bot, "tehas-bot", None);
+        assert_eq!(kind_of(no_id), Ok(p::AccountKind::Bot));
+    }
+
+    #[test]
+    fn a_person_with_the_bot_id_is_not_ours() {
+        let _bot = bot_42();
+        let person = world_account(w::AccountKind::Person, "someone", Some("42"));
+        assert_eq!(kind_of(person), Ok(p::AccountKind::Person));
+        let unknown = world_account(w::AccountKind::Unknown, "tehas-bot", Some("42"));
+        assert_eq!(kind_of(unknown), Ok(p::AccountKind::Unknown));
+    }
+
+    /// The login is no proof: the bot's login with another id is a bot.
+    #[test]
+    fn the_bots_login_with_another_id_is_not_ours() {
+        let _bot = bot_42();
+        assert_eq!(kind_of(bot("tehas-bot", "99")), Ok(p::AccountKind::Bot));
+    }
+
+    #[test]
+    fn an_id_not_in_canonical_decimal_is_not_ours() {
+        let _bot = bot_42();
+        for id in ["042", "+42", " 42", "42 ", "42.0", ""] {
+            assert_eq!(
+                kind_of(bot("tehas-bot", id)),
+                Ok(p::AccountKind::Bot),
+                "{id:?}"
+            );
+        }
+    }
+
+    /// With no bot id nothing is ours: none given, and none once the
+    /// read that had one is over.
+    #[test]
+    fn with_no_bot_id_nothing_is_ours() {
+        let bot = || bot("tehas-bot", "42");
+        assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "no read in flight");
+        {
+            let _none = from::bot(None);
+            assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "a read of none");
+        }
+        {
+            let _bot = bot_42();
+            assert_eq!(kind_of(bot()), Ok(p::AccountKind::Ours));
+            {
+                let _none = from::bot(None);
+                assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "nested");
+            }
+            assert_eq!(kind_of(bot()), Ok(p::AccountKind::Ours), "restored");
+        }
+        assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "after the read");
+        let _bot = bot_42();
+        let theirs = std::thread::spawn(move || kind_of(bot())).join().unwrap();
+        assert_eq!(theirs, Ok(p::AccountKind::Bot), "another thread");
     }
 
     fn sha(c: char) -> p::Sha256 {

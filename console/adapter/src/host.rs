@@ -690,8 +690,15 @@ pub fn instance(
     // The adapter host reads no state store: the links are the caller's,
     // carried with each board call and read through the desk, and the
     // caller holds the pin over the socket.
-    Adapter::new(store, component, &linker, desk.links(), None)
-        .map_err(|why| format!("the adapter does not answer: {why}"))
+    Adapter::new(
+        store,
+        component,
+        &linker,
+        desk.links(),
+        None,
+        Arc::new(None),
+    )
+    .map_err(|why| format!("the adapter does not answer: {why}"))
 }
 
 /// One of the [`MAX_LIVE`] places, freed when the connection's thread

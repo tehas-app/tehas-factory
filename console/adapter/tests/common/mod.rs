@@ -1048,7 +1048,14 @@ where
     T: AsMut<dyn ResourceLimiter> + wh::Host + wb::Host + wl::Host + Given + Send + 'static,
 {
     let (engine, component, linker, store) = rig(data, kind);
-    let adapter = Adapter::new(store, &component, &linker, Arc::new(p::SameItem), None)
-        .expect("it instantiates");
+    let adapter = Adapter::new(
+        store,
+        &component,
+        &linker,
+        Arc::new(p::SameItem),
+        None,
+        Arc::new(None),
+    )
+    .expect("it instantiates");
     (engine, adapter)
 }

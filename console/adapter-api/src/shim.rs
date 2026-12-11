@@ -472,6 +472,23 @@ pub struct Adapter<T: 'static> {
     /// The project's id on record, which a write handle compares before
     /// its first write; None where none is on record, which pins nothing.
     pin: Option<ProjectId>,
+    /// Where each handle reads the factory's own account id as it opens.
+    bot: Arc<dyn BotId>,
+}
+
+/// Where the shim reads the factory's own account id, the bot id, as a
+/// handle opens: the caller's word for the call in flight. A bot whose id
+/// it is reads as `Ours` on that handle, and nothing else does; None
+/// makes no account ours (`cross::from::account`).
+pub trait BotId: Send + Sync {
+    fn bot_id(&self) -> Option<NonZeroU64>;
+}
+
+/// A bot id given outright, the same for every handle.
+impl BotId for Option<NonZeroU64> {
+    fn bot_id(&self) -> Option<NonZeroU64> {
+        *self
+    }
 }
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
@@ -507,13 +524,15 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// project-pin`): the write handles of the site refuse a write whose
     /// project has another id, as `Handle::confirm` tells. None, where none
     /// is on record, pins nothing: every write goes as it did before the
-    /// pin.
+    /// pin. `bot` gives the factory's own account id each handle is opened
+    /// with (`BotId`).
     pub fn new(
         mut store: Store<T>,
         component: &Component,
         linker: &Linker<T>,
         links: Arc<dyn Links>,
         pin: Option<ProjectId>,
+        bot: Arc<dyn BotId>,
     ) -> wasmtime::Result<Adapter<T>> {
         store.limiter(|data| data.as_mut());
         store.set_hostcall_fuel(ANSWER);
@@ -535,6 +554,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             until: None,
             links,
             pin,
+            bot,
         })
     }
 
@@ -589,6 +609,8 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 pin: None,
                 confirmed: Cell::new(false),
                 refused: Cell::new(0),
+                bot: self.bot.bot_id(),
+                ours: matches!(by, Actor::Ours(_)),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
@@ -792,6 +814,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             until: Some(until),
             links: Arc::clone(&self.links),
             pin: self.pin.clone(),
+            bot: Arc::clone(&self.bot),
         })
     }
 }
@@ -822,6 +845,11 @@ struct Handle<T: 'static> {
     /// Writes refused because the project's id was not the recorded one,
     /// for the reports.
     refused: Cell<u32>,
+    /// The factory's own account id as the handle was opened with it: its
+    /// answers read a bot of this id as `Ours`.
+    bot: Option<NonZeroU64>,
+    /// The handle was opened by the factory's own actor.
+    ours: bool,
 }
 
 /// What a pinned write handle compares: the project's id the instance has
@@ -858,7 +886,10 @@ impl<T: Given + Send + 'static> Handle<T> {
         past(self.until)?;
         self.confirm()?;
         match self.raw(Some(entry), call) {
-            Ok(Ok(value)) => read(value),
+            Ok(Ok(value)) => {
+                let _bot = from::bot(self.bot);
+                read(value)
+            }
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&fault)),
         }
@@ -980,6 +1011,7 @@ impl<T: Given + Send + 'static> Handle<T> {
                 return keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
             }
         };
+        let _bot = from::bot(self.bot);
         matched(keys, answered, read)
     }
 
