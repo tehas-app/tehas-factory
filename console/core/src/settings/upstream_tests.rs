@@ -174,6 +174,7 @@ pub(super) const EXAMPLES: &[(&str, &str, bool)] = &[
     (UPSTREAM, "https://1.2.3.0x4", false),
     (UPSTREAM, "https://0x7f.0x0.0x0.0x1", false),
     (UPSTREAM, concat!("https://", "169.254", ".169.0xfe"), false),
+    (UPSTREAM, "https://192.0.2.0xfe", false),
     (UPSTREAM, "https://0x", false),
     (UPSTREAM, concat!("https://", "10.0", ".0.0x1"), false),
     // A label that only starts like a hex number is a name.
