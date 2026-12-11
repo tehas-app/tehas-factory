@@ -2272,10 +2272,14 @@ pub enum AutoApprovalRefusal {
 /// bytes, which the edge computed: core keeps digests, never computes
 /// them. A candidate whose bytes are the accepted list's (same digest)
 /// may re-verify at the accepted serial: the same list, again. The pin
-/// is refused, in this order, when the host knows its commit as revoked,
-/// when the list has expired, when the matching entry is no release the
-/// host takes ([`release_check`]) and when the entry's version is not the
-/// manifest's at the pin.
+/// is the pinned plugin's, and only that plugin's row decides it (R8):
+/// rows of other plugins at the same commit never do. It is judged
+/// against the record as it will be once the list is merged, so nothing
+/// is approved that `which_entry` will not then run. The pin is refused,
+/// in this order, when the host will know its commit as revoked, when
+/// the list has expired, when the plugin's row does not name the pin,
+/// when its entry is no release the host takes ([`release_check`]) and
+/// when the entry's version is not the manifest's at the pin.
 pub struct ApprovalCase<'a> {
     pub list: &'a [u8],
     pub bundle: &'a [u8],
@@ -2292,6 +2296,8 @@ pub struct ApprovalCase<'a> {
     /// (tehas-app/tehas-factory#4145). None when the manifest names no
     /// version, which no entry equals.
     pub manifest_version: Option<super::manifest::Version>,
+    /// The plugin the pin is for: its row of the list alone is judged.
+    pub plugin: &'a str,
 }
 
 pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCase) -> AutoApproval {
@@ -2317,48 +2323,49 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
             want: accepted.serial(),
         });
     }
-    if accepted.is_revoked(&pin.repo, &pin.commit) {
+    let after = accepted.merged(list, candidate_digest, now);
+    if after.is_revoked(&pin.repo, &pin.commit) {
         return AutoApproval::Refused(AutoApprovalRefusal::Revoked);
     }
     let expired = time::from_iso(&list.expires).is_none_or(|until| until <= now.0);
     if expired {
         return AutoApproval::Refused(AutoApprovalRefusal::Expired);
     }
-    for p in &list.plugins {
-        if let Some(e) = &p.vetted {
-            if e.state == Word::Vetted
+    let Some(e) = list
+        .plugins
+        .iter()
+        .filter(|p| p.name == case.plugin)
+        .filter_map(|p| p.vetted.as_ref())
+        .find(|e| {
+            e.state == Word::Vetted
                 && e.repo == pin.repo
                 && e.commit == pin.commit
                 && e.dist_sha256 == pin.dist_sha256
-            {
-                // Judged against the memory as it is once this list is
-                // merged, so nothing is approved that will not then run.
-                let after = accepted.merged(list, candidate_digest, now);
-                if let Some(refusal) = release_refusal(&Memory::of(&after.releases), &p.name, e) {
-                    return AutoApproval::Refused(AutoApprovalRefusal::Release(refusal));
-                }
-                let manifest = case.manifest_version;
-                let equal = version_parts(&e.version).is_some_and(|(major, minor, patch)| {
-                    manifest.is_some_and(|m| (m.major, m.minor, m.patch) == (major, minor, patch))
-                });
-                if !equal {
-                    return AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
-                        entry: e.version.clone(),
-                        manifest,
-                    });
-                }
-                return AutoApproval::Approved {
-                    serial,
-                    commit: e.commit.clone(),
-                    dist_sha256: e.dist_sha256.clone(),
-                };
-            }
-        }
+        })
+    else {
+        return AutoApproval::Refused(AutoApprovalRefusal::NoMatchingEntry {
+            repo: pin.repo.clone(),
+            commit: pin.commit.clone(),
+        });
+    };
+    if let Some(refusal) = release_refusal(&Memory::of(&after.releases), case.plugin, e) {
+        return AutoApproval::Refused(AutoApprovalRefusal::Release(refusal));
     }
-    AutoApproval::Refused(AutoApprovalRefusal::NoMatchingEntry {
-        repo: pin.repo.clone(),
-        commit: pin.commit.clone(),
-    })
+    let manifest = case.manifest_version;
+    let equal = version_parts(&e.version).is_some_and(|(major, minor, patch)| {
+        manifest.is_some_and(|m| (m.major, m.minor, m.patch) == (major, minor, patch))
+    });
+    if !equal {
+        return AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
+            entry: e.version.clone(),
+            manifest,
+        });
+    }
+    AutoApproval::Approved {
+        serial,
+        commit: e.commit.clone(),
+        dist_sha256: e.dist_sha256.clone(),
+    }
 }
 
 /// The one issuer and source ref `api/plugins-signers` may name (part 4):

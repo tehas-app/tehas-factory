@@ -1443,6 +1443,7 @@ fn a_pin_equal_to_a_vetted_entry_is_approved_with_the_serial() {
             candidate_digest: &"c".repeat(64),
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(
@@ -1474,6 +1475,7 @@ fn auto_approval_refuses_what_4_1_names() {
             candidate_digest: &dig,
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert!(matches!(
@@ -1495,6 +1497,7 @@ fn auto_approval_refuses_what_4_1_names() {
             candidate_digest: &dig,
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(
@@ -1512,6 +1515,7 @@ fn auto_approval_refuses_what_4_1_names() {
             candidate_digest: &accepted.digest,
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert!(matches!(out, AutoApproval::Approved { .. }));
@@ -1542,6 +1546,7 @@ fn auto_approval_refuses_what_4_1_names() {
             candidate_digest: &dig,
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(out, AutoApproval::Refused(AutoApprovalRefusal::Expired));
@@ -1561,6 +1566,7 @@ fn auto_approval_refuses_what_4_1_names() {
             candidate_digest: &dig,
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(out, AutoApproval::Refused(AutoApprovalRefusal::Revoked));
@@ -1584,6 +1590,7 @@ fn auto_approval_refuses_what_4_1_names() {
             candidate_digest: &dig,
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert_eq!(
@@ -2379,6 +2386,7 @@ fn moved_tag_is_refused() {
             candidate_digest: &"c".repeat(64),
             now: now(),
             manifest_version: manifest_version(),
+            plugin: "review",
         },
     );
     assert!(
@@ -2509,6 +2517,7 @@ fn the_entry_version_is_the_manifest_version() {
         candidate_digest: "c",
         now: now(),
         manifest_version,
+        plugin: "review",
     };
     let other = crate::plugin::manifest::Version {
         major: 1,
@@ -2645,36 +2654,6 @@ fn which_of(
         &no_revocations,
         &supports_all,
         record,
-    )
-}
-
-fn approval_of(
-    list: &VettedList,
-    record: &AcceptedRecord,
-    pin: &Pin,
-    version: (u32, u32, u32),
-) -> AutoApproval {
-    let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
-        list.clone(),
-        list.serial,
-        signer(),
-    )));
-    check_auto_approval(
-        &fake,
-        &ApprovalCase {
-            list: b"candidate",
-            bundle: b"b",
-            allowed: &[allowed()],
-            pin,
-            accepted: record,
-            candidate_digest: &"d".repeat(64),
-            now: now(),
-            manifest_version: Some(crate::plugin::manifest::Version {
-                major: version.0,
-                minor: version.1,
-                patch: version.2,
-            }),
-        },
     )
 }
 
@@ -2835,7 +2814,7 @@ fn a_known_plugin_from_another_repository_is_refused() {
         let parts = version_parts(version).expect("a version");
         assert!(
             matches!(
-                approval_of(&moved, &first, &pin, parts),
+                approval_for(&moved, &first, "review", &pin, parts),
                 AutoApproval::Refused(AutoApprovalRefusal::Release(_))
             ),
             "{version}"
@@ -2890,7 +2869,7 @@ fn auto_approval_judges_against_the_memory_after_the_merge() {
         commit: OTHER.to_string(),
         ..pin_ok()
     };
-    let out = approval_of(&list, &base, &pin, (1, 2, 1));
+    let out = approval_for(&list, &base, "review", &pin, (1, 2, 1));
     let after = accept(&base, &list);
     let e = named_entry(&list, "review");
     assert!(check(&after, "review", &e).is_err());
@@ -2912,7 +2891,7 @@ fn auto_approval_judges_against_the_memory_after_the_merge() {
             commit: commit.to_string(),
             ..pin_ok()
         };
-        let out = approval_of(&xy, &empty, &pin, (1, 2, 0));
+        let out = approval_for(&xy, &empty, name, &pin, (1, 2, 0));
         assert!(
             matches!(
                 out,
@@ -3042,6 +3021,39 @@ fn which_kept(
         &|repo: &str, commit: &str| record.is_revoked(repo, commit),
         &supports_all,
         record,
+    )
+}
+
+/// The approval of `plugin`'s pin.
+fn approval_for(
+    list: &VettedList,
+    record: &AcceptedRecord,
+    plugin: &str,
+    pin: &Pin,
+    version: (u32, u32, u32),
+) -> AutoApproval {
+    let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
+        list.clone(),
+        list.serial,
+        signer(),
+    )));
+    check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: b"candidate",
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin,
+            accepted: record,
+            candidate_digest: &"d".repeat(64),
+            now: now(),
+            manifest_version: Some(crate::plugin::manifest::Version {
+                major: version.0,
+                minor: version.1,
+                patch: version.2,
+            }),
+            plugin,
+        },
     )
 }
 
@@ -3304,4 +3316,125 @@ fn a_version_revoked_and_vetted_in_one_list_binds_neither() {
         "MovedTag"
     ));
     assert!(which_kept(&ab, "b", &after).is_err());
+}
+
+/// R8: the approval reads the pinned plugin's row alone, a decoy row of
+/// another plugin at the same commit first or last (Adversarial medium).
+#[test]
+fn approval_reads_the_pinned_plugins_row_with_a_decoy_first_and_last() {
+    let base = took_review(&["view"]);
+    let decoy = (
+        "aaa",
+        release_entry("1.2.0", OTHER, &["view", "net:fetch"], Some(RENAMED)),
+    );
+    let review = (
+        "review",
+        release_entry("1.2.0", OTHER, &["view", "net:fetch"], Some(RENAMED)),
+    );
+    let pin = Pin {
+        repo: RENAMED.to_string(),
+        commit: OTHER.to_string(),
+        dist_sha256: HASH.to_string(),
+    };
+    for list in [
+        rows_list(9, &[decoy.clone(), review.clone()]),
+        rows_list(9, &[review.clone(), decoy.clone()]),
+    ] {
+        let after = accept(&base, &list);
+        let out = approval_for(&list, &base, "review", &pin, (1, 2, 0));
+        assert!(
+            matches!(
+                out,
+                AutoApproval::Refused(AutoApprovalRefusal::Release(
+                    ReleaseRefusal::RepoDiffers { .. }
+                ))
+            ),
+            "{out:?}"
+        );
+        assert!(which_kept(&list, "review", &after).is_err());
+        // The decoy is a plugin of its own: its pin is approved, and it
+        // runs that commit.
+        let out = approval_for(&list, &base, "aaa", &pin, (1, 2, 0));
+        assert!(matches!(out, AutoApproval::Approved { .. }), "{out:?}");
+        assert_eq!(
+            which_kept(&list, "aaa", &after).map(|r| r.commit),
+            Ok(OTHER.to_string())
+        );
+    }
+}
+
+/// R8: two plugins of one repository at one commit and one dist hash are
+/// each judged as themselves (Correctness low, Security low).
+#[test]
+fn approval_of_two_plugins_of_one_repository_at_one_commit() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let base = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("aa", release_entry("1.2.0", COMMIT, &["view"], None))],
+        ),
+    );
+    let aa = ("aa", release_entry("1.2.1", OTHER, &["view", "menu"], None));
+    let bb = ("bb", release_entry("1.2.1", OTHER, &["view"], None));
+    let pin = Pin {
+        commit: OTHER.to_string(),
+        ..pin_ok()
+    };
+    for list in [
+        rows_list(9, &[aa.clone(), bb.clone()]),
+        rows_list(9, &[bb.clone(), aa.clone()]),
+    ] {
+        let after = accept(&base, &list);
+        let refusal = check(&after, "aa", &named_entry(&list, "aa")).expect_err("aa grows");
+        assert_eq!(
+            approval_for(&list, &base, "aa", &pin, (1, 2, 1)),
+            AutoApproval::Refused(AutoApprovalRefusal::Release(refusal.clone()))
+        );
+        assert_eq!(
+            which_kept(&list, "aa", &after),
+            Err(HoldReason::Release(refusal))
+        );
+        assert!(matches!(
+            approval_for(&list, &base, "bb", &pin, (1, 2, 1)),
+            AutoApproval::Approved { .. }
+        ));
+        assert_eq!(
+            which_kept(&list, "bb", &after).map(|r| r.commit),
+            Ok(OTHER.to_string())
+        );
+    }
+    // A plugin taken from another repository, listed beside one of the
+    // same commit: its pin names its own refusal.
+    let other = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[(
+                "reviewb",
+                release_entry("1.1.0", THIRD, &["view"], Some("tehas-app/other-repo")),
+            )],
+        ),
+    );
+    let list = rows_list(
+        9,
+        &[
+            ("review", release_entry("1.2.0", COMMIT, &["view"], None)),
+            ("reviewb", release_entry("1.2.0", COMMIT, &["view"], None)),
+        ],
+    );
+    let out = approval_for(&list, &other, "reviewb", &pin_ok(), (1, 2, 0));
+    assert!(
+        matches!(
+            out,
+            AutoApproval::Refused(AutoApprovalRefusal::Release(
+                ReleaseRefusal::RepoDiffers { .. }
+            ))
+        ),
+        "{out:?}"
+    );
+    assert!(matches!(
+        which_kept(&list, "reviewb", &accept(&other, &list)),
+        Err(HoldReason::Release(ReleaseRefusal::RepoDiffers { .. }))
+    ));
 }
