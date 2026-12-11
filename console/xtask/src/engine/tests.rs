@@ -426,7 +426,8 @@ fn the_command_prints_the_name_and_refuses_with_1() {
     assert_eq!(check(&args(&missing)).map_err(|(c, _)| c), Err(1));
 }
 
-/// The engine release the operator trusts, by its component's sha256.
+/// The engine the operator trusts, by its component's sha256, and the
+/// release of tehas that carries it.
 const PIN: &str = include_str!("../../../../api/engine/pin");
 
 /// The pin's keys, each once, in this order.
@@ -461,7 +462,7 @@ fn pin(text: &str) -> Result<Vec<&str>, String> {
                     .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         };
         let good = match key {
-            "tag" => engine_tag(value),
+            "tag" => tehas_core::version::is_tag(value),
             "commit" => hex(40),
             _ => hex(64),
         };
@@ -474,18 +475,6 @@ fn pin(text: &str) -> Result<Vec<&str>, String> {
         return Err(format!("{} is missing", PIN_KEYS[values.len()]));
     }
     Ok(values)
-}
-
-/// `engine-componentize-js-X.Y.Z` with an optional `-N`, as engine.yml
-/// takes its tags.
-fn engine_tag(tag: &str) -> bool {
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let Some(rest) = tag.strip_prefix("engine-componentize-js-") else {
-        return false;
-    };
-    let (version, rebuild) = rest.split_once('-').unwrap_or((rest, "0"));
-    let parts: Vec<&str> = version.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| number(p)) && number(rebuild)
 }
 
 #[test]
@@ -506,7 +495,7 @@ fn the_engine_check_is_tested_on_the_pinned_engines_wit() {
 
 #[test]
 fn a_pin_out_of_form_is_refused() {
-    let good = "# a comment\n\ntag=engine-componentize-js-0.23.0\ncommit=".to_string()
+    let good = "# a comment\n\ntag=v2.1.0-beta.2\ncommit=".to_string()
         + &"a".repeat(40)
         + "\nsha256="
         + &"b".repeat(64)
@@ -514,7 +503,14 @@ fn a_pin_out_of_form_is_refused() {
         + &"c".repeat(64)
         + "\n";
     assert!(pin(&good).is_ok());
-    assert!(pin(&good.replace("0.23.0", "0.23.0-2")).is_ok());
+    for tag in [
+        "v2.1.0",
+        "v2.1.0-alpha.1",
+        "v2.1.0-rc.1",
+        "v10.20.30-beta.12",
+    ] {
+        assert!(pin(&good.replace("v2.1.0-beta.2", tag)).is_ok(), "{tag}");
+    }
     let line = |key: &str| {
         good.lines()
             .find(|l| l.starts_with(&format!("{key}=")))
@@ -543,9 +539,15 @@ fn a_pin_out_of_form_is_refused() {
             "a short hash",
             good.replace(&"a".repeat(40), &"a".repeat(39)),
         ),
-        ("a malformed tag", good.replace("0.23.0", "0.23")),
-        ("a malformed rebuild", good.replace("0.23.0", "0.23.0-")),
-        ("another tool's tag", good.replace("componentize-js", "jco")),
+        ("a malformed tag", good.replace("2.1.0-beta", "2.1-beta")),
+        ("a tag without its v", good.replace("tag=v", "tag=")),
+        ("a malformed prerelease", good.replace("beta.2", "beta.")),
+        ("an unknown stage", good.replace("beta.2", "gamma.2")),
+        ("a rebuild suffix", good.replace("beta.2", "beta.2-1")),
+        (
+            "the tag the engine was built for",
+            good.replace("v2.1.0-beta.2", "engine-componentize-js-0.23.0"),
+        ),
         (
             "trailing spaces",
             good.replace(&line("tag"), &(line("tag") + "  ")),

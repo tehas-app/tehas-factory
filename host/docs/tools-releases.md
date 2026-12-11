@@ -403,10 +403,15 @@ the operator trusts the engine through the sha256 it pins, which a reviewed
 change sets, and the person who sets the pin checks the engine with this
 command first.
 
-`api/engine/pin` names the engine the operator is to trust: the release's tag,
-the commit it was built from, the sha256 of its component and the sha256
-of its `.wit`. Whoever moves the pin runs the command above with that tag
-and commit first. A change to the engine's WIT moves `wit_sha256` in its
+`api/engine/pin` names the engine the operator is to trust: the release of
+tehas that carries it, the commit it was built from, the sha256 of its
+component and the sha256 of its `.wit`. From v2.1.0-beta.2 on the engine
+ships as files of a release of tehas, the bytes this workflow built once
+for the tag `engine-componentize-js-0.23.0`, carried and never rebuilt.
+Their provenance still names that tag and the pin's commit, so whoever
+moves the pin runs the command above with that tag and commit, and checks
+that the release the pin names lists the component and its `.wit` with
+the pinned sha256s. A change to the engine's WIT moves `wit_sha256` in its
 own change and leaves the pin naming an older engine until the pin moves.
 The operator reads no pin yet; once it loads the engine, it checks it by its
 sha256 and its imports, never by `wit_sha256` alone.
