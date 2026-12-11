@@ -401,7 +401,9 @@ impl Conflicts {
 
 /// The upstream the instance keeps, for a run that names none on the
 /// command line: the four values filled as `fill` fills TEHAS_REPO, and
-/// none after `direct`, which takes the other three out.
+/// none after `direct`, which takes the other three out. A kept address
+/// without one of its three is a half set: the run stops with 78 naming
+/// each missing setting, before it calls GitHub or writes anything.
 fn kept_upstream(g: &mut Given, inst: &Path) -> Result<(), Fail> {
     if g.upstream.is_empty() {
         g.upstream = used_in(inst, "TEHAS_ADAPTER_UPSTREAM")?;
@@ -417,6 +419,29 @@ fn kept_upstream(g: &mut Given, inst: &Path) -> Result<(), Fail> {
         if value.is_empty() {
             *value = used_in(inst, key)?;
         }
+    }
+    // The kept set is held to the set rule the given options are held to:
+    // an address without one of its three stops the run before it calls
+    // GitHub or writes anything, naming each missing setting.
+    let mut missing: Vec<&str> = Vec::new();
+    for (value, key) in [
+        (g.upstream_spki.as_str(), "TEHAS_ADAPTER_UPSTREAM_SPKI"),
+        (g.upstream_cert.as_str(), "TEHAS_ADAPTER_UPSTREAM_CERT"),
+        (
+            g.upstream_cert_key.as_str(),
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ),
+    ] {
+        if value.is_empty() {
+            missing.push(key);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Bad(format!(
+            "the upstream kept from {} lacks {}; run tehas setup again with --upstream, --upstream-spki, --upstream-cert and --upstream-cert-key",
+            inst.display(),
+            missing.join(", ")
+        )));
     }
     Ok(())
 }
@@ -2922,6 +2947,77 @@ mod tests {
             "the kept upstream reads"
         );
         assert_eq!(bootstrap_plugins("boss", "acme/widget", &g), None);
+    }
+
+    #[test]
+    fn a_half_kept_upstream_set_stops_with_78_naming_what_is_missing() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let lines = [
+            format!("TEHAS_ADAPTER_UPSTREAM={UP_URL}"),
+            format!("TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pins}\""),
+            format!("TEHAS_ADAPTER_UPSTREAM_CERT={UP_CERT}"),
+            format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={UP_KEY}"),
+        ];
+        for cut in 1..=3 {
+            let d = scratch(&format!("up-half-{cut}"));
+            let inst = d.join("instance.env");
+            let mut kept: Vec<&str> = vec!["TEHAS_REPO=a/b", "TEHAS_ALLOWED_LABELERS=\"alice\""];
+            kept.extend(
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i == 0 || *i != cut)
+                    .map(|(_, l)| l.as_str()),
+            );
+            fs::write(&inst, format!("{}\n", kept.join("\n"))).unwrap();
+            let before = fs::read_to_string(&inst).unwrap();
+            match files_law(d.path(), &a(&[]), d.path()) {
+                Err(Bad(m)) => {
+                    let name = lines[cut].split('=').next().unwrap();
+                    assert!(m.contains(name), "the words name {name}: {m}");
+                    for opt in [
+                        "--upstream",
+                        "--upstream-spki",
+                        "--upstream-cert",
+                        "--upstream-cert-key",
+                    ] {
+                        assert!(m.contains(opt), "the words say to give {opt}: {m}");
+                    }
+                    assert!(
+                        !m.contains("endpoint") && !m.contains("GitHub App"),
+                        "the set rule stops the run before the endpoint and GitHub: {m}"
+                    );
+                }
+                Err(_) => panic!("a half kept set must stop with 78, cut {cut}"),
+                Ok(_) => panic!("a half kept set must stop, not run: cut {cut}"),
+            }
+            assert_eq!(
+                fs::read_to_string(&inst).unwrap(),
+                before,
+                "nothing was written, cut {cut}"
+            );
+            assert!(
+                !d.join(".config").exists(),
+                "the run wrote no app files, cut {cut}"
+            );
+        }
+        // The whole kept set passes the kept set rule: the run goes on to
+        // the endpoint it was never given.
+        let d = scratch("up-whole-kept");
+        let inst = d.join("instance.env");
+        fs::write(
+            &inst,
+            format!(
+                "TEHAS_REPO=a/b\nTEHAS_ALLOWED_LABELERS=\"alice\"\n{}\n",
+                lines.join("\n")
+            ),
+        )
+        .unwrap();
+        assert!(
+            matches!(files_law(d.path(), &a(&[]), d.path()), Err(Bad(m)) if m.contains("endpoint")),
+            "the whole kept set must pass the kept set rule"
+        );
     }
 
     #[test]
