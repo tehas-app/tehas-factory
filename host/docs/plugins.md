@@ -629,16 +629,27 @@ entry. The entry binds:
 | `policy`, `tests`, `blessed`, `state`, `at`, `by` | The policy world, the tests' word, the blessed mark, the state and who made the entry when. |
 | `refusal` | The reason a revoked entry carries. |
 
-A host remembers every release it has seen vetted, by repository, version
-and commit, and never forgets one:
+The reader keeps a memory of every release it has seen vetted, by
+plugin, repository, version and commit, taken or refused, and never
+forgets one. A repository's name compares in any case, as the code host
+does. The rows of one list are judged in version order, so their order in
+the list changes nothing. A pin is judged against the memory as it is once
+its list is accepted, so nothing is approved that will not then run.
 
 - **A moved tag is refused.** The same version at another commit never
   runs and is never approved. The list is still accepted, its revocations
-  with it, and the first commit of that version is the one remembered.
-- **A new grant is at least a minor bump.** An entry that asks a grant the
-  highest release before it on the same `<major>.<minor>` did not ask is
-  refused: `1.2.1` may ask less than `1.2.0`, and only `1.3.0` or `2.0.0`
-  may ask more.
+  with it, and the first commit of that version is the one remembered, a
+  refused release's too. A list that binds one version to two commits
+  binds neither.
+- **A plugin keeps its repository.** A plugin whose releases came from one
+  repository is refused from another, a renamed one among them.
+- **A release asks no more than it did.** The same version and commit
+  asking a grant it did not ask before is refused.
+- **A new grant is at least a minor bump.** An entry that asks a grant
+  that a release taken before it on the same `<major>.<minor>` did not ask
+  is refused: `1.2.1` may ask less than `1.2.0`, and only `1.3.0` or
+  `2.0.0` may ask more. A refused release keeps its tag but is never what
+  a grant is measured against.
 - **The tag is the manifest's version.** A pin is approved only when its
   entry's `version` equals the `version` of the manifest at the pinned
   commit; when they differ, both are named.
