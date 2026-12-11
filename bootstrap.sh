@@ -735,23 +735,34 @@ EOF
 }
 
 # Writes the drop ins of <user> as that user, 0644 in directories of 0755,
-# each only when its text differs, put in place by one rename.
+# each only when its text differs, put in place by one rename. A file there
+# that bootstrap did not write, as one made since the plan, is not written.
 plugin_dropins_write() { # <user>
-  local user=$1 u files=() script
+  local user=$1 u files=() script mark out
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
   script=$(
     cat <<'EOF'
 umask 022
 t=$1
-shift
+g=$2
+shift 2
 for f; do
   printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f"; exit 3; }
+    case $(head -c 4097 -- "$f" | head -n 1) in
+      "$g"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" "*) ;;
+      *) echo "$f"; exit 3 ;;
+    esac
+  fi
   mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
 done
 EOF
   )
-  timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "${files[@]}" </dev/null ||
-    die "could not write the drop ins of $user as $user"
+  out=$(timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}" </dev/null) ||
+    die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
 }
 
 # Removes, as <user>, a member who left the group of <id>, the drop ins under

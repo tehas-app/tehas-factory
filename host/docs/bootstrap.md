@@ -156,7 +156,9 @@ From then on the record counts, not the hash. For each instance it makes:
   `Environment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`, read and
   written as `<user>`, never as root; one that bootstrap did not write, one
   `<user>` cannot write, or a `tehas-adapter.conf.new` beside it that is not
-  a regular file, stops the run before any change.
+  a regular file, stops the run before any change. The write looks again:
+  one that bootstrap did not write and that came after that check is left
+  as it is, and the run stops there.
 
 `--repo` names the instance's repository, the `TEHAS_REPO` of its
 settings, which root does not read. The adapter host's unit carries it as
