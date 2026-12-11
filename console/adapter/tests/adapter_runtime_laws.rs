@@ -332,6 +332,7 @@ fn the_making_of_an_instance_is_armed() {
         &linker,
         std::sync::Arc::new(p::SameItem),
         None,
+        std::sync::Arc::new(None),
     );
     let took = at.elapsed();
     assert!(got.is_err(), "the instance was never made");

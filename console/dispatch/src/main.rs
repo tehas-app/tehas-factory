@@ -163,6 +163,7 @@ fn main() {
             mark_name,
             marker_text,
             assignee: assignee(&PathBuf::from(&home), &settings.repo),
+            gh_on_host: OPERATOR.get().is_none(),
         },
     ));
 }
@@ -201,6 +202,9 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
         lookup,
         tehas_adapter_api::sockets::Socket::Dispatch,
         tehas_github::project_pin(home),
+        // The bot id on record, as the in tree site reads it: the host
+        // reads the factory's own account by it.
+        tehas_core::accounts::bot(home).1,
         // The dispatcher cannot reach the app's mint, which is ops': it
         // lends nothing yet.
         None,
@@ -345,7 +349,12 @@ fn board(
     bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
-    board_of(|| site(home, repo, gh, token, bound, calls))
+    let counted = OPERATOR.get().map(|_| calls.clone());
+    let made = board_of(|| site(home, repo, gh, token, bound, calls))?;
+    Ok(match counted {
+        Some(calls) => tehas_dispatch::counted::board(made, &calls),
+        None => made,
+    })
 }
 
 /// The board of `board` on the branch [`poll_site`] picks, for a test to
@@ -366,7 +375,12 @@ fn handles(
     bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
-    handles_of(|| site(home, repo, gh, token, bound, calls))
+    let counted = OPERATOR.get().map(|_| calls.clone());
+    let made = handles_of(|| site(home, repo, gh, token, bound, calls))?;
+    Ok(match counted {
+        Some(calls) => tehas_dispatch::counted::handles(made, &calls),
+        None => made,
+    })
 }
 
 /// The handles of `handles` on the branch [`poll_site`] picks, for a test
