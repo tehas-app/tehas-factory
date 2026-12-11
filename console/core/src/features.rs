@@ -116,11 +116,11 @@ pub const FEATURES: &[Feature] = &[
     // The adapter's upstream, its pinning and its egress refusals, and each
     // plugin's origin: still being built when the adapter ships, and
     // reserved under `adapter` since 2.0 (hence its since). Its selector
-    // names the upstream: unset or empty, the adapter speaks to GitHub
-    // directly. Nothing reads them yet: the feature only reserves the
-    // settings, so a line of one stops every command with 78 before any
-    // call to GitHub, Docker or git. It has no program of its own: the
-    // adapter host is the adapter's.
+    // names the upstream: unset, empty or `direct`, the adapter speaks to
+    // GitHub directly. Nothing reads them yet: the feature only reserves the
+    // settings, so a line that names an upstream or sets one of the others
+    // stops every command with 78 before any call to GitHub, Docker or git.
+    // It has no program of its own: the adapter host is the adapter's.
     Feature {
         name: "adapter-upstream",
         stage: Stage::Building,
@@ -283,23 +283,33 @@ fn usable_in(feature: &Feature, get: &dyn Fn(&str) -> String, tested: bool) -> b
 }
 
 /// Whether the feature's setting, as `get` gives it, turns it on: a switch
-/// set to on, or a selector unset or empty.
+/// set to on, or a selector that names nothing.
 fn turned_on(feature: &Feature, get: &dyn Fn(&str) -> String) -> bool {
     let value = get(feature.setting);
     match feature.shape {
         Shape::Switch => switch(&value) == Some(true),
-        Shape::Selector => value.is_empty(),
+        Shape::Selector => names_nothing(feature, &value),
     }
 }
 
 /// Whether the line `value` of a feature's setting asks for it while it is
-/// still being built or held: a switch set to on, or a selector given any
-/// value.
+/// still being built or held: a switch set to on, or a selector that names
+/// something.
 fn asks(feature: &Feature, value: &str) -> bool {
     match feature.shape {
         Shape::Switch => switch(value) == Some(true),
-        Shape::Selector => !value.is_empty(),
+        Shape::Selector => !names_nothing(feature, value),
     }
+}
+
+/// Whether a selector's `value` names nothing: unset, empty, or the word
+/// its setting's rule holds for none, as `direct` of the upstream.
+fn names_nothing(feature: &Feature, value: &str) -> bool {
+    value.is_empty()
+        || crate::settings::rules::TABLE.iter().any(|s| {
+            s.name == feature.setting
+                && matches!(s.rule, crate::settings::rules::Rule::Upstream(none) if none == value)
+        })
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -1037,7 +1047,7 @@ mod tests {
         let tested = vars(&[(TEST_VAR, name)]);
         // Its selector, given a value, is refused naming the feature.
         let why = "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out";
-        let at = ("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443");
+        let at = ("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443");
         assert!(building_setting(at.0));
         assert_eq!(refuse_building(&vars(&[at])), Err(why.to_string()));
         assert_eq!(
@@ -1070,6 +1080,33 @@ mod tests {
         }
         // It installs nothing beside what is installed without it.
         assert_eq!(installs_in(&tested), installs_in(&vars(&[])));
+    }
+
+    /// `direct` names no upstream, as unset and empty do: no reader of the
+    /// registry takes it as a value of the selector.
+    #[test]
+    fn direct_is_no_upstream_to_every_reader_of_the_registry() {
+        let name = "adapter-upstream";
+        let tested = |value: &str| {
+            let pairs = [("TEHAS_ADAPTER_UPSTREAM", value), (TEST_VAR, name)];
+            on_in(name, &vars(&pairs))
+        };
+        for none in ["", "direct"] {
+            let set = vars(&[("TEHAS_ADAPTER_UPSTREAM", none)]);
+            assert_eq!(refuse_building(&set), Ok(()), "{none:?}");
+            assert!(tested(none), "{none:?}");
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={none}\n");
+            assert!(
+                found_in_with(line.as_bytes(), "f", &vars(&[])).is_empty(),
+                "{none:?}"
+            );
+        }
+        assert!(tested("") && !tested("https://adapter.example.org"));
+        let upstream = vars(&[("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")]);
+        assert!(refuse_building(&upstream).is_err());
+        // The adapter's own selector takes no word: `direct` is refused there.
+        let adapter = vars(&[("TEHAS_ADAPTER", "direct")]);
+        assert!(!on_in("adapter", &adapter));
     }
 
     #[test]
@@ -1136,7 +1173,7 @@ mod tests {
 
     #[test]
     fn every_line_of_a_reserved_adapter_setting_in_a_file_is_found() {
-        let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
+        let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_ADAPTER_UPSTREAM='https://adapter.example:8443'\nTEHAS_ADAPTER_EGRESS_DENY=pypi.org\nTEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd\n# TEHAS_ADAPTER=on\n";
         let upstream = [
             "TEHAS_ADAPTER_UPSTREAM is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
             "TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-upstream is still being built in this release: take the line out (see /i/instance.env)",
