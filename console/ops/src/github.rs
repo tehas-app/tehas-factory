@@ -24,11 +24,14 @@
 //! the gh shim, the poll and `tehas-cycle renew` ask: `console run` loads the
 //! settings and comes here.
 //!
-//! A program that reaches the adapter host lends it a token with each port
-//! call (spec 10.4) from [`lender`]: minted on TEHAS_REPO with its caller's
-//! narrowing, held in memory while it has at least 10 minutes left, and
-//! never kept in a file. The plugin gate lends the adapter's reads
-//! (`Caller::AdapterRead`).
+//! The plugin gate is the one program whose lender comes here (spec
+//! 10.4, [`lender`]): on the upstream path the stamping lender, which
+//! lends no token and asks no mint whatever the settings hold, and on
+//! the direct path the adapter's reads (`Caller::AdapterRead`) minted
+//! on TEHAS_REPO with that narrowing, held in memory while they have
+//! at least 10 minutes left and never kept in a file. The other
+//! callers take the stamping lender, or none, from the adapter api
+//! directly: no path of theirs asks this module for a token.
 //!
 //! --login prints the app's login, `<slug>[bot]`. The installation of the app
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
@@ -1060,7 +1063,9 @@ pub fn lender(
         .or_else(|| lender_with(lookup, Caller::AdapterRead))
 }
 
-/// [`lender`] over the settings `lookup` gives.
+/// The minted half of [`lender`]: the adapter's reads with `caller`'s
+/// narrowing, minted from the app the settings `lookup` gives. The
+/// direct path's composition, where no upstream is named.
 fn lender_with(
     lookup: &dyn Fn(&str) -> Option<String>,
     caller: Caller,

@@ -48,11 +48,13 @@ pub enum Caller {
     /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
     /// contents read and nothing written.
     Release,
-    /// The adapter's reads for the plugin gate alone, lent to the adapter
-    /// host with each port call (spec 10.4): TEHAS_REPO's contents, issues
-    /// and pull requests read, nothing written. On the upstream path the
-    /// stamping caller lends no token and asks no mint, whatever the
-    /// socket: no caller on that path gets a token from this table.
+    /// The adapter's reads: the plugin gate's direct-path mint, and the
+    /// read bound the MCP socket and the plugin gate socket stamp on
+    /// every port call on the upstream path (spec 10.4): TEHAS_REPO's
+    /// contents, issues and pull requests read, nothing written. On the
+    /// upstream path the stamping caller lends no token and asks no
+    /// mint, whatever the socket: no caller on that path gets a token
+    /// from this table.
     AdapterRead,
 }
 
