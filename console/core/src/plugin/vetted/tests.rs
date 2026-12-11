@@ -52,11 +52,15 @@ fn after_expiry() -> Now {
     Now(LATER)
 }
 
+/// The numeric repository id of the producer, as `api/plugins-signers`
+/// names it.
+const SIGNER_ID: &str = "1468331042";
+
 fn allowed() -> AllowedIdentity {
     AllowedIdentity {
         issuer: ISSUER.to_string(),
         repository: PRODUCER.to_string(),
-        repository_id: "R_kgDO1234".to_string(),
+        repository_id: SIGNER_ID.to_string(),
         workflow: WORKFLOW.to_string(),
         source_ref: "refs/heads/main".to_string(),
         triggers: vec![Trigger::Push, Trigger::WorkflowDispatch],
@@ -67,7 +71,7 @@ fn signer() -> SigningIdentity {
     SigningIdentity {
         issuer: ISSUER.to_string(),
         repository: PRODUCER.to_string(),
-        repository_id: Some("R_kgDO1234".to_string()),
+        repository_id: Some(SIGNER_ID.to_string()),
         workflow: WORKFLOW.to_string(),
         source_ref: Some("refs/heads/main".to_string()),
         trigger: Some("push".to_string()),
@@ -766,9 +770,12 @@ fn the_narrower_commit_runs_at_once_and_growth_waits_for_the_admin() {
 
 // ---- the blessed source, and the seam that asks it ----
 
-/// The immutable id of the plugin repository, as `api/plugins-blessed`
-/// would name it.
-const BLESSED_ID: &str = "R_kgDO9876";
+/// The numeric repository id of the plugin repository, as
+/// `api/plugins-blessed` would name it.
+const BLESSED_ID: &str = "987654321";
+
+/// Another numeric repository id, named by no list.
+const OTHER_ID: &str = "1122334455";
 
 /// The list of one plugin whose vetted entry carries the blessed mark,
 /// with the release default of the same entry: what a first-party
@@ -852,7 +859,7 @@ fn blessed_only_for_a_listed_immutable_id() {
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     // The id of another repository: the mark is taken for nobody, the
     // ordinary path answers and runs the list entry.
-    let run = run_at_seam(&list, &defaults, "review", Some("R_other"), &blessing)
+    let run = run_at_seam(&list, &defaults, "review", Some(OTHER_ID), &blessing)
         .expect("the list entry runs");
     assert_eq!(run.source, EntrySource::List);
     // No id known is the same answer: fail closed.
@@ -988,7 +995,7 @@ fn a_malformed_file_refuses_the_file_whole() {
     let text = format!("{BLESSED_ID}\n# a comment\nR kg DO own ed\n");
     let err = Blessing::from_list(&text).expect_err("a space is no id");
     assert!(err.contains("line 3"), "{err}");
-    for bad in ["owner/name", "R_kg/DO", "R_kg;DO", &"a".repeat(65)] {
+    for bad in ["owner/name", "R_kg/DO", "R_kg;DO", &"1".repeat(65)] {
         assert!(
             Blessing::from_list(bad).is_err(),
             "the file names {bad} as a blessed repository"
@@ -1013,7 +1020,7 @@ fn a_line_padded_with_other_whitespace_is_malformed() {
     for bad in [
         format!("{BLESSED_ID}\u{a0}"),
         format!("\u{2003}{BLESSED_ID}"),
-        "R\u{a0}other".to_string(),
+        "1\u{a0}22".to_string(),
     ] {
         assert!(
             Blessing::from_list(&bad).is_err(),
@@ -1024,11 +1031,11 @@ fn a_line_padded_with_other_whitespace_is_malformed() {
 
 #[test]
 fn the_reader_keeps_one_id_per_line_and_skips_comments_and_blanks() {
-    let text = format!("# the release's blessed list\n\n  \n# another comment\n{BLESSED_ID}\nR_other\n{BLESSED_ID}\n");
+    let text = format!("# the release's blessed list\n\n  \n# another comment\n{BLESSED_ID}\n{OTHER_ID}\n{BLESSED_ID}\n");
     let blessing = Blessing::from_list(&text).expect("the fixture file");
     assert!(blessing.names(BLESSED_ID));
-    assert!(blessing.names("R_other"));
-    assert!(!blessing.names("R_missing"));
+    assert!(blessing.names(OTHER_ID));
+    assert!(!blessing.names("5544332211"));
 }
 
 // ---- turning one of our own plugins on gives its vetted grants ----
@@ -1609,7 +1616,7 @@ fn every_field_of_the_identity_is_checked() {
         ),
         (
             SigningIdentity {
-                repository_id: Some("R_other".to_string()),
+                repository_id: Some(OTHER_ID.to_string()),
                 ..signer()
             },
             IdentityField::RepositoryId,
@@ -2055,15 +2062,13 @@ fn every_list_sample_parses() {
 
 // ---- the signers file, api/plugins-signers ----
 
-const FIXTURE_ID: &str = "R_fixture_not_a_real_id";
-
 macro_rules! signers_json {
     () => {
         json!({
             "api": 1,
             "signers": [{
                 "issuer": ISSUER,
-                "repository": {"name": PRODUCER, "id": FIXTURE_ID},
+                "repository": {"name": PRODUCER, "id": SIGNER_ID},
                 "workflow": WORKFLOW,
                 "source_ref": "refs/heads/main",
                 "triggers": ["push", "workflow_dispatch"],
@@ -2095,13 +2100,21 @@ fn the_signers_schema_names_the_readers_fields() {
         signer["triggers"]["items"]["enum"],
         json!([Trigger::Push.word(), Trigger::WorkflowDispatch.word()])
     );
-    for id in [FIXTURE_ID, "R_kgDO1234", &"a".repeat(64)] {
+    for id in [SIGNER_ID, "1", "12345678901234567890"] {
         assert!(
             fits(&json!(id), &signer["repository"]["properties"]["id"]),
             "{id}"
         );
     }
-    for id in ["", "owner/name", "R kg", &"a".repeat(65)] {
+    for id in [
+        "",
+        "owner/name",
+        "R kg",
+        "R_kgDOV4T0Ig",
+        "01468331042",
+        "+1468331042",
+        "123456789012345678901",
+    ] {
         assert!(
             !fits(&json!(id), &signer["repository"]["properties"]["id"]),
             "{id}"
@@ -2123,7 +2136,7 @@ fn parse_signers_reads_the_sample() {
         Ok(vec![AllowedIdentity {
             issuer: ISSUER.to_string(),
             repository: PRODUCER.to_string(),
-            repository_id: FIXTURE_ID.to_string(),
+            repository_id: SIGNER_ID.to_string(),
             workflow: WORKFLOW.to_string(),
             source_ref: "refs/heads/main".to_string(),
             triggers: vec![Trigger::Push, Trigger::WorkflowDispatch],
@@ -2202,6 +2215,49 @@ fn an_empty_signers_list_allows_nobody() {
             ..signer()
         };
         assert!(match_identity(&s, &allowed).is_err());
+    }
+}
+
+/// Ids that are no numeric repository id: a node id, a leading zero, a
+/// sign, 21 digits, and an empty value.
+const NOT_NUMERIC_IDS: [&str; 7] = [
+    "R_kgDOV4T0Ig",
+    "01468331042",
+    "0",
+    "+1468331042",
+    "-1468331042",
+    "123456789012345678901",
+    "",
+];
+
+#[test]
+fn parse_signers_takes_the_numeric_repository_id_only() {
+    for id in NOT_NUMERIC_IDS {
+        let mut doc = signers_json!();
+        doc["signers"][0]["repository"]["id"] = json!(id);
+        let err = signers_of(&doc).expect_err(id);
+        assert!(err.contains("repository id"), "{id}: {err}");
+    }
+    for id in [SIGNER_ID, "1", "12345678901234567890"] {
+        let mut doc = signers_json!();
+        doc["signers"][0]["repository"]["id"] = json!(id);
+        let allowed = signers_of(&doc).expect(id);
+        assert_eq!(allowed[0].repository_id, id);
+    }
+}
+
+#[test]
+fn the_blessed_list_takes_the_numeric_repository_id_only() {
+    for id in NOT_NUMERIC_IDS.into_iter().filter(|id| !id.is_empty()) {
+        let err = Blessing::from_list(&format!("# blessed\n{SIGNER_ID}\n{id}\n")).expect_err(id);
+        assert!(err.contains("line 3"), "{id}: {err}");
+        assert!(err.contains("numeric repository id"), "{id}: {err}");
+    }
+    // An empty line is a blank line, skipped; it names nobody.
+    let blessing = Blessing::from_list("\n\n").expect("blank lines");
+    assert!(!blessing.names(""));
+    for id in [SIGNER_ID, "1", "12345678901234567890"] {
+        assert!(Blessing::from_list(id).expect(id).names(id));
     }
 }
 

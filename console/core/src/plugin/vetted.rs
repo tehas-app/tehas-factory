@@ -352,7 +352,7 @@ pub struct Entry {
     /// The tests' word: the entry only stands when they passed.
     pub tests: String,
     /// The blessed mark, which the host takes only for a repository
-    /// `api/plugins-blessed` names by its immutable id.
+    /// `api/plugins-blessed` names by its numeric repository id.
     pub blessed: bool,
     /// The state, equal to the row's own state.
     pub state: Word,
@@ -1297,15 +1297,23 @@ pub enum HoldReason {
     UnsupportedWorld(String),
 }
 
-/// An immutable repository id, as `api/plugins-blessed` lists them: the
-/// token a code host issues for a repository and never reissues. A
-/// renamed or recreated repository keeps its id, which is why the file
+/// An immutable repository id, as industry's vouched set names them:
+/// the token a code host issues for a repository and never reissues. A
+/// renamed or recreated repository keeps its id, which is why the set
 /// names ids and no owner and name.
 fn is_repository_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// The numeric repository id, as `api/plugins-signers` and
+/// `api/plugins-blessed` name a repository: 1 to 20 ASCII digits with no
+/// leading zero, the id the code host answers for the repository and the
+/// signing certificate carries.
+fn is_numeric_repository_id(s: &str) -> bool {
+    (1..=20).contains(&s.len()) && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The most bytes of industry's vouched set answer read.
@@ -1505,10 +1513,10 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
 
 /// The one answer to "is this plugin blessed" (part 4: the host takes a
 /// vetted entry's blessed mark only for a repository the release names
-/// in `api/plugins-blessed`, by its immutable id; 2.2: an embedded annex
+/// in `api/plugins-blessed`, by its numeric repository id; 2.2: an embedded annex
 /// plugin is blessed with its annex). Two feeders fill it, each into its
 /// own part, so neither widens what the other answers. The reader of
-/// `api/plugins-blessed` fills the immutable ids, which [`Blessing::names`]
+/// `api/plugins-blessed` fills the numeric ids, which [`Blessing::names`]
 /// answers. Industry's vouched set fills the vouched annex releases
 /// ([`Blessing::with_vouched`]), which only the embedded standing reads
 /// (`embedded`): a vouched repository id is never a named one, so a
@@ -1534,7 +1542,7 @@ impl Blessing {
         }
     }
 
-    /// The reader of `api/plugins-blessed`: one immutable repository id
+    /// The reader of `api/plugins-blessed`: one numeric repository id
     /// per line, `#` comments and blank lines allowed. A line is trimmed
     /// of ASCII whitespace and must then be an id whole: any other
     /// whitespace is content, and content that is no id refuses the file
@@ -1553,9 +1561,9 @@ impl Blessing {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if !is_repository_id(line) {
+            if !is_numeric_repository_id(line) {
                 return Err(format!(
-                    "the blessed list's line {} is no repository id: {line}",
+                    "the blessed list's line {} is no numeric repository id: {line}",
                     n + 1
                 ));
             }
@@ -1584,7 +1592,7 @@ impl Blessing {
         })
     }
 
-    /// Whether the source names this immutable repository id.
+    /// Whether the source names this numeric repository id.
     pub fn names(&self, repository_id: &str) -> bool {
         self.ids.contains(repository_id)
     }
@@ -1631,7 +1639,7 @@ pub struct VouchedAnnex<'a> {
 /// for others the newest vetted entry of the list that is not revoked,
 /// fits the grants the factory gave and whose world the host supports.
 /// `blessed` is what a [`Blessing`] answers for the plugin's repository,
-/// by its immutable id; [`WhichCase::with_blessing`] is the type's only
+/// by its numeric id; [`WhichCase::with_blessing`] is the type's only
 /// constructor outside this module. `revoked` is the accepted record's
 /// revocation answer. `accepted` is the accepted record: an entry that
 /// fails [`release_check`] against it is no entry at all, so a moved tag
@@ -1643,7 +1651,7 @@ pub struct WhichCase<'a> {
     pub defaults: &'a Defaults,
     pub plugin: &'a str,
     /// What a [`Blessing`] answers for the plugin's repository, by its
-    /// immutable id. Private on purpose: [`WhichCase::with_blessing`]
+    /// numeric id. Private on purpose: [`WhichCase::with_blessing`]
     /// is the only thing that sets it, so the gate path's blessed
     /// answer has one source.
     blessed: bool,
@@ -2115,8 +2123,8 @@ struct SignerRepository {
 /// whole, the refusal naming why, for a byte order mark, an api other
 /// than 1, an unknown key, an empty field, an issuer or source ref other
 /// than the one part 4 names, a repository that is not owner and name, a
-/// repository id that is none, a workflow that is not the repository's
-/// own `vet.yml` at a branch, and a trigger that is not `push` or
+/// repository id that is not the numeric repository id, a workflow that
+/// is not the repository's own `vet.yml` at a branch, and a trigger that is not `push` or
 /// `workflow_dispatch`, the pull request ones among them, or one named
 /// twice. An empty `signers` reads as an empty allowed list, which
 /// accepts no list. At the edge an absent file reads as that empty list:
@@ -2146,8 +2154,10 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
     if !is_repo(&name) {
         return Err(format!("the repository is not owner and name: {name}"));
     }
-    if !is_repository_id(&id) {
-        return Err(format!("the repository id is no immutable id: {id}"));
+    if !is_numeric_repository_id(&id) {
+        return Err(format!(
+            "the repository id is no numeric repository id: {id}"
+        ));
     }
     let branch = row
         .workflow

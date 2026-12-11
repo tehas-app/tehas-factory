@@ -515,7 +515,7 @@ fn no_standing_without_the_set() {
     let package = read(&panel(b"app", b"# Guide\n"));
     for b in [
         Blessing::none(),
-        Blessing::from_list(REPO_ID).expect("a named id"),
+        Blessing::from_list("1468331042").expect("a named id"),
         vouched("{}"),
     ] {
         assert!(standing(&b, &package, "panel").is_err());
