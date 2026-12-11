@@ -2091,9 +2091,9 @@ names none.
 empty, `direct` or a well formed upstream: naming an upstream never turns
 the feature off.
 
-In this release the lines are checked by their rules and do nothing else:
-no part of tehas speaks to an upstream yet, and no unit gives the adapter
-host these settings.
+In this release no part of tehas speaks to an upstream yet. The adapter
+host's unit carries the four when `bootstrap.sh` writes them on it, and
+the host reads them there and does nothing else with them yet.
 
 - `tehas api --json` has the word `adapter-upstream` in `features`.
 - A value of a shape its row refuses stops every command with exit 78 and
@@ -2123,8 +2123,25 @@ host these settings.
 - This release still needs `TEHAS_GITHUB_APP_ID` with an upstream named.
 - The hosts the adapter's egress refuses and each plugin's origin are
   [adapter-egress](#adapter-egress), still being built.
+- `bootstrap.sh root` and `plugins`, and the release installer, take
+  `--upstream`, `--upstream-spki`, `--upstream-cert` and
+  `--upstream-cert-key`, held to the rows' shapes (64 otherwise), or
+  `--upstream direct` for none, and the adapter host's unit
+  `tehas-ad-<id>.service` then carries
+  `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
+  `Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
+  `LoadCredential=upstream-cert:<path>` and
+  `LoadCredential=upstream-key:<path>`. `bootstrap.sh` exits 78, before
+  any change, for a certificate or key source that does not end at a
+  regular file root can read, when a link met on the way, a directory the
+  path passes through or the file is not root's, when such a directory or
+  the file is writable by its group or others, or when the key's file has
+  a bit for its group or others. `install.sh` exits 78, before it changes
+  anything, when that unit and instance.env differ on any of the four
+  (`direct` and no line are the same). Like the two scripts and their
+  statuses, the options and these exits are not contract.
 - No command, no label, no `--json` field of another command, no MCP tool,
-  no unit, no program.
+  no unit of its own, no program.
 
 ### adapter-egress
 
