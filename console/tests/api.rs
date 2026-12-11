@@ -661,7 +661,7 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
         )),
         [
             ".zz: not in the schema",
-            r#".features[36]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
+            r#".features[37]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
             ".flags.lean: string, not boolean",
         ]
         .join("\n")
@@ -689,16 +689,19 @@ fn schema_a_building_features_key_is_not_required_in_flags() {
 }
 
 #[test]
-fn schema_requires_the_keys_of_plugins_and_adapter_in_flags() {
+fn schema_requires_the_keys_of_plugins_the_adapter_and_its_upstream_in_flags() {
     let schema = read(&api_file("api.schema.json"));
     assert_eq!(
         jq(".properties.flags.required", &schema),
-        r#"["plugins","adapter"]"#
+        r#"["plugins","adapter","adapter-upstream"]"#
     );
     let sample = read(&api_file("api.sample.json"));
     assert_eq!(
-        fits(&jq("del(.flags.plugins, .flags.adapter)", &sample)),
-        ".flags: plugins is missing\n.flags: adapter is missing"
+        fits(&jq(
+            r#"del(.flags.plugins, .flags.adapter, .flags["adapter-upstream"])"#,
+            &sample
+        )),
+        ".flags: plugins is missing\n.flags: adapter is missing\n.flags: adapter-upstream is missing"
     );
 }
 
