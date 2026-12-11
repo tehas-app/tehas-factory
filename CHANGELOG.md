@@ -462,12 +462,13 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   `selector` and no default. Values are only added within 2.x, and a value
   once taken never changes its meaning (#3327).
 - The upstream settings of the adapter (`TEHAS_ADAPTER_UPSTREAM`,
-  `TEHAS_ADAPTER_UPSTREAM_SPKI`, `TEHAS_ADAPTER_UPSTREAM_CERT`,
-  `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, `TEHAS_ADAPTER_EGRESS_DENY` and
-  `TEHAS_PLUGIN_ORIGINS_<NAME>`) belong to a building feature of their own,
-  `adapter-upstream`: a line of one stops every command with 78 that names
-  it, and `tehas api --json` lists `"adapter-upstream": false` in `flags`
-  (#3327).
+  `TEHAS_ADAPTER_UPSTREAM_SPKI`, `TEHAS_ADAPTER_UPSTREAM_CERT` and
+  `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`) belong to a feature of their own,
+  `adapter-upstream`, which has shipped: each line is checked by its rule
+  and does nothing else yet. `TEHAS_ADAPTER_EGRESS_DENY` and
+  `TEHAS_PLUGIN_ORIGINS_<NAME>` belong to the building feature
+  `adapter-egress`: a line of one stops every command with 78 that names
+  it (#3327).
 - The dispatcher, the cycle supervisor, the MCP server and the plugins' gate
   take their ports from the adapter host only where it is installed and the
   host's own units give them its socket directory; this release's units
@@ -818,7 +819,7 @@ If you write a plugin, its view talks to tehas only over its port: it cannot fet
 
 A view's files and the kit are now read without a sign-in at their version's path, and a view with no version's files at their plain path, by anyone who has the address. A view names its own files by relative URLs: once a view has a version, a root path such as `/app.js` needs a sign-in, which an opaque frame cannot send, so it does not load in the dock or in a tab of its own (`open: "page"`). Keep nothing in a view's files that only people with access to the factory's repository may see; send such data to the view over its port.
 
-`TEHAS_PLUGIN=on` still stops every command with 78, now saying `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A line of one of the feature's six own settings (`TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`) no longer stops a command for its feature: each is checked by its rule and against the others, and otherwise does nothing, so fix or remove a malformed one. `TEHAS_PLUGIN_ORIGINS_<NAME>` belongs to `adapter-upstream`, which is still being built, and a line of it still stops every command with 78. A release installs the adapter host. The dispatcher, the cycle supervisor, the MCP server and the plugins' gate take it only where it is installed and the host's own units give them its socket directory; this release's units give none, so they read GitHub directly, as in 2.0. A later release's units name that directory; until then there is nothing to set. A program reading `tehas api --json` finds `plugins` and `adapter` at the end of `features` and `flags.adapter` set to `true`.
+`TEHAS_PLUGIN=on` still stops every command with 78, now saying `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A line of one of the feature's six own settings (`TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`) no longer stops a command for its feature: each is checked by its rule and against the others, and otherwise does nothing, so fix or remove a malformed one. `TEHAS_PLUGIN_ORIGINS_<NAME>` belongs to `adapter-egress`, which is still being built, and a line of it still stops every command with 78. A release installs the adapter host. The dispatcher, the cycle supervisor, the MCP server and the plugins' gate take it only where it is installed and the host's own units give them its socket directory; this release's units give none, so they read GitHub directly, as in 2.0. A later release's units name that directory; until then there is nothing to set. A program reading `tehas api --json` finds `plugins` and `adapter` in `features` and `flags.adapter` set to `true`.
 
 A plugin file past one of the caps is refused when it is vetted, a
 vendored library among them, and the refusal names the cap. Split the

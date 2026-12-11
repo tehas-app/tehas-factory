@@ -22,7 +22,7 @@ release refuses `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1` with exit 78 and says
 rules and against each other, and otherwise inert: a malformed line stops
 every command with 78, and a good one does nothing.
 `TEHAS_PLUGIN_ORIGINS_<NAME>` is not one of them: it belongs to
-`adapter-upstream`, which is still being built, and a line of it stops
+`adapter-egress`, which is still being built, and a line of it stops
 every command with 78.
 `tehas plugin` and `tehas plugin --json` still answer: each plugin is
 listed `off`, with the reason that the release does not turn plugins on,
