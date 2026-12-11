@@ -455,7 +455,9 @@ mod tests {
         assert!(keys.lend().is_none(), "the upstream path lends no token");
         let bound = keys.bound().expect("the dispatcher stamps its bound");
         assert!(
-            bound.iter().any(|(name, level)| name == "issues" && level == "write"),
+            bound
+                .iter()
+                .any(|(name, level)| name == "issues" && level == "write"),
             "the writer's bound, not the reader's: {bound:?}"
         );
     }

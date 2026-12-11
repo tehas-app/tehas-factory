@@ -1151,9 +1151,7 @@ fn a_resolver_that_answers_nothing_holds_the_call_and_sends_nothing() {
         unavailable: true,
         ..Turn::default()
     });
-    let keys = Arc::new(stamped(Socket::Cycle, "up.example", |_| {
-        Vec::new()
-    }));
+    let keys = Arc::new(stamped(Socket::Cycle, "up.example", |_| Vec::new()));
     let site = AdapterSite::connect_lending(&rig.sock.0, Socket::Cycle, Ok(None), keys)
         .expect("the host answers the preflight");
     let by = full();

@@ -1172,7 +1172,9 @@ mod tests {
             "the cycle writes: {bound:?}"
         );
         assert!(
-            bound.iter().any(|(name, level)| name == "issues" && level == "write"),
+            bound
+                .iter()
+                .any(|(name, level)| name == "issues" && level == "write"),
             "the writer's bound, not the reader's: {bound:?}"
         );
     }

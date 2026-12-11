@@ -2151,7 +2151,11 @@ mod tests {
         assert_eq!(keys.bound(), None, "the direct path stamps nothing");
         let got = against(&f, || keys.lend());
         assert!(got.is_some(), "the direct path keeps the mint's lender");
-        assert_eq!(f.count(MINTED.0), 1, "the factory's own token still goes through the App");
+        assert_eq!(
+            f.count(MINTED.0),
+            1,
+            "the factory's own token still goes through the App"
+        );
     }
 
     /// G1 fix: the stamp's reading of the upstream setting and the
@@ -2182,8 +2186,7 @@ mod tests {
             }
             let named = form.is_some_and(|value| !value.is_empty() && value != "direct");
             let lookup = |name: &str| {
-                (name == "TEHAS_ADAPTER_UPSTREAM")
-                    .then(|| form.unwrap_or_default().to_string())
+                (name == "TEHAS_ADAPTER_UPSTREAM").then(|| form.unwrap_or_default().to_string())
             };
             let stamped = tehas_adapter_api::stamp::lender(
                 tehas_adapter_api::sockets::Socket::PluginGate,

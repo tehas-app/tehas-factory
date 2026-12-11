@@ -201,7 +201,10 @@ mod tests {
     #[test]
     fn the_dial_list_is_canonical_and_unservable_free() {
         let resolved = vec![("up.example".to_string(), Vec::new())];
-        assert!(dialed(&resolved, "other.example").is_empty(), "no name, no list");
+        assert!(
+            dialed(&resolved, "other.example").is_empty(),
+            "no name, no list"
+        );
         let resolved = vec![(
             "up.example".to_string(),
             vec![

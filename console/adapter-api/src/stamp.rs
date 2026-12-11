@@ -195,7 +195,7 @@ impl Stamped {
     pub fn of(
         socket: Socket,
         lookup: &dyn Fn(&str) -> Option<String>,
-        resolve: Option<Arc<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>>,
+        resolve: Option<Resolve>,
     ) -> Option<Stamped> {
         let url = lookup(UPSTREAM).unwrap_or_default();
         if !names_upstream(&url) {
@@ -244,10 +244,7 @@ impl Stamped {
             None => return Vec::new(),
         };
         let began = Instant::now();
-        let mut answer = flight
-            .answer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut answer = flight.answer.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if answer.is_some() {
                 break;
@@ -289,7 +286,12 @@ impl Stamped {
             // A lookup that has answered but was never read belongs to
             // no new call: the call starts its own rather than take a
             // stale answer.
-            if flight.answer.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            if flight
+                .answer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+            {
                 return Some(flight.clone());
             }
         }
@@ -316,10 +318,7 @@ impl Stamped {
     /// starts a lookup of its own.
     fn end_flight(&self, flight: &Arc<Flight>) {
         let mut held = self.flight.lock().unwrap_or_else(|e| e.into_inner());
-        if held
-            .as_ref()
-            .is_some_and(|now| Arc::ptr_eq(now, flight))
-        {
+        if held.as_ref().is_some_and(|now| Arc::ptr_eq(now, flight)) {
             *held = None;
         }
     }
@@ -445,11 +444,7 @@ mod tests {
 
     /// A lender over a fixed answer, with the lookups it starts counted
     /// and its thread starter held by the test.
-    fn kept(
-        answers: Vec<IpAddr>,
-        started: Arc<AtomicUsize>,
-        spawn: Box<Spawn>,
-    ) -> Stamped {
+    fn kept(answers: Vec<IpAddr>, started: Arc<AtomicUsize>, spawn: Box<Spawn>) -> Stamped {
         Stamped {
             socket: Socket::Cycle,
             host: Some("up.example".to_string()),
@@ -463,7 +458,7 @@ mod tests {
     }
 
     fn ok_spawn() -> Box<Spawn> {
-        Box::new(|work| thread_spawner(work))
+        Box::new(thread_spawner)
     }
 
     /// A spawn that fails gives the call no address, and says nothing:
@@ -471,9 +466,20 @@ mod tests {
     #[test]
     fn a_failed_spawn_leaves_the_call_no_address() {
         let started = Arc::new(AtomicUsize::new(0));
-        let keys = kept(vec![at("192.0.2.7")], started.clone(), Box::new(|_| Err(())));
-        assert!(keys.resolved(None).is_empty(), "a failed spawn is no answer");
-        assert_eq!(started.load(Ordering::SeqCst), 0, "the resolver was never asked");
+        let keys = kept(
+            vec![at("192.0.2.7")],
+            started.clone(),
+            Box::new(|_| Err(())),
+        );
+        assert!(
+            keys.resolved(None).is_empty(),
+            "a failed spawn is no answer"
+        );
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            0,
+            "the resolver was never asked"
+        );
     }
 
     /// A call whose time has passed asks no resolver at all: no thread,
@@ -483,7 +489,11 @@ mod tests {
         let started = Arc::new(AtomicUsize::new(0));
         let keys = kept(vec![at("192.0.2.7")], started.clone(), ok_spawn());
         assert!(keys.resolved(Some(Duration::ZERO)).is_empty());
-        assert_eq!(started.load(Ordering::SeqCst), 0, "a dead call asks nothing");
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            0,
+            "a dead call asks nothing"
+        );
     }
 
     /// The calls that arrive while a lookup works wait on the same
@@ -514,7 +524,11 @@ mod tests {
             .into_iter()
             .map(|a| a.join().expect("the call returns"))
             .collect();
-        assert_eq!(started.load(Ordering::SeqCst), 1, "one lookup for three calls");
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "one lookup for three calls"
+        );
         for g in &got {
             assert_eq!(g, &vec![("up.example".to_string(), vec![at("192.0.2.7")])]);
         }
@@ -528,7 +542,11 @@ mod tests {
         let keys = kept(vec![at("192.0.2.7")], started.clone(), ok_spawn());
         assert_eq!(keys.resolved(None).len(), 1);
         assert_eq!(keys.resolved(None).len(), 1);
-        assert_eq!(started.load(Ordering::SeqCst), 2, "one lookup per call, past the answer");
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            2,
+            "one lookup per call, past the answer"
+        );
     }
 
     /// A hung resolver does not grow lookups per call: the calls that
@@ -558,7 +576,11 @@ mod tests {
             "each call kept its own clock, not the resolver's: {:?}",
             began.elapsed()
         );
-        assert_eq!(started.load(Ordering::SeqCst), 1, "one lookup, however many calls");
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "one lookup, however many calls"
+        );
     }
 
     /// The link-local v6 of an answer is dropped by the stamp's own

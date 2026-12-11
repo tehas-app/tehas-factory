@@ -145,7 +145,9 @@ impl SiteView {
                     .duration_since(UNIX_EPOCH)
                     .map_or(i64::MAX, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
             };
-            u64::try_from(left).map(Duration::from_secs).unwrap_or_default()
+            u64::try_from(left)
+                .map(Duration::from_secs)
+                .unwrap_or_default()
         })
     }
 
@@ -873,9 +875,14 @@ impl Remote {
         let number = match &confirmed.ask {
             Some(ask) if ask.generation == link.generation => ask.number,
             _ => {
-                let ask = self
-                    .view
-                    .open_on(link, Port::CodeHost, &self.by, self.caller, None, resolved.to_vec())?;
+                let ask = self.view.open_on(
+                    link,
+                    Port::CodeHost,
+                    &self.by,
+                    self.caller,
+                    None,
+                    resolved.to_vec(),
+                )?;
                 let number = ask.number;
                 confirmed.ask = Some(ask);
                 number
@@ -886,9 +893,14 @@ impl Remote {
             ("args".to_string(), args),
             ("handle".to_string(), Wire::Int(number as i64)),
         ];
-        let (item, _) = self
-            .view
-            .over(link, Port::CodeHost, "facts", entries, None, resolved.to_vec())?;
+        let (item, _) = self.view.over(
+            link,
+            Port::CodeHost,
+            "facts",
+            entries,
+            None,
+            resolved.to_vec(),
+        )?;
         let facts: p::Got<p::Facts> =
             decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
         crate::pin_holds(id, &facts?)?;

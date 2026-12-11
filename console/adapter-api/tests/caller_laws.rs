@@ -1745,7 +1745,7 @@ fn the_direct_frames_are_these_fixed_bytes() {
     let entry = |k: &str, v: &str| (k.to_string(), Item::Text(v.to_string()));
     let preflight = || Item::Map(vec![entry("port", "site"), entry("method", "realms")]);
     let meter = || Item::Map(vec![entry("port", "site"), entry("method", "meter")]);
-    let open = |port: &str| {
+    let want_open = |port: &str| {
         Item::Map(vec![
             entry("port", port),
             entry("method", "open"),
@@ -1756,25 +1756,50 @@ fn the_direct_frames_are_these_fixed_bytes() {
             entry("caller", "test.stamp"),
         ])
     };
-    for socket in [Socket::Dispatch, Socket::Cycle, Socket::Console, Socket::Mcp] {
+    for socket in [
+        Socket::Dispatch,
+        Socket::Cycle,
+        Socket::Console,
+        Socket::Mcp,
+    ] {
         let frames = stamped_frames_on(socket, None);
-        assert_eq!(unrequested(&frames[0]), preflight(), "{socket:?}: the preflight");
-        for n in 1..3 {
-            assert_eq!(unrequested(&frames[n]), open("tickets"), "{socket:?}: the open");
+        assert_eq!(
+            unrequested(&frames[0]),
+            preflight(),
+            "{socket:?}: the preflight"
+        );
+        for open in &frames[1..3] {
+            assert_eq!(
+                unrequested(open),
+                want_open("tickets"),
+                "{socket:?}: the open"
+            );
         }
-        assert_eq!(unrequested(&frames[3]), meter(), "{socket:?}: the site question");
+        assert_eq!(
+            unrequested(&frames[3]),
+            meter(),
+            "{socket:?}: the site question"
+        );
     }
     // The gate's direct composition too: the same calls, its own port.
     let frames = stamped_frames_on(Socket::PluginGate, None);
-    assert_eq!(unrequested(&frames[0]), preflight(), "the gate: the preflight");
-    for n in 1..3 {
+    assert_eq!(
+        unrequested(&frames[0]),
+        preflight(),
+        "the gate: the preflight"
+    );
+    for open in &frames[1..3] {
         assert_eq!(
-            unrequested(&frames[n]),
-            open("identity"),
+            unrequested(open),
+            want_open("identity"),
             "the gate: the open, no stamp and no token entry"
         );
     }
-    assert_eq!(unrequested(&frames[3]), meter(), "the gate: the site question");
+    assert_eq!(
+        unrequested(&frames[3]),
+        meter(),
+        "the gate: the site question"
+    );
 }
 
 /// G1 (b): the direct path stays byte for byte what it is without the
@@ -1872,7 +1897,10 @@ fn a_resolver_that_ignores_the_clock_leaves_the_call_no_address() {
         vec![ip("192.0.2.1")]
     });
     let at = std::time::Instant::now();
-    assert!(keys.resolved(None).is_empty(), "a slow resolver is no answer");
+    assert!(
+        keys.resolved(None).is_empty(),
+        "a slow resolver is no answer"
+    );
     assert!(
         at.elapsed() < Duration::from_secs(6),
         "the call kept its own clock, capped by the five-second wait: {:?}",
