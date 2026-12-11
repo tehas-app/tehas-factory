@@ -204,7 +204,7 @@ fn a_refused_table_holds_the_adapter_with_its_reason() {
         why.starts_with("the route table is refused: dist/routes.json: mapping is 1"),
         "{why}"
     );
-    let Err(answered) = instance(&rt, &Desk::new(limits().renew)) else {
+    let Err(answered) = instance(&rt, &Desk::new(limits().renew), None) else {
         panic!("a held adapter makes no instance");
     };
     assert_eq!(answered, why);
@@ -334,7 +334,7 @@ fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
         let rt = open(repo);
         let why = rt.held().expect("the adapter is held").to_string();
         assert!(why.starts_with(reason), "{why}");
-        let Err(answered) = instance(&rt, &Desk::new(limits().renew)) else {
+        let Err(answered) = instance(&rt, &Desk::new(limits().renew), None) else {
             panic!("a held adapter makes no pass");
         };
         assert_eq!(answered, why);

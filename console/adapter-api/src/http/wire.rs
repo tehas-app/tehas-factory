@@ -61,6 +61,40 @@ pub struct Stamp {
     pub resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
+/// Whether `name` is a host name as the upstream path takes one: the
+/// name core resolves an address under, and the name of the upstream the
+/// host is set to, so the two can never disagree. 1 to 253 bytes of
+/// labels split by dots, each 1 to 63 lower case letters, digits and
+/// hyphens, none beginning or ending with a hyphen; the last label is
+/// neither all digits nor `0x` followed by hex digits only, none
+/// included, so an address of four, as the URL host parser reads one, is
+/// no name. A single label is one.
+pub fn dns_name(name: &str) -> bool {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    (1..=253).contains(&name.len())
+        && name.split('.').all(label)
+        && name.rsplit('.').next().is_some_and(|last| !number(last))
+}
+
+/// Whether the URL host parser reads `label` as a number: all digits, or
+/// `0x` followed by lower case hex digits only, none included.
+fn number(label: &str) -> bool {
+    let hex = |l: &str| {
+        l.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    match label.strip_prefix("0x") {
+        Some(rest) => hex(rest),
+        None => label.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
 /// What came back on the wire.
 pub struct Incoming {
     pub status: u16,
@@ -104,7 +138,8 @@ pub enum Cause {
     Down,
     /// The call brought no address for the upstream.
     NoAddress,
-    /// The request lacked what the upstream needs to take it.
+    /// The request lacked what the upstream needs to take it, or the
+    /// upstream refused its form (`protocol`).
     Unformed,
     /// The upstream refused the destination.
     Destination,
@@ -116,7 +151,8 @@ pub enum Cause {
     Supplier,
     /// The factory's mint through the upstream failed.
     MintFailed,
-    /// Any other error the upstream named.
+    /// Any other error the upstream named, or an answer the host cannot
+    /// read.
     Other,
 }
 
@@ -140,6 +176,7 @@ impl Cause {
             "busy" => Cause::Busy,
             "not-served" => Cause::NotServed,
             "destination" => Cause::Destination,
+            "protocol" => Cause::Unformed,
             "timeout" | "resolve" | "address" | "connect" | "tls" | "answer" | "encoding"
             | "body-cap" => Cause::Supplier,
             _ => Cause::Other,
