@@ -54,7 +54,11 @@ impl Tree {
         let version = match hash {
             None => Vec::new(),
             Some(hash) => {
-                let tag = git(root, &["describe", "--tags", "--abbrev=0"]).unwrap_or_default();
+                let tag = git(
+                    root,
+                    &["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+                )
+                .unwrap_or_default();
                 let shown = match tag.is_empty() {
                     true => hash,
                     false => format!("{tag}+{hash}"),

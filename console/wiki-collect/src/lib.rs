@@ -31,9 +31,14 @@ pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
 pub fn head(dir: &Path, rev: &str) -> Option<Head> {
     let line = git(dir, &["log", "-1", "--format=%H%x00%cI", rev, "--"])?;
     let (commit, date) = line.trim().split_once('\0')?;
-    let describe = git(dir, &["describe", "--tags", "--always", commit])
-        .map(|d| d.trim().to_string())
-        .unwrap_or_else(|| commit[..8].to_string());
+    let describe = git(
+        dir,
+        &[
+            "describe", "--tags", "--always", "--match", "v[0-9]*", commit,
+        ],
+    )
+    .map(|d| d.trim().to_string())
+    .unwrap_or_else(|| commit[..8].to_string());
     Some(Head {
         commit: commit.to_string(),
         date: date.to_string(),
