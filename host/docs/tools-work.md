@@ -14,13 +14,15 @@ tehas work <issue> [--restart] [--driver lean|classic]
 ```
 
 The container's command is pi-rukas's one-shot runner,
-`/opt/pi-rukas/bin/pi-rukas-headless work-classic <issue> --timeout <minutes> --json`,
-with `--restart` added for `--restart`. On driver lean the verb is `work-lean`
-in place of `work-classic`, with the same flags, mounts and variables. The driver is
-the one the start's approval binds (`tehas:lean`, see
-[Choosing the driver](/operating#choosing-the-driver)), else classic.
-`--driver` names it by hand and wins over the approval's; any other word is
-exit 64. The lean driver has been the only driver since 2.2, and a line of
+`/opt/pi-rukas/bin/pi-rukas-headless work-lean <issue> --timeout <minutes> --json`.
+A restart passes the runner no extra flag: `work-lean` takes no `--restart`
+in any release, and the dispatcher takes `needs-human-attention` off a
+restart itself. The flag keeps its name and marks the start as a restart.
+The driver is lean, the only driver since 2.2, the one every approval record
+binds (see [Choosing the driver](/operating#choosing-the-driver)).
+`--driver` keeps its name too: `--driver lean` is the word, a word of
+`classic` is refused with the line that the lean driver has been the only
+driver since 2.2, and any other word is exit 64. A line of
 `TEHAS_LEAN=off` stops every command with 78. The runner is given
 `TEHAS_WORK_TIMEOUT` in whole minutes and stops itself there; a runner that
 has not stopped `TEHAS_WORK_GRACE` seconds (300) later is stopped with
@@ -38,7 +40,7 @@ exits 5 and touches nothing.
 
 A lean start on an image that cannot run it as asked stops with exit 78, the
 note `state/cycles/<issue>.lean-refused` and the lines below, which end
-`(driver lean, work-lean; it does not run classic in its place)`. It starts no
+`(driver lean, work-lean)`. It starts no
 container and moves nothing. `tehasbot cycle` reads the note and parks the
 issue as a start that never ran: its approval goes with the report, so nothing
 starts it again on its own. Any other 78 is a stopped cycle. When the image
@@ -52,7 +54,7 @@ set `continuePrMergeVerify`, stops with 78 after the workspace is made and
 before the push check, with the note `state/cycles/<issue>.refresh-conflict`
 naming the files; `tehasbot cycle` parks it as a stopped refresh, reason
 `refresh-conflict` (see [Refreshes](/operating#refreshes)). A lean run is
-bounded by the same `TEHAS_WORK_TIMEOUT` and deadline as classic; its `ci`
+bounded by `TEHAS_WORK_TIMEOUT` and the cycle's deadline; its `ci`
 step waits on the pull request's checks inside that limit.
 
 Before anything is moved or fetched, it asks the image what it supports,

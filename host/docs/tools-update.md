@@ -217,6 +217,17 @@ that would be undone. Then it runs `install.sh --check` of the version
 installed. It downloads nothing, changes nothing, and exits 3 when there is a
 version to move to.
 
+A host that moves from 2.1 to 2.2 switches to the lean driver, the only
+driver since 2.2: every start runs lean. A standing approval that names
+driver classic starts nothing and is refused with the line that the lean
+driver has been the only driver since 2.2: an account named in
+`TEHAS_ALLOWED_LABELERS` raises the approval again, and the start then runs
+lean. A `TEHAS_DRIVER=classic` line stops every command with 78 and says to
+take the line out or set it to `lean`, and an issue that carries
+`tehas:classic` starts nothing and says why until such an account takes the
+label off. The release's `Adopter action`, which `--check` prints, says the
+same.
+
 `tehas update` and `tehas update --to vX.Y.Z` then:
 
 1. download `tehas-<version>-linux-<arch>.tar.gz`, its `.sha256` and its

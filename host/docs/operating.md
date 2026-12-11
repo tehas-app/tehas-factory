@@ -334,8 +334,8 @@ With `TEHAS_SIZE_MAX_FILES` set on the instance, an issue whose own body names m
 | `tehas:question`        | The factory asked something       | Reply in a comment with one of the choices it lists, or in a planning session in your own words |
 | `tehas:improvement`     | Filed by the factory, a proposal  | Read it; apply `tehas:ready` if it should be built |
 | `tehas:millwright-escalated` | The millwright left it to a person | Read the millwright's note; decide, or take the label off to hand it back |
-| `tehas:lean`            | The lean driver is chosen for it. See [Choosing the driver](#choosing-the-driver) | Take it off to run the issue on classic |
-| `tehas:classic`         | Under `TEHAS_DRIVER=lean`: the classic driver is chosen for it. See [Choosing the driver](#choosing-the-driver) | Take it off to run the issue on lean |
+| `tehas:lean`            | The label that names the lean driver, the only driver since 2.2. An allowed account's application binds it in the start's record. See [Choosing the driver](#choosing-the-driver) | Nothing to do: every start runs lean, with or without it |
+| `tehas:classic`         | A request for the driver that was, refused since 2.2: nothing starts while it stands. See [Choosing the driver](#choosing-the-driver) | An account named in `TEHAS_ALLOWED_LABELERS` takes it off |
 | `tehas:blocked`         | Started once every blocker it names is closed | Close the blockers; swap it for `tehas:ready` to start it now |
 | `tehas:refreshing`      | On a pull request: a [refresh](#refreshes) works on it | Do not merge or push to it now; it comes off when the cycle ends |
 | `tehas:finish`          | Asks the factory to open the draft pull request of a stopped cycle. See [Finishing a stopped cycle](#finishing-a-stopped-cycle) | Wait: the next poll takes it off and comments with the URL or why not |
@@ -452,75 +452,86 @@ The lean driver ships in 2.2 and is on (`lean` in
 [`tehas api --json`](/api#tehas-api) `flags`). It has been the only driver
 since 2.2, so the switch has no off state: a line of `TEHAS_LEAN=off` stops
 every command with 78 and says to take the line out or set it to on.
-`tehas:lean` starts an issue on lean, `TEHAS_DRIVER=lean` makes lean the
-default for starts with no driver label, and `tehas work --driver lean` runs
-lean. `tehas:classic` works as before. The rest of this section is how the
-driver is chosen.
+Every start runs lean, by the host's default or by a person's label. The
+words of the old driver keep their names and ask for nothing: a line of
+`TEHAS_DRIVER=classic`, a `tehas:classic` label, `tehas work --driver
+classic` and an approval record that names driver `classic` each get the same
+answer, that the lean driver has been the only driver since 2.2, and each
+says what to do instead. The rest of this section is how the driver is
+chosen.
 
-A cycle runs on the classic driver unless a person chooses lean for that issue
-with `tehas:lean`. The label starts nothing: `tehas:ready` still does that.
+A cycle runs on the lean driver. A person does not choose between drivers:
+`tehas:ready` starts the issue, and the start runs lean.
 
-`TEHAS_DRIVER` in the instance sets the default: `classic`, the default, or
-`lean`. With `TEHAS_DRIVER=lean` an approved start with no driver label runs
-lean when the issue's text holds a `pi-spec v1` block (the same check as
-below: one fence of valid JSON), and classic when it does not, since lean
-declines an issue without one. The poll logs which it chose and why:
-`start #N on lean: TEHAS_DRIVER=lean and its text holds a pi-spec v1 block`,
-or `start #N on classic: ...`. A person still chooses for one issue:
-`tehas:classic` runs it on classic, and `tehas:lean` on lean, block or not (a
-new lean start without the block is still refused, as below). Both labels are
-read as `tehas:lean` is under the classic default: from an allowed account
-only, read from the label's events, and the rules below hold for either. Under
-the classic default `tehas:classic` agrees with it and chooses nothing. An
-issue that carries both labels starts nothing, whatever the default: the poll
-takes `tehas:ready` off, says why once, and an allowed account takes one of
-them off. Each approval record binds the driver its start ran.
+`TEHAS_DRIVER` in the instance keeps its name. An empty value and `lean`
+load, and every start runs lean; a line of `classic` stops every command with
+78 and says the lean driver has been the only driver since 2.2: take the line
+out or set it to `lean`. An approved start with no driver label runs lean
+when the issue's text holds a `pi-spec v1` block (the same check as below:
+one fence of valid JSON); with none the poll starts nothing and asks for the
+block. The poll logs the default: `start #N on lean: TEHAS_DRIVER=lean and
+its text holds a pi-spec v1 block`. A person's label keeps its name too:
+`tehas:lean` from an allowed account, read from the label's events, binds the
+driver in the start's record, and the rules below hold for it.
+`tehas:classic` starts nothing: the poll takes `tehas:ready` off, says why
+once in a comment, that `` `tehas:classic` asks for the classic driver, and
+the lean driver is the only driver since 2.2 `` and that an account named in
+`TEHAS_ALLOWED_LABELERS` takes the label off, and the log says `skip #N:
+tehas:classic asks for the classic driver, which has been refused since 2.2;
+nothing starts until it comes off`. An issue that carries both labels starts
+nothing: the poll takes `tehas:ready` off, says why once, and an allowed
+account takes `tehas:classic` off. Each approval record binds the driver its
+start ran: since 2.2 that is lean, and a record that names none is read as
+lean. A record that names `classic`, as a start approved before 2.2 can,
+runs nothing: `tehas work` stops with 78 and says the lean driver has been
+the only driver since 2.2 and to raise the approval again, and the poll says
+the same on the issue. Old records stay readable as history: the store keeps
+the word, and the history and analytics readers read it.
 
-A lean start runs `pi-rukas-headless work-lean` in the same container classic
-`work-classic` gets, which needs a sandbox image of pi-rukas v0.16.0 or later; an
-image whose pi-rukas version cannot be read counts as older. On an
-image that cannot run it, the start is refused and
-[parked](/troubleshooting#the-cycle-parked-needs-human-attention), and classic
-does not run in its place. Whether lean merges is the product's
-`.pi/work.json` `autoMerge`, which tehas leaves alone. A lean start is never a
-refresh: no `--continue-pr`. By hand, `tehas work <issue> --driver lean` runs
-lean without the label ([tehas work](/tools-work#tehas-work)).
+A cycle runs `pi-rukas-headless work-lean` in the sandbox container, which
+needs a sandbox image of pi-rukas v0.16.0 or later; an image whose pi-rukas
+version cannot be read counts as older. On an image that cannot run it, the
+start is refused and
+[parked](/troubleshooting#the-cycle-parked-needs-human-attention), and tehas
+starts nothing in its place. Whether lean merges is the product's
+`.pi/work.json` `autoMerge`, which tehas leaves alone. A refresh follows the
+record of the start it stands on and asks the runner to take the issue's
+pull request with `--continue-pr`, which the image must list; an image that
+does not list it has the refresh refused with 78. By hand, `tehas work
+<issue> --driver lean` names the driver without the label; the flag keeps its
+name, and a word of `classic` in it is refused ([tehas
+work](/tools-work#tehas-work)).
 
 - It counts only from an account in `TEHAS_ALLOWED_LABELERS`, read from the
   label's events. The millwright's does not count.
-- From any other account nothing starts, classic included. The poll takes
-  `tehas:ready`, and `tehas:blocked` with it, off and says why once. `tehas:lean`
-  stays on: an allowed account applies it again, or takes it off for classic,
-  and then applies `tehas:ready`. A retry over such a label starts nothing either
-  and says why.
+- From any other account nothing starts. The poll takes `tehas:ready`, and
+  `tehas:blocked` with it, off and says why once. `tehas:lean` stays on: an
+  allowed account applies it or takes it off, and then `tehas:ready` starts
+  the issue on lean. A retry over such a label starts nothing either and
+  says why.
 - The same holds when another account takes an allowed account's `tehas:lean`
-  off: the choice stands and nothing starts. An allowed account applies the
-  label again, and for classic takes it off itself.
-- The start binds the choice in its approval record. A retry (an answer, the
+  off: the choice stands and nothing starts until an allowed account settles
+  the label.
+- The start binds the driver in its approval record. A retry (an answer, the
   retry after a provider outage or a refresh)
-  runs the driver of the start it follows, so a label added since changes
+  follows the record of the start it follows, so a label added since changes
   nothing until a person applies `tehas:ready` again. A person's `tehas:ready`
   that a park holds counts too: the answer then reads the label.
-- With the label off, the next start is classic, retry or not.
-- Under `TEHAS_DRIVER=lean`, a lean start no label chose that lean stops
-  before any model call (its repository's `.pi/work.json` cannot run lean, or
-  it read no `pi-spec v1` block) parks with the reason for what lean refused,
-  in tehas's fixed words, the same as when a label chose, and waits for a
-  person: tehas runs no classic cycle in lean's place. See
-  [tehas-dispatch](/tools-dispatch). A retry or a refresh of a record that
-  names no driver goes by the default again. Each issue
-  pays its own lean start: tehas keeps no memory of a repository that cannot
-  run lean.
-- The park of a refused lean start asks for the label to come off first. A
-  retry answered there while `tehas:lean` is on starts nothing: the poll logs
-  that it waits for the label, and the answer stands. Once the label is off,
-  that answer starts the cycle on classic. Under `TEHAS_DRIVER=lean` the park
-  asks for `tehas:classic` instead: the answer waits until an allowed account
-  applied it,
-  then starts the cycle on classic.
-- A lean start takes `needs-human-attention` off with its other labels. A
-  classic start leaves it to the cycle's `--restart`; `work-lean` takes no
-  restart.
+- A lean start that stops before any model call (its repository's
+  `.pi/work.json` cannot run lean, or it read no `pi-spec v1` block) parks
+  with the reason for what lean refused, in tehas's fixed words, whoever the
+  label on the issue was, and waits for a person: tehas starts no cycle in
+  lean's place. See [tehas-dispatch](/tools-dispatch). Each issue pays its
+  own lean start: tehas keeps no memory of a repository that cannot run lean.
+- A retry answered on the park of a start the image could not run as asked
+  starts nothing: the poll logs that the lean driver is the only driver since
+  2.2 and that no answer of the retry box starts it, and the answer stands.
+  The park names what to do instead: rebuild the sandbox image on a pi-rukas
+  that supports it, then apply `tehas:ready` again.
+- A start takes `needs-human-attention` off with its other labels: the
+  dispatcher takes it off before the cycle starts. `work-lean` takes no
+  `--restart` in any release, so the cycle passes it none; the flag keeps its
+  name and marks the start as a restart.
 - A new lean start also needs a `pi-spec v1` block in the issue's text: one
   fence with that info string, holding valid JSON. With none the poll starts
   nothing, takes `tehas:ready` off and says why once, as for a label from an
@@ -536,8 +547,8 @@ lean without the label ([tehas work](/tools-work#tehas-work)).
   its fields are pi-rukas's to define. pi-rukas's `/plan` writes one, and
   [Troubleshooting](/troubleshooting#the-cycle-parked-needs-human-attention) says what to do when the
   block is missing. A second block, or one that is no JSON, counts as none.
-- Once lean runs, `tehasbot cycle` reads how it ended from its result, as it
-  does for classic, and its end comment names the driver: ``driver `lean` ``. Exit 0 with a
+- Once lean runs, `tehasbot cycle` reads how it ended from its result, and
+  its end comment names the driver: ``driver `lean` ``. Exit 0 with a
   merged pull request takes the cycle's labels off. A green pull request that
   lean says is `ready` goes to `tehas:awaiting-merge`; a draft, a red run or a
   run with no pull request parks with lean's reason. Exit 11, not ready, parks
@@ -551,9 +562,9 @@ lean without the label ([tehas work](/tools-work#tehas-work)).
   clears what the container wrote, `tehas-cycle report` copies it to
   `~/tehas/state/cycles/<issue>.lean-state.json`, and the analytics program's
   `run` (`~/tehas/libexec/analytics run`) takes its steps as the run's steps, which the
-  [drivers table](/analytics#drivers) reads for the hand-back by step. A classic
-  cycle keeps no such file, nor does a cycle of a host with
-  `TEHAS_ANALYTICS=off`: the note exists only to feed that program. A lean cycle
+  [drivers table](/analytics#drivers) reads for the hand-back by step. A
+  cycle of a host with `TEHAS_ANALYTICS=off` keeps no such file: the note
+  exists only to feed that program. A lean cycle
   whose copy could not be written says so once, and its run keeps the steps of
   its stream. The copy is a plain file of the workspace, no link on the way, of
   no more than 4 MiB. The next cycle of the issue removes the copy as it starts.
@@ -588,8 +599,9 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   merge in `tehas:awaiting-merge`.
 - A check that goes red while lean watches the pull request is lean's: it
   builds once more, and a second red hands back. A pull request that conflicts
-  or falls behind after the run is tehas's, not lean's, and it is never
-  refreshed with `--continue-pr`: a lean refresh is refused with 78 as above.
+  or falls behind after the run is tehas's, not lean's: the dispatcher starts
+  a refresh for it, which gives the runner `--continue-pr` when the image
+  lists it for `work-lean`.
 - The cycle's time limit, `TEHAS_WORK_TIMEOUT`, covers the whole run, the wait
   for the pull request's checks included.
 
@@ -2455,8 +2467,10 @@ most stop every command with 78; the exceptions are noted:
 
 **Settings that changed.**
 
-- `TEHAS_DRIVER=lean` stops every command with 78: the lean driver is still
-  being built. Take the line out or set it to `classic` before updating.
+- `TEHAS_DRIVER` keeps its name: an empty value and `lean` load, and every
+  start runs the lean driver, the only driver since 2.2. A line of `classic`
+  stops every command with 78: take the line out or set it to `lean` before
+  updating.
 - `TEHAS_ENERGY` in `~/.config/tehas/env` takes `on`, `off`, `1` or `0` like
   every switch. Any other word stops every command with 78.
 - `TEHAS_RELEASE_REPO`: an instance that names a repository whose releases are
@@ -2478,9 +2492,11 @@ most stop every command with 78; the exceptions are noted:
 - `cross-project` is no longer used. It stays on GitHub until you delete it.
 - `tehas:improvement` stays, described as filed by the factory.
 - `tehas:classic` is new; `tehas labels` makes it.
-- `tehas:lean` starts the issue on the lean driver, the only driver since
-  2.2. `tehas:classic` runs it on classic. An issue with both labels starts
-  nothing; take off the one you do not mean.
+- `tehas:lean` names the lean driver, the only driver since 2.2; every start
+  runs lean with or without it. `tehas:classic` is kept as an inert name and
+  starts nothing: the poll says why once and an account named in
+  `TEHAS_ALLOWED_LABELERS` takes it off. An issue with both labels starts
+  nothing until it does.
 
 **Command forms.** Change scripts and notes that call the old forms:
 
@@ -2656,7 +2672,7 @@ for that issue.
 ## Watching a running cycle
 
 A cycle cannot be attached to or made interactive. It is pi-rukas run headless:
-its one-shot runner, `pi-rukas-headless work-classic <issue>` (`work-lean` on driver lean), with no terminal and no
+its one-shot runner, `pi-rukas-headless work-lean <issue>`, with no terminal and no
 Pi session of its own: it starts a Pi process for each agent. There is no prompt to type at and nothing waits for an
 answer.
 

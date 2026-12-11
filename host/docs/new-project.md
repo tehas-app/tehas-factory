@@ -99,7 +99,7 @@ Set `TEHAS_BRANCH` only to use another one.
 A cycle on the [lean driver](/operating#choosing-the-driver) works from one
 fenced block in the issue's text whose info string is exactly `pi-spec v1`. Its
 content is JSON, and it is the whole brief: lean reads no scope, criteria or
-size from the prose around it. Classic does not read it.
+size from the prose around it.
 
 - `problem`: what the run is for, a string that is not empty.
 - `criteria`: at least one. Each has an `id` (`AC1`, `AC2` and so on), a
