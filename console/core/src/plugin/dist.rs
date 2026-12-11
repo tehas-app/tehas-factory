@@ -1582,6 +1582,49 @@ mod tests {
         );
     }
 
+    /// The tokenizer's message names the page's own character: a refusal
+    /// shows it quoted and escaped, in a page and in a page of its
+    /// `srcdoc`.
+    #[test]
+    fn a_tokenizer_message_shows_the_page_character_escaped() {
+        let m = manifest(json!({
+            "asks": ["view:host"],
+            "views": [{"id": "host", "entry": "dist/view/index.html", "open": "dock"}]
+        }));
+        let mut got = Vec::new();
+        for c in ["\u{202e}", "\u{1b}[2J", "\0", "\u{200b}"] {
+            for page in [
+                format!("<p>a</p><{c}"),
+                format!("<iframe srcdoc=\"<p>a</p><{c}\"></iframe>"),
+            ] {
+                let why = refused(&m, &files(&[("dist/view/index.html", &page)]));
+                let errors: Vec<&String> = why
+                    .iter()
+                    .filter(|w| w.contains("recovering from an error"))
+                    .collect();
+                if errors.is_empty() {
+                    got.push(format!("{page:?}: no error of the tokenizer, of {why:?}"));
+                }
+                for w in errors {
+                    let raw = w.chars().any(|c| {
+                        c != ' '
+                            && !c.is_ascii_graphic()
+                            && super::super::printed(c) != c.to_string()
+                    });
+                    let shown = w
+                        .split_once("an error (")
+                        .and_then(|(_, t)| t.strip_suffix(')'))
+                        .unwrap_or_default();
+                    let quoted = shown.len() > 1 && shown.starts_with('"') && shown.ends_with('"');
+                    if raw || !quoted || shown.chars().count() > super::super::SHOWN_MAX + 2 {
+                        got.push(format!("{page:?}: {w:?}"));
+                    }
+                }
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
     /// An address is resolved by the URL parser a browser uses, and one a
     /// browser would read another way (a backslash, a control character
     /// anywhere) is refused outright.

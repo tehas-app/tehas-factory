@@ -82,7 +82,8 @@ fn html_at(text: &str, budget: &page::Budget, depth: usize) -> Read {
             }
             Part::Error { why, line } => {
                 r.refusals.push(format!(
-                    "line {line}: markup a browser reads only by recovering from an error ({why})"
+                    "line {line}: markup a browser reads only by recovering from an error ({})",
+                    super::super::shown(&why, false)
                 ));
                 continue;
             }

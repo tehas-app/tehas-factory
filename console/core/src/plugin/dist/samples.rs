@@ -238,7 +238,7 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: an HTML comment, which vetting does not read past",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw > in state CommentEndBang)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw > in state CommentEndBang\")",
             "line 1: loads \"https://evil.example/x.js\", an outside URL",
         ],
     ),
@@ -305,7 +305,7 @@ const PAGE: &[(&str, &[&str])] = &[
         "<p>a</p><1 title=\"> <img src=x onerror='document.body.dataset.ran=1'> \">",
         &[
             "line 1: a script written into the page: onerror",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
             "line 1: loads \"x\", which is not in dist/",
         ],
     ),
@@ -314,27 +314,27 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: a classic script, where every script is a module",
             "line 1: a script written into the page",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
         ],
     ),
     (
         "<p>a</p><1 title=\"> <a href=https://evil.example/>x</a> \">",
         &[
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
             "line 1: loads \"https://evil.example/\", an outside URL",
         ],
     ),
     (
         "<p>a</p><1 title=\"> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R3'> \">",
         &[
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
             "line 1: loads \"http://127.0.0.1:1/R3\", an outside URL",
         ],
     ),
     (
         "<p>a</p><1 title=\"> <script type=module src=http://127.0.0.1:8766/x.js></script> \">",
         &[
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
             "line 1: loads \"http://127.0.0.1:8766/x.js\", an outside URL",
         ],
     ),
@@ -344,7 +344,7 @@ const PAGE: &[(&str, &[&str])] = &[
             "line 1: a < in a <textarea>, whose text a browser does not read as markup",
             "line 1: a script written into the page: onerror",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
             "line 1: loads \"x\", which is not in dist/",
         ],
     ),
@@ -353,7 +353,7 @@ const PAGE: &[(&str, &[&str])] = &[
         &[
             "line 1: a < in a <textarea>, whose text a browser does not read as markup",
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw 1 in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw 1 in state TagOpen\")",
             "line 1: loads \"http://127.0.0.1:8766/outside.html\", an outside URL",
         ],
     ),
@@ -361,7 +361,7 @@ const PAGE: &[(&str, &[&str])] = &[
         "<p>a</p><? <a title=\"?> <meta http-equiv=&#82;efresh content='0;url=http://127.0.0.1:1/R2'> \">",
         &[
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw ? in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw ? in state TagOpen\")",
             "line 1: loads \"http://127.0.0.1:1/R2\", an outside URL",
         ],
     ),
@@ -369,7 +369,7 @@ const PAGE: &[(&str, &[&str])] = &[
         "<p>a</p></ <a title=\"> <a id=L href=https://evil.example/>click</a> \">",
         &[
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw   in state EndTagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw   in state EndTagOpen\")",
             "line 1: loads \"https://evil.example/\", an outside URL",
         ],
     ),
@@ -377,7 +377,7 @@ const PAGE: &[(&str, &[&str])] = &[
         "<p>a</p><!x <a title=\"> <script type=module src=https://evil.example/x.js></script> \">",
         &[
             "line 1: an HTML comment, which vetting does not read past",
-            "line 1: markup a browser reads only by recovering from an error (Saw ! in state MarkupDeclarationOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw ! in state MarkupDeclarationOpen\")",
             "line 1: loads \"https://evil.example/x.js\", an outside URL",
         ],
     ),
@@ -387,7 +387,7 @@ const PAGE: &[(&str, &[&str])] = &[
             "line 1: an HTML comment, which vetting does not read past",
             "line 1: a classic script, where every script is a module",
             "line 1: a script written into the page",
-            "line 1: markup a browser reads only by recovering from an error (Saw ? in state TagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw ? in state TagOpen\")",
         ],
     ),
     (
@@ -396,7 +396,7 @@ const PAGE: &[(&str, &[&str])] = &[
             "line 1: an HTML comment, which vetting does not read past",
             "line 1: a classic script, where every script is a module",
             "line 1: a script written into the page",
-            "line 1: markup a browser reads only by recovering from an error (Saw   in state EndTagOpen)",
+            "line 1: markup a browser reads only by recovering from an error (\"Saw   in state EndTagOpen\")",
         ],
     ),
     (
