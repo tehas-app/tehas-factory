@@ -1769,6 +1769,18 @@ fn a_parse_error_shows_the_file_s_text_escaped_and_cut() {
             .err(),
         ),
         (
+            "the list, an entry's version",
+            parse(
+                list.replacen(
+                    &format!("\"version\":\"{VERSION}\""),
+                    &format!("\"version\":{key}"),
+                    1,
+                )
+                .as_bytes(),
+            )
+            .err(),
+        ),
+        (
             "the defaults, an unknown key",
             parse_defaults(
                 defaults

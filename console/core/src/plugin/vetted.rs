@@ -690,7 +690,7 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
     if version_parts(&e.version).is_none() {
         return Err(format!(
             "the plugin {plugin}'s entry's version is not <major>.<minor>.<patch>: {}",
-            e.version
+            super::shown(&e.version, false)
         ));
     }
     for (what, v) in [
