@@ -112,17 +112,16 @@ keeps `industry`, `kaizen`, `kata`, `monozukuri` and `yokoten` for the
 family: it never takes one for a command of its own. `tehasbot` runs no part.
 
 A machine that runs no factory, such as the one that runs industry, has no
-tehas of its own. Each release carries a small `tehas` for it, the asset
-`tehas-front-vX.Y.Z-linux-x86_64` with its hash and signature. A part's
-install puts it in place as `/usr/local/bin/tehas`. It knows only its help
+tehas of its own. Each release carries a small `tehas` for it inside its
+signed tarball, at `libexec/front/tehas-front`. A part's install takes it
+from there and puts it in place as `/usr/local/bin/tehas`. It knows only its help
 and the parts' commands. The rule is in
 `docs/specs/2026-11-21-part-commands.md` of the platform repository, and
 [the contract](/contract#the-commands-of-other-parts) keeps it through 2.x.
 
-Each release also carries its plugin lists as assets of their own,
-`plugins-default` and `plugins-blessed`, the release's default vetted
-entries (`api/plugins-default`) and its blessed list
-(`api/plugins-blessed`), each with a `.minisig` signed with the release key.
+Each release also carries its plugin lists inside the tarball, under its
+one signature: the release's default vetted entries at
+`api/plugins-default` and its blessed list at `api/plugins-blessed`.
 
 ## Instance settings
 

@@ -176,8 +176,9 @@ anything:
 minisign -Vm tehas-v0.7.6-linux-x86_64.tar.gz -p ~/tehas/release/minisign.pub
 ```
 
-The release workflow signs the tarball and the installer, and checks each
-signature with the key in the tagged tree before it uploads anything. The
+The release workflow signs the tarball, which carries every file of the
+release, and checks the signature with the key in the tagged tree before it
+uploads anything. The
 `sha256sum -c` above proves only that the file is the one published beside that
 hash: a download and its hash arrive together, so a check that passes on a
 tampered pair says nothing about where they came from. The signature is the
@@ -330,13 +331,31 @@ server (static, musl) with `cargo build --release --locked`, all through
 on the same kind of runner, so a commit the gate passed is one the release can
 build. It resolves the pins, runs
 the pack command above (which refuses any program whose e_machine is not the
-one its `--arch` promises), signs the tarball and `host/release/install` (when the
-tag has one) with minisign, checks both signatures against
-`host/release/minisign.pub`, and publishes the release with the tarball named
-above, its `.sha256` and `.minisig` beside it, and `install` with
-`install.minisig`.
+one its `--arch` promises) with the front and the plugin engine
+`api/engine/pin` names ("The plugin engine", below), signs the tarball with
+minisign, checks the signature against `host/release/minisign.pub`, and
+publishes the release with three files for each architecture: the tarball
+named above, its `.sha256` and its `.minisig`. Nothing else is published
+beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
+
+| Path | What it is |
+| --- | --- |
+| `host/release/install` | the installer ("The installer", below) |
+| `libexec/front/tehas-front` | the front of a machine with no factory, static, which a part of the family installs as tehas where no tehas is; `install.sh` does not install it |
+| `api/plugins-default`, `api/plugins-blessed` | the release's default vetted entries and its blessed list, which a chain run reads from a release alone |
+| `libexec/engine/engine.wasm`, `libexec/engine/engine.wasm.wit` | the plugin engine and its WIT listing, as `api/engine/pin` names them |
+| `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
+
+The one signature covers every file of the tarball. The tarball holds files
+and directories only, under one top directory, so `tehas update` and the
+installer of every release since 2.0 take it. Releases up to v2.1.0-beta.2
+also published `install`, the front and the plugin lists as files of their
+own, each signed; those releases keep them.
 
 The release is made as a draft and published only when every file is on it.
+Everything is fetched, checked and packed before then, and nothing is added
+to a release after it is published: a bad release is followed by a new
+version.
 The signing key is the secret `MINISIGN_SECRET_KEY` of the repository's
 environment `release`, the whole secret key file, and its password, if it has
 one, is `MINISIGN_PASSWORD`. The environment takes only tags and waits for a
@@ -349,46 +368,69 @@ nothing.
 ### The plugin engine
 
 The engine plugins run in is StarlingMonkey through componentize-js, and its
-builds are not reproducible, so `.github/workflows/engine.yml` builds it once
-for each componentize-js release and publishes it under its sha256, which the
-operator pins. It runs on the push of a tag `engine-componentize-js-X.Y.Z`,
-where X.Y.Z is the `ENGINE_COMPONENTIZE_JS_VERSION` of `host/versions.env`
-(`-N` after it for a rebuild of the same release), pushed by an admin of the
-repository on a commit of `main` or of a `vX.Y` branch. It reads that
-branch's rules from GitHub and refuses the tag unless they block deletion and
-force pushes and require a pull request: any account that can push can create
-a branch named `vX.Y`, so the name alone proves nothing. It reads the branch
-by its full name, `refs/remotes/origin/<branch>`, and refuses the tag when a
-tag or another ref has a name that reads as the same branch, as a tag named
-`origin/main` would. It builds the engine
-for the `engine` world of `api/engine/engine.wit`, which stands in the
-plugin world's place: the engine keeps the driver forwarding to whichever
-plugin's JavaScript it loaded, and answers `tehas:engine/parse` itself, the
-operator's parse of one file's text that names the imports the source
-writes, or names the dynamic `import` it cannot name with its position, or
-says its syntax error with its position, and runs none of the source. The
-parse answers only on a fresh engine: once a script has been loaded it
-refuses, so the operator instantiates one engine per vetting. The parser,
-the npm package acorn (MIT), is bundled into the engine's bootstrap at the
-version the tree pins. The
-build runs on the npm tree `tools/engine/`, removes standard input and
-output with WASI-Virt, and
-refuses an engine that imports anything but the plugin world,
-`wasi:random`, `wasi:clocks` and `wasi:io/poll`, or that does not export
-exactly the plugin world's driver, jco's script-loader and one parse of the
-shape `api/engine/engine.wit` gives (`cargo xtask engine-check`). A job of its own makes the build provenance of
+builds are not reproducible, so it is built once and carried, never rebuilt.
+`api/engine/pin` names it: the release of tehas that carries it, the commit
+it was built from, the sha256 of its component and the sha256 of its `.wit`.
+
+Each release of tehas from v2.1.0-beta.3 carries the engine the pin names
+inside its tarball. The release workflow downloads
+`tehas-engine-<sha256>.wasm` and `tehas-engine-<sha256>.wit` from the
+release the pin names, over its public URL and with no credentials, and
+checks each against the pin's sha256 before the pack takes it. The pack
+checks both again against `api/engine/pin` in the tagged tree and puts them
+at `libexec/engine/engine.wasm` and `libexec/engine/engine.wasm.wit`, under
+the tarball's one signature. The names are fixed; the sha256 is in the pin
+alone. A pin that is malformed, that names the release being made, or whose
+files do not match stops the release before anything is published. The
+release only carries the engine: nothing in tehas installs or loads it yet.
+
+v2.1.0-beta.2 is the one published copy of the engine the pin names now, as
+files of their own beside its tarball. The separate engine prerelease no
+longer exists. The engine was built by
+`.github/workflows/engine.yml` for the tag `engine-componentize-js-0.23.0`,
+at the commit the pin names; the tag and the commit are the build's
+provenance, not a place to fetch the engine from. v2.1.0-beta.2 and its three
+engine assets are never deleted while `api/engine/pin` on any supported branch
+names it.
+
+`.github/workflows/engine.yml` builds the engine for the `engine` world of
+`api/engine/engine.wit`, which stands in the plugin world's place: the engine
+keeps the driver forwarding to whichever plugin's JavaScript it loaded, and
+answers `tehas:engine/parse` itself, the operator's parse of one file's text
+that names the imports the source writes, or names the dynamic `import` it
+cannot name with its position, or says its syntax error with its position,
+and runs none of the source. The parse answers only on a fresh engine: once a
+script has been loaded it refuses, so the operator instantiates one engine
+per vetting. The parser, the npm package acorn (MIT), is bundled into the
+engine's bootstrap at the version the tree pins. The build runs on the npm
+tree `tools/engine/`, removes standard input and output with WASI-Virt, and
+refuses an engine that imports anything but the plugin world, `wasi:random`,
+`wasi:clocks` and `wasi:io/poll`, or that does not export exactly the plugin
+world's driver, jco's script-loader and one parse of the shape
+`api/engine/engine.wit` gives (`cargo xtask engine-check`). A pull request
+that changes what the engine is built from still builds and checks it, and
+publishes nothing.
+
+The workflow's tag path, which publishes a separate prerelease, is retiring.
+Until it is removed it runs on the push of a tag
+`engine-componentize-js-X.Y.Z`, where X.Y.Z is the
+`ENGINE_COMPONENTIZE_JS_VERSION` of `host/versions.env` (`-N` after it for a
+rebuild of the same release), pushed by an admin of the repository on a
+commit of `main` or of a `vX.Y` branch. It reads that branch's rules from
+GitHub and refuses the tag unless they block deletion and force pushes and
+require a pull request: any account that can push can create a branch named
+`vX.Y`, so the name alone proves nothing. It reads the branch by its full
+name, `refs/remotes/origin/<branch>`, and refuses the tag when a tag or
+another ref has a name that reads as the same branch, as a tag named
+`origin/main` would. A job of its own makes the build provenance of
 `tehas-engine-<sha256>.wasm`, its `.sha256` and what it imports (`.wit`)
 through GitHub's artifact attestations. The last job runs in the `engine`
-environment, so it waits until a person approves the run, as a release of
-tehas does; it then verifies the provenance and publishes the three files as
-the tag's GitHub prerelease. It is never the latest release, and
-`tehas update` never lists it. A pull request that changes what the engine is
-built from builds and checks it, and publishes nothing. No secret is used:
+environment, so it waits until a person approves the run. No secret is used:
 the `engine` environment holds none, and the signing key of tehas stays in
 the `release` environment, which no engine run enters.
 
-To check an engine's provenance, give the whole command, with the tag and the
-commit it names:
+Whoever moves the pin checks the engine's provenance first, with the whole
+command and the build tag and commit its provenance names:
 
 ```
 gh attestation verify tehas-engine-<sha256>.wasm --repo tehas-app/tehas-factory \
@@ -397,24 +439,16 @@ gh attestation verify tehas-engine-<sha256>.wasm --repo tehas-app/tehas-factory 
   --deny-self-hosted-runners
 ```
 
-With `--repo` alone it accepts provenance that any workflow of the repository
-made on any ref. The sha256 on a release page is only as good as that page:
-the operator trusts the engine through the sha256 it pins, which a reviewed
-change sets, and the person who sets the pin checks the engine with this
-command first.
-
-`api/engine/pin` names the engine the operator is to trust: the release of
-tehas that carries it, the commit it was built from, the sha256 of its
-component and the sha256 of its `.wit`. From v2.1.0-beta.2 on the engine
-ships as files of a release of tehas, the bytes this workflow built once
-for the tag `engine-componentize-js-0.23.0`, carried and never rebuilt.
-Their provenance still names that tag and the pin's commit, so whoever
-moves the pin runs the command above with that tag and commit, and checks
-that the release the pin names lists the component and its `.wit` with
-the pinned sha256s. A change to the engine's WIT moves `wit_sha256` in its
-own change and leaves the pin naming an older engine until the pin moves.
-The operator reads no pin yet; once it loads the engine, it checks it by its
-sha256 and its imports, never by `wit_sha256` alone.
+and the same for the `.wit`. With `--repo` alone it accepts provenance that
+any workflow of the repository made on any ref. A saved attestation bundle
+verifies offline: add `--bundle <file>`. They then check that the release the
+pin names lists the component and its `.wit` with the pinned sha256s. The
+sha256 on a release page is only as good as that page: the operator trusts
+the engine through the sha256 it pins, which a reviewed change sets. A change
+to the engine's WIT moves `wit_sha256` in its own change and leaves the pin
+naming an older engine until the pin moves. The operator reads no pin yet;
+once it loads the engine, it checks it by its sha256 and its imports, never
+by `wit_sha256` alone.
 
 The workflow runs as the tagged commit has it, so its checks of the tag hold
 only because the tags are restricted: a tag ruleset limits the creation,
@@ -427,7 +461,7 @@ that any account that can push creates. Its `--bypass` run, which the owner
 makes, fails
 when another actor may bypass the ruleset or the environment holds a secret.
 With immutable releases on, a setting of the repository the owner turns on,
-the files of a published engine cannot be replaced after it is published.
+the files of a published release cannot be replaced after it is published.
 
 ### Prereleases
 
@@ -456,9 +490,10 @@ through a plain `tehas update` until a newer release is out.
 ### The installer
 
 `host/release/install` is the first install of a host, a POSIX shell script
-run as root. A release publishes it as the asset `install`, beside the tarball,
-its `.sha256` and its `.minisig`, which are the three names `tehas update`
-downloads:
+run as root. Every release carries it inside its tarball, at
+`tehas-<version>/host/release/install`. The releases up to v2.1.0-beta.2,
+the latest release among them, also publish it as the asset `install`, which
+the command below takes:
 
 ```
 curl -fsSL https://github.com/tehas-app/tehas-factory/releases/latest/download/install | sudo sh -s -- boss
@@ -480,12 +515,20 @@ nothing in the user's home. The adapter host's upstream options, `--upstream`,
 `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key`, go to that
 `bootstrap.sh root <user>` unchanged; the script holds them to the forms
 [the bootstrap page](/bootstrap) gives before it downloads anything, and
-refuses them with `--no-bootstrap` (64). The script cannot check itself: to check it before
-running it, download `install` and `install.minisig` and run
-`minisign -Vm install -p host/release/minisign.pub` with the key from the
-repository. While the repository is private the download needs
-a token: download the three files with `gh release download <tag> --pattern
-'tehas-*'` and pass their directory with `--from <dir> --version <tag>`.
+refuses them with `--no-bootstrap` (64). The script cannot check itself. To check it before
+running it, or to install a release that has no `install` asset, take it
+from the tarball the signature covers:
+
+```
+gh release download <tag> --repo tehas-app/tehas-factory --pattern 'tehas-*' --dir rel
+minisign -Vm rel/tehas-<tag>-linux-x86_64.tar.gz -p host/release/minisign.pub
+tar -xzf rel/tehas-<tag>-linux-x86_64.tar.gz --strip-components=3 tehas-<tag>/host/release/install
+sudo sh install --version <tag> --from rel boss
+```
+
+with the key from the repository. `gh` also works while the repository is
+private. The installer checks the `.sha256` and the signature again before
+it unpacks anything.
 
 ### What the gate covers, and what a person adds
 

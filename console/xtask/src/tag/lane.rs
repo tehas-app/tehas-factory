@@ -395,47 +395,33 @@ mod tests {
     }
 
     #[test]
-    fn the_release_workflow_publishes_and_signs_the_plugin_lists() {
-        // The header's asset list names both files and their signatures.
+    fn the_release_packs_the_plugin_lists_and_publishes_no_copy_of_its_own() {
+        // The lists are packed with api/, the tarball's signature covers them.
+        let list = std::fs::read_to_string(repo_root().join("lib/release.list"))
+            .expect("lib/release.list");
+        let extra = crate::pack::release_list(&list, "extra");
+        assert!(extra.iter().any(|e| e == "api"), "api/ is not packed");
+        // The header says where they are, and names no loose copy.
         let (header, _) = RELEASE
             .split_once("\nname: release\n")
             .expect("the workflow's name");
-        for f in ["plugins-default", "plugins-blessed"] {
+        for f in ["api/plugins-default", "api/plugins-blessed"] {
             assert!(header.contains(f), "the header does not name {f}");
+        }
+        for f in ["plugins-default", "plugins-blessed"] {
             assert!(
-                header.contains(&format!("{f}.minisig")),
-                "the header does not name {f}.minisig"
+                !header.contains(&format!("{f}.minisig")),
+                "the header names {f}.minisig"
+            );
+            assert!(
+                !RELEASE.contains(&format!("$DIST/{f}")),
+                "the release publishes {f} beside the tarball"
             );
         }
-        // After the front and before the signing, each list is copied into
-        // $DIST, and a release without one says so and stops.
-        let front = RELEASE
-            .find("- name: the front, an asset of its own")
-            .expect("the front step");
-        let lists = RELEASE
-            .find("- name: the plugin lists")
-            .expect("no step publishes the plugin lists");
-        let sign = RELEASE.find("- name: sign").expect("the sign step");
-        assert!(front < lists && lists < sign, "the lists step sits wrongly");
-        let copy = &RELEASE[lists..sign];
-        for f in ["plugins-default", "plugins-blessed"] {
-            assert!(copy.contains(f), "{f} is not published");
-        }
         assert!(
-            copy.contains("\"api/$f\"") && copy.contains("\"$DIST/$f\""),
-            "the lists are not installed into $DIST"
+            !RELEASE.contains("- name: the plugin lists"),
+            "a step publishes the plugin lists"
         );
-        assert!(
-            copy.contains("exit 1"),
-            "a release without a list does not stop"
-        );
-        // The sign loop names both, so each gets the signature the key in
-        // the tree checks, beside the archives.
-        let publish = RELEASE.find("- name: publish").expect("the publish step");
-        let signed = &RELEASE[sign..publish];
-        for f in ["$DIST/plugins-default", "$DIST/plugins-blessed"] {
-            assert!(signed.contains(f), "{f} is not signed");
-        }
     }
 
     /// The jobs of a workflow: each one's name and text.

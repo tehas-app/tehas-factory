@@ -131,8 +131,16 @@ fn parse_reads_the_arguments_in_order() {
         "k",
         "--arch",
         "aarch64",
+        "--front",
+        "f",
+        "--engine",
+        "e",
+        "--engine-wit",
+        "w",
     ]);
     assert_eq!(a.tag, "v1.2.3");
+    assert_eq!((a.front.as_str(), a.engine.as_str()), ("f", "e"));
+    assert_eq!(a.engine_wit, "w");
     assert_eq!(a.out_dir, "dist");
     assert_eq!(a.console, "c");
     assert_eq!(a.arch, "aarch64");
@@ -152,6 +160,7 @@ fn parse_names_the_first_bad_argument() {
     assert_eq!(e(&["--store"]).msg, "--store needs a path");
     assert_eq!(e(&["--arch"]).msg, "--arch needs x86_64 or aarch64");
     assert_eq!(e(&["--rukas-digest"]).msg, "--rukas-digest needs a digest");
+    assert_eq!(e(&["--engine-wit"]).msg, "--engine-wit needs a path");
     assert_eq!(e(&["--consolex", "y"]).msg, "unknown argument: --consolex");
     // The 1.x plugin runner's program is gone, and so is its option (#3312).
     assert_eq!(e(&["--plugin", "k"]).msg, "unknown argument: --plugin");
@@ -572,9 +581,13 @@ const NOT_INSTALLED: &[(&str, &str)] = &[
     ),
 ];
 
-/// Programs a release builds and carries as an asset of their own, outside
-/// the tarball, which install.sh does not install.
-const ASSETS: &[(&str, &str)] = &[("tehas-front", "the front of a machine with no factory")];
+/// Programs a release builds and packs, each under libexec/ by a flag of its
+/// own, which install.sh does not install.
+const PACKED_NOT_INSTALLED: &[(&str, &str, &str)] = &[(
+    "tehas-front",
+    "--front",
+    "the front of a machine with no factory, which a part takes from the tarball",
+)];
 
 /// The name of `[package]` in a manifest.
 fn package_name(manifest: &str) -> String {
@@ -623,7 +636,7 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
     }
 
     let mut installed = programs.clone();
-    for (name, why) in ASSETS {
+    for (name, _, why) in PACKED_NOT_INSTALLED {
         assert!(
             installed.remove(*name),
             "{name} ({why}) is no program of the workspace"
@@ -668,8 +681,9 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
         rest[..rest.find(to).unwrap_or_else(|| panic!("release.yml: {to}"))].to_string()
     };
     let mut packed = set(&["console"]);
-    // The adapter's component is no program: it is packed beside one.
-    let mut pack_flags = set(&["--console", "--component"]);
+    // The adapter's component and the plugin engine are no programs: each is
+    // packed beside one.
+    let mut pack_flags = set(&["--console", "--component", "--engine", "--engine-wit"]);
     for (flag, name) in PROGRAMS {
         packed.insert(name.to_string());
         pack_flags.insert(flag.to_string());
@@ -702,18 +716,16 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
         .filter(|w| w.starts_with("--"))
         .map(String::from)
         .collect();
-    assert_eq!(flags, pack_flags, "release.yml: pack-release.sh flags");
-    for (name, _) in ASSETS {
-        let asset = format!("{name}-$TAG-linux-x86_64");
+    for (name, flag, _) in PACKED_NOT_INSTALLED {
+        pack_flags.insert(flag.to_string());
+        let given = format!("{flag} \"$RUNNER_TEMP/programs/{name}\"");
+        assert!(release.contains(&given), "release.yml packs {given}");
         assert!(
-            between("the front, an asset", "- name: sign").contains(&asset),
-            "release.yml makes the asset {asset}"
-        );
-        assert!(
-            between("- name: sign", "- name: publish").contains(&asset),
-            "release.yml signs {asset}"
+            !release.contains(&format!("{name}-$TAG")),
+            "{name} is published alone"
         );
     }
+    assert_eq!(flags, pack_flags, "release.yml: pack-release.sh flags");
     // By feature too, so a program a feature adds is never left out of a release.
     for f in tehas_core::features::FEATURES {
         for p in f.programs {
@@ -999,4 +1011,739 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
         release.contains("--component \"$RUNNER_TEMP/component/dist/wasm/adapter.wasm\""),
         "the pack is given the component the step took out"
     );
+}
+
+// The front and the plugin engine: packed under libexec/, never installed.
+
+const ENGINE_WASM: &[u8] = b"\0asm the engine";
+const ENGINE_WIT: &[u8] = b"package acme:engine;\n";
+
+fn engine_pin_text(tag: &str, sha: &str, wit: &str) -> String {
+    format!("# the pin\ntag={tag}\ncommit={COMMIT}\nsha256={sha}\nwit_sha256={wit}\n")
+}
+
+impl Tree {
+    /// The tree with an engine pin that names the engine and WIT beside the
+    /// console, and a stub front.
+    fn with_engine() -> Tree {
+        let t = Tree::new();
+        fs::write(t.path("engine.wasm"), ENGINE_WASM).unwrap();
+        fs::write(t.path("engine.wasm.wit"), ENGINE_WIT).unwrap();
+        t.file(
+            "tree/api/engine/pin",
+            &engine_pin_text("v2.1.0-beta.2", &sha(ENGINE_WASM), &sha(ENGINE_WIT)),
+        );
+        program(&t.path("tehas-front"), X86, "the front");
+        t
+    }
+
+    /// A pack with the front, the engine and its WIT, and `more`.
+    fn pack_engine(&self, more: &[&str]) -> Result<Packed, Fail> {
+        let front = self.path("tehas-front").display().to_string();
+        let engine = self.path("engine.wasm").display().to_string();
+        let wit = self.path("engine.wasm.wit").display().to_string();
+        let mut v = vec![
+            "--front",
+            front.as_str(),
+            "--engine",
+            engine.as_str(),
+            "--engine-wit",
+            wit.as_str(),
+        ];
+        v.extend(more);
+        self.pack(&v)
+    }
+
+    /// `tar -tvzf`: each member's line.
+    fn verbose(&self, tarball: &str) -> String {
+        let out = Command::new("tar")
+            .args(["-tvzf", tarball])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+/// The mode column of the member `name` in a verbose listing.
+fn mode_of(verbose: &str, name: &str) -> String {
+    let line = verbose
+        .lines()
+        .find(|l| l.ends_with(&format!(" tehas-v9.9.9/{name}")))
+        .unwrap_or_else(|| panic!("{name} in\n{verbose}"));
+    line.split_whitespace().next().unwrap().to_string()
+}
+
+#[test]
+fn the_front_goes_to_libexec_front_executable() {
+    let t = Tree::with_engine();
+    let front = t.path("tehas-front").display().to_string();
+    let p = t.pack(&["--front", &front]).unwrap();
+    assert!(t
+        .unpacked(&p.tarball, "libexec/front/tehas-front")
+        .contains("the front"));
+    let verbose = t.verbose(&p.tarball);
+    assert_eq!(mode_of(&verbose, "libexec/front/tehas-front"), "-rwxr-xr-x");
+    assert!(!verbose.contains("libexec/engine"), "{verbose}");
+    // A front of the other machine is refused as any program is.
+    program(&t.path("arm"), ARM, "arm");
+    let arm = t.path("arm").display().to_string();
+    fs::remove_dir_all(t.path("out")).unwrap();
+    let (c, msg) = code(t.pack(&["--front", &arm]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(
+        msg.starts_with(&format!("not a x86_64 program: {arm}")),
+        "{msg}"
+    );
+}
+
+#[test]
+fn the_engine_and_its_wit_go_to_libexec_engine_as_the_pin_names_them() {
+    let t = Tree::with_engine();
+    let p = t.pack_engine(&[]).unwrap();
+    let verbose = t.verbose(&p.tarball);
+    for (name, bytes) in [
+        ("libexec/engine/engine.wasm", ENGINE_WASM),
+        ("libexec/engine/engine.wasm.wit", ENGINE_WIT),
+    ] {
+        assert_eq!(mode_of(&verbose, name), "-rw-r--r--");
+        let out = Command::new("tar")
+            .args(["-xzOf", &p.tarball, &format!("tehas-v9.9.9/{name}")])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, bytes, "{name}");
+    }
+    assert_eq!(mode_of(&verbose, "libexec/front/tehas-front"), "-rwxr-xr-x");
+}
+
+#[test]
+fn an_engine_or_wit_one_byte_off_the_pin_is_refused() {
+    for (file, what) in [
+        ("engine.wasm", "the engine"),
+        ("engine.wasm.wit", "the engine's WIT listing"),
+    ] {
+        let t = Tree::with_engine();
+        let mut bytes = fs::read(t.path(file)).unwrap();
+        bytes[0] ^= 1;
+        fs::write(t.path(file), &bytes).unwrap();
+        let (c, msg) = code(t.pack_engine(&[]));
+        assert_eq!(c, 1, "{msg}");
+        let pinned = if file == "engine.wasm" {
+            sha(ENGINE_WASM)
+        } else {
+            sha(ENGINE_WIT)
+        };
+        assert!(
+            msg.ends_with(&format!(
+                "{file}: sha256 {} is not {what} api/engine/pin pins, {pinned} of v2.1.0-beta.2",
+                sha(&bytes)
+            )),
+            "{msg}"
+        );
+        assert!(!t.path("out").exists());
+    }
+}
+
+#[test]
+fn a_tree_whose_engine_pin_is_missing_malformed_or_other_packs_no_engine() {
+    let t = Tree::with_engine();
+    let other = engine_pin_text("v2.1.0-beta.2", &"a".repeat(64), &sha(ENGINE_WIT));
+    t.file("tree/api/engine/pin", &other);
+    let (c, msg) = code(t.pack_engine(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(
+        msg.contains("is not the engine api/engine/pin pins"),
+        "{msg}"
+    );
+    t.file("tree/api/engine/pin", "tag=v2.1\n");
+    let (c, msg) = code(t.pack_engine(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(
+        msg.starts_with(&format!("{}/api/engine/pin: ", t.root())),
+        "{msg}"
+    );
+    fs::remove_file(t.path("tree/api/engine/pin")).unwrap();
+    let (c, msg) = code(t.pack_engine(&[]));
+    assert_eq!(
+        (c, msg),
+        (1, format!("api/engine/pin is missing from {}", t.root()))
+    );
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn the_engine_and_its_wit_come_together() {
+    let t = Tree::with_engine();
+    let engine = t.path("engine.wasm").display().to_string();
+    let wit = t.path("engine.wasm.wit").display().to_string();
+    let nowhere = t.path("nowhere").display().to_string();
+    for (more, want) in [
+        (
+            vec!["--engine", &engine],
+            "--engine needs --engine-wit".to_string(),
+        ),
+        (
+            vec!["--engine-wit", &wit],
+            "--engine-wit needs --engine".to_string(),
+        ),
+        (
+            vec!["--engine", &nowhere, "--engine-wit", &wit],
+            format!("no engine at: {nowhere}"),
+        ),
+        (
+            vec!["--engine", &engine, "--engine-wit", &nowhere],
+            format!("no engine WIT listing at: {nowhere}"),
+        ),
+        (
+            vec!["--front", &wit],
+            format!("not a program the pack can run: {wit}"),
+        ),
+    ] {
+        assert_eq!(code(t.pack(&more)), (64, want));
+    }
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn the_tarball_holds_only_files_and_directories_under_one_top() {
+    // What every updater and installer since 2.0 takes: no link of either
+    // kind, no member outside tehas-<tag>/ and none that climbs out.
+    let t = Tree::with_engine();
+    let p = t.pack_engine(&["--commit", COMMIT]).unwrap();
+    let verbose = t.verbose(&p.tarball);
+    assert!(verbose.lines().count() > 10, "{verbose}");
+    for line in verbose.lines() {
+        let kind = line.chars().next().unwrap();
+        let name = line.split_whitespace().nth(5).unwrap();
+        assert!(matches!(kind, '-' | 'd'), "{line}");
+        assert!(name.starts_with("tehas-v9.9.9/"), "{line}");
+        assert!(!name.split('/').any(|part| part == ".."), "{line}");
+    }
+    assert_eq!(t.unpacked(&p.tarball, "VERSION"), "v9.9.9\n");
+}
+
+// The release workflow: the engine it carries, what it packs and the one file
+// it signs.
+
+const ADAPTER_STEP: &str =
+    "      - name: the adapter's component, as the github plugin released it\n";
+const ENGINE_STEP: &str =
+    "      - name: the plugin engine, as the release the pin names carries it\n";
+const PACK_STEP: &str = "      - name: pack\n";
+const SIGN_STEP: &str = "      - name: sign, and check the signature with the key in the tree\n";
+
+fn release_yml() -> String {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(repo.join(".github/workflows/release.yml")).unwrap()
+}
+
+/// The text of the release's step `name`, a line of its own, to the next step.
+fn release_step(release: &str, name: &str) -> String {
+    let start = release
+        .find(name)
+        .unwrap_or_else(|| panic!("release.yml: {name}"));
+    let rest = &release[start + name.len()..];
+    rest[..rest.find("      - name: ").unwrap_or(rest.len())].to_string()
+}
+
+/// The steps of the release, each one's name line and text.
+fn release_steps(release: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = release;
+    while let Some(i) = rest.find("      - name: ") {
+        let line_end = rest[i..].find('\n').map_or(rest.len(), |e| i + e + 1);
+        let name = rest[i..line_end].to_string();
+        let step = release_step(release, &name);
+        rest = &rest[line_end..];
+        out.push((name, step));
+    }
+    out
+}
+
+#[test]
+fn the_release_carries_the_pinned_engine_and_checks_it_before_it_writes_it() {
+    let release = release_yml();
+    let step = release_step(&release, ENGINE_STEP);
+    let order: Vec<Option<usize>> = [ADAPTER_STEP, ENGINE_STEP, PACK_STEP, SIGN_STEP]
+        .iter()
+        .map(|s| release.find(s))
+        .collect();
+    assert!(
+        order.iter().all(Option::is_some) && order.windows(2).all(|w| w[0] < w[1]),
+        "the steps run adapter, engine, pack, sign: {order:?}"
+    );
+    let at = |what: &str| {
+        step.find(what)
+            .unwrap_or_else(|| panic!("the step has {what:?}:\n{step}"))
+    };
+    at("api/engine/pin");
+    at("wit_sha256");
+    // The public URLs of the pin's tag, and no token.
+    for ext in ["wasm", "wit"] {
+        at(&format!(
+            "\"https://github.com/tehas-app/tehas-factory/releases/download/$tag/tehas-engine-$sha.{ext}\""
+        ));
+    }
+    for word in ["secrets", "token", "TOKEN", "Authorization", "${{"] {
+        assert!(!step.contains(word), "the step names {word}:\n{step}");
+    }
+    // Both sums first, then the step writes its output, never into $DIST.
+    let checks: Vec<usize> = step.match_indices("sha256sum -c").map(|(i, _)| i).collect();
+    assert_eq!(checks.len(), 2, "{step}");
+    let out = at("\"$RUNNER_TEMP/engine/engine.wasm\"");
+    assert!(checks.iter().all(|&c| c < out), "{step}");
+    assert!(checks
+        .iter()
+        .all(|&c| c < at("$RUNNER_TEMP/engine/engine.wasm.wit")));
+    assert!(!step.contains("DIST"), "{step}");
+    // A release never carries from itself.
+    at("[ \"$tag\" != \"$TAG\" ] ||");
+}
+
+#[test]
+fn the_release_packs_the_front_and_the_carried_engine() {
+    let release = release_yml();
+    let step = release_step(&release, PACK_STEP);
+    for given in [
+        "--front \"$RUNNER_TEMP/programs/tehas-front\"",
+        "--engine \"$RUNNER_TEMP/engine/engine.wasm\"",
+        "--engine-wit \"$RUNNER_TEMP/engine/engine.wasm.wit\"",
+    ] {
+        assert!(step.contains(given), "the pack is given {given}:\n{step}");
+    }
+}
+
+#[test]
+fn the_release_publishes_the_tarball_its_sum_and_its_signature_alone() {
+    let release = release_yml();
+    // Each architecture's three files, and nothing else, in the header.
+    let (header, _) = release.split_once("\nname: release\n").unwrap();
+    for f in [
+        "tehas-vX.Y.Z-linux-<arch>.tar.gz ",
+        "tehas-vX.Y.Z-linux-<arch>.tar.gz.sha256 ",
+        "tehas-vX.Y.Z-linux-<arch>.tar.gz.minisig ",
+    ] {
+        assert!(header.contains(f), "the header names {f}:\n{header}");
+    }
+    assert!(!header.contains("install.minisig"), "{header}");
+    // $DIST is pack-release's out dir, the sign step's and the upload's; no
+    // other step names it, and none writes into it by hand.
+    for (name, step) in release_steps(&release) {
+        if step.contains("$DIST") {
+            assert!(
+                [PACK_STEP, SIGN_STEP].contains(&name.as_str())
+                    || name.contains("publish the release")
+                    || name.contains("the runner builds"),
+                "{name} names $DIST:\n{step}"
+            );
+        }
+    }
+    // A path into $DIST is the sign step's alone: the files it checks and
+    // the tarball it signs.
+    for (name, step) in release_steps(&release) {
+        for (i, _) in step.match_indices("$DIST/") {
+            let path = step[i..].split('"').next().unwrap();
+            assert!(
+                name == SIGN_STEP && ["$DIST/$f", "$DIST/$tarball"].contains(&path),
+                "{name} names {path}"
+            );
+        }
+    }
+    // The sign step checks the set before it signs, and signs the tarball alone.
+    let sign = release_step(&release, SIGN_STEP);
+    let check = sign.find("nothing was published").expect("the set check");
+    let signs: Vec<usize> = sign.match_indices("minisign -S").map(|(i, _)| i).collect();
+    assert_eq!(signs.len(), 1, "{sign}");
+    assert!(check < signs[0], "{sign}");
+    assert!(!sign.contains("|| continue"), "{sign}");
+    let signed = sign[signs[0]..].lines().next().unwrap();
+    assert!(signed.contains("-m \"$DIST/$tarball\" "), "{signed}");
+}
+
+// The engine step's and the sign step's own scripts, as the runner runs them,
+// against a scratch tree with curl and minisign stubbed: test/ has no room
+// under its ceiling for these cases.
+struct Carry {
+    dir: TestDir,
+    sha: String,
+    wit: String,
+}
+
+const PIN_TAG: &str = "v2.1.0-beta.2";
+const MAKING: &str = "v2.1.0-beta.3";
+
+impl Carry {
+    /// The steps and a pin of the bytes served; curl copies what the URL
+    /// names from `served`, or fails as curl -f does when CURL_FAIL is set.
+    fn new() -> Carry {
+        let dir = TestDir::new("xtask-engine");
+        let release = release_yml();
+        for (file, name) in [("step.sh", ENGINE_STEP), ("sign.sh", SIGN_STEP)] {
+            let script: String = release_step(&release, name)
+                .lines()
+                .skip_while(|l| *l != "        run: |")
+                .skip(1)
+                .map(|l| format!("{}\n", l.get(10..).unwrap_or("")))
+                .collect();
+            fs::write(dir.join(file), script).unwrap();
+        }
+        for d in [
+            "tree/api/engine",
+            "tree/host/release",
+            "served",
+            "bin",
+            "rt",
+        ] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let c = Carry {
+            sha: sha(ENGINE_WASM),
+            wit: sha(ENGINE_WIT),
+            dir,
+        };
+        c.serve(ENGINE_WASM, ENGINE_WIT);
+        let calls = c.dir.join("calls").display().to_string();
+        let stub = |name: &str, body: String| {
+            let p = c.dir.join("bin").join(name);
+            fs::write(&p, format!("#!/usr/bin/env bash\n{body}")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub(
+            "minisign",
+            format!("cat >/dev/null\necho \"minisign $*\" >>'{calls}'\n"),
+        );
+        stub(
+            "curl",
+            format!(
+                "echo \"$*\" >>'{calls}'\n[ -z \"${{CURL_FAIL:-}}\" ] || exit 22\n\
+                 while [ \"$#\" -gt 0 ]; do case $1 in -o) out=$2; shift ;; https://*) url=$1 ;; esac; shift; done\n\
+                 cp '{served}'/\"${{url##*/}}\" \"$out\"\n",
+                served = c.dir.join("served").display(),
+            ),
+        );
+        c.pin(PIN_TAG, &c.sha.clone(), &c.wit.clone());
+        c
+    }
+
+    fn serve(&self, wasm: &[u8], wit: &[u8]) {
+        let name = format!("tehas-engine-{}", self.sha);
+        fs::write(self.dir.join(format!("served/{name}.wasm")), wasm).unwrap();
+        fs::write(self.dir.join(format!("served/{name}.wit")), wit).unwrap();
+    }
+
+    fn pin(&self, tag: &str, sha: &str, wit: &str) {
+        fs::write(
+            self.dir.join("tree/api/engine/pin"),
+            engine_pin_text(tag, sha, wit),
+        )
+        .unwrap();
+    }
+
+    /// The step's exit status and what it said, as release MAKING runs it.
+    fn run(&self, script: &str, curl_fail: bool) -> (i32, String) {
+        let _ = fs::remove_file(self.dir.join("calls"));
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let mut cmd = Command::new("bash");
+        cmd.args(["-eo", "pipefail", script])
+            .current_dir(self.dir.join("tree"))
+            .env("PATH", path)
+            .env("TAG", MAKING)
+            .env("RUNNER_TEMP", self.dir.join("rt"))
+            .env("DIST", self.dir.join("dist"))
+            .env("MINISIGN_SECRET_KEY", "a key")
+            .env_remove("MINISIGN_PASSWORD")
+            .env_remove("CURL_FAIL");
+        if curl_fail {
+            cmd.env("CURL_FAIL", "1");
+        }
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.code().unwrap_or(-1), said)
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.dir.join("calls")).unwrap_or_default()
+    }
+
+    fn names(&self, d: &str) -> BTreeSet<String> {
+        fs::read_dir(self.dir.join(d))
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The step's output: what it left in $RUNNER_TEMP/engine.
+    fn carried(&self) -> BTreeSet<String> {
+        self.names("rt/engine")
+    }
+}
+
+#[test]
+fn a_good_pin_carries_the_engine_and_its_wit_under_their_fixed_names() {
+    let c = Carry::new();
+    let (code, said) = c.run("../step.sh", false);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(c.carried(), set(&["engine.wasm", "engine.wasm.wit"]));
+    for (f, bytes) in [
+        ("engine.wasm", ENGINE_WASM),
+        ("engine.wasm.wit", ENGINE_WIT),
+    ] {
+        let p = c.dir.join("rt/engine").join(f);
+        assert_eq!(fs::read(&p).unwrap(), bytes, "{f}");
+        let mode = fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "{f}");
+    }
+    assert!(!c.dir.join("dist").exists(), "the step wrote $DIST");
+    let calls = c.calls();
+    for ext in ["wasm", "wit"] {
+        assert!(
+            calls.contains(&format!(
+                "https://github.com/tehas-app/tehas-factory/releases/download/{PIN_TAG}/tehas-engine-{}.{ext}",
+                c.sha
+            )),
+            "{calls}"
+        );
+    }
+    assert!(!calls.contains("Authorization"), "{calls}");
+}
+
+#[test]
+fn a_download_that_fails_carries_nothing() {
+    let c = Carry::new();
+    let (code, said) = c.run("../step.sh", true);
+    assert_ne!(code, 0, "{said}");
+    assert!(c.carried().is_empty(), "{:?}", c.carried());
+}
+
+#[test]
+fn an_engine_or_wit_one_byte_off_is_not_carried() {
+    for (wasm, wit) in [
+        (b"\0asm the enginf".as_slice(), ENGINE_WIT),
+        (ENGINE_WASM, b"package acme:engine;\r".as_slice()),
+    ] {
+        let c = Carry::new();
+        c.serve(wasm, wit);
+        let (code, said) = c.run("../step.sh", false);
+        assert_ne!(code, 0, "{said}");
+        assert!(said.contains("FAILED"), "{said}");
+        assert!(c.carried().is_empty(), "{:?}", c.carried());
+    }
+}
+
+#[test]
+fn a_malformed_pin_or_one_that_names_the_release_itself_downloads_nothing() {
+    let c = Carry::new();
+    let (sha, wit) = (c.sha.clone(), c.wit.clone());
+    let shape = "names no release tag and engine sums; nothing was published";
+    let bad: [(&str, &str, &str, &str); 5] = [
+        ("v2.1", &sha, &wit, shape),
+        (PIN_TAG, &sha[1..], &wit, shape),
+        (PIN_TAG, &sha, "", shape),
+        (PIN_TAG, &sha.to_uppercase(), &wit, shape),
+        (
+            MAKING,
+            &sha,
+            &wit,
+            "names v2.1.0-beta.3, the release being made, which cannot carry from itself; nothing was published",
+        ),
+    ];
+    for (tag, s, w, msg) in bad {
+        c.pin(tag, s, w);
+        let (code, said) = c.run("../step.sh", false);
+        assert_eq!(code, 1, "{tag} {s} {w}: {said}");
+        assert!(said.contains(msg), "{said}");
+        assert_eq!(c.calls(), "", "{tag}");
+        assert!(c.carried().is_empty());
+    }
+}
+
+/// $DIST as pack-release leaves it, and `more` beside.
+fn packed_dist(c: &Carry, more: &[&str]) -> String {
+    let tarball = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
+    let dist = c.dir.join("dist");
+    let _ = fs::remove_dir_all(&dist);
+    fs::create_dir_all(&dist).unwrap();
+    for f in [tarball.clone(), format!("{tarball}.sha256")]
+        .iter()
+        .map(String::as_str)
+        .chain(more.iter().copied())
+    {
+        fs::write(dist.join(f), "x\n").unwrap();
+    }
+    dist.join(&tarball).display().to_string()
+}
+
+#[test]
+fn the_sign_step_signs_the_tarball_alone_and_stops_at_any_other_file() {
+    let c = Carry::new();
+    let tarball = packed_dist(&c, &[]);
+    let (code, said) = c.run("../sign.sh", false);
+    assert_eq!(code, 0, "{said}");
+    let calls = c.calls();
+    assert_eq!(calls.matches("minisign -S ").count(), 1, "{calls}");
+    assert!(calls.contains(&format!("-m {tarball} ")), "{calls}");
+    assert!(
+        calls.contains(&format!(
+            "-t tehas {MAKING} tehas-{MAKING}-linux-x86_64.tar.gz"
+        )),
+        "{calls}"
+    );
+    assert_eq!(calls.matches("minisign -V ").count(), 1, "{calls}");
+    for other in [
+        "install",
+        "tehas-front-v2.1.0-beta.3-linux-x86_64",
+        "plugins-default",
+        "engine.wasm",
+    ] {
+        packed_dist(&c, &[other]);
+        let (code, said) = c.run("../sign.sh", false);
+        assert_eq!(code, 1, "{other}: {said}");
+        assert!(said.contains(other), "{said}");
+        assert!(said.contains("nothing was published"), "{said}");
+        assert_eq!(c.calls(), "", "{other}");
+    }
+    packed_dist(&c, &[]);
+    fs::remove_file(
+        c.dir
+            .join(format!("dist/tehas-{MAKING}-linux-x86_64.tar.gz.sha256")),
+    )
+    .unwrap();
+    let (code, said) = c.run("../sign.sh", false);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("nothing was published"), "{said}");
+    assert_eq!(c.calls(), "");
+}
+
+#[test]
+fn the_signature_says_the_tag_and_the_asset_it_signs() {
+    let step = release_step(&release_yml(), SIGN_STEP);
+    let call = step
+        .lines()
+        .find(|l| l.contains("minisign -S "))
+        .unwrap_or_else(|| panic!("the sign step has no minisign -S:\n{step}"));
+    assert!(
+        call.contains(r#"-t "tehas $TAG $tarball""#),
+        "a reader of the release, in another repository, checks the trusted \
+         comment of the signature before it trusts what the release carries, \
+         so the minisign -S call must carry -t \"tehas $TAG $tarball\":\n{call}"
+    );
+    assert!(
+        step.contains("tarball=tehas-$TAG-linux-x86_64.tar.gz"),
+        "a reader of the release, in another repository, checks the trusted \
+         comment of the signature before it trusts what the release carries, \
+         so $tarball must be assigned the name of the asset the release \
+         publishes, tehas-$TAG-linux-x86_64.tar.gz:\n{step}"
+    );
+}
+
+// The engine pin, as the pack reads it.
+
+/// What `wasm-tools component wit` printed for the engine the build made:
+/// the WIT listing the pin's wit_sha256 names.
+const BUILT: &str = include_str!("../../tests/fixtures/engine/engine.wit");
+
+/// The engine the operator trusts, by its component's sha256, and the
+/// release of tehas that carries it.
+const PIN_TEXT: &str = include_str!("../../../../api/engine/pin");
+
+#[test]
+fn the_pin_names_a_tag_a_commit_and_two_sha256s() {
+    let p = engine_pin(PIN_TEXT).unwrap();
+    assert!(tehas_core::version::is_tag(p.tag), "{}", p.tag);
+}
+
+#[test]
+fn the_engine_check_is_tested_on_the_pinned_engines_wit() {
+    let p = engine_pin(PIN_TEXT).unwrap();
+    let sum: String = Sha256::digest(BUILT.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(sum, p.wit_sha256);
+}
+
+#[test]
+fn a_pin_out_of_form_is_refused() {
+    let good = "# a comment\n\ntag=v2.1.0-beta.2\ncommit=".to_string()
+        + &"a".repeat(40)
+        + "\nsha256="
+        + &"b".repeat(64)
+        + "\nwit_sha256="
+        + &"c".repeat(64)
+        + "\n";
+    assert!(engine_pin(&good).is_ok());
+    for tag in [
+        "v2.1.0",
+        "v2.1.0-alpha.1",
+        "v2.1.0-rc.1",
+        "v10.20.30-beta.12",
+    ] {
+        assert!(
+            engine_pin(&good.replace("v2.1.0-beta.2", tag)).is_ok(),
+            "{tag}"
+        );
+    }
+    let line = |key: &str| {
+        good.lines()
+            .find(|l| l.starts_with(&format!("{key}=")))
+            .unwrap()
+            .to_string()
+    };
+    let cases = [
+        ("a missing key", good.replace(&(line("sha256") + "\n"), "")),
+        (
+            "a missing last key",
+            good.replace(&(line("wit_sha256") + "\n"), ""),
+        ),
+        ("a repeated key", good.clone() + &line("wit_sha256") + "\n"),
+        (
+            "keys out of order",
+            good.replace(&line("tag"), "@")
+                .replace(&line("commit"), &line("tag"))
+                .replace('@', &line("commit")),
+        ),
+        ("an unknown key", good.replace("commit=", "head=")),
+        (
+            "upper case hex",
+            good.replace(&"b".repeat(64), &"B".repeat(64)),
+        ),
+        (
+            "a short hash",
+            good.replace(&"a".repeat(40), &"a".repeat(39)),
+        ),
+        ("a malformed tag", good.replace("2.1.0-beta", "2.1-beta")),
+        ("a tag without its v", good.replace("tag=v", "tag=")),
+        ("a malformed prerelease", good.replace("beta.2", "beta.")),
+        ("an unknown stage", good.replace("beta.2", "gamma.2")),
+        ("a rebuild suffix", good.replace("beta.2", "beta.2-1")),
+        (
+            "the tag the engine was built for",
+            good.replace("v2.1.0-beta.2", "engine-componentize-js-0.23.0"),
+        ),
+        (
+            "trailing spaces",
+            good.replace(&line("tag"), &(line("tag") + "  ")),
+        ),
+        ("a key with spaces", good.replace("commit=", "commit =")),
+        (
+            "a line that is no key",
+            good.replace("# a comment", "a comment"),
+        ),
+        ("a blank line of spaces", good.replace("\n\n", "\n \n")),
+        ("CRLF endings", good.replace("\n", "\r\n")),
+        (
+            "a lone CR at the end of a comment line",
+            good.replace("# a comment", "# a comment\r"),
+        ),
+    ];
+    for (case, text) in cases {
+        assert_ne!(text, good, "{case} does not change the pin");
+        assert!(engine_pin(&text).is_err(), "{case} passed");
+    }
 }
