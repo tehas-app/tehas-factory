@@ -201,6 +201,15 @@ pub enum Kind {
     /// POST on the origin `api` to [`GRAPHQL`], as the GitHub adapter
     /// asks it, and answers zeroed memory.
     Graphql(&'static str),
+    /// The rest kind: every method of a handle that answers asks the
+    /// host's `http` one request on the origin `api` of the method and
+    /// path template named here, with these args, and answers zeroed
+    /// memory.
+    Rest {
+        method: &'static str,
+        path: &'static str,
+        args: &'static [(&'static str, &'static str)],
+    },
     /// The board left to the host: `[static]board.open` answers
     /// `refused(unsupported)`, and `[method]tickets.ticket` answers ticket
     /// #7 whatever was asked, its link [`LEFT_LINK`] and the rest zeroed.
@@ -469,6 +478,48 @@ fn persisted_args(params: usize, path: &str, len: usize) -> String {
     args.join(" ")
 }
 
+/// Where the rest kind's list of args sits: each a key and a value, four
+/// words, pointing into its texts at [`ASKED_AT`].
+const ARGS_AT: i32 = ASKED_AT + 512;
+
+/// The rest kind's request: the stores that lay its args out at
+/// [`ARGS_AT`], and its flat arguments, the origin `api`, `method` and
+/// `path` and the args, its query and headers empty and no body, the
+/// answer's place in `$a`, last.
+fn rest_args(params: usize, method: &str, path: &str, pairs: &[(&str, &str)]) -> (String, String) {
+    assert_eq!(
+        params, 16,
+        "the outbound lowers flat, as these laws write it"
+    );
+    let len = |s: &str| i32::try_from(s.len()).expect("a short text");
+    let mut at = ASKED_AT;
+    let mut args = Vec::new();
+    for text in ["api", method, path] {
+        args.push(format!("(i32.const {at}) (i32.const {})", len(text)));
+        at += len(text);
+    }
+    let mut stores = String::new();
+    let mut slot = ARGS_AT;
+    for (k, v) in pairs {
+        for text in [k, v] {
+            writeln!(
+                stores,
+                "\x20 (i32.store (i32.const {slot}) (i32.const {at}))\n\
+                 \x20 (i32.store (i32.const {}) (i32.const {}))",
+                slot + 4,
+                len(text)
+            )
+            .unwrap();
+            slot += 8;
+            at += len(text);
+        }
+    }
+    args.push(format!("(i32.const {ARGS_AT}) (i32.const {})", pairs.len()));
+    args.extend((0..7).map(|_| "(i32.const 0)".to_string()));
+    args.push("(local.get $a)".to_string());
+    (stores, args.join(" "))
+}
+
 /// The core module of the fixture: one export per function the site
 /// interface holds, its types the world's own, and a bump allocator for
 /// the answers. `realms` and the site's plain answers are zeroed memory,
@@ -493,7 +544,12 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
     // The asking kind calls the host's `http` once before it runs on.
     let http = matches!(
         kind,
-        Kind::Ask | Kind::Sink | Kind::Pages | Kind::Persisted(_) | Kind::Graphql(_)
+        Kind::Ask
+            | Kind::Sink
+            | Kind::Pages
+            | Kind::Persisted(_)
+            | Kind::Graphql(_)
+            | Kind::Rest { .. }
     )
     .then(|| http_request(resolve, &sizes))
     .map(|(name, params, anssize)| {
@@ -507,6 +563,10 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         let asked = match kind {
             Kind::Persisted(op) => wat_quote(&format!("apiPOST{PERSISTED}{}", persisted_body(op))),
             Kind::Graphql(op) => wat_quote(&format!("apiPOST{GRAPHQL}{}", persisted_body(op))),
+            Kind::Rest { method, path, args } => {
+                let args: String = args.iter().map(|(k, v)| format!("{k}{v}")).collect();
+                wat_quote(&format!("api{method}{path}{args}"))
+            }
             _ => {
                 let (origin, method, path) = ASKED;
                 format!("\"{origin}{method}{path}\"")
@@ -769,6 +829,31 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             )
             .unwrap();
             continue;
+        }
+        if let (Kind::Rest { method, path, args }, Some(answer)) = (kind, &f.result) {
+            if f.name.starts_with("[method]") {
+                // The rest export: it asks the host's `http` the one
+                // request, then answers zeroed memory.
+                let Some((http_params, anssize)) = &http else {
+                    unreachable!("the rest kind asks")
+                };
+                let size = sizes.size(answer).size_wasm32();
+                let (stores, args) = rest_args(*http_params, method, path, args);
+                writeln!(
+                    funcs,
+                    "(func (export \"{site_name}#{}\") (param {params}) (result i32)\n\
+                     \x20 (local $a i32) (local $r i32)\n\
+                     {stores}\
+                     \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+                     \x20 (call $http {args})\n\
+                     \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                     \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                     \x20 (local.get $r))",
+                    f.name,
+                )
+                .unwrap();
+                continue;
+            }
         }
         if f.name == "[method]blueprints.fetch" && matches!(kind, Kind::Sink) {
             // The sink's request: it asks the host's `http` one request of
