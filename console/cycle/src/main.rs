@@ -1318,7 +1318,7 @@ mod tests {
         // directory; never under the gh stub. The adapter is on by
         // default; a checkout installs no program for it, and so takes
         // the direct path, as does an install whose units give it none,
-        // as in this release.
+        // one without the plugin part.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -1378,7 +1378,7 @@ mod tests {
         preflight(&lookup(&[]), &temp("bare")).expect("by default, no program, the direct path");
         preflight(&lookup(&[NAMED]), &temp("bare")).expect("no program, the direct path");
         // Installed, and the host's own units give no socket directory:
-        // direct, as every install is in this release.
+        // direct, as an install without the plugin part is.
         preflight(&lookup(&[]), &home).expect("installed, unset, the direct path");
         preflight(&lookup(&[NAMED]), &home).expect("installed, unset, the direct path");
         assert!(super::OPERATOR.lock().unwrap().is_none());
