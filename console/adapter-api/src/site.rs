@@ -29,7 +29,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -119,8 +119,34 @@ impl SiteView {
         method: &str,
         args: Vec<(String, Wire)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
+        // The lender's slow work goes first, as the links do: a resolver
+        // that keeps a call waiting holds no other call, and ages no
+        // connection, from behind the connection's lock.
+        let resolved = self.stamp_resolved();
         let mut link = self.link();
-        self.over(&mut link, port, method, args, None)
+        self.over(&mut link, port, method, args, None, resolved)
+    }
+
+    /// The lender's addresses for one call, asked before the call takes
+    /// the connection's lock, with the time the call's deadline leaves.
+    fn stamp_resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
+        match &self.inner.keys {
+            Some(keys) => keys.resolved(self.stamp_wait()),
+            None => Vec::new(),
+        }
+    }
+
+    /// The time left before this view's deadline, None where it names
+    /// none; zero once the time has passed.
+    fn stamp_wait(&self) -> Option<Duration> {
+        self.until.map(|at| {
+            let left = at.secs() - {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(i64::MAX, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+            };
+            u64::try_from(left).map(Duration::from_secs).unwrap_or_default()
+        })
     }
 
     /// The links entry of a call on `port`: a board call's alone, read
@@ -156,6 +182,9 @@ impl SiteView {
     /// unreachable, and the call was never sent. `max_bytes` is the
     /// stream limit of a streaming method, held by the caller as well as
     /// asked of the host.
+    /// `resolved` is the lender's answer for this call, asked by the
+    /// caller before it took the lock: `over` never asks the lender, so
+    /// no slow answer holds the connection.
     fn over(
         &self,
         link: &mut Link,
@@ -163,6 +192,7 @@ impl SiteView {
         method: &str,
         args: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
+        resolved: Vec<(String, Vec<IpAddr>)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         self.ready(link)?;
         let Some(conn) = link.conn.as_mut() else {
@@ -193,7 +223,7 @@ impl SiteView {
             let levels = bound.into_iter().map(|(k, v)| (k, Wire::Text(v)));
             args.push(("permissions".to_string(), Wire::Map(levels.collect())));
         }
-        let mut resolved = keys.map(|k| k.resolved()).unwrap_or_default();
+        let mut resolved = resolved;
         resolved.retain(|(_, addresses)| !addresses.is_empty());
         if !resolved.is_empty() {
             let names = resolved.into_iter().map(|(name, addresses)| {
@@ -272,6 +302,7 @@ impl SiteView {
         by: &Wire,
         caller: p::Caller,
         links: Option<Wire>,
+        resolved: Vec<(String, Vec<IpAddr>)>,
     ) -> p::Got<Opened> {
         let mut args = vec![
             ("by".to_string(), by.clone()),
@@ -282,7 +313,7 @@ impl SiteView {
         ];
         args.extend(links.map(|l| ("links".to_string(), l)));
         args.extend(self.bot_item().map(|b| ("bot".to_string(), b)));
-        match self.over(link, port, "open", args, None)? {
+        match self.over(link, port, "open", args, None, resolved)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
                 number: n as u64,
@@ -448,8 +479,11 @@ pub trait Lender: Send + Sync {
         None
     }
     /// The addresses core resolved, by name, carried with every call;
-    /// none carries none.
-    fn resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
+    /// none carries none. `within` is the time left before the call's
+    /// deadline: a lender that spends time getting an answer waits no
+    /// longer than that, and answers with nothing past it. None names no
+    /// deadline of the call, and the lender's own wait bounds it.
+    fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
         Vec::new()
     }
 }
@@ -626,9 +660,11 @@ impl AdapterSite {
         }
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let links = self.view.links_for(port)?;
+        let resolved = self.view.stamp_resolved();
         let opened = {
             let mut link = self.view.link();
-            self.view.open_on(&mut link, port, &by, caller, links)?
+            self.view
+                .open_on(&mut link, port, &by, caller, links, resolved)?
         };
         Ok(Box::new(Remote {
             view: self.view.clone(),
@@ -776,8 +812,13 @@ impl Remote {
         max_bytes: Option<u64>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         let links = self.view.links_for(self.port)?;
+        let resolved = self.view.stamp_resolved();
         let mut link = self.view.link();
-        let on = if held { self.confirm(&mut link)? } else { None };
+        let on = if held {
+            self.confirm(&mut link, &resolved)?
+        } else {
+            None
+        };
         self.view.ready(&mut link)?;
         if on.is_some_and(|on| on != link.generation) {
             // The connection the id was confirmed on broke after its
@@ -796,6 +837,7 @@ impl Remote {
                     &self.by,
                     self.caller,
                     links.clone(),
+                    resolved.clone(),
                 )?;
             }
             handle.number
@@ -803,7 +845,7 @@ impl Remote {
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
         entries.extend(links.map(|l| ("links".to_string(), l)));
         self.view
-            .over(&mut link, self.port, method, entries, max_bytes)
+            .over(&mut link, self.port, method, entries, max_bytes, resolved)
     }
 
     /// The pin before a write or a push remote, as the shim and the native
@@ -814,7 +856,7 @@ impl Remote {
     /// asks again. The connection it was found on is the answer, None
     /// where nothing is on record. A record that could not be read
     /// refuses before anything is asked or sent.
-    fn confirm(&self, link: &mut Link) -> p::Got<Option<u64>> {
+    fn confirm(&self, link: &mut Link, resolved: &[(String, Vec<IpAddr>)]) -> p::Got<Option<u64>> {
         let id = match &self.view.inner.pin {
             Ok(None) => return Ok(None),
             Ok(Some(id)) => id,
@@ -833,7 +875,7 @@ impl Remote {
             _ => {
                 let ask = self
                     .view
-                    .open_on(link, Port::CodeHost, &self.by, self.caller, None)?;
+                    .open_on(link, Port::CodeHost, &self.by, self.caller, None, resolved.to_vec())?;
                 let number = ask.number;
                 confirmed.ask = Some(ask);
                 number
@@ -846,7 +888,7 @@ impl Remote {
         ];
         let (item, _) = self
             .view
-            .over(link, Port::CodeHost, "facts", entries, None)?;
+            .over(link, Port::CodeHost, "facts", entries, None, resolved.to_vec())?;
         let facts: p::Got<p::Facts> =
             decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
         crate::pin_holds(id, &facts?)?;
@@ -941,8 +983,9 @@ impl Remote {
     ) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         {
+            let resolved = self.view.stamp_resolved();
             let mut link = self.view.link();
-            self.confirm(&mut link)?;
+            self.confirm(&mut link, &resolved)?;
         }
         let mut held = Vec::new();
         for sum in sums {

@@ -419,6 +419,20 @@ fn ip(v: &str) -> IpAddr {
     v.parse().expect("an address")
 }
 
+/// The lender of `socket` over a given name and resolver, made through
+/// the settings seam of [`Stamped::of`]: the laws inject their resolver
+/// where the system's would stand.
+fn stamped(
+    socket: Socket,
+    host: &str,
+    resolve: impl Fn(&str) -> Vec<IpAddr> + Send + Sync + 'static,
+) -> Stamped {
+    let url = format!("https://{host}");
+    let lookup = move |name: &str| (name == "TEHAS_ADAPTER_UPSTREAM").then(|| url.clone());
+    Stamped::of(socket, &lookup, Some(Arc::new(resolve)))
+        .unwrap_or_else(|| panic!("{host}: a name that reads"))
+}
+
 #[test]
 fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next_call() {
     let rig = Rig::start();
@@ -1137,7 +1151,7 @@ fn a_resolver_that_answers_nothing_holds_the_call_and_sends_nothing() {
         unavailable: true,
         ..Turn::default()
     });
-    let keys = Arc::new(Stamped::upstream(Socket::Cycle, "up.example", |_| {
+    let keys = Arc::new(stamped(Socket::Cycle, "up.example", |_| {
         Vec::new()
     }));
     let site = AdapterSite::connect_lending(&rig.sock.0, Socket::Cycle, Ok(None), keys)
@@ -1179,7 +1193,7 @@ fn a_stamped_call_leaves_through_the_upstream_client() {
         real: true,
         ..Turn::default()
     });
-    let keys = Arc::new(Stamped::upstream(Socket::Cycle, "upstream.test", |_| {
+    let keys = Arc::new(stamped(Socket::Cycle, "upstream.test", |_| {
         vec![IpAddr::from([127, 0, 0, 1])]
     }));
     let site = AdapterSite::connect_lending(&rig.sock.0, Socket::Cycle, Ok(None), keys)

@@ -64,9 +64,11 @@ const MAX_HANDLES: usize = 32;
 const BOUND_ENTRIES: usize = 16;
 
 /// The most names a call's addresses are given for, and the most
-/// addresses of one name.
+/// addresses of one name. The stamp's own resolver step caps its answer
+/// to the same number, so an answer is capped and never refused as
+/// unreadable.
 const RESOLVED_NAMES: usize = 8;
-const NAME_ADDRESSES: usize = 16;
+pub(crate) const NAME_ADDRESSES: usize = 16;
 
 /// The factory's own account id a call carries (`bot`): a number, 0 being
 /// none, as the in tree bot drops it. Any other item is `Refused(Invalid)`.
