@@ -620,9 +620,46 @@ fn comments_refused(why: &str) -> String {
 }
 
 /// A comment on the issue, bounded. Its failure is said, never a stop.
-fn comment(issue: u64, wait: u64, body: &str) {
+fn comment(f: &Files, body: &str) {
+    say(f, body, Path::new("gh"));
+}
+
+/// [`comment`] with the gh of the built-in path named. Where the operator's
+/// adapter serves the ports it is a note through the tickets port instead.
+fn say(f: &Files, body: &str, gh: &Path) {
+    let issue = f.issue;
+    let done = if f.served {
+        noted(f, body)
+    } else {
+        gh_comment(f, body, gh)
+    };
+    if !done {
+        eprintln!("tehas work: the comment on #{issue} failed");
+    }
+}
+
+/// The note on the issue through the tickets port's write handle.
+fn noted(f: &Files, body: &str) -> bool {
+    let Some(key) = std::num::NonZeroU64::new(f.issue) else {
+        return false;
+    };
+    let note = tehas_ports::Write::TicketNote {
+        ticket: tehas_ports::TicketKey::Number(key),
+        body: tehas_ports::Body::Text(body.to_string()),
+        markers: Vec::new(),
+    };
+    let wait = Duration::from_secs(f.text_wait);
+    (f.handles)(f.home, &env("TEHAS_REPO"), wait, tehas_core::call::GRACE)
+        .and_then(|mut h| h.writes.send(&note, &tehas_ports::NoBlobs))
+        .is_ok()
+}
+
+fn gh_comment(f: &Files, body: &str, gh: &Path) -> bool {
+    let issue = f.issue;
     let done = Command::new("timeout")
-        .args(["-k", "10", &wait.to_string(), "gh", "issue", "comment"])
+        .args(["-k", "10", &f.text_wait.to_string()])
+        .arg(gh)
+        .args(["issue", "comment"])
         .args([
             &issue.to_string(),
             "--repo",
@@ -634,9 +671,7 @@ fn comment(issue: u64, wait: u64, body: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    if !done.is_ok_and(|s| s.success()) {
-        eprintln!("tehas work: the comment on #{issue} failed");
-    }
+    done.is_ok_and(|s| s.success())
 }
 
 /// Whether an allowed account approved the text the start works on: yes,
@@ -687,6 +722,8 @@ struct Files<'a> {
     ids: &'a std::collections::BTreeMap<String, u64>,
     /// The handles the issue is read through when no answer was kept.
     handles: crate::apply::HandlesOf,
+    /// The operator's adapter serves the ports: its comments are notes.
+    served: bool,
 }
 
 /// The issue's images and filed files, fetched before the workspace: a start that
@@ -724,7 +761,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
         let _ = fs::remove_dir_all(f.dir);
         eprintln!("tehas work: {why}, not starting a cycle");
         note_refusal(f.home, n, &why);
-        comment(n, f.text_wait, &refused_comment(&why));
+        comment(f, &refused_comment(&why));
         return Err(i32::from(NOT_STARTED));
     }
     let kept_new = f.kept.with_extension("json.new");
@@ -739,7 +776,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
     keep_beside(f);
     let said = gives::said(f.home, f.dir, "cycle", &gives::reads_images());
     if !said.is_empty() {
-        comment(n, f.text_wait, &said);
+        comment(f, &said);
     }
     Ok(mounted(f))
 }
@@ -782,7 +819,7 @@ fn comments_alone(f: &Files) -> Result<Vec<String>, i32> {
     if let Err(why) = gives::comments_only(f.home, n, f.dir, f.record) {
         let _ = fs::remove_dir_all(f.dir);
         eprintln!("tehas work: {why}, not starting a cycle");
-        comment(n, f.text_wait, &comments_refused(&why));
+        comment(f, &comments_refused(&why));
         return Err(i32::from(NOT_STARTED));
     }
     keep_beside(f);
@@ -1034,6 +1071,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             text_wait,
             ids: &ids,
             handles: g.handles,
+            served: g.served,
         };
         image_opts = match comments_alone(&f) {
             Ok(o) => o,
@@ -1051,6 +1089,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             text_wait,
             ids: &ids,
             handles: g.handles,
+            served: g.served,
         };
         image_opts = match fetch(&f, &answer, &g.console) {
             Ok(o) => o,
@@ -1462,6 +1501,86 @@ mod tests {
         assert!(fs::read_to_string(dir.join("res.2/err"))
             .unwrap_or_default()
             .contains("the cycle ended"));
+    }
+
+    thread_local! {
+        /// The fake world a case's handles are made on.
+        static WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The handles of the case's world, as the wiring makes them.
+    fn world_handles(
+        _: &Path,
+        _: &str,
+        _: Duration,
+        _: Duration,
+    ) -> tehas_ports::Got<crate::apply::Handles> {
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let w = WORLD
+            .with(|w| w.borrow().clone())
+            .expect("the case set its world");
+        let site = tehas_ports::fake::FakeSite::new(&w);
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("work"));
+        Ok(crate::apply::Handles {
+            writes: Box::new(tehas_ports::Writer {
+                tickets: site.ticket_writes(&by, c)?,
+                blueprints: site.blueprint_writes(&by, c)?,
+                code_host: site.code_host_writes(&by, c)?,
+            }),
+            tickets: site.tickets(&by, c)?,
+            blueprints: site.blueprints(&by, c)?,
+            code_host: site.code_host(&by, c)?,
+            board: site.board(&by, c)?,
+        })
+    }
+
+    /// A start's refusal comment on #7: through the ticket port where the
+    /// operator's adapter serves it, with a gh that records and fails
+    /// never run; through that gh otherwise.
+    #[test]
+    fn a_served_refusal_comment_is_a_note_through_the_port_and_runs_no_gh() {
+        let d = tehas_core::testdir::TestDir::new("work-comment-served");
+        let log = d.join("gh.log");
+        let gh =
+            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
+                .unwrap();
+        let ids = Default::default();
+        for served in [true, false] {
+            let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+            WORLD.with(|c| *c.borrow_mut() = Some(w.clone()));
+            let f = Files {
+                home: d.path(),
+                issue: 7,
+                record: "",
+                dir: &d.join("images"),
+                inside: "/in",
+                kept: &d.join("kept.json"),
+                text_wait: 5,
+                ids: &ids,
+                handles: world_handles,
+                served,
+            };
+            say(&f, "Tehas started no cycle: why.", &gh);
+            let notes: Vec<_> = w
+                .wrote()
+                .into_iter()
+                .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }))
+                .collect();
+            if served {
+                assert_eq!(notes.len(), 1, "the note went through the port");
+                assert!(
+                    !log.exists(),
+                    "gh ran: {}",
+                    fs::read_to_string(&log).unwrap()
+                );
+            } else {
+                assert!(notes.is_empty(), "the built-in path wrote through the port");
+                assert!(fs::read_to_string(&log)
+                    .unwrap()
+                    .contains("issue comment 7"));
+            }
+        }
     }
 
     #[test]
