@@ -47,7 +47,8 @@ adapter: the tag and commit of the plugin release it comes from, and the
 sha256 of that release's asset and of the component inside it, as the
 release's api/adapter/component.pin names them. adapter at the top level
 names it. It is ready when the adapter host and a component of the pinned
-sha256 are in ~/tehas/libexec, and refused with the reason otherwise; an
+sha256 are in ~/tehas/libexec, each a file of its own and never a link,
+the component at most 64 MiB, and refused with the reason otherwise; an
 install from a checkout carries no adapter, so it is refused, not
 installed:
 

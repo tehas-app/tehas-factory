@@ -406,23 +406,121 @@ fn adapter_refusal(
         return Some("TEHAS_ADAPTER names an adapter this release does not pin".to_string());
     }
     let libexec = home.join("libexec");
-    if !tehas_core::file::runnable(&libexec.join("tehas-adapter")) {
-        return Some("not installed: libexec has no tehas-adapter".to_string());
+    if let Some(why) = host_refusal(&libexec.join("tehas-adapter")) {
+        return Some(why);
     }
-    let component = libexec.join(features::ADAPTER_COMPONENT);
-    if !component.is_file() {
-        return Some(format!(
-            "the component is missing: libexec has no {}",
-            features::ADAPTER_COMPONENT
-        ));
-    }
-    match std::fs::read(&component) {
-        Err(e) => Some(format!("the component cannot be read: {}", e.kind())),
-        Ok(bytes) if tehas_core::sum::sha256_hex(&bytes) != pin.component => {
+    match component_sum(&libexec.join(features::ADAPTER_COMPONENT)) {
+        Err(why) => Some(why),
+        Ok(sum) if sum != pin.component => {
             Some("the component's sha256 is not the one this release pins".to_string())
         }
         Ok(_) => None,
     }
+}
+
+/// The most bytes of the adapter's component read: a larger one is
+/// refused unread. The pinned component is under 2 MiB.
+const COMPONENT_MAX: u64 = 64 << 20;
+
+/// A file of libexec as the adapter's row reads it.
+enum Plain {
+    Missing,
+    Link,
+    /// A pipe, a folder, a device or anything else that is not a file.
+    Other,
+    Unreadable(std::io::ErrorKind),
+    File(std::fs::File, std::fs::Metadata),
+}
+
+/// `path` opened once with no link followed, a pipe in its place not
+/// holding the open, and judged on the handle that is read.
+fn plain(path: &Path) -> Plain {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Plain::Missing,
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Plain::Link,
+        Err(e) => return Plain::Unreadable(e.kind()),
+    };
+    match file.metadata() {
+        Ok(m) if m.is_file() => Plain::File(file, m),
+        Ok(_) => Plain::Other,
+        Err(e) => Plain::Unreadable(e.kind()),
+    }
+}
+
+/// Why the adapter host at `path` is not installed, None when it is: a
+/// file of its own, as install.sh copies it, with a bit to execute it
+/// and the ELF magic of the program the release builds. A link is
+/// refused: the host reads the component beside the program it resolves
+/// to, not the one this row hashes.
+fn host_refusal(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let cannot =
+        || Some("not installed: libexec/tehas-adapter is not a program that runs".to_string());
+    match plain(path) {
+        Plain::Missing => Some("not installed: libexec has no tehas-adapter".to_string()),
+        Plain::Link => Some(
+            "not installed: libexec/tehas-adapter is a link, and the host is a file of its own"
+                .to_string(),
+        ),
+        Plain::File(mut file, meta) if meta.permissions().mode() & 0o111 != 0 => {
+            let mut magic = [0u8; 4];
+            match file.read_exact(&mut magic) {
+                Ok(()) if &magic == b"\x7fELF" => None,
+                _ => cannot(),
+            }
+        }
+        Plain::File(..) | Plain::Other | Plain::Unreadable(_) => cannot(),
+    }
+}
+
+/// The sha256 of the component at `path`, or why it is not read: only a
+/// file of its own, of at most `COMPONENT_MAX` bytes, is hashed.
+fn component_sum(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let shown = format!("libexec/{}", features::ADAPTER_COMPONENT);
+    let unread = |kind: std::io::ErrorKind| format!("the component cannot be read: {kind}");
+    let (file, meta) = match plain(path) {
+        Plain::File(file, meta) => (file, meta),
+        Plain::Missing => {
+            return Err(format!(
+                "the component is missing: libexec has no {}",
+                features::ADAPTER_COMPONENT
+            ))
+        }
+        Plain::Link => {
+            return Err(format!(
+                "the component is a link: {shown} is read only as a file"
+            ))
+        }
+        Plain::Other => return Err(format!("the component is not a regular file: {shown}")),
+        Plain::Unreadable(kind) => return Err(unread(kind)),
+    };
+    let too_large = || {
+        format!(
+            "the component is over {} MiB, too large to read",
+            COMPONENT_MAX >> 20
+        )
+    };
+    if meta.len() > COMPONENT_MAX {
+        return Err(too_large());
+    }
+    // One byte more than the bound: a file that grew after the check is
+    // refused too.
+    let mut bytes = Vec::new();
+    file.take(COMPONENT_MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| unread(e.kind()))?;
+    if bytes.len() as u64 > COMPONENT_MAX {
+        return Err(too_large());
+    }
+    Ok(tehas_core::sum::sha256_hex(&bytes))
 }
 
 /// Whether a file of the instance folder industry pushes is held by
@@ -933,7 +1031,7 @@ mod tests {
         let home = TestDir::new(name);
         let libexec = home.join("libexec");
         std::fs::create_dir_all(libexec.join("adapter")).unwrap();
-        std::fs::write(libexec.join("tehas-adapter"), "#!/bin/sh\n").unwrap();
+        std::fs::write(libexec.join("tehas-adapter"), b"\x7fELF the host").unwrap();
         std::fs::set_permissions(
             libexec.join("tehas-adapter"),
             std::fs::Permissions::from_mode(0o755),
@@ -1044,6 +1142,110 @@ mod tests {
         .unwrap();
         assert_eq!(all["plugins"][0]["state"], "refused");
         assert_eq!(all["adapter"], "github");
+    }
+
+    /// The adapter's row: its state and refusal, as `--json` prints them.
+    fn adapter_state(home: &Path, pin: &str) -> (String, String) {
+        let dump = adapter_dump(adapter_row(home, &vars(&[]), pin));
+        let all: serde_json::Value = serde_json::from_str(&dump).unwrap();
+        let row = &all["plugins"][0];
+        (
+            row["state"].as_str().unwrap().to_string(),
+            row["refusal"].as_str().unwrap_or_default().to_string(),
+        )
+    }
+
+    /// The component is read only as a file of its own, opened once and
+    /// judged on the handle: a link, a pipe, a folder or a device in its
+    /// place, or a file over the bound, is refused with the reason, never
+    /// followed, waited on or hashed.
+    #[test]
+    fn the_adapter_component_is_read_only_as_a_bounded_file() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let refused = |why: &str| ("refused".to_string(), why.to_string());
+        let at = |home: &TestDir| home.join("libexec").join(features::ADAPTER_COMPONENT);
+        // A link to the pinned bytes.
+        let (home, pin) = adapter_home("adapter-link", None, &sum);
+        std::fs::write(home.join("elsewhere.wasm"), bytes).unwrap();
+        std::os::unix::fs::symlink(home.join("elsewhere.wasm"), at(&home)).unwrap();
+        assert_eq!(
+            adapter_state(home.path(), &pin),
+            refused("the component is a link: libexec/adapter/adapter.wasm is read only as a file")
+        );
+        // A pipe: refused at once, not waited on.
+        let (home, pin) = adapter_home("adapter-fifo", None, &sum);
+        let made = std::process::Command::new("mkfifo")
+            .arg(at(&home))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = home.to_path_buf();
+        std::thread::spawn(move || tx.send(adapter_state(&path, &pin)).unwrap());
+        let not_a_file =
+            refused("the component is not a regular file: libexec/adapter/adapter.wasm");
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(not_a_file.clone())
+        );
+        // A folder.
+        let (home, pin) = adapter_home("adapter-folder", None, &sum);
+        std::fs::create_dir(at(&home)).unwrap();
+        assert_eq!(adapter_state(home.path(), &pin), not_a_file);
+        // A device, given to the reader itself: a test cannot make one in
+        // a home.
+        assert_eq!(
+            component_sum(Path::new("/dev/null")),
+            Err(not_a_file.1.clone())
+        );
+        // One byte over the bound, pinned by its own sha256: refused
+        // unread.
+        let over = vec![0u8; (COMPONENT_MAX + 1) as usize];
+        let (home, pin) = adapter_home("adapter-big", None, &tehas_core::sum::sha256_hex(&over));
+        drop(over);
+        let file = std::fs::File::create(at(&home)).unwrap();
+        file.set_len(COMPONENT_MAX + 1).unwrap();
+        assert_eq!(
+            adapter_state(home.path(), &pin),
+            refused("the component is over 64 MiB, too large to read")
+        );
+        // The pinned bytes, a file of its own: ready.
+        let (home, pin) = adapter_home("adapter-plain", Some(bytes), &sum);
+        assert_eq!(adapter_state(home.path(), &pin).0, "ready");
+    }
+
+    /// The adapter host counts as installed only as a program of its own
+    /// that can run: an empty file, a file that is no program, or a link
+    /// in its place is not installed, whatever its mode.
+    #[test]
+    fn the_adapter_host_is_installed_only_as_a_program_of_its_own() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let host = |home: &TestDir| home.join("libexec/tehas-adapter");
+        let cannot_run = (
+            "refused".to_string(),
+            "not installed: libexec/tehas-adapter is not a program that runs".to_string(),
+        );
+        for (name, content) in [("empty", &b""[..]), ("text", &b"echo hi\n"[..])] {
+            let (home, pin) = adapter_home(&format!("adapter-host-{name}"), Some(bytes), &sum);
+            std::fs::write(host(&home), content).unwrap();
+            assert_eq!(adapter_state(home.path(), &pin), cannot_run, "{name}");
+        }
+        // A link to a program elsewhere: the host it starts reads the
+        // component beside that program, not the one hashed here.
+        let (home, pin) = adapter_home("adapter-host-link", Some(bytes), &sum);
+        let elsewhere = home.join("elsewhere");
+        std::fs::rename(host(&home), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, host(&home)).unwrap();
+        assert_eq!(
+            adapter_state(home.path(), &pin),
+            (
+                "refused".to_string(),
+                "not installed: libexec/tehas-adapter is a link, and the host is a file of its own"
+                    .to_string()
+            )
+        );
     }
 
     /// A pin that cannot be read never makes the adapter ready: refused,

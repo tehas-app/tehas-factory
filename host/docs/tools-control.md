@@ -386,7 +386,10 @@ and the sha256 of its release asset and of the component inside it, as
 level of `--json` names it. It is `ready` when `~/tehas/libexec` holds the
 adapter host and a component of the pinned sha256, and `refused` with the
 reason otherwise: an install from a checkout carries no adapter, so it is
-refused, not installed.
+refused, not installed. Each is read as `install.sh` copies it, a file of
+its own and never a link: the host a program that runs, the component at
+most 64 MiB. A link, a pipe, a folder or a device in either place, or a
+larger component, is refused unread.
 
 `review` fetches a commit, the pin by default, and prints what it asks, what
 each ask lets it do and whether it is granted, where the model runs (the provider of
