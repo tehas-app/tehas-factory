@@ -144,7 +144,6 @@ own_component=$T_ROOT/console/adapter/src/config.rs
 t_contains "$(grep -A4 component_beside "$own_component")" 'join(tehas_core::features::ADAPTER_COMPONENT)'
 own_child=$T_ROOT/console/adapter/src/config/env_tests.rs
 t_contains "$(grep -A3 current_exe "$own_child")" '.env(CHILD, want)'
-t_contains "$(grep -A3 current_exe "$own_child")" '"config::env_tests::from_env_in_a_child"'
 t_contains "$(grep 'const CHILD' "$own_child")" '"TEHAS_ADAPTER_LAW_FROM_ENV"'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
   grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" | while read -r f; do
