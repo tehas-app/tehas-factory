@@ -643,20 +643,9 @@ fn say(f: &Files, body: &str, gh: &Path) {
     }
 }
 
-/// The note on the issue through the tickets port's write handle.
 fn noted(f: &Files, body: &str) -> bool {
-    let Some(key) = std::num::NonZeroU64::new(f.issue) else {
-        return false;
-    };
-    let note = tehas_ports::Write::TicketNote {
-        ticket: tehas_ports::TicketKey::Number(key),
-        body: tehas_ports::Body::Text(body.to_string()),
-        markers: Vec::new(),
-    };
-    let wait = Duration::from_secs(f.text_wait);
-    (f.handles)(f.home, &env("TEHAS_REPO"), wait, tehas_core::call::GRACE)
-        .and_then(|mut h| h.writes.send(&note, &tehas_ports::NoBlobs))
-        .is_ok()
+    let repo = env("TEHAS_REPO");
+    start::note(f.home, f.handles, f.issue, &repo, f.text_wait, body)
 }
 
 fn gh_comment(f: &Files, body: &str, gh: &Path) -> bool {
@@ -1036,6 +1025,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         why: record_why.to_string(),
         log: log.clone(),
         wait: text_wait,
+        served: g.served,
     };
     let answer = match start::text(home, &text, g.handles, None) {
         Ok(Some(f)) => {
@@ -1108,6 +1098,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // A fresh workspace for this cycle, the gate it runs, the check that it can
     // push, its copy of the code index and its mounts. A return before the
     // container runs puts back the workspace it moved aside.
+    let notes = g.served.then_some(g.handles);
     let mut set = prepare::Aside::default();
     let rc = prepare::tree(
         home,
@@ -1119,6 +1110,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             push_wait: number("TEHAS_PREFLIGHT_WAIT", 300),
             console: console.clone(),
             stop: stop.clone(),
+            notes,
         },
         &mut set,
     );
@@ -1132,6 +1124,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
                 home,
                 n,
                 &prepare::preflight_line(&prepare::preflight_of(&log)),
+                notes,
             );
         }
         return rc;
@@ -1157,6 +1150,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             gap,
             images: image_opts,
             stop: stop.clone(),
+            notes,
         },
     ) {
         Ok(words) => words,
@@ -1508,38 +1502,6 @@ mod tests {
             .contains("the cycle ended"));
     }
 
-    thread_local! {
-        /// The fake world a case's handles are made on.
-        static WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    /// The handles of the case's world, as the wiring makes them.
-    fn world_handles(
-        _: &Path,
-        _: &str,
-        _: Duration,
-        _: Duration,
-    ) -> tehas_ports::Got<crate::apply::Handles> {
-        use tehas_ports::{Actor, Caller, Scope, Site};
-        let w = WORLD
-            .with(|w| w.borrow().clone())
-            .expect("the case set its world");
-        let site = tehas_ports::fake::FakeSite::new(&w);
-        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("work"));
-        Ok(crate::apply::Handles {
-            writes: Box::new(tehas_ports::Writer {
-                tickets: site.ticket_writes(&by, c)?,
-                blueprints: site.blueprint_writes(&by, c)?,
-                code_host: site.code_host_writes(&by, c)?,
-            }),
-            tickets: site.tickets(&by, c)?,
-            blueprints: site.blueprints(&by, c)?,
-            code_host: site.code_host(&by, c)?,
-            board: site.board(&by, c)?,
-        })
-    }
-
     /// A start's refusal comment on #7: through the ticket port where the
     /// operator's adapter serves it, with a gh that records and fails
     /// never run; through that gh otherwise.
@@ -1553,7 +1515,7 @@ mod tests {
         let ids = Default::default();
         for served in [true, false] {
             let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
-            WORLD.with(|c| *c.borrow_mut() = Some(w.clone()));
+            crate::apply::world::set(&w);
             let f = Files {
                 home: d.path(),
                 issue: 7,
@@ -1563,7 +1525,7 @@ mod tests {
                 kept: &d.join("kept.json"),
                 text_wait: 5,
                 ids: &ids,
-                handles: world_handles,
+                handles: crate::apply::world::handles,
                 served,
             };
             say(&f, "Tehas started no cycle: why.", &gh);
