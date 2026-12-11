@@ -14,6 +14,14 @@
 //! of its own, so the site holds each write, and each push remote, to the
 //! id on record the program gave `connect`, as the shim and the native
 //! site hold theirs.
+//!
+//! The caller names the factory's own account too: every open carries
+//! the bot id on record the program gave `connect_as`, and the host reads
+//! a bot of that id as `Ours` on that handle, and nothing else, never an
+//! adapter's word for it. Only a process that can open the caller's
+//! socket can name it, the login user's instance group, the same principal
+//! that writes the state store the id is read from. A program that names
+//! none sees no account of the factory's own.
 
 use std::io::Read as _;
 use std::net::IpAddr;
@@ -51,6 +59,9 @@ struct Inner {
     /// Where the links each board call carries come from; None sends
     /// same-item.
     book: Option<Arc<dyn LinkBook>>,
+    /// The factory's own account id on record, which every open carries;
+    /// None carries none.
+    bot: Option<NonZeroU64>,
     /// The id of the next handle lent.
     lent: AtomicU64,
 }
@@ -270,6 +281,7 @@ impl SiteView {
             ),
         ];
         args.extend(links.map(|l| ("links".to_string(), l)));
+        args.extend(self.bot_item().map(|b| ("bot".to_string(), b)));
         match self.over(link, port, "open", args, None)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
@@ -279,6 +291,13 @@ impl SiteView {
             // typed answer is no handle (10.2), read as unread.
             _ => Err(p::Outcome::Unread(p::Unread::Inconsistent)),
         }
+    }
+
+    /// The bot id an open carries; none where it is not on record or does
+    /// not fit the wire's number.
+    fn bot_item(&self) -> Option<Wire> {
+        let id = i64::try_from(self.inner.bot?.get()).ok()?;
+        Some(Wire::Int(id))
     }
 
     /// One call whose answer is the end's item alone.
@@ -493,7 +512,23 @@ impl AdapterSite {
         keys: Option<Arc<dyn Lender>>,
         book: Arc<dyn LinkBook>,
     ) -> Result<AdapterSite, Down> {
-        AdapterSite::connect_all(sock_dir, socket, pin, keys, Some(book))
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, Some(book), None)
+    }
+
+    /// As [`AdapterSite::connect`], lending a token from `keys` where it
+    /// gives one, and naming `bot` as the factory's own account id with
+    /// every open: the host reads a bot of that id as the factory's own,
+    /// and no other account. `bot` is the id on record, as the caller read
+    /// it (`state/account-ids`); None, or 0, names none.
+    pub fn connect_as(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        bot: Option<u64>,
+        keys: Option<Arc<dyn Lender>>,
+    ) -> Result<AdapterSite, Down> {
+        let bot = bot.and_then(NonZeroU64::new);
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, None, bot)
     }
 
     fn connect_with(
@@ -502,7 +537,7 @@ impl AdapterSite {
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
     ) -> Result<AdapterSite, Down> {
-        AdapterSite::connect_all(sock_dir, socket, pin, keys, None)
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, None, None)
     }
 
     fn connect_all(
@@ -511,6 +546,7 @@ impl AdapterSite {
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
         book: Option<Arc<dyn LinkBook>>,
+        bot: Option<NonZeroU64>,
     ) -> Result<AdapterSite, Down> {
         // The realm question is the preflight, asked on the bare
         // connection before any handle opens and before the command
@@ -567,6 +603,7 @@ impl AdapterSite {
                     pin,
                     keys,
                     book,
+                    bot,
                     lent: AtomicU64::new(0),
                 }),
                 until: None,

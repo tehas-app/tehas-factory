@@ -556,6 +556,9 @@ fn adapter_site(
         lookup,
         tehas_adapter_api::sockets::Socket::Cycle,
         tehas_github::project_pin(home),
+        // The bot id on record, as the in tree site reads it: the host
+        // reads the factory's own account by it.
+        tehas_core::accounts::bot(home).1,
         // The supervisor cannot reach the app's mint, which is ops': it
         // lends nothing yet.
         None,

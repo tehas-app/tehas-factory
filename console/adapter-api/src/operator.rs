@@ -55,7 +55,9 @@ pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down
 /// answers. The program that must stop before any work (the plugin gate)
 /// stops on the `Down`. `pin` is the project's id on record as the
 /// program read it, which the site holds its writes to
-/// ([`AdapterSite::connect`]).
+/// ([`AdapterSite::connect`]). `bot` is the factory's own account id
+/// as the program read it from its records, which every open names to
+/// the host ([`AdapterSite::connect_as`]); None names none.
 ///
 /// `keys` is where the program's lent tokens come from (10.4): with
 /// none, it lends nothing, and the host sends nothing that needs the
@@ -64,13 +66,11 @@ pub fn connect_with(
     lookup: &dyn Fn(&str) -> Option<String>,
     socket: Socket,
     pin: Result<Option<p::ProjectId>, String>,
+    bot: Option<u64>,
     keys: Option<Arc<dyn Lender>>,
 ) -> Result<AdapterSite, Down> {
     let dir = sock_dir(lookup)?;
-    match keys {
-        Some(keys) => AdapterSite::connect_lending(&dir, socket, pin, keys),
-        None => AdapterSite::connect(&dir, socket, pin),
-    }
+    AdapterSite::connect_as(&dir, socket, pin, bot, keys)
 }
 
 /// As [`connect_with`], sending with each board call the links `book`
@@ -98,7 +98,7 @@ pub fn connect(
     socket: Socket,
     pin: Result<Option<p::ProjectId>, String>,
 ) -> Result<AdapterSite, Down> {
-    connect_with(&env, socket, pin, None)
+    connect_with(&env, socket, pin, None, None)
 }
 
 /// The ports of `socket`'s caller: the operator's site, or, when it cannot
@@ -114,7 +114,7 @@ pub fn site_with(
     socket: Socket,
     pin: Result<Option<p::ProjectId>, String>,
 ) -> Arc<dyn p::Site> {
-    match connect_with(lookup, socket, pin, None) {
+    match connect_with(lookup, socket, pin, None, None) {
         Ok(site) => Arc::new(site),
         Err(down) => Arc::new(Unreached { why: down.why }),
     }
