@@ -36,7 +36,7 @@ make_release() { # [machine]
   rm -rf "$T/src" "$rel"
   mkdir -p "$src/bin" "$rel"
   echo "$v" >"$src/VERSION"
-  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nexit "${BOOT_RC:-0}"\n' "$T" >"$src/bootstrap.sh"
+  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nprintf "%%s\\n" "$@" >"%s/calls/bootstrap-args"\nexit "${BOOT_RC:-0}"\n' "$T" "$T" >"$src/bootstrap.sh"
   chmod +x "$src/bootstrap.sh"
   echo tehas >"$src/bin/tehas"
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
@@ -72,6 +72,43 @@ t_eq "$(cat "$bob/tehas/state/release-history")" v1.0.0
 t_contains "$(t_calls chown)" "-h bob:staff $bob/tehas/current"
 t_contains "$(t_calls minisign)" "-m "
 t_contains "$t_out" "now run, as bob: ~/tehas/current/bin/tehas setup"
+
+t_case "the upstream options reach bootstrap.sh root unchanged, the pins one argument"
+P1=$(printf 'a%.0s' {1..64}) P2=$(printf 'b%.0s' {1..64})
+stubs
+t_run "sh '$installer' --from '$rel' --version v1.0.0 --upstream-cert-key /etc/tehas/upstream/bob/a.key --upstream https://adapter.example.org:8443 --upstream-spki '$P1 $P2' --upstream-cert /etc/tehas/upstream/bob/a.crt bob"
+t_eq "$t_rc:$(cat "$T/calls/bootstrap-args")" "0:root
+bob
+--upstream
+https://adapter.example.org:8443
+--upstream-spki
+$P1 $P2
+--upstream-cert
+/etc/tehas/upstream/bob/a.crt
+--upstream-cert-key
+/etc/tehas/upstream/bob/a.key"
+stubs
+t_run "sh '$installer' --from '$rel' --version v1.0.0 --upstream direct bob"
+t_eq "$t_rc:$(t_calls bootstrap)" "0:bootstrap root bob --upstream direct"
+
+t_case "an upstream option out of its form or set, twice, or with --no-bootstrap is usage, before any download"
+ok="--upstream https://a.org --upstream-spki $P1 --upstream-cert /e/c.pem --upstream-cert-key /e/k.pem"
+upargs() { local u=https://a.org p=$P1 c=/e/c.pem k=/e/k.pem; case $1 in --upstream) u=$2 ;; --upstream-spki) p=$2 ;; --upstream-cert) c=$2 ;; *) k=$2 ;; esac; printf -- '--upstream %q --upstream-spki %q --upstream-cert %q --upstream-cert-key %q' "$u" "$p" "$c" "$k"; } # <option> <value>: the four, that one replaced
+for bad in "--upstream:http://a.org" "--upstream:https://A.org" "--upstream:https://10.0.0.1" "--upstream:https://a.0x1f" "--upstream:https://0x1f" "--upstream:https://a.org:" "--upstream:https://a.org:65536" "--upstream:https://a.org/" "--upstream-spki:${P1^^}" "--upstream-spki:$P1 $P1" "--upstream-cert:/e/../c" "--upstream-cert:/e//c" "--upstream-cert-key:/e/%h" "--upstream-cert-key:/e/a
+b" "--upstream-cert-key:e/k"; do
+  stubs
+  t_run "sh '$installer' --from '$rel' --version v1.0.0 $(upargs "${bad%%:*}" "${bad#*:}") bob"
+  t_eq "$t_rc:$(t_calls bootstrap)$(t_calls minisign)" "64:"
+  t_contains "$t_out" "${bad%%:*} takes "
+done
+t_contains "$t_out" "expected an absolute path"
+n="needs --upstream-spki, --upstream-cert and --upstream-cert-key"
+for args in "--upstream direct --upstream direct|--upstream is given twice" "--upstream direct --upstream-cert /e/c.pem|takes no other upstream option" "--upstream-spki $P1|go with --upstream <https address>" "${ok% --upstream-cert-key*}|$n" "${ok/--upstream-spki $P1 /}|$n" "$ok --no-bootstrap|--no-bootstrap leaves out" "--no-bootstrap --upstream direct|--no-bootstrap leaves out"; do
+  stubs
+  t_run "sh '$installer' --from '$rel' --version v1.0.0 ${args%|*} bob"
+  t_eq "$t_rc:$(t_calls bootstrap)$(t_calls minisign)" "64:"
+  t_contains "$t_out" "${args#*|}"
+done
 
 t_case "--no-bootstrap places the release and runs no bootstrap.sh"
 stubs
