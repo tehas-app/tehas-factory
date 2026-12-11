@@ -4159,16 +4159,25 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 name = "tehas-adapter"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
  "tehas-ports",
+ "tokio",
+ "tokio-rustls",
  "wasmtime",
  "wat",
  "wit-component 0.263.0",
  "wit-parser 0.263.0",
+ "x509-cert",
 ]
 
 [[package]]
