@@ -95,6 +95,8 @@ tehas-af-$a.timer
 tehas-op-$a.service"
 unit=$etc/systemd/system/tehas-ad-$a.service
 t_contains "$(cat "$unit")" "User=tehas-ad-$a"
+t_eq "$(grep '^Restart' "$unit")" "Restart=on-failure
+RestartPreventExitStatus=78"
 t_contains "$(cat "$unit")" "ProtectHome=tmpfs"
 t_contains "$(cat "$unit")" "BindReadOnlyPaths=$T/alice/tehas/libexec"
 t_eq "$(grep ^InaccessiblePaths= "$unit")" "InaccessiblePaths=-$T/alice/.config/tehas -$T/alice/tehas/state -$T/srv/a"

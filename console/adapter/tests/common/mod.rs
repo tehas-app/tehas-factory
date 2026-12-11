@@ -200,6 +200,116 @@ pub enum Kind {
     /// POST on the origin `api` to [`GRAPHQL`], as the GitHub adapter
     /// asks it, and answers zeroed memory.
     Graphql(&'static str),
+    /// The board left to the host: `[static]board.open` answers
+    /// `refused(unsupported)`, and `[method]tickets.ticket` answers ticket
+    /// #7 whatever was asked, its link [`LEFT_LINK`] and the rest zeroed.
+    /// Every other read traps, so a join that reads a blueprint fails.
+    LeftBoard,
+}
+
+/// The link of the ticket the board left to the host reads.
+pub const LEFT_LINK: &str = "https://x.test/7";
+
+/// The case of `name` among a variant's cases or an enum's.
+fn case(resolve: &Resolve, ty: &Type, name: &str) -> (usize, Vec<Option<Type>>) {
+    let Type::Id(id) = ty else {
+        panic!("a variant or an enum");
+    };
+    let cases: Vec<(String, Option<Type>)> = match &resolve.types[*id].kind {
+        TypeDefKind::Variant(v) => v.cases.iter().map(|c| (c.name.clone(), c.ty)).collect(),
+        TypeDefKind::Enum(e) => e.cases.iter().map(|c| (c.name.clone(), None)).collect(),
+        TypeDefKind::Type(inner) => return case(resolve, inner, name),
+        _ => panic!("a variant or an enum"),
+    };
+    let at = cases.iter().position(|(n, _)| n == name).expect("the case");
+    (at, cases.into_iter().map(|(_, t)| t).collect())
+}
+
+/// The offset of a record's field `name`, and its type.
+fn field(resolve: &Resolve, sizes: &SizeAlign, ty: &Type, name: &str) -> (usize, Type) {
+    let Type::Id(id) = ty else {
+        panic!("a record");
+    };
+    let r = match &resolve.types[*id].kind {
+        TypeDefKind::Record(r) => r,
+        TypeDefKind::Type(inner) => return field(resolve, sizes, inner, name),
+        _ => panic!("a record"),
+    };
+    let offsets = sizes.field_offsets(r.fields.iter().map(|f| &f.ty));
+    let at = r
+        .fields
+        .iter()
+        .position(|f| f.name == name)
+        .expect("the field");
+    (offsets[at].0.size_wasm32(), r.fields[at].ty)
+}
+
+/// A `result`'s ok and err types, and the offset of its payload.
+fn result_of(resolve: &Resolve, sizes: &SizeAlign, ty: &Type) -> (Type, Type, usize) {
+    let Type::Id(id) = ty else {
+        panic!("a result");
+    };
+    let TypeDefKind::Result(r) = &resolve.types[*id].kind else {
+        panic!("a result");
+    };
+    let (ok, err) = (r.ok.expect("an ok"), r.err.expect("an err"));
+    let at = sizes.payload_offset(wit_parser::Int::U8, [Some(&ok), Some(&err)]);
+    (ok, err, at.size_wasm32())
+}
+
+/// The export of the board left to the host, for `f`, or None for an
+/// export it leaves as any kind does.
+fn left_board(resolve: &Resolve, sizes: &SizeAlign, f: &wit_parser::Function) -> Option<String> {
+    if !matches!(
+        f.name.as_str(),
+        "[static]board.open" | "[method]tickets.ticket"
+    ) {
+        return None;
+    }
+    let ty = f.result.as_ref()?;
+    let size = sizes.size(ty).size_wasm32();
+    let (ok, err, payload) = result_of(resolve, sizes, ty);
+    let body = match f.name.as_str() {
+        "[static]board.open" => {
+            let (refused, cases) = case(resolve, &err, "refused");
+            let why = sizes.payload_offset(wit_parser::Int::U8, cases.iter().map(Option::as_ref));
+            let refusal = cases[refused].expect("refused names its refusal");
+            let (unsupported, _) = case(resolve, &refusal, "unsupported");
+            format!(
+                "(i32.store8 (local.get $r) (i32.const 1))\n\
+                 (i32.store8 offset={payload} (local.get $r) (i32.const {refused}))\n\
+                 (i32.store8 offset={} (local.get $r) (i32.const {unsupported}))",
+                payload + why.size_wasm32()
+            )
+        }
+        "[method]tickets.ticket" => {
+            let (digest, digest_ty) = field(resolve, sizes, &ok, "digest");
+            let (key, key_ty) = field(resolve, sizes, &digest_ty, "key");
+            let (link, _) = field(resolve, sizes, &digest_ty, "link");
+            let (number, cases) = case(resolve, &key_ty, "number");
+            assert_eq!(number, 0, "a zeroed key is a number");
+            let text = sizes.payload_offset(wit_parser::Int::U8, cases.iter().map(Option::as_ref));
+            let key = payload + digest + key + text.size_wasm32();
+            let link = payload + digest + link;
+            format!(
+                "(i32.store offset={key} (local.get $r) (i32.const {DATA}))\n\
+                 (i32.store offset={} (local.get $r) (i32.const 1))\n\
+                 (i32.store offset={link} (local.get $r) (i32.const {}))\n\
+                 (i32.store offset={} (local.get $r) (i32.const {}))",
+                key + 4,
+                DATA + 1,
+                link + 4,
+                LEFT_LINK.len(),
+            )
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "(local.set $r (call $alloc (i32.const {size})))\n\
+         (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+         {body}\n\
+         (local.get $r)"
+    ))
 }
 
 /// The path the persisted kind's request is a POST to.
@@ -404,6 +514,14 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         writeln!(data, "(data (i32.const {ASKED_AT}) {asked})").unwrap();
         (params, anssize)
     });
+    if matches!(kind, Kind::LeftBoard) {
+        writeln!(
+            data,
+            "(data (i32.const {DATA}) {})",
+            wat_quote(&format!("7{LEFT_LINK}"))
+        )
+        .unwrap();
+    }
     for (_, resource) in iface.types.iter() {
         let name = resolve.types[*resource].name.clone().expect("a named type");
         if !matches!(resolve.types[*resource].kind, TypeDefKind::Resource) {
@@ -438,6 +556,18 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             FunctionKind::Static(_) | FunctionKind::Constructor(_)
         );
         let is_method = f.name.starts_with("[method]") || f.name.starts_with("[constructor]");
+        let left = matches!(kind, Kind::LeftBoard)
+            .then(|| left_board(resolve, &sizes, f))
+            .flatten();
+        if let Some(body) = left {
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n{body})",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
         if f.name == "realms" && matches!(kind, Kind::Boot) {
             // The making asks the realms once: looping there holds the
             // making until its own bound cuts it.
