@@ -11,11 +11,12 @@
 //! `Refused(Invalid)`; a method no port has is `Refused(Unsupported)`.
 //! The token handle a call lends is live on the connection's desk while
 //! the call runs and dropped when it ends (10.4, `lend`); one that does
-//! not read refuses the call. So is what core sends beside it: the call's
-//! request id, the calling socket's permission bound and the addresses
-//! core resolved. One that does not read refuses the call, and a write
-//! level on a socket that serves no writes is `Forbidden`, before
-//! anything runs.
+//! not read refuses the call. So are the links a board call carries
+//! (10.2): the adapter's `Join` reads them through `Desk::links`. So is
+//! what core sends beside the token: the call's request id, the calling
+//! socket's permission bound and the addresses core resolved. One that
+//! does not read refuses the call, and a write level on a socket that
+//! serves no writes is `Forbidden`, before anything runs.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
@@ -34,7 +35,7 @@ use crate::caller::{end_of, CALL_WAIT};
 use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
 use crate::http::wire::{self, Cause, Stamp};
-use crate::lend::{handle_of, Desk};
+use crate::lend::{handle_of, links_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -829,24 +830,27 @@ impl Peer<'_> {
         self.desk.stream(call, bytes)
     }
 
-    /// One call with the token it lent, if any, and what core sent beside
-    /// it, live on the desk while it runs and dropped when it ends, and
-    /// the last cause the call failed for on the upstream path. A token
-    /// or stamp entry that does not read refuses the call before anything
-    /// runs.
+    /// One call with the token it lent and the links it carried, if any,
+    /// and what core sent beside the token, live on the desk while it
+    /// runs and dropped when it ends, and the last cause the call failed
+    /// for on the upstream path. A token, links or stamp entry that does
+    /// not read refuses the call before anything runs.
     fn lent(&mut self, call: u64, body: &Body) -> (Answer, Option<Cause>) {
+        let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
         let carried = match body.get("token") {
             None => Ok(None),
-            Some(item) => handle_of(&item)
-                .map(Some)
-                .ok_or(p::Outcome::Refused(p::Refusal::Invalid)),
+            Some(item) => handle_of(&item).map(Some).ok_or_else(invalid),
         }
-        .and_then(|lent| Ok((lent, stamp_of(body, self.socket)?)));
-        let (lent, stamp) = match carried {
+        .and_then(|lent| match body.get("links") {
+            None => Ok((lent, None)),
+            Some(item) => links_of(&item).map(|l| (lent, Some(l))).ok_or_else(invalid),
+        })
+        .and_then(|(lent, links)| Ok((lent, links, stamp_of(body, self.socket)?)));
+        let (lent, links, stamp) = match carried {
             Ok(carried) => carried,
             Err(outcome) => return (Err(outcome), None),
         };
-        self.desk.open(call, lent, stamp);
+        self.desk.open(call, lent, links, stamp);
         let answer = self.answer(body);
         let cause = self.desk.close();
         (answer, cause)
@@ -1051,10 +1055,22 @@ impl Served {
     /// one socket: past the bound a connection is closed on sight, so no
     /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
+        Served::start_with(dir, move |_: &Desk| site.clone())
+    }
+
+    /// As [`Served::start`], each connection answered from the site
+    /// `make` gives for its desk, as the adapter host makes one instance
+    /// for each connection: a site so made reads the links of each call
+    /// from that desk (`Desk::links`).
+    pub fn start_with(
+        dir: &Path,
+        make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+    ) -> io::Result<Served> {
+        let make: Arc<Make> = Arc::new(make);
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
-            let site = site.clone();
+            let make = make.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &site, live));
+            std::thread::spawn(move || accept(&listener, socket, &make, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -1175,12 +1191,10 @@ impl p::Site for ServedSite {
     }
 }
 
-fn accept(
-    listener: &UnixListener,
-    socket: Socket,
-    site: &Arc<dyn p::Site>,
-    live: Arc<AtomicUsize>,
-) {
+/// What makes the site of one connection from its desk.
+type Make = dyn Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync;
+
+fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<AtomicUsize>) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -1190,15 +1204,12 @@ fn accept(
                     live.fetch_sub(1, Ordering::Relaxed);
                     continue;
                 }
-                let site = site.clone();
+                let make = make.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
-                    answer(
-                        stream,
-                        socket,
-                        site.as_ref(),
-                        &Desk::new(Limits::default().renew),
-                    );
+                    let desk = Desk::new(Limits::default().renew);
+                    let site = make(&desk);
+                    answer(stream, socket, site.as_ref(), &desk);
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);

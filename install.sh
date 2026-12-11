@@ -1301,7 +1301,7 @@ report_login() {
 # The units run the programs in ~/tehas/libexec, the one place root binds into
 # them; a TEHAS_HOME elsewhere is named in a later line, and nothing restarts.
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog lib=$HOME/tehas/libexec
+  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog repo w lib=$HOME/tehas/libexec
   for rec in "$etc"/tehas/instances/*; do
     [ -f "$rec" ] || continue
     IFS= read -r path <"$rec" || continue
@@ -1317,7 +1317,13 @@ plugin_units() {
       return 0
     fi
     if [ -z "$rid" ] || [ ! -f "$etc/systemd/system/$unit" ]; then
-      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un)   (this instance has no plugin units yet; the built-in adapter needs none)"
+      # The adapter host's unit carries the instance's repository, held to
+      # owner/name as bootstrap.sh's repo_shaped holds it; one of another
+      # shape is left for the user to fill.
+      w='[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-]+'
+      repo='<owner/name>'
+      if [[ ${TEHAS_REPO:-} =~ ^$w/$w$ ]]; then repo=$TEHAS_REPO; fi
+      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo $repo   (this instance has no plugin units yet; the built-in adapter needs none)"
       return 0
     fi
     sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1 ||

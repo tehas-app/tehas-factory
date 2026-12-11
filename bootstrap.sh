@@ -6,18 +6,22 @@
 # another version is replaced. An npm tool counts as present only when its
 # pinned tree is installed too.
 #
-#   sudo ./bootstrap.sh root <user> [--root-only] [--move <id> <path>]
+#   sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>]
+#                           [--move <id> <path>]
 #                                     the user if missing, system packages,
 #                                     Docker on the systemd cgroup driver, the
 #                                     docker group and lingering for <user>,
 #                                     the slice, the plugin part, then the user
 #                                     part as <user> in the same run, unless
 #                                     --root-only
-#   sudo ./bootstrap.sh plugins <user> [--move <id> <path>]
+#   sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>]
 #                                     the system users, directories, units and
 #                                     sudo rule that run plugins for the
-#                                     instance of <user>; --move first records
-#                                     that the instance <id> moved to <path>
+#                                     instance of <user>; --repo is the
+#                                     instance's TEHAS_REPO, which the adapter
+#                                     host's unit carries, kept from it when
+#                                     not given; --move first records that the
+#                                     instance <id> moved to <path>
 #   sudo ./bootstrap.sh slice         the systemd slice the sandbox containers
 #                                     run in, its unit and the udev rule that
 #                                     reloads systemd when memory is added
@@ -79,13 +83,14 @@ supported() {
 
 # --- root ---------------------------------------------------------------------
 do_root() {
-  local user=${1:-} only="" move=() rc
-  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--move <id> <path>]"
+  local user=${1:-} only="" move=() repo=() rc
+  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>] [--move <id> <path>]"
   [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --root-only) only=$1; shift ;;
+      --repo) [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
       --move) [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
       *) echo "$usage" >&2; exit 64 ;;
     esac
@@ -95,6 +100,7 @@ do_root() {
   supported
   # The plugin part is checked whole before the first package is installed,
   # and again just before it is made, after the slice.
+  [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
   [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
   if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
   if ! id "$user" >/dev/null 2>&1; then
@@ -488,6 +494,9 @@ plugin_unit_names=(ad.service af.service af.timer op.service)
 plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
 plugin_roles=(ad op)
 plug_id=""
+# The instance's repository, as --repo gives it: what the adapter host's unit
+# carries as TEHAS_REPO. Without --repo, the one the installed unit carries.
+plug_repo="" plug_repo_why=""
 # The move --move asks for, made only once the whole plan holds.
 plug_move_id="" plug_move_path=""
 
@@ -498,6 +507,48 @@ plug_move_id="" plug_move_path=""
 plain_path() {
   [[ $1 =~ ^(/[A-Za-z0-9_.-]+)+$ ]] || return 1
   case "$1/" in */./* | */../*) return 1 ;; esac
+}
+
+# A repository as the adapter host and the instance's settings take
+# TEHAS_REPO: owner/name, one slash, each side one or more ASCII letters,
+# digits, dots, dashes and underscores. That is every character GitHub allows
+# in an owner or a repository name, and none a unit line reads as more than
+# itself: no space, newline, quote, backslash, dollar sign, percent sign,
+# semicolon or second slash. The letters are named one by one: a range such
+# as A-Z takes a letter like ä too in a locale such as en_US.UTF-8.
+repo_shaped() {
+  local w='[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-]+'
+  [[ $1 =~ ^$w/$w$ ]]
+}
+
+# Takes the repository --repo gives, refused before anything is read or
+# written when it is not owner/name.
+plugin_repo() { # <owner/name>
+  repo_shaped "$1" ||
+    die "--repo takes owner/name, of ASCII letters, digits, dots, dashes and underscores, not $(printf %q "$1"); nothing was changed"
+  plug_repo=$1
+}
+
+# The repository the installed adapter host unit of <id> carries, into
+# plug_repo, for a run that names none. It is read only from a regular file of
+# root's that no other account can write, from its one TEHAS_REPO line as
+# plugin_unit_text renders it, and held to owner/name as --repo is. Otherwise
+# plug_repo stays empty, and plug_repo_why says why.
+plugin_unit_repo() { # <id>
+  local f ou om line
+  f=$(plugin_unit_path ad.service "$1")
+  plug_repo_why="there is no adapter host unit $f to take it from"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  read -r ou _ om <<<"$(owner_of "$f")"
+  plug_repo_why="$f is not root's"
+  [ "$ou" = 0 ] || return 0
+  plug_repo_why="$f is writable by its group or others"
+  (((8#$om & 8#022) == 0)) || return 0
+  plug_repo_why="$f does not carry one Environment=TEHAS_REPO= line"
+  line=$(grep '^Environment=TEHAS_REPO=' -- "$f") && [ "$(wc -l <<<"$line")" = 1 ] || return 0
+  plug_repo_why="the TEHAS_REPO of $f is not owner/name"
+  repo_shaped "${line#Environment=TEHAS_REPO=}" || return 0
+  plug_repo=${line#Environment=TEHAS_REPO=}
 }
 
 plugin_id_of() { printf '%s' "$1" | sha256sum | cut -c1-8; }
@@ -596,14 +647,15 @@ up_to_root() {
 # The text of one unit for the instance, from its template. The adapter
 # host's units take the login uid: their unit hides the instance directory
 # the host could otherwise read it from, so the render is where the host
-# learns who its callers are.
-plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid>
+# learns who its callers are. Its own unit takes the repository the same way.
+plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <owner/name>
   # ProtectHome= empties /home and /root; a home elsewhere gets a tmpfs of its own.
   local tmpfs="/^@HOMETMPFS@\$/d"
   case "$6" in '' | *[!0-9]*) die "not a login uid: $6; nothing was changed" ;; esac
+  repo_shaped "$7" || die "not a repository of the shape owner/name: $(printf %q "$7"); nothing was changed"
   case "$5" in /home/* | /root | /root/*) ;; *) tmpfs="s|^@HOMETMPFS@\$|TemporaryFileSystem=$5:ro|" ;; esac
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
-    -e "s|@UID@|$6|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" "$1"
+    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" "$1"
 }
 
 plugin_rule_text() { # <id> <login> <instance>
@@ -780,6 +832,13 @@ plugin_plan() { # <user>
   while read -r f; do
     root_only "$f" || die "$f must be root's and written by no one else (the unit text comes from it); nothing was changed"
   done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
+  # The adapter host of a host with a route table holds the adapter without
+  # the instance's repository, and root cannot read the login user's settings,
+  # so an instance's units are not written without it. Without --repo, the
+  # one its installed unit carries is kept.
+  [ -n "$plug_repo" ] || plugin_unit_repo "$plug_id"
+  [ -n "$plug_repo" ] ||
+    die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
 }
 
 # Runs the system manager on units of the instance plug_id, for three asks
@@ -856,7 +915,7 @@ plugin_apply() { # <user>
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do
     want=$(plugin_unit_path "$unit" "$id")
-    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" >"$tmp" ||
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "$plug_repo" >"$tmp" ||
       { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
     cmp -s "$tmp" "$want" && continue
     # A unit that was there with other text is restarted, if it runs, once
@@ -895,16 +954,23 @@ plugin_apply() { # <user>
   echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
 }
 
-do_plugins() { # <user> [--move <id> <path>]
-  local user=${1:-}
-  local usage="usage: sudo ./bootstrap.sh plugins <user> [--move <id> <path>]"
+do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>]
+  local user=${1:-} move=() repo=()
+  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>]"
   [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
   shift
-  case "$#:${1:-}" in 0:) ;; 3:--move) ;; *) echo "$usage" >&2; exit 64 ;; esac
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --repo) [ "$#" -ge 2 ] && [ "${#repo[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
+      --move) [ "$#" -ge 3 ] && [ "${#move[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+  done
   [ "$(id -u)" = 0 ] || die "the plugins part must run as root: sudo ./bootstrap.sh plugins $user"
   [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
   [ -n "$(passwd_of "$user")" ] || die "no such user: $user"
-  [ "$#" = 0 ] || plugin_move "$2" "$3"
+  [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
+  [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
   plugin_plan "$user"
   plugin_apply "$user"
 }
@@ -931,7 +997,7 @@ found_parallel() { version_of parallel-cli --version; }
 # The MCP server is built static, so a toolchain without the musl target is
 # not the one install.sh needs.
 found_rust() {
-  rustup target list --installed 2>/dev/null | grep -qx x86_64-unknown-linux-musl || return 0
+  grep -qx x86_64-unknown-linux-musl < <(rustup target list --installed 2>/dev/null) || return 0
   version_of rustc --version
 }
 found_vipune() { version_of vipune version; }
@@ -1354,7 +1420,7 @@ case "${1:-}" in
   clock) shift; do_clock "$@" ;;
   check) do_check ;;
   *)
-    sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac

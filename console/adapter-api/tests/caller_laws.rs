@@ -15,8 +15,10 @@ use std::time::Duration;
 
 use tehas_adapter_api::caller::{Connection, End, HOST_NOT_MERGEABLE};
 use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use tehas_adapter_api::site::{AdapterSite, Lender};
+use tehas_adapter_api::lend::Book;
+use tehas_adapter_api::site::{AdapterSite, Lender, LinkBook};
 use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_adapter_api::typed::encode;
 use tehas_ports::Site as _;
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Secret, Sent, Token, Unread};
 
@@ -1203,6 +1205,185 @@ fn a_caller_lends_a_handle_with_each_port_call_and_renews_only_that_one() {
         "one lend, one renewal"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The links a board call carries (10.2, tehas-app/tehas-factory#4494).
+
+/// The most rows of links one call carries, as the socket bounds them.
+const MAX_LINKS: usize = 2048;
+
+/// A book that gives its answers in turn, the last one again for ever
+/// after, and counts what it was asked.
+struct Turns {
+    answers: Mutex<Vec<Result<Book, String>>>,
+    asked: AtomicU32,
+}
+
+impl Turns {
+    fn of(answers: Vec<Result<Book, String>>) -> Arc<Turns> {
+        Arc::new(Turns {
+            answers: Mutex::new(answers),
+            asked: AtomicU32::new(0),
+        })
+    }
+}
+
+impl LinkBook for Turns {
+    fn book(&self) -> Result<Book, String> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let mut answers = self.answers.lock().expect("one lock");
+        match answers.len() {
+            1 => answers[0].clone(),
+            _ => answers.remove(0),
+        }
+    }
+}
+
+fn key(n: u64) -> tehas_ports::TicketKey {
+    tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+}
+
+fn rows(n: usize) -> Book {
+    Book::Rows(
+        (1..=n as u64)
+            .map(|i| (key(i), tehas_ports::BlueprintNo::new(i).unwrap()))
+            .collect(),
+    )
+}
+
+fn full() -> tehas_ports::Actor {
+    tehas_ports::Actor::Ours(tehas_ports::Scope::Full)
+}
+
+const LINKS: tehas_ports::Caller = tehas_ports::Caller::new("test.links");
+
+/// A site over the laws' host that sends what `book` gives, connected
+/// with its realm question answered: the host, and the site's thread
+/// running `work` on it.
+fn linked_site<R: Send + 'static>(
+    tag: &str,
+    book: Option<Arc<Turns>>,
+    work: impl FnOnce(&AdapterSite) -> R + Send + 'static,
+) -> (PathBuf, Host, std::thread::JoinHandle<R>) {
+    let (dir, listener) = listening(tag, Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = match book {
+            Some(book) => {
+                AdapterSite::connect_linked(&site_dir, Socket::Dispatch, Ok(None), None, book)
+            }
+            None => AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)),
+        }
+        .expect("the site connects");
+        work(&site)
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    assert_eq!(
+        realms.body.get("links"),
+        None,
+        "a site question carries none"
+    );
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    (dir, host, site)
+}
+
+#[test]
+fn links_past_the_bound_are_refused_unsent_and_the_connection_stays_in_step() {
+    let book = Turns::of(vec![Ok(rows(MAX_LINKS + 1)), Ok(rows(MAX_LINKS))]);
+    let (dir, mut host, site) = linked_site("links-big", Some(book.clone()), |site| {
+        let first = site.board(&full(), LINKS).map(|_| ());
+        let second = site.board(&full(), LINKS).map(|_| ());
+        (first, second)
+    });
+    let open = host.recv();
+    assert_eq!(open.seq, 1, "the refused call took no number");
+    assert_eq!(open.body.text("port"), Some("board"));
+    assert_eq!(open.body.text("method"), Some("open"));
+    let links = open.body.get("links").expect("a board call carries links");
+    let sent = links.list().expect("rows").len();
+    assert_eq!(sent, MAX_LINKS, "the rows at the bound go");
+    host.end_ok(open.call, Item::Int(0));
+    let (first, second) = site.join().expect("the calls return");
+    assert_eq!(
+        first,
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "links past the bound are refused here, unsent"
+    );
+    assert_eq!(second, Ok(()), "the connection stays in step");
+    assert_eq!(book.asked.load(Ordering::Relaxed), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_book_read_sends_nothing() {
+    let book = Turns::of(vec![Err("the store is down".to_string())]);
+    let (dir, mut host, site) = linked_site("links-failed", Some(book.clone()), |site| {
+        let board = site.board(&full(), LINKS).map(|_| ());
+        let tickets = site.tickets(&full(), LINKS).map(|_| ());
+        (board, tickets)
+    });
+    let open = host.recv();
+    assert_eq!(open.seq, 1, "nothing went out for the board");
+    assert_eq!(open.body.text("port"), Some("tickets"));
+    assert_eq!(
+        open.body.get("links"),
+        None,
+        "only a board call carries links"
+    );
+    host.end_ok(open.call, Item::Int(0));
+    let (board, tickets) = site.join().expect("the calls return");
+    assert_eq!(
+        board,
+        Err(Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::No,
+        })
+    );
+    assert_eq!(tickets, Ok(()));
+    assert_eq!(
+        book.asked.load(Ordering::Relaxed),
+        1,
+        "asked for the board alone"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_board_call_carries_its_books_rows_or_same_item_without_a_book() {
+    for given in [true, false] {
+        let rows = Book::Rows(vec![(key(7), tehas_ports::BlueprintNo::new(12).unwrap())]);
+        let book = given.then(|| Turns::of(vec![Ok(rows)]));
+        let (dir, mut host, site) = linked_site("links-sent", book, |site| {
+            let mut board = site.board(&full(), LINKS)?;
+            let _ = board.as_blockers(&[std::num::NonZeroU64::new(3).unwrap()]);
+            Ok::<(), Outcome>(())
+        });
+        let want = match given {
+            true => Item::List(vec![Item::Map(vec![
+                ("ticket".to_string(), encode(&key(7)).unwrap()),
+                ("blueprint".to_string(), Item::Int(12)),
+            ])]),
+            false => Item::Text("same-item".to_string()),
+        };
+        let open = host.recv();
+        assert_eq!(open.body.text("method"), Some("open"));
+        assert_eq!(
+            open.body.get("links"),
+            Some(want.clone()),
+            "the open, {given}"
+        );
+        host.end_ok(open.call, Item::Int(0));
+        let method = host.recv();
+        assert_eq!(method.body.text("method"), Some("as-blockers"));
+        assert_eq!(method.body.get("links"), Some(want), "a method, {given}");
+        host.end_ok(method.call, Item::List(Vec::new()));
+        site.join().expect("the calls return").expect("they answer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// A lender that lends no token and gives a bound and addresses.

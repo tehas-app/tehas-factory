@@ -7,6 +7,8 @@
 //! the frame past the profile's bound is refused unsent in the api's
 //! `tests/caller_laws.rs`.
 
+pub mod common;
+
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -19,7 +21,9 @@ use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, LOGIN_UID,
 use tehas_adapter::fetch;
 use tehas_adapter::host::{self, MAX_LIVE};
 use tehas_adapter::peer::{self, Cred, Peer};
+use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::operator;
+use tehas_adapter_api::site::{AdapterSite, LinkBook};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, Actor, Caller, Depth, Outcome, Scope, Site};
@@ -913,6 +917,53 @@ fn a_host_without_a_component_answers_as_one_that_cannot_be_reached() {
         );
     }
     assert!(site.realms().is_empty() && site.meter().is_empty());
+}
+
+/// A book that gives the same links at every call.
+struct Gives(Book);
+
+impl LinkBook for Gives {
+    fn book(&self) -> Result<Book, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The host makes the adapter of each connection with the links the
+/// connection's calls carry, not a stand in of its own
+/// (tehas-app/tehas-factory#4494). The component leaves the board to the
+/// host and answers ticket #7; a blueprint read of it traps. The caller's
+/// rows link blueprint 7 to no ticket, so the join reads none, where a
+/// join by number would read blueprint 7 and fail.
+#[test]
+fn the_host_builds_the_adapter_with_the_connections_links() {
+    let sock = temp();
+    fs::write(
+        sock.join("adapter.wasm"),
+        common::component(common::Kind::LeftBoard),
+    )
+    .expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    let other = p::TicketKey::Key(p::KeyText::new("PROJ-1").expect("a key"));
+    let rows = Book::Rows(vec![(other, p::BlueprintNo::new(9).expect("a number"))]);
+    let site = AdapterSite::connect_linked(
+        &sock,
+        Socket::Dispatch,
+        Ok(None),
+        None,
+        Arc::new(Gives(rows)),
+    )
+    .expect("the host answers");
+    let mut board = site
+        .board(&full(), C)
+        .expect("the board is left to the host");
+    let seven = p::TicketKey::Number(std::num::NonZeroU64::new(7).expect("a number"));
+    let item = board
+        .work_item(&seven, &p::BoardAsk::new(Depth::Cut { notes: 0 }))
+        .expect("the join reads the ticket and, by the links, no blueprint");
+    assert_eq!(item.ticket.digest.key, seven);
+    assert_eq!(item.ticket.digest.link.as_str(), common::LEFT_LINK);
+    assert!(item.blueprints.is_empty(), "{:?}", item.blueprints);
 }
 
 #[test]
