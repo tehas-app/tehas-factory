@@ -774,7 +774,7 @@ pub struct Revocation {
 /// One release the host has seen vetted: the repository, the version its
 /// tag names, the commit the tag was bound to and the grants that commit
 /// asked. The first binding of a version is the one kept.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Release {
     pub repo: String,
     pub version: String,
@@ -1161,7 +1161,7 @@ impl AcceptedRecord {
 
 /// The stored record as its text holds it, read by
 /// [`AcceptedRecord::from_json`] alone. The record and its rows derive no
-/// Deserialize of their own: this type and its two row types are private
+/// Deserialize of their own: this type and its three row types are private
 /// to the module, so serde builds a record nowhere else. The keys are
 /// those the record writes, every one required: an unknown key is
 /// refused, and so is a missing one, the optional ones included. The
@@ -1175,6 +1175,7 @@ struct RecordWire {
     expires: i64,
     last_fetch: i64,
     revocations: Vec<RevocationWire>,
+    releases: Vec<ReleaseWire>,
     actives: Vec<ActiveWire>,
 }
 
@@ -1186,6 +1187,16 @@ struct RevocationWire {
     commit: String,
     #[serde(deserialize_with = "Option::deserialize")]
     reason: Option<String>,
+}
+
+/// One releases row of the stored record.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseWire {
+    repo: String,
+    version: String,
+    commit: String,
+    grants: Vec<String>,
 }
 
 /// One actives row of the stored record.
@@ -1215,6 +1226,16 @@ impl RecordWire {
                     repo: r.repo,
                     commit: r.commit,
                     reason: r.reason,
+                })
+                .collect(),
+            releases: self
+                .releases
+                .into_iter()
+                .map(|r| Release {
+                    repo: r.repo,
+                    version: r.version,
+                    commit: r.commit,
+                    grants: r.grants,
                 })
                 .collect(),
             actives: self

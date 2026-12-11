@@ -2234,11 +2234,8 @@ fn release_list(serial: u64, version: &str, commit: &str, grants: &[&str]) -> Ve
 }
 
 fn accept(record: &AcceptedRecord, list: &VettedList) -> AcceptedRecord {
-    let outcome = VerifyOutcome::Accepted {
-        list: list.clone(),
-        serial: list.serial,
-        signer: signer(),
-    };
+    let outcome =
+        VerifyOutcome::Accepted(Verified::for_fixture(list.clone(), list.serial, signer()));
     accept_candidate(record, outcome, &"c".repeat(64), now()).expect("the list is accepted")
 }
 
@@ -2287,11 +2284,11 @@ fn moved_tag_is_refused() {
     assert_eq!(out, Err(HoldReason::NoEntry));
     // And it is not auto-approved.
     let bytes = b"moved";
-    let fake = Fake(VerifyOutcome::Accepted {
-        list: moved.clone(),
-        serial: 9,
-        signer: signer(),
-    });
+    let fake = Fake(VerifyOutcome::Accepted(Verified::for_fixture(
+        moved.clone(),
+        9,
+        signer(),
+    )));
     let pin = Pin {
         commit: OTHER.to_string(),
         ..pin_ok()
@@ -2473,6 +2470,9 @@ fn releases_are_never_dropped() {
     let text = next.to_json().expect("writes");
     let back = AcceptedRecord::from_json(&text).expect("reads");
     assert_eq!(back.releases, first.releases);
+    let mut extra: Value = serde_json::from_str(&text).expect("json");
+    extra["releases"][0]["tag"] = json!("v1.2.0");
+    assert!(AcceptedRecord::from_json(&extra.to_string()).is_err());
     let mut old: Value = serde_json::from_str(&text).expect("json");
     old.as_object_mut().expect("object").remove("releases");
     assert!(AcceptedRecord::from_json(&old.to_string()).is_err());
