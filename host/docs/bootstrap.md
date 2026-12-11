@@ -233,6 +233,13 @@ has any bit for its group or others (0600 or stricter). A link must be
 root's; it may point elsewhere, and what it ends at is held to the same
 rule. Neither reads the files: only the paths.
 
+`install.sh` reads the four lines of the installed `tehas-ad-<id>.service`
+before it changes anything and stops with 78 when they differ from the
+instance's settings, `direct` and no line counting as no upstream. Its
+message names the line that differs and the `plugins` run with the
+instance's values. It reads the unit text, never the files; an instance
+with no record or no adapter host unit is not checked.
+
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
 trim it, only from a regular file, at most 4096 bytes, within 10 seconds.
