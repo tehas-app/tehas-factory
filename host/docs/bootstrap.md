@@ -211,7 +211,10 @@ or clear the instance as below when it is gone for good. The move is the
 instance of `<user>`'s, and its record is written only once every other check
 holds. When the instance moves to another login user, the user it was made
 for before leaves the group `tehas-<id>` at once in `/etc/group`, and
-bootstrap says so. Its programs that run now keep the group `tehas-<id>`
+bootstrap says so. Bootstrap removes, as that user, its drop ins
+`tehas-adapter.conf` that bootstrap wrote for the instance, and names each
+other one it leaves there; a daemon-reload of that user's user manager is
+then that user's to do. Its programs that run now keep the group `tehas-<id>`
 until they end, and until then they still reach the instance's `fetch` and
 `staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them.
 `loginctl terminate-user <user>` ends its user manager and every session it
@@ -235,6 +238,11 @@ from any other uid.
 To clear an instance that is gone for good, as root, with `<id>` its id and
 `<gid>` the number of its group (`getent group tehas-<id>`): first remove the
 rule `/etc/sudoers.d/tehas-<id>`, so no user can start a unit again;
+remove `tehas-adapter.conf` from `tehas-dispatch.service.d`,
+`tehas-cycle@.service.d`, `tehas-mcp.service.d` and
+`tehas-plugin-gate.service.d` under `~/.config/systemd/user` of the user it
+was made for, as that user, then a daemon-reload of that user's user manager
+(`systemctl --user daemon-reload`, as that user);
 `systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
 tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
 `/etc/systemd/system` and run `systemctl daemon-reload`;
