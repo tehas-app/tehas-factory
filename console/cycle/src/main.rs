@@ -1439,6 +1439,8 @@ mod tests {
         // and keeps no site: the wiring builds its own.
         assert_eq!(*ASKED.lock().unwrap(), vec![stub.to_string()]);
         assert!(super::OPERATOR.lock().unwrap().is_none());
+        // So the verbs take the built-in path: gh and the app's token.
+        assert!(!super::served());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1468,6 +1470,8 @@ mod tests {
             .clone()
             .expect("the preflight kept its site");
         assert!(!held.realms().is_empty());
+        // So the verbs write through it, with no gh and no app token.
+        assert!(super::served());
         let home = temp("home");
         let mut ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
         assert!(ports.code_host.facts().is_ok(), "the read crossed");
