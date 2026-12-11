@@ -23,9 +23,16 @@
 //! in flight, for the thread serving it alone, and `Desk::links` answers
 //! the adapter's `Join` from them: from the rows alone, never by number.
 //! Outside such a call there are none, and a read of them is unread.
+//!
+//! An open carries the factory's own account id, the bot id, the same way
+//! (`bot`): the desk holds it while that call is in flight, for the thread
+//! serving it alone, and `Desk::bot` answers the shim from it as the
+//! handle opens. Outside such a call, or in one that carried none, there is
+//! none, and no account is the factory's.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
+use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
@@ -38,6 +45,7 @@ use tehas_ports::{
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::http::wire::{Cause, Keys, Stamp};
+use crate::shim::BotId;
 use crate::typed::{decode, encode};
 
 /// One served connection's token desk: the gate's keys while a call of
@@ -57,6 +65,8 @@ struct Inner {
     watch: Mutex<Vec<Token>>,
     /// The links of the call in flight, where it carried any.
     links: Mutex<Option<CallLinks>>,
+    /// The bot id the call in flight carried, and the thread serving it.
+    bot: Mutex<Option<(ThreadId, NonZeroU64)>>,
     /// What core sent with the call in flight beside its token, and the
     /// thread serving the call: the only one it is given to.
     stamp: Mutex<Option<(ThreadId, Stamp)>>,
@@ -399,6 +409,7 @@ impl Desk {
                 line: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
                 links: Mutex::new(None),
+                bot: Mutex::new(None),
                 stamp: Mutex::new(None),
                 cause: Mutex::new(None),
             }),
@@ -448,19 +459,21 @@ impl Desk {
 
     /// Call `call` is in flight on this thread, with the handle it lent,
     /// none where the watch has no room for its token, and what core sent
-    /// with it beside the token. Its links, where it carried any, are the
-    /// call's whatever its token.
+    /// with it beside the token. Its links and its bot id, where it
+    /// carried them, are the call's whatever its token.
     pub(crate) fn open(
         &self,
         call: u64,
         lent: Option<(u64, Token)>,
         links: Option<Book>,
+        bot: Option<NonZeroU64>,
         stamp: Stamp,
     ) {
         *lock(&self.inner.links) = links.map(|book| CallLinks {
             thread: std::thread::current().id(),
             table: Table::of(book),
         });
+        *lock(&self.inner.bot) = bot.map(|id| (std::thread::current().id(), id));
         *lock(&self.inner.stamp) = Some((std::thread::current().id(), stamp));
         *lock(&self.inner.cause) = None;
         let lent = lent.filter(|(_, token)| self.watch(token));
@@ -501,6 +514,7 @@ impl Desk {
     pub(crate) fn close(&self) -> Option<Cause> {
         *lock(&self.inner.live) = None;
         *lock(&self.inner.links) = None;
+        *lock(&self.inner.bot) = None;
         *lock(&self.inner.stamp) = None;
         let cause = lock(&self.inner.cause).take();
         self.line(|line| {
@@ -526,6 +540,29 @@ impl Desk {
     /// every read is `Unread(Inconsistent)`.
     pub fn links(&self) -> Arc<dyn Links> {
         Arc::new(DeskLinks(self.clone()))
+    }
+}
+
+impl Desk {
+    /// The bot id of the call in flight, as the shim reads it when a
+    /// handle opens: what the call carried, on the thread serving it.
+    /// Outside such a call, on another thread, or in a call that carried
+    /// none, it is None.
+    pub fn bot(&self) -> Arc<dyn BotId> {
+        Arc::new(DeskBot(self.clone()))
+    }
+}
+
+/// The bot id of a desk's call in flight.
+struct DeskBot(Desk);
+
+impl BotId for DeskBot {
+    fn bot_id(&self) -> Option<NonZeroU64> {
+        let me = std::thread::current().id();
+        lock(&self.0.inner.bot)
+            .as_ref()
+            .filter(|(thread, _)| *thread == me)
+            .map(|(_, id)| *id)
     }
 }
 
@@ -757,6 +794,7 @@ mod tests {
             1,
             None,
             Some(Book::Rows(vec![(key.clone(), no(12))])),
+            None,
             Stamp::default(),
         );
         assert_eq!(links.blueprints_of(&key), Ok(vec![no(12)]));
@@ -774,7 +812,7 @@ mod tests {
             Err(unread.clone()),
             "after the call"
         );
-        desk.open(2, None, None, Stamp::default());
+        desk.open(2, None, None, None, Stamp::default());
         assert_eq!(
             links.blueprints_of(&key),
             Err(unread.clone()),
@@ -786,10 +824,32 @@ mod tests {
             "a call of none"
         );
         desk.close();
-        desk.open(3, None, Some(Book::SameItem), Stamp::default());
+        desk.open(3, None, Some(Book::SameItem), None, Stamp::default());
         assert_eq!(links.blueprints_of(&seven), Ok(vec![no(7)]));
         assert_eq!(links.ticket_of(no(7)), Ok(Some(seven)));
         assert_eq!(links.blueprints_of(&key), Ok(vec![]));
+        desk.close();
+    }
+
+    /// The bot id is the call's alone: outside a call, on another thread
+    /// than the call's, and in a later call that carried none, there is
+    /// none.
+    #[test]
+    fn the_bot_id_is_the_calls_alone() {
+        use std::num::NonZeroU64;
+        let desk = Desk::new(Duration::from_secs(540));
+        let bot = desk.bot();
+        let id = NonZeroU64::new(42);
+        assert_eq!(bot.bot_id(), None, "outside");
+        desk.open(1, None, None, id, Stamp::default());
+        assert_eq!(bot.bot_id(), id);
+        let other = desk.bot();
+        let theirs = std::thread::spawn(move || other.bot_id()).join().unwrap();
+        assert_eq!(theirs, None, "another thread");
+        desk.close();
+        assert_eq!(bot.bot_id(), None, "after the call");
+        desk.open(2, None, None, None, Stamp::default());
+        assert_eq!(bot.bot_id(), None, "a call of none");
         desk.close();
     }
 
