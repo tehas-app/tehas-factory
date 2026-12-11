@@ -3,9 +3,10 @@
 - The feature `adapter-upstream` has shipped. Its four settings,
   `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
   `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
-  are public, and each is checked by its rule. In this release the
-  lines are checked by their rules and do nothing else: no part of tehas
-  speaks to an upstream yet. An upstream named without its pins stops
+  are public, and each is checked by its rule. In this release no part
+  of tehas speaks to an upstream yet: `sudo ./bootstrap.sh plugins
+  <user>` writes the four on the adapter host's unit
+  (tehas-app/tehas-factory#4677), and nothing mints with them yet. An upstream named without its pins stops
   every command with 78, naming both settings. An upstream named without
   its client certificate or that certificate's key stops every command
   with 78, naming the upstream and the missing setting, and a
