@@ -1,10 +1,10 @@
 //! The feature registry: every optional feature, whether this release ships it
 //! or is still building it, and the setting that turns it on: a switch, or a
 //! selector, which is on unset or empty, and whose rule says what other
-//! values it takes. A building feature cannot be on: the settings load refuses its switch set to
-//! on, or its selector given a value, with 78, and `tehas api --json` lists it
-//! in `flags` as false and not in `features`. Promoting one to shipped only
-//! adds.
+//! values it takes. A building feature cannot be on: the settings load
+//! refuses its switch set to on, or its selector given a value, with 78, and
+//! `tehas api --json` lists it in `flags` as false and not in `features`.
+//! Promoting one to shipped only adds.
 //!
 //! A shipped feature may be held: its word is in `features` and its settings
 //! are public, but a release refuses its switch set to on, with 78 and a
