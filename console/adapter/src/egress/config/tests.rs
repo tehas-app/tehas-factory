@@ -246,7 +246,8 @@ fn the_stamp_and_the_host_read_the_upstream_setting_as_one() {
                 "{what}: the host reads no upstream, so the stamp stands aside"
             ),
             Ok(Some(up)) => {
-                let keys = stamping().expect("{what}: the stamp takes the upstream path");
+                let keys = stamping()
+                    .unwrap_or_else(|| panic!("{what}: the stamp takes the upstream path"));
                 assert_eq!(
                     keys.resolved(None),
                     vec![(up.0.host.clone(), vec![held])],
