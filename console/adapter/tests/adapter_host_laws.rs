@@ -110,6 +110,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         },
         group_text: String::new(),
         repo: None,
+        upstream: None,
     }
 }
 
@@ -302,8 +303,10 @@ fn the_load_never_reads_the_login_users_home() {
     };
     let passwd = system("tehas-ad-0a1b2c3d");
     config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
-    // `TEHAS_REPO` is the instance's repository, the one setting the
-    // host reads, from the environment its unit gives it.
+    // `TEHAS_REPO` is the instance's repository, and the upstream and its
+    // pinned keys are the instance's settings of the upstream path, each
+    // from the environment its unit gives it; the credentials' directory
+    // is where systemd puts the client certificate and its key.
     let allowed = [
         SOCK_DIR,
         INSTANCE_RECORD,
@@ -311,6 +314,9 @@ fn the_load_never_reads_the_login_users_home() {
         COMPONENT,
         LOGIN_UID,
         "TEHAS_REPO",
+        "TEHAS_ADAPTER_UPSTREAM",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "CREDENTIALS_DIRECTORY",
     ];
     let asked = asked.borrow();
     for name in asked.iter() {
@@ -671,6 +677,106 @@ fn use_tree(
     }
 }
 
+/// The real program over the happy layout and `upstream`, the settings
+/// of the upstream path: its exit status and what it told stderr, with
+/// the socket directory, which must stay empty. A program still running
+/// after twenty seconds is killed and answers None.
+fn run_host(upstream: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, Vec<PathBuf>) {
+    use std::process::{Command, Stdio};
+    let run = temp();
+    let layout = happy(&run, "id-one");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tehas-adapter"));
+    cmd.env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for name in [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT, LOGIN_UID] {
+        cmd.env(name, layout(name).expect("the layout names it"));
+    }
+    for (name, value) in upstream {
+        cmd.env(name, value);
+    }
+    let mut child = cmd.spawn().expect("the host starts");
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the host is asked") {
+            break status.code();
+        }
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut told = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut told);
+    }
+    let sock = PathBuf::from(layout(SOCK_DIR).expect("the layout names it"));
+    let bound = fs::read_dir(&sock)
+        .expect("the socket directory reads")
+        .map(|e| e.expect("an entry").path())
+        .collect();
+    (status, told, bound)
+}
+
+/// 5.3: a host told to send through an upstream whose client key the unit
+/// did not load stops with 78 before it binds a socket, and names the
+/// credential it lacks.
+#[test]
+fn the_host_with_an_upstream_and_no_client_key_stops_78() {
+    let creds = temp();
+    let pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (status, told, bound) = run_host(&[
+        ("TEHAS_ADAPTER_UPSTREAM", "https://upstream.test".as_ref()),
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", pin.as_ref()),
+        ("CREDENTIALS_DIRECTORY", creds.as_os_str()),
+    ]);
+    assert_eq!(status, Some(78), "{told}");
+    assert!(told.contains("upstream-key"), "{told}");
+    assert!(bound.is_empty(), "no socket is bound: {bound:?}");
+}
+
+/// An upstream setting that is no UTF-8 stops the host with 78: it is
+/// never read as unset, which would be the direct path.
+#[test]
+fn an_upstream_setting_that_is_no_utf8_stops_78() {
+    use std::os::unix::ffi::OsStrExt;
+    for name in ["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"] {
+        let value = std::ffi::OsStr::from_bytes(b"https://up\xffstream.test");
+        let (status, told, bound) = run_host(&[(name, value)]);
+        assert_eq!(status, Some(78), "{name}: {told}");
+        assert!(told.contains(name), "{name}: {told}");
+        assert!(bound.is_empty(), "{name}: no socket is bound: {bound:?}");
+    }
+}
+
+/// The credentials' directory is read on the upstream path alone: one
+/// that is no UTF-8 leaves a direct host to start and serve as before,
+/// and stops a host with an upstream with 78, naming it.
+#[test]
+fn a_credentials_directory_that_is_no_utf8_stops_only_the_upstream_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::OsStr::from_bytes(b"/run/credentials/up\xffstream");
+    let (status, told, bound) = run_host(&[("CREDENTIALS_DIRECTORY", dir)]);
+    assert!(!told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert_eq!(status, None, "the direct host still serves: {told}");
+    assert!(
+        !bound.is_empty(),
+        "the direct host bound its sockets: {told}"
+    );
+    let pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (status, told, bound) = run_host(&[
+        ("TEHAS_ADAPTER_UPSTREAM", "https://upstream.test".as_ref()),
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", pin.as_ref()),
+        ("CREDENTIALS_DIRECTORY", dir),
+    ]);
+    assert_eq!(status, Some(78), "{told}");
+    assert!(told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert!(bound.is_empty(), "no socket is bound: {bound:?}");
+}
+
 #[test]
 fn a_host_without_a_rendered_login_uid_stops() {
     let run = temp();
@@ -961,6 +1067,7 @@ fn run_config(run: &Path) -> Config {
         peer: want(),
         group_text: String::new(),
         repo: None,
+        upstream: None,
     }
 }
 

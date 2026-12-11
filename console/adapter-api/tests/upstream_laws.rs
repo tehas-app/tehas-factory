@@ -876,3 +876,44 @@ fn each_cause_says_its_10_7_words() {
     );
     assert_eq!(Cause::named(&[(s("Content-Type"), s("busy"))]), None);
 }
+
+/// Past the pass's count of unsent requests, a request held for want of
+/// what the upstream needs is answered `cut` and recorded held, as any
+/// other past it: core is told no cause of it, since no record says the
+/// upstream path failed.
+#[test]
+fn past_the_unsent_cap_a_held_upstream_call_tells_no_cause() {
+    let wire = FakeWire {
+        upstream: true,
+        script: VecDeque::new(),
+        seen: Vec::new(),
+    };
+    let keys = FakeKeys {
+        stamp: Arc::new(Mutex::new(Stamp {
+            request: Some(ID),
+            bound: None,
+            resolved: Vec::new(),
+        })),
+        failed: Vec::new(),
+        asked: 0,
+        token: None,
+    };
+    let limits = Limits {
+        unsent: 1,
+        ..Limits::default()
+    };
+    let mut g = Gate::new("adapter", "tehas-tehas", None, grant(), limits, wire, keys);
+    g.begin(call(Credential::None), soon(), None)
+        .expect("the call begins");
+    let got = g.request(get("api", "/items")).map(|_| ());
+    assert_eq!(got, Err(Error::Unavailable(WSent::No)));
+    assert_eq!(
+        last(&g),
+        Decision::Failed(Fault::Upstream(Sent::No, Cause::NoAddress))
+    );
+    let got = g.request(get("api", "/items")).map(|_| ());
+    assert_eq!(got, Err(Error::Cut));
+    assert_eq!(last(&g), Decision::Held);
+    assert_eq!(g.keys().failed, vec![Cause::NoAddress], "told once");
+    assert!(g.wire().seen.is_empty(), "nothing went out");
+}

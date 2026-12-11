@@ -58,9 +58,12 @@ fn serve() -> ! {
             exit(78);
         }
     };
-    // The site serves no named host yet: the adapter's site, its upstream
-    // and its hosts are to come with each call once the selector brings
-    // them, and until then a remote crosses to no host at all.
+    // The site serves no named host yet: the adapter's site and its hosts
+    // are to come with each call once the selector brings them, and until
+    // then a remote crosses to no host at all. The upstream is the
+    // config's, read at start: a setting or a credential of it that does
+    // not read stopped the host above with 78, and a client certificate
+    // outside its dates was told there and is served, each call held.
     let rt = match host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
     {
         Ok(rt) => rt,
