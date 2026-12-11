@@ -1746,6 +1746,45 @@ mod tests {
         ]);
     }
 
+    /// An instance that names an upstream with its pins, and its client
+    /// certificate, loads in a release; the egress refusals and the
+    /// origins stop it, naming adapter-egress, until a test turns that on.
+    #[test]
+    fn a_release_loads_an_upstream_with_one_or_two_pins_and_its_certificate() {
+        let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org";
+        let other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let one = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
+        let two = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI} {other}");
+        let cert = "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt";
+        let key = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key";
+        for lines in [
+            vec![url, one.as_str()],
+            vec![url, two.as_str()],
+            vec![url, one.as_str(), cert, key],
+            vec![url, two.as_str(), cert, key],
+        ] {
+            let vars = loads(&lines);
+            assert_eq!(
+                vars.text("TEHAS_ADAPTER_UPSTREAM"),
+                "https://adapter.example.org",
+                "{lines:?}"
+            );
+        }
+        for line in [
+            "TEHAS_ADAPTER_EGRESS_DENY=pypi.org",
+            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd",
+        ] {
+            let name = line.split('=').next().unwrap();
+            assert_eq!(
+                refused(&[line]),
+                format!("{name} is set and adapter-egress is still being built in this release: take the line out (see {FILE})")
+            );
+            let mut vars = start(&[(crate::features::TEST_VAR, "adapter-egress")]);
+            let got = load(&mut vars, &mut Fake::with(&[line]), "1000");
+            assert_eq!(got, Ok(()), "{line}");
+        }
+    }
+
     #[test]
     fn the_egress_settings_stop_a_release_load_naming_their_feature() {
         // The family: one line per plugin, refused by the line the instance
