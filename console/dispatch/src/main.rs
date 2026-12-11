@@ -201,6 +201,9 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
         lookup,
         tehas_adapter_api::sockets::Socket::Dispatch,
         tehas_github::project_pin(home),
+        // The bot id on record, as the in tree site reads it: the host
+        // reads the factory's own account by it.
+        tehas_core::accounts::bot(home).1,
         // The dispatcher cannot reach the app's mint, which is ops': it
         // lends nothing yet.
         None,

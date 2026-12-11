@@ -13,6 +13,8 @@
 //! the call runs and dropped when it ends (10.4, `lend`); one that does
 //! not read refuses the call. So are the links a board call carries
 //! (10.2): the adapter's `Join` reads them through `Desk::links`. So is
+//! the factory's own account id an open carries (`bot`), which the shim
+//! reads through `Desk::bot` as the handle opens. So is
 //! what core sends beside the token: the call's request id, the calling
 //! socket's permission bound and the addresses core resolved. One that
 //! does not read refuses the call, and a write level on a socket that
@@ -65,6 +67,19 @@ const BOUND_ENTRIES: usize = 16;
 /// addresses of one name.
 const RESOLVED_NAMES: usize = 8;
 const NAME_ADDRESSES: usize = 16;
+
+/// The factory's own account id a call carries (`bot`): a number, 0 being
+/// none, as the in tree bot drops it. Any other item is `Refused(Invalid)`.
+fn bot_of(body: &Body) -> Result<Option<std::num::NonZeroU64>, p::Outcome> {
+    match body.get("bot") {
+        None => Ok(None),
+        Some(item) => item
+            .int()
+            .and_then(|n| u64::try_from(n).ok())
+            .map(std::num::NonZeroU64::new)
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid)),
+    }
+}
 
 /// What core sent with a call beside its token, read from its frame: the
 /// call's request id, 16 bytes; the calling socket's permission bound, a
@@ -845,12 +860,13 @@ impl Peer<'_> {
             None => Ok((lent, None)),
             Some(item) => links_of(&item).map(|l| (lent, Some(l))).ok_or_else(invalid),
         })
-        .and_then(|(lent, links)| Ok((lent, links, stamp_of(body, self.socket)?)));
-        let (lent, links, stamp) = match carried {
+        .and_then(|(lent, links)| Ok((lent, links, bot_of(body)?)))
+        .and_then(|(lent, links, bot)| Ok((lent, links, bot, stamp_of(body, self.socket)?)));
+        let (lent, links, bot, stamp) = match carried {
             Ok(carried) => carried,
             Err(outcome) => return (Err(outcome), None),
         };
-        self.desk.open(call, lent, links, stamp);
+        self.desk.open(call, lent, links, bot, stamp);
         let answer = self.answer(body);
         let cause = self.desk.close();
         (answer, cause)
