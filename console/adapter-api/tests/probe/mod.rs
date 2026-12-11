@@ -614,6 +614,8 @@ pub enum Lie {
     /// `comments-by-id` and `tickets.several` name the first item's
     /// author `ours`, as only the host may (`ours`).
     Ours,
+    /// `comments-by-id` answers each comment with no author.
+    NoAuthor,
 }
 
 /// The author of an item the probe claims as the factory's own: `ours`,

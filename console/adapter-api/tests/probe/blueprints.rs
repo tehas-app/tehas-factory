@@ -143,6 +143,12 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             if let (Lie::Ours, Some((_, Ok(c)))) = (&lie, answer.first_mut()) {
                 super::ours(&mut c.author);
             }
+            if matches!(lie, Lie::NoAuthor) {
+                answer
+                    .iter_mut()
+                    .flat_map(|(_, c)| c)
+                    .for_each(|c| c.author = None);
+            }
             Ok((answer,))
         },
     )?;

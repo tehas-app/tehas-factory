@@ -971,6 +971,18 @@ fn a_blueprints_comments_are_held_to_the_depths_window() {
 /// comments by id answering `read` where given, each handle's bot id
 /// `bot`.
 fn edit_rig(w: &World, read: Option<Fault>, bot: Option<u64>) -> (Arc<Faulty<FakeSite>>, Adapter) {
+    rig(w, Lie::None, read, bot, None)
+}
+
+/// `edit_rig` through a probe that lies with `lie`, its writes pinned to
+/// `pin`.
+fn rig(
+    w: &World,
+    lie: Lie,
+    read: Option<Fault>,
+    bot: Option<u64>,
+    pin: Option<ProjectId>,
+) -> (Arc<Faulty<FakeSite>>, Adapter) {
     let mut site = Faulty::new(FakeSite::new(w));
     if let Some(fault) = read {
         site = site.on(Op::Blueprints(BlueprintsOp::CommentsById), fault);
@@ -978,11 +990,12 @@ fn edit_rig(w: &World, read: Option<Fault>, bot: Option<u64>) -> (Arc<Faulty<Fak
     let site = Arc::new(site);
     let gives = probe::HostGives {
         bot: Arc::new(bot.and_then(std::num::NonZeroU64::new)),
+        pin,
         ..probe::HostGives::new(Arc::new(SameItem))
     };
     let adapter = probe::made_linked(
         Arc::clone(&site),
-        Lie::None,
+        lie,
         Arc::default(),
         probe::MEMORY,
         probe::Kind::Forward,
@@ -1127,5 +1140,52 @@ fn a_components_ours_fails_every_comment_of_the_batch() {
         for (id, c) in read {
             assert_eq!(c, Err(Outcome::Unread(Unread::Malformed)), "{id:?}");
         }
+    }
+}
+
+const READS: Op = Op::Blueprints(BlueprintsOp::CommentsById);
+
+#[test]
+fn edit_comment_of_a_comment_with_no_author_is_forbidden() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let (site, adapter) = rig(&w, Lie::NoAuthor, None, FACTORY_BOT, None);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        let got = edit(h.as_mut(), &id("the factory's"));
+        assert_eq!(got, Err(Outcome::Forbidden));
+        assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
+    }
+}
+
+/// Another bot with an id in canonical decimal, and a person who holds
+/// the bot's id: neither is the factory, and nothing is sent.
+#[test]
+fn edit_comment_of_another_id_or_a_person_with_the_bot_id_is_forbidden() {
+    let as_ = |kind, id: u64| {
+        let mut a = Account::new(Realm::CodeHost, Login::new("tehas-bot"), kind);
+        a.id = Some(AccountId::new(id.to_string()));
+        a
+    };
+    let factory = tehas_ports::fake::FACTORY_ID;
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w.blueprint(no, |b| {
+            b.title("a plan")
+                .comment_as(as_(AccountKind::Bot, factory + 1), "another id")
+                .comment_as(as_(AccountKind::Person, factory), "a person")
+        });
+        let (site, adapter) = edit_rig(&w, None, FACTORY_BOT);
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        let all = h.comments(bp(no), b(10)).unwrap().into_items();
+        assert_eq!(all.len(), 2);
+        for c in all {
+            assert_eq!(
+                edit(h.as_mut(), &c.id),
+                Err(Outcome::Forbidden),
+                "{}",
+                c.body
+            );
+        }
+        assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
     }
 }
