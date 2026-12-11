@@ -36,7 +36,7 @@ fresh() {
       printf '\n## %s (2026-01-01)\n\n### Changes\n\n- first\n\n### Adopter action\n\nNone.\n' "$v"
     done
   } >"$T/up/CHANGELOG.md"
-  g -C "$T/up" add scripts/verify.sh CHANGELOG.md
+  mkdir -p "$T/up/api" && printf '{"api":1,"entries":[]}\n' >"$T/up/api/plugins-default" && printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed" && g -C "$T/up" add scripts/verify.sh CHANGELOG.md api/plugins-default api/plugins-blessed
   commit first
   g -C "$T/up" tag v0.1.0
   g -C "$T/up" push --quiet origin v0.1.0

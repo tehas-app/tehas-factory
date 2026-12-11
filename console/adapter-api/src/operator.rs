@@ -1,8 +1,9 @@
 //! Where a program takes its ports: from the operator, and only from there
 //! (10.6, tehas-factory #3325). Each program names its own caller socket;
 //! the directory the sockets are in is given by the operator in the
-//! program's environment, as [`SOCK_DIR`]. With no directory given, or no
-//! host answering in it, the program's site answers every handle with the
+//! program's environment, as [`SOCK_DIR`]. With no directory given, one set
+//! to bytes that are no text, or no host answering in it, the site answers
+//! every handle with the
 //! ports' own outcome for a host that cannot be reached, so nothing is
 //! read as allow and nothing is written (hard rule 2, 10.7).
 //!
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use tehas_ports as p;
 
 use crate::caller::Down;
-use crate::site::AdapterSite;
+use crate::site::{AdapterSite, Lender, LinkBook};
 use crate::sockets::Socket;
 
 /// The name the operator gives a program its socket directory by. It is
@@ -24,11 +25,26 @@ use crate::sockets::Socket;
 /// for the program it runs.
 pub const SOCK_DIR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 
-/// The socket directory `lookup` gives, or why there is none.
+/// The socket directory `lookup` gives, or why there is none. A value the
+/// lookup read from bytes that are no text comes back lossily, marked by
+/// the replacement character, and is refused by name: never is it taken as
+/// a directory, and never as no value at all. A value that is valid text
+/// holding U+FFFD is refused the same way, with the same reason: it cannot
+/// be told from a lossy read.
 pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down> {
     match lookup(SOCK_DIR) {
+        Some(dir) if dir.contains('\u{FFFD}') => Err(Down {
+            why: format!(
+                "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text, or unset it to read GitHub directly"
+            ),
+        }),
         Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
-        _ => Err(Down {
+        Some(_) => Err(Down {
+            why: format!(
+                "{SOCK_DIR} is set but empty: name the adapter host's socket directory, or unset it to read GitHub directly"
+            ),
+        }),
+        None => Err(Down {
             why: format!("the operator gave no adapter socket directory ({SOCK_DIR})"),
         }),
     }
@@ -37,38 +53,80 @@ pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down
 /// The site of `socket`'s caller over the directory `lookup` gives, its
 /// realms asked at once: `Down` when no directory is given or no host
 /// answers. The program that must stop before any work (the plugin gate)
-/// stops on the `Down`.
+/// stops on the `Down`. `pin` is the project's id on record as the
+/// program read it, which the site holds its writes to
+/// ([`AdapterSite::connect`]).
+///
+/// `keys` is where the program's lent tokens come from (10.4): with
+/// none, it lends nothing, and the host sends nothing that needs the
+/// factory's token.
 pub fn connect_with(
     lookup: &dyn Fn(&str) -> Option<String>,
     socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+    keys: Option<Arc<dyn Lender>>,
 ) -> Result<AdapterSite, Down> {
     let dir = sock_dir(lookup)?;
-    AdapterSite::connect(&dir, socket)
+    match keys {
+        Some(keys) => AdapterSite::connect_lending(&dir, socket, pin, keys),
+        None => AdapterSite::connect(&dir, socket, pin),
+    }
+}
+
+/// As [`connect_with`], sending with each board call the links `book`
+/// holds at that call ([`AdapterSite::connect_linked`]).
+pub fn connect_linked(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+    keys: Option<Arc<dyn Lender>>,
+    book: Arc<dyn LinkBook>,
+) -> Result<AdapterSite, Down> {
+    let dir = sock_dir(lookup)?;
+    AdapterSite::connect_linked(&dir, socket, pin, keys, book)
+}
+
+/// The value of `name` in the process's environment, read with `var_os`:
+/// a value set to bytes that are no text is set too, given back with those
+/// bytes replaced so that [`sock_dir`] can tell such a value and refuse it.
+fn env(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
 /// [`connect_with`] over the process's environment.
-pub fn connect(socket: Socket) -> Result<AdapterSite, Down> {
-    connect_with(&|name| std::env::var(name).ok(), socket)
+pub fn connect(
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+) -> Result<AdapterSite, Down> {
+    connect_with(&env, socket, pin, None)
 }
 
 /// The ports of `socket`'s caller: the operator's site, or, when it cannot
 /// be reached, a site whose every handle answers as a host that cannot be
 /// reached does. This is what each program's wiring takes its `Site` from.
-pub fn site(socket: Socket) -> Arc<dyn p::Site> {
-    site_with(&|name| std::env::var(name).ok(), socket)
+pub fn site(socket: Socket, pin: Result<Option<p::ProjectId>, String>) -> Arc<dyn p::Site> {
+    site_with(&env, socket, pin)
 }
 
 /// [`site`] over `lookup`.
-pub fn site_with(lookup: &dyn Fn(&str) -> Option<String>, socket: Socket) -> Arc<dyn p::Site> {
-    match connect_with(lookup, socket) {
+pub fn site_with(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+) -> Arc<dyn p::Site> {
+    match connect_with(lookup, socket, pin, None) {
         Ok(site) => Arc::new(site),
         Err(down) => Arc::new(Unreached { why: down.why }),
     }
 }
 
 /// [`site`] at a directory given outright, for a caller that has it.
-pub fn site_at(dir: &Path, socket: Socket) -> Arc<dyn p::Site> {
-    match AdapterSite::connect(dir, socket) {
+pub fn site_at(
+    dir: &Path,
+    socket: Socket,
+    pin: Result<Option<p::ProjectId>, String>,
+) -> Arc<dyn p::Site> {
+    match AdapterSite::connect(dir, socket, pin) {
         Ok(site) => Arc::new(site),
         Err(down) => Arc::new(Unreached { why: down.why }),
     }

@@ -1,4 +1,4 @@
-//! Plugins, a feature still being built (docs/specs/2026-11-21-plugins.md):
+//! Plugins, shipped and held off on a release (docs/specs/2026-11-21-plugins.md):
 //! programs from pinned git repositories. Here are the grammar of their
 //! settings and the capabilities, which the settings' rules, the manifest's
 //! reader and `tehas plugin` share, and the parts that are rules: what a
@@ -31,6 +31,21 @@ pub mod verdict;
 pub mod vetted;
 
 use tehas_ports::events::{Name, When};
+
+/// Text from a file or a caller as a refusal shows it: as it is when it is
+/// on its grammar, else cut to 64 characters and quoted with every
+/// character that does not print escaped (controls, C1 controls, line and
+/// paragraph separators, format characters such as bidi overrides), so a
+/// broken or hostile value cannot shape the reason. The manifest reader,
+/// the vouched set and the annex package reader all show text with it.
+fn shown(text: &str, plain: bool) -> String {
+    if plain {
+        text.to_string()
+    } else {
+        let cut: String = text.chars().take(64).collect();
+        format!("\"{}\"", cut.escape_debug())
+    }
+}
 
 /// The front of the grants settings, one per plugin:
 /// `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case.

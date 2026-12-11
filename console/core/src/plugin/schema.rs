@@ -279,6 +279,44 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     assert!(!fits(&word, &s), "a serial that is text");
 }
 
+/// A plugin an annex delivered (tehas-app/tehas-factory#4479): no URL of
+/// its own, the annex it came in, and its standing, embedded with no
+/// reason or none with one. A URL is still one of https when given, and
+/// the annex a name, never an object.
+#[test]
+fn a_plugin_an_annex_delivered_fits_the_schema_of_tehas_plugin() {
+    let s = api("plugin.schema.json");
+    let mut embedded = api("plugin.ready.json");
+    let row = &mut embedded["plugins"][0];
+    row["url"] = json!(null);
+    row["annex"] = json!("obeya");
+    row["grants"] = json!([]);
+    row["package_sha256"] = json!("a".repeat(64));
+    row["standing"] = json!("embedded");
+    row["standing_why"] = json!(null);
+    row["last_run"] = json!(null);
+    row["tokens_today"] = json!(0);
+    assert!(fits(&embedded, &s), "an embedded plugin");
+    let mut none = embedded.clone();
+    none["plugins"][0]["state"] = json!("refused");
+    none["plugins"][0]["refusal"] = json!("the annex obeya is refused");
+    none["plugins"][0]["standing"] = json!("none");
+    none["plugins"][0]["standing_why"] = json!("the annex obeya is refused");
+    assert!(fits(&none, &s), "a delivered plugin standing none");
+    let mut http = embedded.clone();
+    http["plugins"][0]["url"] = json!("http://example.org");
+    assert!(!fits(&http, &s), "a URL not of https");
+    let mut object = embedded.clone();
+    object["plugins"][0]["annex"] = json!({"name": "obeya"});
+    assert!(!fits(&object, &s), "an annex that is no name");
+    let mut why = embedded.clone();
+    why["plugins"][0]["standing_why"] = json!("a reason");
+    assert!(!fits(&why, &s), "embedded with a reason");
+    let mut bare = none.clone();
+    bare["plugins"][0]["standing_why"] = json!(null);
+    assert!(!fits(&bare, &s), "none with no reason");
+}
+
 #[test]
 fn the_samples_of_tehas_plugin_review_fit_its_schema() {
     let s = api("plugin-review.schema.json");
@@ -473,8 +511,9 @@ fn the_keywords_of_the_manifest_schema_are_checked_both_ways() {
 #[test]
 fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
     let id = |n: &str| format!("https://github.com/tehas-app/tehas-factory/api/{n}.schema.json");
-    let samples: [(&str, &[&str]); 10] = [
+    let samples: [(&str, &[&str]); 11] = [
         ("plugin-view-ready", &["sample"]),
+        ("plugin-view-context", &["sample", "industry"]),
         ("plugin-view-press", &["sample"]),
         ("plugin-view-output", &["sample", "empty"]),
         ("plugin-view-answer", &["result", "refused"]),
@@ -483,7 +522,7 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
         ("plugin-view-subscribe", &["sample"]),
         ("plugin-view-response", &["sample"]),
         ("plugin-view-event", &["sample"]),
-        ("plugin-view-end", &["refused"]),
+        ("plugin-view-end", &["refused", "reload", "no-relay"]),
     ];
     for (name, of) in samples {
         let s = api(&format!("{name}.schema.json"));
@@ -569,6 +608,50 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
     assert!(!fits(&at, &output));
 }
 
+/// The host's context on ready is closed, with exactly its six fields and
+/// nothing of the person: the part is null when industry shows the view, and
+/// the framed version is null when the frame has no versioned path.
+#[test]
+fn the_context_of_a_ready_is_closed_and_names_no_person() {
+    let context = api("plugin-view-context.schema.json");
+    closed(&context);
+    assert_eq!(context["additionalProperties"], json!(false));
+    let required: Vec<&str> = context["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        required,
+        ["type", "v", "part", "view", "theme", "locale", "protocol", "framed"]
+    );
+    let sample = api("plugin-view-context.sample.json");
+    for field in ["person", "token", "session", "user"] {
+        let mut more = sample.clone();
+        more[field] = json!("x");
+        assert!(!fits(&more, &context), "a context with {field}");
+    }
+    for (field, bad) in [
+        ("part", json!("Acme")),
+        ("view", json!("Room")),
+        ("theme", json!("<b>")),
+        ("locale", json!("fi FI")),
+        ("protocol", json!(0)),
+        ("framed", json!("../1")),
+    ] {
+        let mut b = sample.clone();
+        b[field] = bad.clone();
+        assert!(!fits(&b, &context), "{field} {bad}");
+    }
+    let mut none = sample.clone();
+    none.as_object_mut().unwrap().remove("framed");
+    assert!(
+        !fits(&none, &context),
+        "a context without its framed version"
+    );
+}
+
 /// A view's annex calls (`request` and `subscribe`) are closed, and a path
 /// is relative to the annex's own API root: a letter or a digit first, no
 /// scheme, authority, fragment, backslash, whitespace or control character,
@@ -605,9 +688,19 @@ fn a_views_annex_calls_are_closed_and_relative() {
         "a#f",
         "a\u{1}b",
         "",
+        "a//b",
+        "a/%2e%2e/b",
+        "a/%252e/b",
+        "a/..;x",
+        "a/\u{FF0E}\u{FF0E}/b",
+        "a/%EF%BC%8E/b",
+        "a/\u{2025}/b",
+        "a\u{FE68}b",
+        "a/..%3Bx/b",
     ] {
         assert!(!takes(bad), "{bad}");
     }
+    assert!(takes("a?q=a%2Fb"), "an encoded slash in the query");
     assert!(takes(&format!("f/{}", "x".repeat(2046))), "at 2048");
     assert!(
         !takes(&format!("f/{}", "x".repeat(2047))),

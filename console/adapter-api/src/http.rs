@@ -7,14 +7,39 @@
 //! sending keep their cap (`Limits::unsent`): past it each is answered
 //! `cut`, and only the first of those is recorded, as held.
 //!
+//! On a graphql route the adapter sends no document and no variable: its
+//! body is one JSON object of an `operation`, the name of a persisted
+//! operation one of the call's routes sends, and `variables`, an empty
+//! object. The host sends the text it holds for that name with every
+//! variable filled, the repository from the instance and the others from
+//! the port call's typed arguments, each held to its type first, and
+//! refuses any other body before its first byte: a batch, a document, a
+//! name the call does not send, a variable of any name, or a search
+//! string that asks more than the instance's repository. A body past the
+//! adapter's own cap, or the cap of every route it may name, is refused
+//! before it is read. A route of no persisted operation never sends to
+//! the GraphQL endpoint, and a request or a redirect onto a REST search
+//! is held to the same search rule: its `q` names the instance's
+//! repository once. A gate of no repository begins no call with a
+//! search route.
+//!
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
 //! - `wire`: the gate's edges, the wire and the keys, and its records.
 //!
-//! What the gate leaves to its callers: the egress connection, its address
-//! checks and core's name resolution (10.5, 5.2); the route table read
-//! from `routes.json` and the signed entry; the persisted GraphQL
-//! operations; streamed downloads; the records' store.
+//! Through an upstream (10.4) the gate asks core for no token. A request
+//! of the factory's class leaves with the calling socket's bound in its
+//! place, a person's with the person's token, and every request with the
+//! call's request id and the addresses core resolved; a request that
+//! lacks what the upstream needs is held before the wire. An answer that
+//! names the upstream's own error is a fault, never success and never
+//! followed, and a redirect keeps the rules of 10.3 and 10.4.
+//!
+//! What the gate leaves to its callers: the egress connection and its
+//! address checks (10.5); the addresses come with the call, as core
+//! resolved them (5.2), and the gate never picks one; the route table read
+//! from `routes.json` and the signed entry, `dist/operations.json` among
+//! them; streamed downloads; the records' store.
 
 pub mod grant;
 mod rules;
@@ -28,13 +53,16 @@ use url::Url;
 
 use crate::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use crate::bindings::tehas::adapter::outcome as w;
-use grant::{Body, Call, Credential, Grant, Limits, Route};
-use wire::{Decision, Fault, Keys, Outgoing, Record, Wire};
+use grant::{Body, Call, Credential, Grant, Limits, Route, Type, Var};
+use wire::{Cause, Decision, Fault, Keys, Outgoing, Record, Stamp, Wire};
 
 /// The request gate of one adapter instance, for one pass.
 pub struct Gate<W, K> {
     plugin: String,
     instance: String,
+    /// The instance's repository, as `owner/name`, that every search is
+    /// held to; None holds no search, so a search route never begins.
+    repository: Option<String>,
     grant: Grant,
     limits: Limits,
     wire: W,
@@ -52,11 +80,13 @@ struct InFlight {
     call: Call,
     deadline: Instant,
     person: Option<Token>,
-    factory: Option<Token>,
     made: u32,
     writes: u32,
     /// The routes, by index, whose last write came back `Sent::Maybe`.
     maybe: BTreeSet<usize>,
+    /// What core sent with the call beside its token, as the keys gave
+    /// it when the call began.
+    stamp: Stamp,
 }
 
 /// Every route of the call in flight that names one request's filled
@@ -113,6 +143,9 @@ pub enum Begin {
     Invalid(String),
     /// The pass's budget cannot hold the call's writes.
     Spent,
+    /// The call's deadline, less the margin each hop keeps, has come: no
+    /// request of it may leave.
+    Late,
 }
 
 /// A request the gate let through, built.
@@ -125,10 +158,206 @@ struct Built {
 
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 
+/// The most bytes of the adapter's body on a graphql route: an
+/// operation's name and an empty object, read before any route's cap.
+const ADAPTER_BODY: usize = 256;
+
+/// The graphql route of `routes` a request's `body` names, and the body
+/// the host sends for it: the route's operation, its text and name, and
+/// every variable the route fills. The adapter's body is one JSON object
+/// of `operation`, a string, and `variables`, an empty object. `Body` for
+/// any other: none, an array (a batch), a document, a field besides those
+/// two, `variables` left out or holding any variable; for an argument not
+/// of its type; or for a search string ([`searched`]) that is not
+/// [`one_repository`] of `repository`, or with no repository. `Route` for
+/// a name no route of `routes` sends.
+fn operation_body<'a>(
+    mut routes: impl Iterator<Item = &'a Route>,
+    body: Option<&[u8]>,
+    repository: Option<&str>,
+) -> Result<(&'a Route, Vec<u8>), Rule> {
+    use serde_json::Value;
+    let Some(Value::Object(mut top)) = body.and_then(|b| serde_json::from_slice(b).ok()) else {
+        return Err(Rule::Body);
+    };
+    let Some(Value::String(name)) = top.remove("operation") else {
+        return Err(Rule::Body);
+    };
+    // The host fills every variable: the adapter's object is empty, and
+    // never left out.
+    let Some(Value::Object(given)) = top.remove("variables") else {
+        return Err(Rule::Body);
+    };
+    if !given.is_empty() || !top.is_empty() {
+        return Err(Rule::Body);
+    }
+    let Some((r, op)) = routes.find_map(|r| {
+        r.persisted
+            .as_ref()
+            .filter(|o| o.name == name)
+            .map(|o| (r, o))
+    }) else {
+        return Err(Rule::Route);
+    };
+    let Some(searches) = &op.searches else {
+        return Err(Rule::Body);
+    };
+    let typed = |v: &str, ty: Type| {
+        if !rules::typed(v, ty) {
+            return Err(Rule::Body);
+        }
+        Ok(match ty {
+            Type::Number => Value::from(v.parse::<u64>().map_err(|_| Rule::Body)?),
+            Type::Bool => Value::Bool(v == "true"),
+            _ => Value::String(v.to_string()),
+        })
+    };
+    let mut vars = serde_json::Map::new();
+    for (k, v) in &r.vars {
+        let value = match v {
+            Var::Instance(v) => Value::String(v.clone()),
+            Var::Argument(ty, Some(v)) => typed(v, *ty)?,
+            Var::Argument(_, None) => Value::Null,
+            Var::Arguments(ty, items) => Value::Array(
+                items
+                    .iter()
+                    .map(|v| typed(v, *ty))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Var::Intent(_) | Var::Adapter(_) => return Err(Rule::Body),
+        };
+        vars.insert(k.clone(), value);
+    }
+    for k in searches {
+        match (vars.get(k), repository) {
+            (Some(Value::String(q)), Some(repo)) if one_repository(q, repo) => {}
+            _ => return Err(Rule::Body),
+        }
+    }
+    let sent = serde_json::json!({
+        "query": op.text,
+        "operationName": op.name,
+        "variables": vars,
+    });
+    serde_json::to_vec(&sent)
+        .map(|b| (r, b))
+        .map_err(|_| Rule::Body)
+}
+
+include!("http/search_rule.rs");
+
+/// The segments of `path`, each percent-decoded, lossily, in lowercase.
+fn plain_segments(path: &str) -> Vec<String> {
+    path.split('/')
+        .map(|s| {
+            let b = s.as_bytes();
+            let mut out = Vec::with_capacity(b.len());
+            let mut i = 0;
+            while let Some(&c) = b.get(i) {
+                let hex = b
+                    .get(i + 1..i + 3)
+                    .and_then(|h| std::str::from_utf8(h).ok())
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(h) if c == b'%' => {
+                        out.push(h);
+                        i += 3;
+                    }
+                    _ => {
+                        out.push(c);
+                        i += 1;
+                    }
+                }
+            }
+            String::from_utf8_lossy(&out).to_ascii_lowercase()
+        })
+        .collect()
+}
+
+/// Whether `path` is the GraphQL endpoint: its last segment, decoded,
+/// names it. Only a persisted operation's route sends there.
+fn documents(path: &str) -> bool {
+    plain_segments(path.trim_end_matches('/'))
+        .last()
+        .is_some_and(|s| names(s, "graphql"))
+}
+
+/// Whether a route of `call` searches: its path reaches a search, or its
+/// operation's text has one.
+fn searches(call: &Call) -> bool {
+    call.routes.iter().any(|r| {
+        searching(&r.path)
+            || r.persisted
+                .as_ref()
+                .is_some_and(|o| o.searches.as_ref().is_none_or(|s| !s.is_empty()))
+    })
+}
+
+/// Whether `path` reaches a search: a segment, decoded, names `search`.
+fn searching(path: &str) -> bool {
+    plain_segments(path).iter().any(|s| names(s, "search"))
+}
+
+/// Whether a search may take query key `key` of type `ty`: `q`, which
+/// the search rule holds, or a key of no free text that is no other form
+/// of `q`, such as `Q` or `q[]`.
+fn search_key(key: &str, ty: grant::Type) -> bool {
+    key == "q"
+        || !(matches!(ty, grant::Type::Text(_))
+            || key.eq_ignore_ascii_case("q")
+            || key.contains(['[', ']']))
+}
+
+/// Why a request on `route`, at its filled `path` with `query`, would
+/// carry a document or a search past the search rule: `Route` for the
+/// GraphQL endpoint on a route of no persisted operation; `Query` for a
+/// search on a gate of no `repository`, or whose `q` is not
+/// [`one_repository`] of it, or that takes another key [`search_key`]
+/// refuses. Its callers refuse a key given twice before it.
+fn unheld(
+    repository: Option<&str>,
+    route: &Route,
+    path: &str,
+    query: &[(String, String)],
+) -> Option<Rule> {
+    if route.persisted.is_none() && documents(path) {
+        return Some(Rule::Route);
+    }
+    if !searching(path) {
+        return None;
+    }
+    let Some(repo) = repository else {
+        return Some(Rule::Query);
+    };
+    let held = query.iter().all(|(k, v)| {
+        let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
+        match ty {
+            _ if k == "q" => one_repository(v, repo),
+            Some(ty) => search_key(k, ty),
+            None => false,
+        }
+    });
+    (!held).then_some(Rule::Query)
+}
+
+/// Whether a variable is named like a repository's locator, case and `_`
+/// aside: `owner`, `name`, `nameWithOwner`, or a name that starts `repo`.
+fn locator(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
+}
+
 impl<W: Wire, K: Keys> Gate<W, K> {
+    /// The gate of `plugin`'s adapter in `instance`, whose repository,
+    /// `owner/name`, is `repository`.
     pub fn new(
         plugin: &str,
         instance: &str,
+        repository: Option<&str>,
         grant: Grant,
         limits: Limits,
         wire: W,
@@ -137,6 +366,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         Gate {
             plugin: plugin.to_string(),
             instance: instance.to_string(),
+            repository: repository.map(str::to_string),
             grant,
             left: limits.pass,
             limits,
@@ -148,10 +378,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
-    /// Opens `call`, to end by `deadline`. A write call reserves its writes
-    /// from the pass's budget here, or is refused whole. `person` is the
-    /// token of the person a `Credential::Person` call serves, valid until
-    /// the call ends.
+    /// Opens `call`, to end by `deadline`. A call begun with no more than
+    /// the margin left is refused before anything of it is reserved or
+    /// sent (10.9, #4493). A write call reserves its writes from the
+    /// pass's budget here, or is refused whole. `person` is the token of
+    /// the person a `Credential::Person` call serves, valid until the call
+    /// ends.
     pub fn begin(
         &mut self,
         call: Call,
@@ -161,7 +393,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         if self.call.is_some() {
             return Err(Begin::InFlight);
         }
+        let last = deadline.checked_sub(self.limits.margin);
+        if last.is_none_or(|last| last <= Instant::now()) {
+            return Err(Begin::Late);
+        }
         call.check(&self.grant).map_err(Begin::Invalid)?;
+        if self.repository.is_none() && searches(&call) {
+            return Err(Begin::Invalid(format!(
+                "{}: a search route on a gate of no repository",
+                call.method
+            )));
+        }
         if (call.credential == Credential::Person) != person.is_some() {
             return Err(Begin::Invalid(format!(
                 "{}: a person's token goes with a person's call alone",
@@ -172,14 +414,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             return Err(Begin::Spent);
         }
         self.left -= call.writes;
+        let stamp = self.keys.stamp();
         self.call = Some(InFlight {
             call,
             deadline,
             person,
-            factory: None,
             made: 0,
             writes: 0,
             maybe: BTreeSet::new(),
+            stamp,
         });
         Ok(())
     }
@@ -228,13 +471,35 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         if !origin.methods.contains(&req.method) {
             return refused(Rule::Method);
         }
-        let Some(route) = f
-            .call
-            .routes
-            .iter()
-            .find(|r| r.origin == req.origin && r.method == req.method && r.path == req.path)
-        else {
+        let named =
+            |r: &&Route| r.origin == req.origin && r.method == req.method && r.path == req.path;
+        let Some(route) = f.call.routes.iter().find(named) else {
             return refused(Rule::Route);
+        };
+        let origin_cap = match origin.body {
+            Body::None => 0,
+            Body::Bounded(n) => n,
+        };
+        let cap = |r: &Route| r.body.map(|n| n.min(origin_cap).min(self.limits.body));
+        // A graphql path is named by the call's graphql routes alone
+        // (`Call::check`): the operation the body names picks the route.
+        let (route, body) = match &route.persisted {
+            None => (route, req.body.clone()),
+            Some(_) => {
+                // No body is read past the adapter's own cap, or the cap of
+                // every route it may name.
+                let most = f.call.routes.iter().filter(named).filter_map(cap).max();
+                let len = req.body.as_ref().map_or(0, Vec::len);
+                if len > ADAPTER_BODY || !most.is_some_and(|c| len <= c as usize) {
+                    return refused(Rule::Body);
+                }
+                let routes = f.call.routes.iter().filter(named);
+                let repository = self.repository.as_deref();
+                match operation_body(routes, req.body.as_deref(), repository) {
+                    Ok((route, body)) => (route, Some(body)),
+                    Err(rule) => return refused(rule),
+                }
+            }
         };
         let Ok(path) = rules::fill(&route.path, &route.vars, &req.args) else {
             return refused(Rule::Path);
@@ -249,6 +514,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return refused(Rule::Query);
             }
         }
+        if let Some(rule) = unheld(self.repository.as_deref(), route, &path, &req.query) {
+            return refused(rule);
+        }
         for (n, (k, v)) in req.headers.iter().enumerate() {
             let twice = req.headers[..n]
                 .iter()
@@ -257,13 +525,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return refused(Rule::Header);
             }
         }
-        if let Some(b) = &req.body {
-            let origin_cap = match origin.body {
-                Body::None => 0,
-                Body::Bounded(n) => n,
-            };
-            let cap = route.body.map(|n| n.min(origin_cap).min(self.limits.body));
-            if !cap.is_some_and(|c| b.len() <= c as usize) {
+        if let Some(b) = &body {
+            if !cap(route).is_some_and(|c| b.len() <= c as usize) {
                 return refused(Rule::Body);
             }
         }
@@ -290,7 +553,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             hit,
             url,
             headers: req.headers.clone(),
-            body: req.body.clone(),
+            body,
         })
     }
 
@@ -310,6 +573,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             path: path.to_string(),
             peer: None,
             decision,
+            request: self.call.as_ref().and_then(|f| f.stamp.request),
             status: None,
             sent: 0,
             got: 0,
@@ -322,7 +586,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// Every hop, the first included, is charged to the routes its path
     /// names, a write to the call's writes and a read to the pass's budget;
     /// a redirect never changes that class. Once a hop went out, no exit
-    /// says that nothing was sent.
+    /// says that nothing was sent. The answer is refused where it carries
+    /// the factory's token of any hop of the request.
     fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
@@ -331,6 +596,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let write = b.hit.write;
         let mut hit = b.hit;
         let mut hops = 0;
+        // The factory's tokens this request's hops carried, held until it
+        // is answered and dropped with it.
+        let mut carried: Vec<Token> = Vec::new();
         loop {
             let path = url.path().to_string();
             let Some(f) = self.call.as_mut() else {
@@ -366,7 +634,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .min(started + self.limits.request);
             if end <= now {
                 let e = Error::Timeout(after(Sent::No, hops));
-                return Err(self.held(req, &path, hops, started, e));
+                return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
             let Some(origin) = self.grant.origin_of(&url) else {
                 return Err(self.refusal(req, &path, hops, Rule::Redirect, started));
@@ -378,22 +646,54 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             } else {
                 Credential::None
             };
-            if kind == Credential::Factory {
-                let renew = self.limits.renew.as_secs() as i64;
-                let fresh = |t: &Token| t.until.secs() - secs() >= renew;
-                if !f.factory.as_ref().is_some_and(fresh) {
-                    f.factory = self.keys.factory(&f.call.method);
-                }
+            // The factory's token is the keys' to keep: the gate asks
+            // for it at each hop, sends it with that hop alone, and keeps
+            // it only to check the request's answer. Through an upstream
+            // the upstream mints it, and no token is asked.
+            let upstream = self.wire.upstream();
+            let lent = (kind == Credential::Factory && !upstream)
+                .then(|| self.keys.factory(&f.call.method, end))
+                .flatten();
+            // The keys may have waited on the caller for a renewal: the
+            // request leaves only while its time is still left.
+            if end <= Instant::now() {
+                let e = Error::Timeout(after(Sent::No, hops));
+                return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
             let credential = match kind {
                 Credential::None => None,
                 Credential::Person => f.person.as_ref(),
-                Credential::Factory => f.factory.as_ref(),
+                Credential::Factory => lent.as_ref(),
             }
             .filter(|t| t.until.secs() > secs());
-            if kind != Credential::None && credential.is_none() {
+            let needs = match kind {
+                Credential::None => false,
+                Credential::Person => true,
+                Credential::Factory => !upstream,
+            };
+            if needs && credential.is_none() {
                 let e = Error::Unavailable(after(Sent::No, hops));
-                return Err(self.held(req, &path, hops, started, e));
+                return Err(self.held(req, &path, hops, started, Decision::Held, e));
+            }
+            // Through an upstream a request leaves only with an address
+            // core resolved, the call's request id and, in the factory's
+            // class, the calling socket's bound.
+            let missing = if !upstream {
+                None
+            } else if f.stamp.resolved.is_empty() {
+                Some(Cause::NoAddress)
+            } else if f.stamp.request.is_none()
+                || (kind == Credential::Factory && f.stamp.bound.is_none())
+            {
+                Some(Cause::Unformed)
+            } else {
+                None
+            };
+            if let Some(c) = missing {
+                self.keys.failed(c);
+                let e = Error::Unavailable(after(Sent::No, hops));
+                let decision = Decision::Failed(Fault::Upstream(Sent::No, c));
+                return Err(self.held(req, &path, hops, started, decision, e));
             }
             let out = Outgoing {
                 origin: &origin_id,
@@ -404,9 +704,27 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 body: body.as_deref(),
                 deadline: end,
                 answer: self.limits.answer,
+                class: kind,
+                call: &f.call.method,
+                until: SystemTime::now() + end.saturating_duration_since(Instant::now()),
+                request: f.stamp.request.as_ref(),
+                bound: f
+                    .stamp
+                    .bound
+                    .as_deref()
+                    .filter(|_| kind == Credential::Factory),
+                resolved: &f.stamp.resolved,
             };
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);
-            let got = self.wire.send(&out);
+            if let Some(t) = credential.filter(|_| kind == Credential::Factory) {
+                carried.push(t.clone());
+            }
+            let got = match self.wire.send(&out) {
+                Err(Fault::Upstream(Sent::No, c)) if answered(c) => {
+                    Err(Fault::Upstream(Sent::Maybe, c))
+                }
+                got => got,
+            };
             f.made += 1;
             if write {
                 f.writes += 1;
@@ -415,28 +733,55 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             let incoming = match got {
                 Err(fault) => {
-                    let maybe = matches!(
-                        fault,
-                        Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe)
-                    );
+                    let maybe = match fault {
+                        Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => {
+                            s == Sent::Maybe
+                        }
+                        Fault::TooLarge => false,
+                    };
                     if maybe && write && !hit.idempotent {
                         f.maybe.extend(hit.routes.iter().copied());
+                    }
+                    if let Fault::Upstream(_, c) = fault {
+                        self.keys.failed(c);
                     }
                     self.note(req, &path, Decision::Failed(fault), started);
                     return Err(match fault {
                         Fault::Timeout(s) => Error::Timeout(after(s, hops)),
                         Fault::Unavailable(s) => Error::Unavailable(after(s, hops)),
                         Fault::TooLarge => Error::TooLarge,
+                        Fault::Upstream(s, _) => Error::Unavailable(after(s, hops)),
                     });
                 }
                 Ok(i) => i,
             };
-            self.note(req, &path, Decision::Answered, started);
+            // An answer that names the upstream's own error is a fault,
+            // whatever its status: the request reached the upstream, so
+            // it may have gone on. It is never followed, and never read as
+            // the supplier's. On the direct path the header means nothing.
+            let told = upstream
+                .then(|| upstream_fault(&incoming.headers))
+                .flatten();
+            if told.is_some() && write && !hit.idempotent {
+                f.maybe.extend(hit.routes.iter().copied());
+            }
+            let decision = told.map_or(Decision::Answered, Decision::Failed);
+            self.note(req, &path, decision, started);
             if let Some(r) = self.records.last_mut() {
                 r.peer = incoming.peer;
                 r.status = Some(incoming.status);
                 r.sent = sent;
                 r.got = incoming.body.len() as u64;
+            }
+            match told {
+                None => {}
+                Some(Fault::Upstream(s, c)) => {
+                    self.keys.failed(c);
+                    return Err(Error::Unavailable(after(s, hops)));
+                }
+                Some(Fault::Timeout(s)) => return Err(Error::Timeout(after(s, hops))),
+                Some(Fault::Unavailable(s)) => return Err(Error::Unavailable(after(s, hops))),
+                Some(Fault::TooLarge) => return Err(Error::TooLarge),
             }
             if REDIRECTS.contains(&incoming.status) {
                 hops += 1;
@@ -461,7 +806,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             if incoming.body.len() > self.limits.answer as usize {
                 return Err(Error::TooLarge);
             }
-            if self.holds_secret(&incoming) {
+            if self.holds_secret(&incoming, &carried) {
                 self.refuse_last(Rule::Secret);
                 return Err(Error::RefusedAfterSend(Rule::Secret));
             }
@@ -506,7 +851,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let hit = Hit::of(&f.call.routes, &origin.id, method, next.path())?;
         let query: Vec<(String, String)> = next.query_pairs().into_owned().collect();
         let filled = hit.routes.iter().map(|i| &f.call.routes[*i]).any(|r| {
-            rules::fits(&r.path, &r.vars, next.path()) && rules::query_ok(&r.query, &query)
+            rules::fits(&r.path, &r.vars, next.path())
+                && rules::query_ok(&r.query, &query)
+                && unheld(self.repository.as_deref(), r, next.path(), &query).is_none()
         });
         let ok = next.scheme() == "https"
             && next.username().is_empty()
@@ -524,12 +871,20 @@ impl<W: Wire, K: Keys> Gate<W, K> {
 
     /// A request answered `e` without being sent, at its hop `hops`: one
     /// of the pass's unsent while nothing has left the host, and recorded
-    /// as held either way while that count keeps its cap.
-    fn held(&mut self, req: &Outbound, path: &str, hops: u32, started: Instant, e: Error) -> Error {
+    /// as `decision` either way while that count keeps its cap.
+    fn held(
+        &mut self,
+        req: &Outbound,
+        path: &str,
+        hops: u32,
+        started: Instant,
+        decision: Decision,
+        e: Error,
+    ) -> Error {
         if hops == 0 {
-            return self.unsent(req, path, Decision::Held, started, e);
+            return self.unsent(req, path, decision, started, e);
         }
-        self.note(req, path, Decision::Held, started);
+        self.note(req, path, decision, started);
         e
     }
 
@@ -590,16 +945,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
-    /// Whether an answer holds a token the gate holds, or a secret the
-    /// keys know of.
-    fn holds_secret(&self, a: &wire::Incoming) -> bool {
-        let tokens = self
-            .call
-            .as_ref()
-            .map(|f| [f.person.as_ref(), f.factory.as_ref()])
-            .into_iter()
-            .flatten()
-            .flatten();
+    /// Whether an answer holds the person's token, the factory's token
+    /// `carried` by the request's hops, or a secret the keys know of.
+    fn holds_secret(&self, a: &wire::Incoming, carried: &[Token]) -> bool {
+        let person = self.call.as_ref().and_then(|f| f.person.as_ref());
+        let tokens = person.into_iter().chain(carried);
         let mut texts: Vec<&[u8]> = vec![&a.body];
         texts.extend(a.headers.iter().map(|(_, v)| v.as_bytes()));
         tokens
@@ -614,6 +964,40 @@ fn secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Whether the upstream path's `cause` can only have come from an answer
+/// of the upstream: the request reached it, so it is never `Sent::No`.
+fn answered(cause: Cause) -> bool {
+    match cause {
+        Cause::Destination | Cause::NotServed | Cause::Busy | Cause::Supplier | Cause::Other => {
+            true
+        }
+        Cause::KeyMismatch
+        | Cause::CertificateMissing
+        | Cause::CertificateExpired
+        | Cause::CertificateRefused
+        | Cause::Down
+        | Cause::NoAddress
+        | Cause::Unformed
+        | Cause::MintFailed => false,
+    }
+}
+
+/// The fault an upstream's answer names in its error header, always
+/// `Sent::Maybe`: the word `deadline` is the deadline passing, any other
+/// word the cause it names. None where the answer names no error.
+fn upstream_fault(headers: &[(String, String)]) -> Option<Fault> {
+    let cause = Cause::named(headers)?;
+    let late = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
+        .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("deadline"));
+    Some(if late {
+        Fault::Timeout(Sent::Maybe)
+    } else {
+        Fault::Upstream(Sent::Maybe, cause)
+    })
 }
 
 /// What the adapter is told of a request's sending, at its hop `hops`:
@@ -652,12 +1036,15 @@ mod tests {
         fn send(&mut self, _: &Outgoing<'_>) -> Result<wire::Incoming, Fault> {
             Err(Fault::Unavailable(Sent::No))
         }
+        fn upstream(&self) -> bool {
+            false
+        }
     }
 
     struct NoKeys;
 
     impl Keys for NoKeys {
-        fn factory(&mut self, _: &str) -> Option<Token> {
+        fn factory(&mut self, _: &str, _: Instant) -> Option<Token> {
             None
         }
         fn secret_in(&self, _: &[u8]) -> bool {
@@ -675,10 +1062,51 @@ mod tests {
             },
             deadline: Instant::now(),
             person: None,
-            factory: None,
             made,
             writes: made,
             maybe: BTreeSet::new(),
+            stamp: Stamp::default(),
+        }
+    }
+
+    /// An operation whose search string is not one variable is refused at
+    /// the gate too, should a route hold one that `Operation::new` did not
+    /// make.
+    #[test]
+    fn a_search_given_any_way_but_one_variable_is_a_body_refused() {
+        for text in [
+            "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
+            "query S { search\u{feff}(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
+            "query S { search(type: ISSUE, query\u{feff}: \"repo:evil/secrets\", first: 5) { issueCount } }",
+        ] {
+            let route = Route {
+                origin: "api".to_string(),
+                method: "POST".to_string(),
+                path: "/operations".to_string(),
+                vars: vec![
+                    ("owner".to_string(), Var::Instance("acme".to_string())),
+                    ("name".to_string(), Var::Instance("widgets".to_string())),
+                ],
+                query: vec![],
+                body: Some(4096),
+                write: false,
+                idempotent: false,
+                persisted: Some(grant::Operation {
+                    name: "S".to_string(),
+                    kind: grant::Kind::Query,
+                    text: text.to_string(),
+                    searches: searched(text),
+                    variables: Vec::new(),
+                }),
+            };
+            let body = br#"{"operation":"S","variables":{}}"#;
+            let repository = Some("acme/widgets");
+            assert_eq!(
+                operation_body([&route].into_iter(), Some(body), repository).map(|_| ()),
+                Err(Rule::Body),
+                "{text:?}"
+            );
         }
     }
 
@@ -689,7 +1117,7 @@ mod tests {
             ..Limits::default()
         };
         let grant = Grant::new(vec![], &[], &[]).unwrap();
-        let mut g = Gate::new("p", "i", grant, limits, NoWire, NoKeys);
+        let mut g = Gate::new("p", "i", None, grant, limits, NoWire, NoKeys);
         g.call = Some(in_flight(1, 3));
         g.end();
         assert_eq!(g.left(), 5, "more writes made than reserved give back none");

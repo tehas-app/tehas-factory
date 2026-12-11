@@ -267,7 +267,7 @@ cargo_build() {
   args+=(--quiet --manifest-path "$root/console/Cargo.toml" --target-dir "$target" ${triple:+--target "$triple"} -p "$1")
   build_cmd="cargo ${args[*]}"
   out=$(timeout "$build_timeout" env "${hidden[@]}" CARGO_ENCODED_RUSTFLAGS= CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false TEHAS_LAB_BUILD="$lab" \
-    cargo "${args[@]}" 2>&1) && rc=0 || rc=$?
+    ${triple:+"CC_x86_64_unknown_linux_musl=$CC_x86_64_unknown_linux_musl"} cargo "${args[@]}" 2>&1) && rc=0 || rc=$?
 }
 # cache_miss <cargo's words>: true when one line is cargo's own report that a
 # crate it needs is not in its cache.
@@ -351,6 +351,12 @@ build_program() {
   triple=$(program_triple "$prog")
   built=$target/${triple:+$triple/}release/$prog
   [ "${2:-}" = keep ] || rm -f "$built"
+  # The static MCP server reaches wasmtime, whose build compiles C with musl's
+  # compiler: without one cargo would stop deep in a build script.
+  if [ -n "$triple" ] && ! command -v "${CC_x86_64_unknown_linux_musl:=musl-gcc}" >/dev/null; then
+    echo "tehas: $(program_label "$prog") is built static and compiles C, which needs $CC_x86_64_unknown_linux_musl: install musl-tools; nothing was installed" >&2
+    exit 1
+  fi
   cargo_build "$prog" offline
   offline_out=$out
   if [ "$rc" != 0 ] && cache_miss "$out"; then
@@ -720,15 +726,18 @@ for f in "$root"/lib/polyfill-*.sh; do
 done
 shopt -u nullglob
 # What a feature that is on installs besides the rest: the plugins' gate and its
-# unit (console/ops/src/update/host.rs). Off, none of it is installed or
+# unit, the adapter host and its component (console/ops/src/update/host.rs). Off, none of it is installed or
 # compared.
-featured=$(export "${!TEHAS_@}"; "$loaded_console" update featured) ||
+featured=$(export "${!TEHAS_@}"; "$loaded_console" update featured "$root") ||
   { echo "tehas: the console at $loaded_console could not name what the features that are on install; nothing was installed" >&2; exit 1; }
 featured_programs=()
-while read -r kind name; do
+while read -r kind name rest; do
   case $kind in
     program) featured_programs+=("$name") ;;
+    # A release carries the adapter's component; a checkout builds none.
+    file) [ ! -f "$root/$name" ] || files+=("$name|$TEHAS_HOME/$name|644") ;;
     unit) files+=("systemd/$name|$units/$name|644") ;;
+    refused) echo "tehas: $rest" >&2 ;;
   esac
 done <<<"$featured"
 
@@ -1292,7 +1301,7 @@ report_login() {
 # The units run the programs in ~/tehas/libexec, the one place root binds into
 # them; a TEHAS_HOME elsewhere is named in a later line, and nothing restarts.
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog lib=$HOME/tehas/libexec
+  local etc=${BOOTSTRAP_ETC:-/etc} rec path rid="" unit prog repo w lib=$HOME/tehas/libexec
   for rec in "$etc"/tehas/instances/*; do
     [ -f "$rec" ] || continue
     IFS= read -r path <"$rec" || continue
@@ -1308,7 +1317,13 @@ plugin_units() {
       return 0
     fi
     if [ -z "$rid" ] || [ ! -f "$etc/systemd/system/$unit" ]; then
-      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un)   (this instance has no plugin units yet; the built-in adapter needs none)"
+      # The adapter host's unit carries the instance's repository, held to
+      # owner/name as bootstrap.sh's repo_shaped holds it; one of another
+      # shape is left for the user to fill.
+      w='[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-]+'
+      repo='<owner/name>'
+      if [[ ${TEHAS_REPO:-} =~ ^$w/$w$ ]]; then repo=$TEHAS_REPO; fi
+      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo $repo   (this instance has no plugin units yet; the built-in adapter needs none)"
       return 0
     fi
     sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1 ||

@@ -227,7 +227,11 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
 - **A plugin view's messages.** From 2.1 a plugin's view and its
   `<tehas-plugin-view>` element talk only on the port of each load, in the
   messages of `api/plugin-view-*.schema.json`, each with `v` 1: `ready` and
-  `press` from the view, `output`, `answer` and `error` from the element.
+  `press` from the view, `context`, `output`, `answer` and `error` from the
+  element. The element answers each `ready` with `context`, exactly the
+  part (a factory, or null when industry shows the view), the view's id,
+  the theme, the locale, the host's protocol version and the framed version
+  (the frame's `/_v/<version>/`, or null), and nothing of the person.
   The element refuses a view's message that fits none of its schemas, a
   field it does not know among them, and refuses a type it does not take
   from a view as `unknown`. The element's messages may gain a type, a field
@@ -236,27 +240,43 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   element's own; no message of a view confirms. Plugins are being built, so
   these may change until the release that ships them; the samples beside the
   schemas are held by the tests of `console/core/src/plugin/schema.rs`.
-  From the release that ships the relay, an embedded UI plugin also sends
+  An embedded UI plugin also sends
   `request` `{id, method, path, body?}` and `subscribe` `{id, path}` on the
   same port, and the element answers with `response` `{id, status, body}`,
   one `event` `{id, name, data}` per event of a stream and one `end`
-  `{id, why}` when the stream stops (tehas-app/tehas-factory#4485, plugin
-  standard std4 §9). These five are for an embedded UI plugin only: a
-  plugin read under an annex whose manifest names that annex in
-  `requires.annex`. The host relays a call only to that plugin's own annex,
-  over the annex's bridge with the annex key; the view never holds the
-  annex key or the person's credential, and the frame keeps
-  `connect-src 'none'`. A
-  path is relative to the annex's own API root and never an absolute
-  address; the host refuses one that is not, and a refused read ends its
-  stream with `why` `refused`. `request` and `subscribe` count toward the
-  view's `RATE` as every message of the view does, but not toward
-  `LOAD_MAX`, so a room open all day is not cut off; a load holds at most
-  8 calls in flight and 4 open streams, and one more is answered `busy`; a whole
-  call is at most 16777216 bytes as JSON, and `response`, `event` and `end`
-  are at most `HOST_MAX` bytes each. The element of this release knows no
-  type but `ready` and `press`: it answers these five with the code
-  `unknown` until the relay ships.
+  `{id, why}` when the stream stops or a call has no response
+  (tehas-app/tehas-factory#4485, #4621, plugin standard std4 §9). These
+  are for an embedded UI plugin only: a plugin read under an annex whose
+  manifest names that annex in `requires.annex`. The element makes no
+  network call: it hands each call to the host page's relay, which calls
+  only that plugin's own annex, over the annex's door with the annex key
+  and the host's session header for the person; the view never holds the
+  annex key or any credential of the person, the annex trusts the host and
+  never the view, and the frame keeps `connect-src 'none'`. A path is
+  relative to the annex's own API root and never an absolute address; the
+  host refuses one that is not, and a refused read ends its stream with
+  `why` `refused`. The annex's own API root is the root the
+  annex gives this factory, so a relayed path never leaves the factory's
+  scope. With no relay on the page a call ends `no-relay`, and a
+  relay that fails ends it `failed`; a call the element refuses (`malformed`,
+  `too-large`, `too-many`, `busy`) gets `error` and no `end`. The element
+  and the schemas refuse a path that holds, before the query, `//`;
+  `%2E`, `%2F`, `%5C` or `%25`; `%3B` or `%3F` right after a dot or dot dot
+  segment; `%C0` or `%C1`; or U+FF0E, U+FF0F, U+FF3C, U+2215, U+2024,
+  U+2025, U+FE52, U+FE68 or U+FEFF, raw or percent-encoded as UTF-8 (hex in
+  any case). Nothing else is promised: the page's relay still decodes the path once and checks it
+  (#4518). A malformed `part` loads no view. The
+  relay carries the framed version, and an annex answers one it does not
+  serve with `reload`: the element then shows the person its own note,
+  outside the frame, whose press builds the frame again. `request` and
+  `subscribe` count toward the view's `RATE` as every message of the view
+  does, but not toward `LOAD_MAX`, so a room open all day is not cut off;
+  the element's messages, events among them, count toward neither. A load
+  holds at most 8 calls in flight for each relay, counted across the
+  element's loads until each settles, and 4 open streams, and one more is
+  answered `busy`; a whole call is at most 16777216 bytes as JSON, where
+  every other message of the view is at most 65536, and `response`,
+  `event` and `end` are at most `HOST_MAX` bytes each.
 - **The merge is a person's.** The merge is a gate whose only policy in 2.x
   is a person. The grant word `merge` is reserved and refused with 78 as not
   in this release; a later release may open it behind an explicit owner
@@ -470,7 +490,12 @@ save what [Amended for 2.1](#amended-for-21) changes for 2.1.
 - each release carries the front, `tehas-front-vX.Y.Z-linux-x86_64`, with
   `.sha256` and `.minisig` beside it, signed with the release key. It exits
   with a part's status, 0 for its usage, 64 for a word no part has, 1 for a
-  part that cannot be run and 141 when standard output closes.
+  part that cannot be run and 141 when standard output closes;
+- each release carries `plugins-default` and `plugins-blessed`, its default
+  vetted entries (`api/plugins-default`) and its blessed list
+  (`api/plugins-blessed`), each with a `.minisig` signed with the release
+  key, so a chain run reads the adapter's default entry and the blessed
+  list from a release alone.
 
 A command tehas adds in 2.x may take a word that is not kept for the parts,
 and then wins over a part of that word. A part that wants its word for good
@@ -1758,8 +1783,8 @@ A feature is `building` or `shipped` in a release (`console/core/src/features.rs
 Only a shipped feature can be on. A building feature leaves nothing on the
 frozen surface ([the rules for 2.x](#the-rules-for-2x)), save the fields of
 an adapter's route table ([plugins](#plugins)): its switch set to
-`on`, or a line that gives one of its own settings a value, stops every
-command with exit 78 and names the feature; it adds no command, no label, no
+`on`, its selector given any value, or a line that gives one of its own
+settings a value, stops every command with exit 78 and names the feature; it adds no command, no label, no
 `--json` field and no MCP tool; and its settings, its key in `flags`, its
 commands, fields and MCP tools are not contract until the release that ships
 it. `tehas api --json` lists every feature in `flags`, `false` while it is
@@ -1837,16 +1862,28 @@ mechanisms of the 1.x plugin specifications are not promised: a plugin's
 build and container, its settings, the gate, the
 manifest and its grants may change or go in 2.1. What 2.x promises plugins
 is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
-2.1, below. Off by default; `TEHAS_PLUGIN=on` stops every command with exit 78 and says
-`plugins` is still being built.
+2.1, below.
 
-- `tehas api --json` has `"plugins": false` in `flags`, and no word `plugins`
-  in `features`.
-- The settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+Shipped in 2.1, and held off in a release. `api/surface-2.1.txt` freezes the
+word `plugins` of `features`, the field `flags.plugins`, and the seven
+settings `TEHAS_PLUGIN`, `TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`,
+`TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and
+`TEHAS_PLUGIN_GATE_ADDR`. The commands of `tehas plugin`, the two flags of
+`tehas setup` below and the plugin schemas stay open: the open list of
+`console/tests/surface.rs` keeps them off the surface, and they are not
+contract until they leave it. Off by default; a release refuses
+`TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1`, stops every command with exit 78 and
+says `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A person's access to a plugin's view reads the code host's
+`Identity::standing`, and a custom role counts as `read` at most, never
+above.
+
+- `tehas api --json` has `"plugins": false` in `flags`, and the word
+  `plugins` in `features`.
+- The six own settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
   `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_ACCESS` and
-  `TEHAS_PLUGIN_GATE_ADDR`
-  are in `api/settings-rules.json`, but they are not contract: a line that
-  gives one a value stops every command with exit 78 and names `plugins`.
+  `TEHAS_PLUGIN_GATE_ADDR` are checked and inert while a release holds the
+  feature: a malformed line stops every command with exit 78 by its rule,
+  and a good one does nothing.
 - `tehas plugin` and its subcommands exit 78 and read nothing more,
   and `tehas update` fetches and builds no plugin. `tehas plugin check
   <dir>` runs: it reads a local folder and no settings. `tehas help plugin` prints
@@ -1855,7 +1892,8 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
   `api/plugin-ctx.schema.json`, `api/plugin-test.schema.json` and
   `api/plugin-verdict.schema.json` and
-  their samples are not contract until the release that ships the feature.
+  their samples stay open and are not contract until they leave the open
+  list.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
   the shape is frozen at 2.1.0 and is only added to after it, and its 26
   fields are on the surface list now. Its enums are closed and fail
@@ -1887,8 +1925,9 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   `variables`, never a document, and the host sends the text it holds.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
-  is on and a ready plugin is granted `menu`, so a release writes none. Its
-  shape is not contract until the release that ships the feature.
+  is on and a ready plugin is granted `menu` or the bare v1 word `view`, so
+  a release writes none. Its shape is not contract until a release turns the
+  feature on.
 - `tehas-plugin` and its units are not installed, and no plugin container
   starts.
 - The gate's program `tehas-plugin-gate` and its unit
@@ -1896,9 +1935,9 @@ is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
   a release installs neither. The edge router sends the names `plugin-*` and
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
-  feature and are not contract until it ships.
+  feature, stay open and are not contract until they leave the open list.
 - `tehasbot github-token --access`, the gate's token, belongs to the
-  feature and is not contract until it ships. Like every token the host
+  feature and is not contract until a release turns the feature on. Like every token the host
   makes from the app, it names one repository and only what its caller
   needs: `TEHAS_REPO` with Metadata read, kept in `state/github-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
@@ -1971,29 +2010,81 @@ The rest is library code that nothing in core calls yet:
 
 ### adapter
 
-Building, for 2.1. Nothing of the adapter is in 2.0 save the fields of its
+Shipped in 2.1. Nothing of the adapter is in 2.0 save the fields of its
 route table, which are on the surface list now and ship in 2.1
-([plugins](#plugins)). Beyond them the registry only reserves its settings,
-so an instance written for 2.1 is refused here with 78 rather than loaded
-and ignored. Off by default; `TEHAS_ADAPTER=on` stops
-every command with exit 78 and says `adapter` is still being built.
+([plugins](#plugins)). `api/surface-2.1.txt` freezes the setting
+`TEHAS_ADAPTER` and the field `flags.adapter`, which is `true` on every
+release while the selector is unset or empty.
 
-- `tehas api --json` has `"adapter": false` in `flags`, and no word
+The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
+role: unset or empty selects the adapter the release names as its
+default. This release takes no other value: any value,
+`on`, `off`, `1` and `0` among them, and any `plugin:` form, stops every
+command with exit 78 and names `TEHAS_ADAPTER` with the reason, before any
+call or write. Values are only added within 2.x: a value refused today may
+be accepted by a later 2.x release, and a value once accepted never changes
+its meaning. `plugin:<name>@<40 lower hex>` is the planned admin pin, the
+full commit of a blessed plugin: it is not accepted yet, and its form is
+fixed only when its reading and its wiring land, as an addition named then.
+In `api/settings-rules.json` its row has the rule `selector`, no default,
+and no `building` mark.
+
+- `tehas api --json` has `"adapter": true` in `flags`, and the word
   `adapter` in `features`.
+- The adapter's upstream, its egress refusals and each plugin's origin are
+  a feature of their own, still being built: [adapter-upstream](#adapter-upstream).
+- The worlds `tehas:adapter` and `tehas:plugin`, and
+  `api/adapter/shapes-2.0.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
+  number of the plugin specification, 2.0.0, through 2.x: it is the
+  specification's number, not the release's.
+- A release installs its program `tehas-adapter` beside the console; an
+  install from a checkout leaves it out. The health file's `checks.adapter`
+  is `{on, installed}`, with `reason` when it is not installed. The
+  dispatcher, the cycle supervisor, the MCP server and the plugins' gate
+  take their ports from the adapter host only where it is installed and
+  the host's own units give them its socket directory; otherwise they read
+  GitHub directly, as in 2.0. This release's units give none. Once given,
+  a socket directory that is empty, or an adapter host that cannot be
+  reached there, stops them with exit 78 and says why. No command,
+  no label, no `--json` field of another command, no MCP tool, no unit.
+  What the adapter's parts promise beyond this is contract when a release
+  names it.
+- `Identity`'s `public` fact, the code host's public view asked of
+  identity, is host only for all of 2.x: the world holds no
+  `public` export, the adapter host answers it, and no 2.x minor joins it
+  to the world.
+
+### adapter-upstream
+
+Building. The upstream the adapter speaks to, its pinning and its
+certificate, the hosts its egress refuses, and each plugin's origin:
+reserved under `adapter` since 2.0, and still being built when the adapter
+ships. `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset, empty or
+`direct`, the adapter speaks to GitHub directly.
+
+- `tehas api --json` has `"adapter-upstream": false` in `flags`, and no
+  word `adapter-upstream` in `features`.
 - The settings `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
   `TEHAS_ADAPTER_UPSTREAM_CERT`, `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
   `TEHAS_PLUGIN_ORIGINS_<NAME>` and `TEHAS_ADAPTER_EGRESS_DENY` are in
   `api/settings-rules.json`, marked `"building": true`, but they are not
   contract: a line that gives one a value stops every command with exit 78
-  and names `adapter`. A value of a shape the row refuses is refused as
-  malformed first. `TEHAS_ADAPTER=off` and empty lines load as if left out.
+  and names `adapter-upstream`. A value of a shape the row refuses is
+  refused as malformed first. Empty lines, and
+  `TEHAS_ADAPTER_UPSTREAM=direct`, load as if left out.
+- `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
+  a host name in lower case of 1 to 253 bytes, labels of 1 to 63, its last
+  label neither all digits nor `0x` with only hex digits after it, so no IP
+  address in any spelling; a port from 1 to 65535 with no leading zero; and
+  nothing after it.
+- `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
+  upstream's server key, 64 lower case hex characters each, one space
+  apart and never the same twice.
+- Once `adapter-upstream` is no longer being built, an upstream named
+  without its pins stops every command with exit 78, naming both settings.
 - No command, no label, no `--json` field of another command, no MCP tool,
-  no unit, no program. What 2.1 builds, and what the adapter's parts
-  promise, will be contract in the release that ships it.
-- `Identity`'s `public` fact, the code host's public view asked of
-  identity, is host only for all of 2.x: the world holds no
-  `public` export, the adapter host answers it, and no 2.x minor joins it
-  to the world.
+  no unit, no program. Its settings become public by an addition in the
+  release that publishes them.
 
 ### work-orders
 
@@ -2242,7 +2333,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The request is written |
-| 1 | The read of GitHub failed, took more than 20 seconds or named no pull request, which writes nothing, or the request could not be written |
+| 1 | The read of GitHub failed, took more than 20 seconds or named no pull request, or the adapter cannot run now, which writes nothing; or the request could not be written |
 | 3 | It is not a pull request the factory refreshes, or it does not conflict; nothing is written |
 | 64 | No `--pr`, or N is not a whole number above 0 |
 | 78 | The settings are missing or malformed, or `tehas-dispatch` is not installed or cannot run |
@@ -2307,7 +2398,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The poll ran, or there was nothing to do, or `--soon` wrote its file |
-| 1 | A call to GitHub failed or could not be read, the state store could not be read, systemd cannot load the cycle unit, a cycle could not be started, or `--soon` could not write its file |
+| 1 | A call to GitHub failed or could not be read, the adapter cannot run now, the state store could not be read, systemd cannot load the cycle unit, a cycle could not be started, or `--soon` could not write its file |
 | 64 | An argument it does not know; no poll |
 | 78 | The settings are missing or malformed, or the dispatcher or the state store is not installed or cannot be used |
 
@@ -2413,7 +2504,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | 0 | Every label is there and every granting label is pinned |
-| 1 | A label could not be made, or a granting label could not be pinned or is not the pinned one |
+| 1 | A label could not be made, a granting label could not be pinned or is not the pinned one, or the adapter cannot run now |
 | 64 | Any argument |
 | 78 | The settings are missing or malformed |
 
@@ -2450,7 +2541,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | 0 | The check passed, or the writes were printed |
-| 1 | No token could be had, it does not reach `TEHAS_REPO`, or no home is set |
+| 1 | No token could be had, it does not reach `TEHAS_REPO`, no home is set, or the adapter cannot run now; and from 2.1 `tehas github writes` always, with a reason in plain words |
 | 64 | An argument it does not know |
 | 78 | Settings that are missing, malformed or name no app |
 

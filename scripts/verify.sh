@@ -9,7 +9,9 @@
 #                              workspace, its format and lints (rustfmt,
 #                              clippy), the build of tehas-core without the
 #                              mask feature and, where node is installed,
-#                              the tests of the front page
+#                              the tests of the front page and a plugin's
+#                              view in headless Chromium, a skip line
+#                              where no Chromium is found
 #   scripts/verify.sh --full   the above, and the front page's tests even
 #                              where node is missing, and a missing rustfmt
 #                              or clippy a failure rather than a skip
@@ -146,9 +148,10 @@ if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ]
 fi
 
 # Why a step that ended 0 did not check everything it names, or empty when it
-# checked it all. Only the two steps that can under-check ask: the name lint,
-# which checks addresses alone without its list, and the shell step, whose
-# runner says SKIPPED: <reason> in column 1 for a check it did not run. The
+# checked it all. Only the three steps that can under-check ask: the name
+# lint, which checks addresses alone without its list, and the shell step and
+# the browser step, whose runners say SKIPPED: <reason> in column 1 for a
+# check they did not run. The
 # step's own words stay in the log; the line gives the short reason.
 report_skip() { # kind output-file
   case $1 in
@@ -202,7 +205,7 @@ step() { # name command...
   "$@" >"$tmp/out" 2>&1 || rc=$?
   case $name in
     "the names in platform files") why=$(report_skip names "$tmp/out") ;;
-    "shellcheck"*) why=$(report_skip shell "$tmp/out") ;;
+    "shellcheck"* | "a plugin's view in a browser") why=$(report_skip shell "$tmp/out") ;;
     *) why= ;;
   esac
   report "$name" "$rc" "$tmp/out" "$why"
@@ -326,6 +329,17 @@ elif [ "$full" = 1 ]; then
   failed=1
 else
   echo "skip  the front page's tests (node is not installed; --full needs it)"
+fi
+# The view's opaque frame, its module and its refused fetches, in headless
+# Chromium: it says SKIPPED where it finds none. The gate of a change leaves
+# it to the whole gate, as it does every check no test file of the change
+# names.
+if [ "$changed" = 1 ]; then
+  echo "skip  a plugin's view in a browser (the whole gate runs it)"
+elif has node; then
+  step "a plugin's view in a browser" node test/browser/plugin-view-check.mjs
+else
+  echo "skip  a plugin's view in a browser (node is not installed)"
 fi
 # Format and lints run on every gate, not only --full: tehas setup's product
 # check runs --full, so a change that passed a shorter gate stopped setup on

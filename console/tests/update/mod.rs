@@ -206,6 +206,7 @@ if [ "${STORE_RC:-0}" != 0 ]; then echo "store: corrupt the database: a stand-in
 case $1 in
   init) echo "store: made $TEHAS_HOME/@DB@" ;;
   migrate) echo "store: $TEHAS_HOME/@DB@ at schema 1, backup $3/tehas-1-0.db" ;;
+  project-pin) echo '{"api":1,"verb":"project-pin","ok":true,"id":null,"changed":false}' ;;
 esac
 "##;
 
@@ -808,6 +809,8 @@ exec '{}' "$@""#,
     /// cargo as install.sh runs it, and the store stand-in it builds.
     pub fn stub_cargo(&self) {
         self.stub("cargo", CARGO);
+        // install.sh asks for musl's C compiler before the MCP server's build.
+        self.stub("musl-gcc", "");
         let text = STORE_STAND_IN.replace("@DB@", State::StoreDb.relative());
         fs::write(self.t.join("store-stand-in"), text).unwrap();
     }

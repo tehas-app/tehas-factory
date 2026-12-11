@@ -32,27 +32,27 @@ struct Pin {
 const PINS: [Pin; 4] = [
     Pin {
         name: "solid-js",
-        version: "2.0.3",
-        tarball: "https://registry.npmjs.org/solid-js/-/solid-js-2.0.3.tgz",
-        integrity: "sha512-XOHstv+GAJjfcSGZU9xfX5q6Mbqmv72IcdWh2JuMx3KvBbfpQPdy/Yl00A1ouk7A0etjqhNe799CPdr6i7koWg==",
+        version: "2.0.5",
+        tarball: "https://registry.npmjs.org/solid-js/-/solid-js-2.0.5.tgz",
+        integrity: "sha512-NCckQA6aM+SJQqRJr8Cnb6l7xqKrwW1srq6Ebz09LH7cOFlj8lUxY9UmrnMjjzlPW2Ylq+hyyp+0f2hHyfN8lA==",
     },
     Pin {
         name: "@solidjs/signals",
-        version: "2.0.3",
-        tarball: "https://registry.npmjs.org/@solidjs/signals/-/signals-2.0.3.tgz",
-        integrity: "sha512-M6+kiJflqSvJRHRcmdsdIXpPLPkQrY817zWKKfxZ3z3ZRE5eEtddtWPrDXY4IM1Wz3zAqG+3Fx/HQIkAtpRwnA==",
+        version: "2.0.5",
+        tarball: "https://registry.npmjs.org/@solidjs/signals/-/signals-2.0.5.tgz",
+        integrity: "sha512-oiqlo1pQYs6YjXqmdHv7Iw8K8LPUeez0JHrLCViZg7JfPGyF+0yTjPLoI9tsW6GIla6dPwFuVX+1ChSWpuGugQ==",
     },
     Pin {
         name: "@solidjs/web",
-        version: "2.0.3",
-        tarball: "https://registry.npmjs.org/@solidjs/web/-/web-2.0.3.tgz",
-        integrity: "sha512-XYl9JGOtQ8yJSZRnd6uC+5gYXsYvnIRNxhn89m+F1v6D4d4ZFdTJY2Lq/8XJ3YcjckkCrK/mNfd3kIiqqgnG7w==",
+        version: "2.0.5",
+        tarball: "https://registry.npmjs.org/@solidjs/web/-/web-2.0.5.tgz",
+        integrity: "sha512-Ko6SGud0TeytNFpho1jw4O86cUjZkSUdOqY8OR150LSzqTu8e5CsA1fWZdcSwrH9hmqM3Ky9wRr/E+yG+LiDrg==",
     },
     Pin {
         name: "@solidjs/html",
-        version: "2.0.1",
-        tarball: "https://registry.npmjs.org/@solidjs/html/-/html-2.0.1.tgz",
-        integrity: "sha512-9tCCCUBkqyUonWX9rJW/hJwH2HJjI5I1X9MEhM4epFSNcTaCb8Iw2UCQi2Y204+8B9mQumI6WWa8Idik3V9fug==",
+        version: "2.0.3",
+        tarball: "https://registry.npmjs.org/@solidjs/html/-/html-2.0.3.tgz",
+        integrity: "sha512-ul3ov6lD+SRtxTGqucQvGjGRMDn62w8ZgjZIvp85JCySDJTWnxnOi3BKtrClxA746koS1e+Pz/lE6zFIAzAd9w==",
     },
 ];
 

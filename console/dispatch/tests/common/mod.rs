@@ -1042,6 +1042,10 @@ pub struct World {
     console: PathBuf,
     env: RefCell<Vec<(String, String)>>,
     always: RefCell<Vec<(String, String)>>,
+    /// Variables of every later run whose name or value holds bytes that
+    /// are no text, past what a String can carry. A case that reads the
+    /// environment whole, as the poll's mask does, puts a pair in itself.
+    pub odd: RefCell<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
     held: RefCell<Vec<File>>,
 }
 
@@ -1098,6 +1102,7 @@ impl World {
             t,
             env: RefCell::new(vec![]),
             always: RefCell::new(vec![]),
+            odd: RefCell::new(vec![]),
             held: RefCell::new(vec![]),
         };
         for name in tehas_core::testing::DENIED {
@@ -1548,10 +1553,12 @@ impl World {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
+            .env("TEHAS_TEST_GH_STUB", "1")
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
             .envs(self.env.borrow().iter().map(|(k, v)| (k, v)))
-            .envs(self.always.borrow().iter().map(|(k, v)| (k, v)));
+            .envs(self.always.borrow().iter().map(|(k, v)| (k, v)))
+            .envs(self.odd.borrow().iter().map(|(k, v)| (k, v)));
         c
     }
 

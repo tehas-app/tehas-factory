@@ -687,6 +687,7 @@ const ELSEWHERE: &[&str] = &[
     "plugin-skills",
     "plugin-verdict",
     "plugin-view-answer",
+    "plugin-view-context",
     "plugin-view-end",
     "plugin-view-error",
     "plugin-view-event",
