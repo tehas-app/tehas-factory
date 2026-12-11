@@ -2197,6 +2197,56 @@ mod tests {
         }
     }
 
+    /// G1 fix round 3: the gate's real direct composition lends exactly
+    /// what main's lender lent it: the App's mint and nothing else. No
+    /// bound, and no resolved entry, so a direct frame carries neither
+    /// (the bytes themselves are held at the site, in caller_laws). A
+    /// wrapper over the mint that stamped or resolved anything of its
+    /// own is red here.
+    #[test]
+    fn the_direct_gate_composition_lends_only_the_mint() {
+        let d = dir("gate-direct-plain");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        // The App's id and key are present and no upstream is named:
+        // the settings make the direct composition.
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
+            _ => None,
+        };
+        let keys = super::lender(&lookup).expect("the settings make the mint's lender");
+        assert_eq!(keys.bound(), None, "the direct composition stamps no bound");
+        assert!(
+            keys.resolved(None).is_empty(),
+            "the direct composition resolves nothing"
+        );
+        assert!(
+            keys.resolved(Some(Duration::from_millis(50))).is_empty(),
+            "nor with a clock to keep"
+        );
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let got = against(&f, || keys.lend());
+        assert!(got.is_some(), "the mint still answers on the direct path");
+        assert_eq!(
+            f.count(MINTED.0),
+            1,
+            "the factory's own token still goes through the App"
+        );
+    }
+
     #[test]
     fn login_is_the_slug_with_bot() {
         let d = dir("login");
