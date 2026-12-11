@@ -3678,7 +3678,7 @@ fn m_strings(words: &[&str]) -> Vec<String> {
 }
 
 /// What was seen of one repository's version (R1, R2).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct MTag {
     seen: [bool; 3],
     /// The version's commit for good; none when the first list that saw
@@ -3689,7 +3689,7 @@ struct MTag {
 
 /// The rules R1 to R7 written plainly, from the module doc, not from the
 /// code.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct Model {
     /// By folded repository and version (R1, R2).
     tags: [[MTag; 3]; 2],
@@ -3849,16 +3849,22 @@ impl Model {
 }
 
 /// The parsed pieces the walk reuses: each row as plugin p's list row,
-/// and each list of at most one row, built once.
+/// and the lists `prebuilt` keeps, in both row orders, built once.
 struct MDomain {
     rows: Vec<MRow>,
     plugins: [Vec<Plugin>; 2],
-    singles: BTreeMap<usize, VettedList>,
+    built: BTreeMap<usize, [VettedList; 2]>,
 }
 
 impl MDomain {
+    /// The whole domain, each list of at most one row built once.
     fn new() -> MDomain {
-        let rows = m_rows();
+        MDomain::of(m_rows(), &|rows| rows <= 1)
+    }
+
+    /// The domain of `rows`, the lists of as many rows as `prebuilt`
+    /// keeps built once.
+    fn of(rows: Vec<MRow>, prebuilt: &dyn Fn(usize) -> bool) -> MDomain {
         let plugin = |p: usize, r: &MRow| {
             let state = if r.revoked {
                 Word::Revoked
@@ -3900,13 +3906,13 @@ impl MDomain {
         let mut d = MDomain {
             rows,
             plugins,
-            singles: BTreeMap::new(),
+            built: BTreeMap::new(),
         };
-        let singles: BTreeMap<usize, VettedList> = (0..d.lists())
-            .filter(|&i| d.list(i).iter().flatten().count() <= 1)
-            .map(|i| (i, d.vetted_list(d.list(i), false)))
+        let built: BTreeMap<usize, [VettedList; 2]> = (0..d.lists())
+            .filter(|&i| prebuilt(d.list(i).iter().flatten().count()))
+            .map(|i| (i, [false, true].map(|r| d.vetted_list(d.list(i), r))))
             .collect();
-        d.singles = singles;
+        d.built = built;
         d
     }
 
@@ -3959,11 +3965,11 @@ fn m_node(
 ) -> (AcceptedRecord, Model) {
     let rows = d.mrows(list);
     let built;
-    let vetted = match d.singles.get(&d.number(list)) {
-        Some(v) => v,
+    let [vetted, reversed] = match d.built.get(&d.number(list)) {
+        Some([v, r]) => [v, r],
         None => {
-            built = d.vetted_list(list, false);
-            &built
+            built = [false, true].map(|r| d.vetted_list(list, r));
+            [&built[0], &built[1]]
         }
     };
     let entry = |p: usize| vetted.plugins.iter().find(|x| x.name == M_PLUGINS[p]);
@@ -3984,7 +3990,7 @@ fn m_node(
     let after = record.merged(vetted, "d", now());
     // R7: the other order gives the same record.
     if rows.iter().all(Option::is_some) {
-        let other = record.merged(&d.vetted_list(list, true), "d", now());
+        let other = record.merged(reversed, "d", now());
         assert_eq!(after, other, "row order: {}", trail());
     }
     let mut next = *model;
@@ -4205,4 +4211,79 @@ fn the_release_memory_is_the_model() {
     for (what, count, took) in times {
         eprintln!("model law: {count} {what} in {took:?}");
     }
+}
+
+/// The model law, exhaustive on a smaller domain: plugins `aa` and `bb`;
+/// repositories `tehas-app/one` and `tehas-app/two`; the one version
+/// 1.2.0; commits c1 (`1111..`) and c2 (`2222..`); grant sets [view] and
+/// [view, menu]; rows vetted and revoked. A list holds at most one row a
+/// plugin: 16 rows a plugin, 289 lists. Every sequence of up to three
+/// lists, 289 + 289^2 + 289^3, gets the checks of
+/// `the_release_memory_is_the_model` at each list, and after the first
+/// and the second list every entry of the domain is checked against the
+/// memory.
+///
+/// A list's checks read only the record and the model before it and the
+/// list, so the third lists are walked once from each distinct record and
+/// model the first two leave: every sequence is still checked, and a
+/// failure names one sequence that reaches it.
+///
+/// The versions are the axis cut from two (1.2.0, 1.2.1) to one: with one
+/// grant set instead, neither R5 nor R6 could refuse anything, while one
+/// version keeps R5 and loses only R6, which the law above and its own
+/// laws hold. Measured: 87.3 s in a debug test build on 16 threads.
+#[test]
+fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
+    let rows: Vec<MRow> = m_rows()
+        .into_iter()
+        .filter(|r| r.repo < 2 && r.version == 0 && r.commit < 2)
+        .collect();
+    assert_eq!(rows.len(), 16);
+    let d = MDomain::of(rows, &|_| true);
+    let n = d.lists();
+    assert_eq!(n, 289);
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    type Reached = (AcceptedRecord, Model, [[Option<usize>; 2]; 2]);
+    let reached: std::sync::Mutex<std::collections::HashMap<(String, Model), Reached>> =
+        std::sync::Mutex::new(std::collections::HashMap::new());
+    let started = std::time::Instant::now();
+    m_spread(n, &|a| {
+        let la = d.list(a);
+        let trail = || show(&[la]);
+        let (r1, m1) = m_node(&d, &empty, &model, la, &trail);
+        m_every_entry(&d, &r1, &m1, &trail);
+        for b in 0..n {
+            let lb = d.list(b);
+            let trail = || show(&[la, lb]);
+            let (r2, m2) = m_node(&d, &r1, &m1, lb, &trail);
+            m_every_entry(&d, &r2, &m2, &trail);
+            reached
+                .lock()
+                .expect("the map")
+                .entry((format!("{r2:?}"), m2))
+                .or_insert((r2, m2, [la, lb]));
+        }
+    });
+    let reached: Vec<Reached> = reached
+        .into_inner()
+        .expect("the map")
+        .into_values()
+        .collect();
+    m_spread(reached.len(), &|i| {
+        let (r2, m2, [la, lb]) = &reached[i];
+        for c in 0..n {
+            let lc = d.list(c);
+            m_node(&d, r2, m2, lc, &|| show(&[*la, *lb, lc]));
+        }
+    });
+    eprintln!(
+        "model law, small domain: {} sequences, {} distinct after two lists, in {:?}",
+        n + n * n + n * n * n,
+        reached.len(),
+        started.elapsed()
+    );
 }
