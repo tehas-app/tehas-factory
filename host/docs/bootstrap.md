@@ -211,10 +211,13 @@ or clear the instance as below when it is gone for good. The move is the
 instance of `<user>`'s, and its record is written only once every other check
 holds. When the instance moves to another login user, the user it was made
 for before leaves the group `tehas-<id>` at once in `/etc/group`, and
-bootstrap says so. Bootstrap removes, as that user, its drop ins
-`tehas-adapter.conf` that bootstrap wrote for the instance, and names each
-other one it leaves there; a daemon-reload of that user's user manager is
-then that user's to do. Its programs that run now keep the group `tehas-<id>`
+bootstrap says so. Then bootstrap removes, as that user, its drop ins
+`tehas-adapter.conf` that bootstrap wrote for the instance. It leaves one
+that bootstrap wrote for another instance without a word, and names each
+other one it leaves there. When it cannot clear them as that user, as when
+that read fails or takes over 10 seconds, it names the drop ins to remove by
+hand and goes on: that user cannot stop the move. A daemon-reload of that user's user manager is then
+that user's to do. Its programs that run now keep the group `tehas-<id>`
 until they end, and until then they still reach the instance's `fetch` and
 `staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them.
 `loginctl terminate-user <user>` ends its user manager and every session it

@@ -699,9 +699,8 @@ plugin_others() { # <id> <user>
 # Checks the drop ins under <home>, as <user>: each is not there, or is a
 # regular file that bootstrap wrote, for any instance, since the user's
 # instance may change, with no <file>.new that is not a regular file. Where
-# each goes, the user must be able to write. For a user who leaves the group
-# (old), only the read is checked: plugin_dropins_clear names what it leaves.
-plugin_dropins_check() { # <user> <home> [old]
+# each goes, the user must be able to write.
+plugin_dropins_check() { # <user> <home>
   local user=$1 u files=() out line f i=0 mark re='^[0-9a-f]{8} ' script
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
   mark=$(plugin_mark 0)
@@ -719,12 +718,11 @@ for f; do
 done
 EOF
   )
-  out=$(runuser -u "$user" -- timeout 10 sh -c "$script" sh "${files[@]}") ||
+  out=$(timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "${files[@]}" </dev/null) ||
     die "could not read the drop ins of $user as $user; nothing was changed"
   while IFS= read -r line; do
     f=${files[i]}
     i=$((i + 1))
-    [ -z "${3:-}" ] || continue
     case $line in
       -) ;;
       n) die "$f.new is there and is not a regular file; nothing was changed" ;;
@@ -752,13 +750,15 @@ for f; do
 done
 EOF
   )
-  runuser -u "$user" -- timeout 10 sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "${files[@]}" ||
+  timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "$(plugin_dropin_text "$plug_id" "$plug_path")" "${files[@]}" </dev/null ||
     die "could not write the drop ins of $user as $user"
 }
 
 # Removes, as <user>, a member who left the group of <id>, the drop ins under
 # <home> that bootstrap wrote for <id>, and names each other one there that
 # is not another instance's. The reload of the user's manager is the user's.
+# It runs after <user> left the group and never stops the run: what <user>
+# can make fail or hang, it names for removal by hand.
 plugin_dropins_clear() { # <user> <home> <id>
   local user=$1 u files=() out mark script line removed=0
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
@@ -781,8 +781,8 @@ for f; do
 done
 EOF
   )
-  if ! out=$(runuser -u "$user" -- timeout 10 sh -c "$script" sh "$(plugin_mark "$3")" "$mark" "${files[@]}"); then
-    echo "bootstrap: could not clear the drop ins of $user as $user: remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of $user, as $user, then a daemon-reload of $user's user manager"
+  if ! out=$(timeout -k 5 10 runuser -u "$user" -- sh -c "$script" sh "$(plugin_mark "$3")" "$mark" "${files[@]}" </dev/null); then
+    echo "bootstrap: could not clear the drop ins of $user as $user; remove by hand, as $user, each tehas-adapter.conf in ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of $user that names $plugin_var/$3/sock, then a daemon-reload of $user's user manager"
     return 0
   fi
   while IFS= read -r line; do
@@ -952,11 +952,6 @@ plugin_plan() { # <user>
     root_only "$f" || die "$f must be root's and written by no one else (the unit text comes from it); nothing was changed"
   done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
   plugin_dropins_check "$user" "$plug_home"
-  # A member who leaves the group has its drop ins cleared as itself.
-  while IFS= read -r o; do
-    pw=$(passwd_of "$o")
-    [ -z "$pw" ] || plugin_dropins_check "$o" "$(cut -d: -f6 <<<"$pw")" old
-  done < <(plugin_others "$plug_id" "$user")
   # The adapter host of a host with a route table holds the adapter without
   # the instance's repository, and root cannot read the login user's settings,
   # so an instance's units are not written without it. Without --repo, the
