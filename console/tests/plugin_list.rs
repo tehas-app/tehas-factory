@@ -6,8 +6,10 @@
 mod common;
 
 use common::{root, MINIMAL};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::testdir::TestDir;
 
@@ -60,6 +62,26 @@ impl Fresh {
             String::from_utf8_lossy(&out.stdout).into_owned(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
+    }
+
+    /// Every path under the home and the instance, with its size and
+    /// modification time.
+    fn tree(&self) -> BTreeMap<PathBuf, (u64, i64, i64)> {
+        let mut all = BTreeMap::new();
+        for top in [self.home(), self.t.join("instance")] {
+            walk(&top, &mut all);
+        }
+        all
+    }
+}
+
+fn walk(dir: &Path, all: &mut BTreeMap<PathBuf, (u64, i64, i64)>) {
+    let m = fs::symlink_metadata(dir).unwrap();
+    all.insert(dir.to_path_buf(), (m.size(), m.mtime(), m.mtime_nsec()));
+    if m.is_dir() {
+        for e in fs::read_dir(dir).unwrap() {
+            walk(&e.unwrap().path(), all);
+        }
     }
 }
 
@@ -120,4 +142,48 @@ fn the_switch_on_stops_the_list_at_the_load() {
         );
         assert!(out.is_empty(), "{out}");
     }
+}
+
+/// The list on a fresh home creates, migrates and writes nothing: every
+/// path under the home and the instance is the same after it.
+#[test]
+fn the_list_on_a_fresh_home_writes_nothing() {
+    let h = Fresh::new(
+        "still",
+        &[&format!(
+            "TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}"
+        )],
+    );
+    let before = h.tree();
+    for words in [&["plugin"][..], &["plugin", "--json"]] {
+        let (rc, out, err) = h.tehas(words);
+        assert_eq!(rc, 0, "{words:?}: {out}{err}");
+    }
+    assert_eq!(h.tree(), before);
+}
+
+/// Under the hold no plugin has runs to show: the list calls no store,
+/// even in a home that has its program, so it opens, creates and migrates
+/// no database there.
+#[test]
+fn the_list_under_the_hold_calls_no_store() {
+    let h = Fresh::new(
+        "nostore",
+        &[&format!(
+            "TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}"
+        )],
+    );
+    let store = h.home().join("libexec/store");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, "#!/bin/sh\nexit 97\n").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = h.tree();
+    for words in [&["plugin"][..], &["plugin", "--json"]] {
+        let (rc, out, err) = h.tehas(words);
+        assert_eq!(rc, 0, "{words:?}: {out}{err}");
+    }
+    let after = h.tree();
+    let new: Vec<&PathBuf> = after.keys().filter(|p| !before.contains_key(*p)).collect();
+    assert!(new.is_empty(), "{new:?}");
+    assert_eq!(after, before);
 }

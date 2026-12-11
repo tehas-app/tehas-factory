@@ -266,6 +266,26 @@ pub fn rows(
         .collect()
 }
 
+/// The rows of the list: those of the settings, then `delivered`. `held`
+/// is why no plugin can run here, None when the feature is on. While it is
+/// held nothing of the home is read: no state, no enablement record and no
+/// runs, so the store is not called.
+fn listed(
+    held: Option<&str>,
+    get: &dyn Fn(&str) -> String,
+    state: &dyn Fn(&str) -> Option<State>,
+    runs: Runs,
+    enablement: &dyn Fn(&str) -> Option<Enablement>,
+    delivered: Vec<Row>,
+) -> Vec<Row> {
+    let mut all = match held {
+        None => rows(get, state, runs, enablement),
+        Some(_) => rows(get, &|_| None, &|_| (None, 0), &|_| None),
+    };
+    all.extend(delivered);
+    all
+}
+
 /// The plugins the annex folders of `instance` deliver, read as `tehas
 /// update` reads them (2.2, "The embedded standing"): one row for each
 /// plugin of industry's vouched set, after those of TEHAS_PLUGINS. No set,
@@ -590,18 +610,19 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
     };
     match asked {
         Words::List { json: json_out } => {
-            let mut rows = rows(
+            let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+            let rows = listed(
+                held.err().as_deref(),
                 &get,
                 &|name| prepare::read_state(&home, name),
                 &|name| store_runs(&home, name),
                 &|name| prepare::read_enablement(&home, name),
+                delivered(
+                    Path::new(&instance),
+                    crate::account::uid(),
+                    crate::account::gid(),
+                ),
             );
-            let instance = crate::settings::instance_dir(&crate::settings::this_environment());
-            rows.extend(delivered(
-                Path::new(&instance),
-                crate::account::uid(),
-                crate::account::gid(),
-            ));
             if json_out {
                 outln!("{}", json(&rows).dump());
             } else {
@@ -756,6 +777,46 @@ mod tests {
 
     fn no_record(_: &str) -> Option<Enablement> {
         None
+    }
+
+    /// Under the hold the list reads nothing of the home: no state `tehas
+    /// update` left, no enablement record and no runs, so it never calls the
+    /// store. With the feature on it reads each.
+    #[test]
+    fn under_the_hold_the_list_reads_nothing_of_the_home() {
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let rows = listed(
+            Some("held"),
+            &get,
+            &|_| panic!("the state was read"),
+            &|_| panic!("the store was called"),
+            &|_| panic!("an enablement record was read"),
+            Vec::new(),
+        );
+        assert_eq!(rows.len(), 1);
+        let read = std::cell::RefCell::new(Vec::new());
+        let rows = listed(
+            None,
+            &get,
+            &|_| {
+                read.borrow_mut().push("state");
+                None
+            },
+            &|_| {
+                read.borrow_mut().push("runs");
+                (None, 0)
+            },
+            &|_| {
+                read.borrow_mut().push("enablement");
+                None
+            },
+            Vec::new(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(*read.borrow(), ["runs", "enablement", "state"]);
     }
 
     fn words_of(given: &[&str]) -> Result<Words, u8> {
