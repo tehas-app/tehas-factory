@@ -1,51 +1,16 @@
 # The plugin engine: StarlingMonkey through componentize-js, one component
 # for the `engine` world of api/engine that loads each plugin's JavaScript as
 # text at run time, with WASI-Virt removing standard input and output (the
-# operator spec, part 1). componentize-js builds are not bit-reproducible, so
-# the engine is built here once for each componentize-js release, published,
-# and named by its sha256, which the operator pins.
+# operator spec, part 1). componentize-js builds are not bit reproducible, so
+# the engine is built once and carried: the release tarball of tehas carries
+# it, and api/engine/pin names the release that carries its bytes and their
+# sha256.
 # Written by a person, not a work cycle: CI files are protected.
 #
 # A pull request that changes what the engine is built from builds it and
-# checks it, and publishes nothing. A tag publishes it:
-#
-#   engine-componentize-js-X.Y.Z      the release of componentize-js that
-#   engine-componentize-js-X.Y.Z-N    ENGINE_COMPONENTIZE_JS_VERSION of
-#                                     host/versions.env names; -N for a
-#                                     rebuild of the same release
-#
-# pushed by an admin of the repository on a commit of main or of a vX.Y
-# branch whose rules block its deletion and force pushes and take every
-# change through a pull request (any account that can push can create a
-# branch named vX.Y, so the name alone proves nothing, and
-# scripts/check-repo-settings.py fails when a branch ruleset reaches vX.Y
-# branches by a pattern, which would protect such a branch at once). The
-# branch is read as refs/remotes/origin/<branch>, and a tag or branch whose
-# name reads as the same short name refuses the tag. Those checks run
-# as the tagged commit has them, so they hold because the tags are
-# restricted, not by themselves: a tag ruleset limits who may create, move
-# or delete refs/tags/engine-componentize-js-*, only the admin role may
-# bypass it, and scripts/check-repo-settings.py fails when it does not.
-# Three jobs, so no credential sits beside the build's tools:
-#
-#   build    builds the engine with the pinned tree tools/engine, composes it
-#            with WASI-Virt, lists its imports with wasm-tools and holds them
-#            to the world (`xtask engine-check`); reads the repository only
-#   attest   SLSA build provenance for the engine, through GitHub's artifact
-#            attestations; runs no build tool and no code of the repository
-#   publish  in the environment `engine`, so it waits until a person
-#            approves the run, as the release of tehas does; verifies the
-#            provenance, then publishes the engine as the tag's GitHub
-#            prerelease, never the latest release, so tehas update never
-#            lists it. The environment admits only the engine tags, by a
-#            tag policy, and holds no secret: the signing key of tehas
-#            stays in the environment `release`, which no engine run enters
-#
-# Assets of the release engine-componentize-js-X.Y.Z:
-#   tehas-engine-<sha256>.wasm          the engine
-#   tehas-engine-<sha256>.wasm.sha256   its hash, for sha256sum -c
-#   tehas-engine-<sha256>.wit           what wasm-tools lists it imports
-# each with build provenance.
+# checks it, and publishes nothing. The job composes the engine with
+# WASI-Virt, lists its imports with wasm-tools and holds them to the world
+# (`xtask engine-check`); it reads the repository only.
 #
 # The pins it builds with are in host/versions.env: ENGINE_*, WASI_VIRT_*,
 # WASM_TOOLS_* and the node and Rust the gate builds with. No secret is used.
@@ -64,17 +29,13 @@ on:
       - console/Cargo.lock
       - .cargo/config.toml
       - host/versions.env
-  push:
-    tags:
-      - 'engine-componentize-js-[0-9]+.[0-9]+.[0-9]+'
-      - 'engine-componentize-js-[0-9]+.[0-9]+.[0-9]+-[0-9]+'
 permissions: {}
 defaults:
   run:
     shell: bash
 concurrency:
-  group: engine-${{ github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: engine-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   build:
     name: build and check the engine
@@ -84,58 +45,10 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-    outputs:
-      name: ${{ steps.check.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The whole history, so the branches are here for the next step,
-          # which reads their rules through the API too.
-          fetch-depth: 0
-      # First, before any step runs code of the tagged tree.
-      - name: the tag names the pinned componentize-js, on main or a protected vX.Y branch, pushed by an admin
-        if: github.event_name == 'push'
-        env:
-          ACTOR: ${{ github.actor }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          pinned=$(sed -n 's/^ENGINE_COMPONENTIZE_JS_VERSION=//p' host/versions.env)
-          [[ $TAG =~ ^engine-componentize-js-([0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] &&
-            [ "${BASH_REMATCH[1]}" = "$pinned" ] || {
-            echo "$TAG does not name componentize-js $pinned, the version host/versions.env pins" >&2
-            exit 1
-          }
-          api() {
-            curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/$REPO/$1"
-          }
-          # A branch counts only when its rules, as GitHub reads them now,
-          # block its deletion and force pushes and require a pull request.
-          # git reads a short name as a ref under refs/, a tag or a branch
-          # before a remote branch, and any account that can push may push
-          # a tag named origin/main, so the branch is read by its full name,
-          # and a name that reads two ways refuses the tag.
-          on=
-          for b in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/); do
-            [[ $b =~ ^(main|v[0-9]+\.[0-9]+)$ ]] || continue
-            for other in "refs/origin/$b" "refs/tags/origin/$b" "refs/heads/origin/$b"; do
-              ! git show-ref --verify -q "$other" || { echo "origin/$b is ambiguous: $other names it too" >&2; exit 1; }
-            done
-            git merge-base --is-ancestor HEAD "refs/remotes/origin/$b" || continue
-            rules=$(api "rules/branches/$b?per_page=100") || { echo "the rules of $b cannot be read" >&2; exit 1; }
-            missing=$(jq -r 'if type == "array" then ["deletion", "non_fast_forward", "pull_request"] - [.[].type] | join(" ")
-              else error("not a list") end' <<<"$rules") || { echo "the rules of $b are not a list of rules" >&2; exit 1; }
-            if [ -z "$missing" ]; then on=$b; break; fi
-            echo "$TAG is on $b, whose rules lack: $missing" >&2
-          done
-          [ -n "$on" ] || { echo "$TAG is not on main or a protected vX.Y branch: $(git rev-parse HEAD)" >&2; exit 1; }
-          case $ACTOR in '' | *'[bot]') echo "$TAG was pushed by '$ACTOR', not by a person" >&2; exit 1 ;; esac
-          role=$(api "collaborators/$ACTOR/permission" | jq -r .permission) || role=
-          [ "$role" = admin ] || { echo "$TAG was pushed by $ACTOR, who is not an admin of $REPO" >&2; exit 1; }
-          echo "$TAG is on $on, pushed by $ACTOR"
       - name: node at the pinned version
         run: |
           . host/versions.env
@@ -182,9 +95,10 @@ jobs:
           echo "$RUNNER_TEMP/wasi-virt/bin" >> "$GITHUB_PATH"
       - name: the engine's npm tree, checked against its pins
         run: |
-          # The lockfile is the one host/versions.env records, and it pins the
-          # componentize-js the tag names. npm ci then refuses any package
-          # whose hash does not match the lockfile, and runs no package script.
+          # The lockfile is the one host/versions.env records, and it pins
+          # the componentize-js at the version host/versions.env names. npm
+          # ci then refuses any package whose hash does not match the
+          # lockfile, and runs no package script.
           . host/versions.env
           echo "$ENGINE_LOCK_SHA256  tools/engine/package-lock.json" | sha256sum -c -
           got=$(jq -r '.packages["node_modules/@bytecodealliance/componentize-js"].version' tools/engine/package-lock.json)
@@ -199,121 +113,8 @@ jobs:
           wasm-tools component wit "$out/virt.wasm" > "$out/listing.wit"
           sed -n '/^world root {/,/^}/p' "$out/listing.wit"
       - name: the engine imports the world and random, clocks and poll, nothing else
-        id: check
         run: |
           out=$RUNNER_TEMP/engine
-          dist=$RUNNER_TEMP/dist
           name=$(cargo xtask engine-check --wit api/wit --engine-wit api/engine \
             --listing "$out/listing.wit" --engine "$out/virt.wasm")
-          mkdir -p "$dist"
-          cp "$out/virt.wasm" "$dist/$name"
-          cp "$out/listing.wit" "$dist/${name%.wasm}.wit"
-          (cd "$dist" && sha256sum "$name" > "$name.sha256")
-          echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "$name"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
-        with:
-          name: engine
-          path: ${{ runner.temp }}/dist
-          if-no-files-found: error
-          retention-days: 7
-  attest:
-    name: attest the engine's provenance
-    if: github.event_name == 'push'
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write # the OIDC identity Sigstore certifies the provenance for
-      attestations: write # to store the attestation with the repository
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: engine
-          path: ${{ runner.temp }}/dist
-      - name: the engine is the file its name says, with its hash and its listing and nothing else
-        env:
-          NAME: ${{ needs.build.outputs.name }}
-        run: |
-          cd "$RUNNER_TEMP/dist"
-          [[ $NAME =~ ^tehas-engine-([0-9a-f]{64})\.wasm$ ]] || { echo "not an engine's name: $NAME" >&2; exit 1; }
-          sum=${BASH_REMATCH[1]}
-          echo "$sum  $NAME" | sha256sum -c -
-          [ "$(cat "$NAME.sha256")" = "$sum  $NAME" ] || { echo "$NAME.sha256 is not the engine's hash alone" >&2; exit 1; }
-          [ "$(LC_ALL=C ls -A)" = "$(printf '%s\n' "$NAME" "$NAME.sha256" "${NAME%.wasm}.wit" | LC_ALL=C sort)" ] ||
-            { echo "the artifact holds other files: $(ls -A | tr '\n' ' ')" >&2; exit 1; }
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          # The three files the step above checked, and only those.
-          subject-path: ${{ runner.temp }}/dist/tehas-engine-*
-  publish:
-    name: publish the engine
-    if: github.event_name == 'push'
-    needs: [build, attest]
-    # Waits for a person to approve the run, as release.yml does. The
-    # environment `engine` admits engine-componentize-js-* by its tag
-    # policy and holds no secret; release.yml's environment, which holds
-    # the signing key, is not this one.
-    environment: engine
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write # to make the tag's release and upload the engine to it
-      attestations: read # to read the attestation back and verify it
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # host/versions.env alone, for the pinned gh. The next step sources it,
-          # so it is the one file of the tree that runs here; nothing else of
-          # the tree is checked out.
-          sparse-checkout: host/versions.env
-          sparse-checkout-cone-mode: false
-      - name: gh at the pinned version
-        run: |
-          . host/versions.env
-          dir=$RUNNER_TEMP/gh
-          mkdir -p "$dir"
-          curl -fsSL --proto '=https' --retry 5 --retry-all-errors --retry-delay 5 -o "$dir/gh.tar.gz" \
-            "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz"
-          echo "$GH_SHA256  $dir/gh.tar.gz" | sha256sum -c -
-          tar -xzf "$dir/gh.tar.gz" -C "$dir" --strip-components=2 "gh_${GH_VERSION}_linux_amd64/bin/gh"
-          echo "$dir" >> "$GITHUB_PATH"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: engine
-          path: ${{ runner.temp }}/dist
-      - name: verify the engine's provenance, then publish it
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NAME: ${{ needs.build.outputs.name }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-        run: |
-          cd "$RUNNER_TEMP/dist"
-          [[ $NAME =~ ^tehas-engine-([0-9a-f]{64})\.wasm$ ]] || { echo "not an engine's name: $NAME" >&2; exit 1; }
-          sum=${BASH_REMATCH[1]}
-          echo "$sum  $NAME" | sha256sum -c -
-          [ "$(cat "$NAME.sha256")" = "$sum  $NAME" ] || { echo "$NAME.sha256 is not the engine's hash alone" >&2; exit 1; }
-          # Each file made by this workflow, for this tag's commit, on GitHub's runners.
-          for f in "$NAME" "$NAME.sha256" "${NAME%.wasm}.wit"; do
-            gh attestation verify "$f" --repo "$REPO" \
-              --signer-workflow "$REPO/.github/workflows/engine.yml" \
-              --source-ref "refs/tags/$TAG" --source-digest "$SHA" \
-              --deny-self-hosted-runners
-          done
-          version=${TAG#engine-componentize-js-}
-          verify="gh attestation verify $NAME --repo $REPO --signer-workflow $REPO/.github/workflows/engine.yml"
-          verify+=" --source-ref refs/tags/$TAG --source-digest $SHA --deny-self-hosted-runners"
-          notes=$(printf '%s\n\n' \
-            "The plugin engine for componentize-js $version: StarlingMonkey through componentize-js, built for the engine world of api/engine, with standard input and output removed by WASI-Virt." \
-            "sha256: $sum" \
-            "It carries build provenance from this repository's engine workflow, made for this tag on its commit. Verify it with the whole command, as a shorter one accepts provenance from any workflow of the repository on any ref:" \
-            "    $verify" \
-            "The operator trusts the engine through the sha256 it pins, set by a reviewed change, and not through this page." \
-            "This is no release of tehas: tehas update never lists it.")
-          gh release create "$TAG" "$NAME" "$NAME.sha256" "${NAME%.wasm}.wit" --repo "$REPO" \
-            --verify-tag --prerelease --latest=false --title "Plugin engine, componentize-js $version" --notes "$notes"
