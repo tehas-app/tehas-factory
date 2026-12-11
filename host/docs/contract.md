@@ -1931,7 +1931,7 @@ above.
   The release's own `api/plugins-signers`, the file a host reads, arrives
   in a later prerelease. Both schemas ship in 2.1 on the same terms:
   frozen at 2.1.0 and only added to after it, their objects closed, and
-  their fields in `api/surface-2.1.txt` from v2.1.0-beta.2.
+  their fields in `api/surface-2.1.txt` from v2.1.0-beta.3.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu` or the bare v1 word `view`, so

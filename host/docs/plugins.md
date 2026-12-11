@@ -612,7 +612,7 @@ through that signature. The fetch, the stored record and what
 `tehas status` says of the list arrive in a later prerelease: nothing
 fetches, stores or applies a vetted list yet, and what follows are the
 rules of its reader. Its shape is `api/vetted-list.schema.json`, which
-ships from 2.1.0-beta.2 and is frozen at 2.1 and only added to after it.
+ships from 2.1.0-beta.3 and is frozen at 2.1 and only added to after it.
 Every object is closed: a field the reader does not know refuses the list.
 
 The list has `api`, `serial`, `expires` and `plugins`. Each plugin row has
@@ -676,7 +676,7 @@ rules. A host will apply them once it fetches a list.
 
 Who may sign the list is the release's gate file `api/plugins-signers`,
 its shape `api/plugins-signers.schema.json`, which ships from
-2.1.0-beta.2 on the same terms. It has `api` and `signers`; each signer
+2.1.0-beta.3 on the same terms. It has `api` and `signers`; each signer
 names the `issuer`, the `repository` by `name` and by `id`, the numeric
 repository id (1 to 20 digits with no leading zero, as `1468331042`), the
 `workflow` (the repository's own `vet.yml` at
