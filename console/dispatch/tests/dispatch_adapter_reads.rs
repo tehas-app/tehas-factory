@@ -9,7 +9,7 @@ use common::{git, has, lacks, Run, World};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
-use tehas_ports::{Act, Mark};
+use tehas_ports::{Act, Mark, Site};
 
 /// The name the fake's project has, which no case can change.
 const PROJECT: &str = "fake/project";
@@ -177,4 +177,19 @@ fn an_aged_push_fault_is_held_and_no_probe_is_run() {
     assert_eq!(w.started(), "");
     let kept = std::fs::read_to_string(w.home.join("state/push-fault.json")).unwrap();
     assert_eq!(kept.trim(), fault);
+}
+
+/// The poll's record counts, as its gh calls, the calls the operator's site
+/// metered for the poll.
+#[test]
+fn the_record_counts_the_port_calls_of_the_poll() {
+    let site = Arc::new(FakeSite::new(&tehas_ports::fake::World::new()));
+    let (w, r) = poll(site.clone(), PROJECT);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let rows = site.meter();
+    let polls = rows.iter().filter(|m| m.caller.as_str() == "poll");
+    let n: u64 = polls.map(|m| u64::from(m.calls)).sum();
+    assert!(n > 0, "{rows:?}");
+    let shown: serde_json::Value = serde_json::from_str(&w.store(&["poll-show"]).out).unwrap();
+    assert_eq!(shown["last"]["gh"].as_u64(), Some(n), "{shown}");
 }

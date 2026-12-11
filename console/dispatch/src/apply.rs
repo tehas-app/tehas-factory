@@ -74,7 +74,9 @@ pub struct Writer {
     /// at the end of `apply`.
     pub unposted: u32,
     /// The gh calls the ports' handles made, for the poll's cost: the
-    /// wiring's runner counts them (`forge::Counted`).
+    /// wiring's runner counts them (`forge::Counted`), and on the adapter
+    /// branch the poll adds what the operator's site metered
+    /// (`Wiring::metered`).
     pub port_calls: Arc<AtomicU64>,
     /// The issues marked running this poll, for the poll's cost.
     pub starts: u32,
@@ -150,6 +152,10 @@ pub struct Wiring {
     /// then reads the repository's name through the code host, runs no gh
     /// and asks for no token.
     pub gh_on_host: bool,
+    /// The calls the operator's site has metered for the poll's caller so
+    /// far, 0 on the built-in site: the difference over a poll is its port
+    /// calls there, as the built-in site's runner counts its own.
+    pub metered: fn() -> u64,
 }
 
 /// The wiring's word for a label as a mark, read through the map the host

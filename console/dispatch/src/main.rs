@@ -164,6 +164,7 @@ fn main() {
             marker_text,
             assignee: assignee(&PathBuf::from(&home), &settings.repo),
             gh_on_host: OPERATOR.get().is_none(),
+            metered,
         },
     ));
 }
@@ -210,6 +211,15 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
     .map_err(|down| down.why)?;
     let _ = OPERATOR.set(site);
     Ok(())
+}
+
+/// The calls the operator's site metered for the poll's caller: none on the
+/// direct path.
+fn metered() -> u64 {
+    let rows = OPERATOR.get().map(|site| site.meter()).unwrap_or_default();
+    let poll = tehas_ports::Caller::new("poll");
+    let polls = rows.iter().filter(|r| r.caller == poll);
+    polls.map(|r| u64::from(r.calls)).sum()
 }
 
 /// The site the poll's handles open on: the operator's site the preflight
